@@ -23,7 +23,7 @@ export function parseAllowedTools(args: string): string[] {
   }
 
   return value
-    .split(",")
+    .split(/\s+/)
     .map((tool) => tool.trim())
     .filter(Boolean);
 }
