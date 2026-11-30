@@ -2,7 +2,7 @@ name: Task23 Native Review Comparison
 
 on:
   pull_request:
-    types: [opened]
+    types: [opened, synchronize]
     branches: [task23/base-a, task23/base-b]
 
 concurrency:
@@ -36,9 +36,10 @@ jobs:
 
       - name: Run one native general review
         id: native_review
-        uses: Factory-AI/droid-action@d79a84c7b743d1e4019fa8041e255e9a9aeb7869
+        uses: Factory-AI/droid-action@14be2195eb32ff66fcd34a96fb4627f76673aadd
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          github_token: ${{ github.token }}
           automatic_review: true
           automatic_security_review: false
           review_drafts: true
@@ -53,7 +54,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          TASK23_ACTION_SHA: d79a84c7b743d1e4019fa8041e255e9a9aeb7869
+          TASK23_ACTION_SHA: 14be2195eb32ff66fcd34a96fb4627f76673aadd
           TASK23_REVIEW_OUTCOME: ${{ steps.native_review.outcome }}
         run: |
           set -euo pipefail
