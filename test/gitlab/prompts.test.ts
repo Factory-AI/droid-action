@@ -111,7 +111,7 @@ describe("generateGitlabReviewValidatorPrompt", () => {
     // Approved findings are structured data; valid unanchorable findings
     // remain in the summary rather than being silently discarded.
     expect(prompt).toContain('"title":');
-    expect(prompt).toContain('"severity": "P1"');
+    expect(prompt).toMatch(/"severity"\s*:\s*"P1"/);
     expect(prompt).toContain('"verification":');
     expect(prompt).toContain("TypeScript owns layout and counts");
     expect(prompt).toContain("set `outside_diff: true`");
