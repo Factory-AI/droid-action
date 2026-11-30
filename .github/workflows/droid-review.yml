@@ -1,17 +1,19 @@
-name: Droid Auto Review
+name: Task23 Native Review Comparison
 
 on:
   pull_request:
-    types: [opened, ready_for_review, reopened]
+    types: [opened]
+    branches: [task23/base-a, task23/base-b]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: task23-native-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 jobs:
   droid-review:
-    if: github.event.pull_request.draft == false
+    if: github.event.pull_request.draft == true
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       pull-requests: write
@@ -25,10 +27,43 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run Droid Auto Review
-        uses: Factory-AI/droid-action@dev
+      - name: Snapshot existing native receipt paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/task23-native-usage.py snapshot
+          cp .github/scripts/task23-native-usage.py "$RUNNER_TEMP/task23-native-usage.py"
+
+      - name: Run one native general review
+        id: native_review
+        uses: Factory-AI/droid-action@d79a84c7b743d1e4019fa8041e255e9a9aeb7869
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           automatic_review: true
-          automatic_security_review: true
+          automatic_security_review: false
+          review_drafts: true
+          review_depth: deep
+          review_model: openai-latest-balanced
+          reasoning_effort: medium
+          show_full_output: false
+          upload_debug_artifacts: false
           allowed_bots: "dependabot,factory-droid"
+
+      - name: Publish only native numeric counters
+        if: always()
+        shell: bash
+        env:
+          TASK23_ACTION_SHA: d79a84c7b743d1e4019fa8041e255e9a9aeb7869
+          TASK23_REVIEW_OUTCOME: ${{ steps.native_review.outcome }}
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/task23-native-usage.py" report
+
+      - name: Upload counts-only receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task23-native-usage-${{ github.run_id }}
+          path: ${{ runner.temp }}/task23-native-usage.json
+          retention-days: 7
+          if-no-files-found: warn
