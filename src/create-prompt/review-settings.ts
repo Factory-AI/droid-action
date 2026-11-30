@@ -2,10 +2,8 @@ import { reviewPromptSettingsFromEnvironment } from "../core/review/prompts/sett
 import type { ModelReviewPromptSettings } from "../core/review/prompts/types";
 
 /** GitHub's publisher and native checks retain the complete trusted policy. */
-export function githubReviewPromptSettingsFromEnvironment(
-  env: NodeJS.ProcessEnv = process.env,
-): ModelReviewPromptSettings {
-  const settings = reviewPromptSettingsFromEnvironment(env);
+export function githubReviewPromptSettingsFromEnvironment(): ModelReviewPromptSettings {
+  const settings = reviewPromptSettingsFromEnvironment();
   return {
     depth: settings.depth,
     diagram: settings.diagram,

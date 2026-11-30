@@ -92,8 +92,8 @@ Precomputed data files:
 - ${t.diffLabel}: \`${diffPath}\`
 - Existing Comments: \`${commentsPath}\`
 - Prior findings (read if present; absence is valid on the first run): \`${ctx.priorFindingsPath ?? "$RUNNER_TEMP/droid-prompts/review_prior_findings.json"}\`${
-    t.platformName === "GitHub"
-      ? "\n  GitHub prior manifest version 2: `changedFindingIndexes` are ordered zero-based indexes into `openFindings`, not IDs. Read each full referenced row, preserving repeated IDs. Legacy manifests contain full `changedFindings` rows."
+    t.priorFindingsFormatInstructions
+      ? `\n  ${t.priorFindingsFormatInstructions}`
       : ""
   }
 </context>

@@ -406,7 +406,6 @@ export async function computeReviewArtifacts(opts: {
       redactCredentials(
         JSON.stringify(
           {
-            ...(canIndexChangedFindings ? { version: 2 } : {}),
             head: lifecycle.head,
             reviewedHead: lifecycle.state.head,
             openFindings,

@@ -147,16 +147,27 @@ const scenarios = [
   })),
 ];
 
-const measurements: Array<{
+type Measurement = {
   scenario: string;
-  prompts: Record<string, string>;
-  fullSettingsControls: Record<string, string>;
+  prompts?: Record<string, string>;
+  fullSettingsControls?: Record<string, string>;
   runtime?: { summary: unknown; rendered: string; conclusions: unknown };
-}> = [];
+};
+const measurements = new Map<string, Measurement>();
+
+function measurementFor(scenario: string): Measurement {
+  const existing = measurements.get(scenario);
+  if (existing) return existing;
+  const measurement: Measurement = { scenario };
+  measurements.set(scenario, measurement);
+  return measurement;
+}
 
 afterAll(() => {
   const output = process.env.TASK16_MEASUREMENTS_PATH;
-  if (output) writeFileSync(output, JSON.stringify(measurements, null, 2));
+  if (output) {
+    writeFileSync(output, JSON.stringify([...measurements.values()], null, 2));
+  }
 });
 
 describe("GitHub-only model settings projection", () => {
@@ -247,8 +258,7 @@ describe("GitHub-only model settings projection", () => {
             pullRequestId: 42,
           }),
         };
-        measurements.push({
-          scenario: name,
+        Object.assign(measurementFor(name), {
           prompts,
           fullSettingsControls: {
             "code-candidates": generateCandidatesPrompt({
@@ -405,11 +415,7 @@ describe("GitHub-only model settings projection", () => {
         expect(rendered.includes("Pre-merge checks:")).toBe(
           config.review_pre_merge_checks.length > 0,
         );
-        const measurement = measurements.find((row) => row.scenario === name);
-        if (!measurement) {
-          throw new Error("Missing rendered-prompt measurement");
-        }
-        measurement.runtime = { summary, rendered, conclusions };
+        measurementFor(name).runtime = { summary, rendered, conclusions };
       });
     });
   }

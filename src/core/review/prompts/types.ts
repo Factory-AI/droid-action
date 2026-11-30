@@ -47,6 +47,10 @@ export interface ReviewTerminology {
   lineFieldDescription: string;
   /** Free-form blurb listing mutation tools/APIs the candidates pass MUST NOT use */
   mutationToolForbiddance: string;
+  /** Adapter-specific instructions for decoding prior-finding records. */
+  priorFindingsFormatInstructions?: string;
+  /** Adapter-specific reference to eligible prior rows in the validator. */
+  changedFindingsReference?: string;
 
   // The fields below only apply to `postingMode: "tool"` (the agent posts
   // its own findings through MCP). File-posting adapters leave them undefined.

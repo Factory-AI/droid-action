@@ -22,6 +22,11 @@ import type { PreparedContext } from "../../../src/create-prompt/types";
 import { generateGitlabReviewCandidatesPrompt } from "../../../src/gitlab/prompts/candidates";
 import { generateGitlabReviewValidatorPrompt } from "../../../src/gitlab/prompts/validator";
 import type { GitlabReviewPromptContext } from "../../../src/gitlab/prompts/types";
+import { GITHUB_TERMINOLOGY } from "../../../src/create-prompt/terminology";
+import { GITLAB_TERMINOLOGY } from "../../../src/gitlab/prompts/terminology";
+import { generateCandidatesPrompt } from "../../../src/core/review/prompts/candidates";
+import { generateValidatorPrompt } from "../../../src/core/review/prompts/validator";
+import type { ReviewPromptContext } from "../../../src/core/review/prompts/types";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -313,8 +318,8 @@ describe("GitHub prior findings model view", () => {
       expect(actual.eligibleFixedIds).toEqual(
         expectedChanged.map((finding) => finding.id),
       );
-      // The unfixed real producer reaches this assertion with duplicated rows.
-      expect(actual.version).toBe(2);
+      // Field presence selects indexed manifests, including empty arrays.
+      expect(actual).not.toHaveProperty("version");
       expect(actual).not.toHaveProperty("changedFindings");
       expect(actual.changedFindingIndexes).toEqual(fixture.eligiblePositions);
       const reconstructed = actual.changedFindingIndexes.map(
@@ -364,7 +369,82 @@ describe("GitHub prior findings model view", () => {
     await compareBaseline("detached-fallback.json", bytes);
   });
 
-  it("teaches actual GitHub code and security readers the versioned format", async () => {
+  for (const selection of ["partially mapped", "reordered"]) {
+    it(`retains the complete legacy fallback for ${selection} selections`, async () => {
+      const history = [row("first"), row("second")];
+      let selected: ReviewFinding[] = [];
+      spyOn(incremental, "changedFindingCandidates").mockImplementation(
+        (findings) => {
+          selected =
+            selection === "reordered"
+              ? [findings[1]!, findings[0]!]
+              : [
+                  findings[0]!,
+                  { ...findings[1]!, body: "Detached second-row evidence." },
+                ];
+          return selected;
+        },
+      );
+      await produce({
+        name: selection,
+        rows: history,
+        openPositions: [0, 1],
+        eligiblePositions: [0, 1],
+      });
+      const actual = JSON.parse(await readFile(priorPath, "utf8"));
+      expect(actual).not.toHaveProperty("version");
+      expect(actual).not.toHaveProperty("changedFindingIndexes");
+      expect(actual.openFindings).toEqual(
+        history.map((entry) => entry.finding),
+      );
+      expect(actual.changedFindings).toEqual(selected);
+      expect(actual.eligibleFixedIds).toEqual(
+        selected.map((finding) => finding.id),
+      );
+    });
+  }
+
+  it("keeps manifest decoding behind the adapter rather than its display label", () => {
+    const shared: Omit<ReviewPromptContext, "terminology"> = {
+      postingMode: "file",
+      entityNumber: 17,
+      repoOrProject: "group/project",
+      headRef: "feature",
+      headSha: HEAD,
+      baseRef: "main",
+      diffPath: "/tmp/task17/pr.diff",
+      commentsPath: "/tmp/task17/comments.json",
+      descriptionPath: "/tmp/task17/description.txt",
+      candidatesPath: "/tmp/task17/candidates.json",
+      validatedPath: "/tmp/task17/validated.json",
+      priorFindingsPath: "/tmp/task17/prior.json",
+      includeSuggestions: true,
+      securityReviewEnabled: false,
+    };
+    for (const generate of [
+      generateCandidatesPrompt,
+      generateValidatorPrompt,
+    ]) {
+      const indexed = generate({
+        ...shared,
+        terminology: { ...GITHUB_TERMINOLOGY, platformName: "Renamed forge" },
+      });
+      expect(indexed).toContain("changedFindingIndexes");
+      expect(indexed).toContain("including an empty array");
+      expect(indexed).not.toMatch(/version 2/);
+      expect(indexed).toMatch(/legacy/i);
+      const legacy = generate({
+        ...shared,
+        terminology: { ...GITLAB_TERMINOLOGY, platformName: "GitHub" },
+      });
+      expect(legacy).not.toContain("changedFindingIndexes");
+      if (generate === generateValidatorPrompt) {
+        expect(legacy).toContain("`openFindings` and `changedFindings`");
+      }
+    }
+  });
+
+  it("teaches actual GitHub code and security readers the field-discriminated format", async () => {
     const artifacts = await produce(fixtures[5]!);
     const context: PreparedContext = {
       repository: "owner/repo",
@@ -398,7 +478,8 @@ describe("GitHub prior findings model view", () => {
       expect(prompt).toContain(priorPath);
       expect(prompt).toContain("changedFindingIndexes");
       expect(prompt).toMatch(/zero-based/);
-      expect(prompt).toMatch(/version 2/);
+      expect(prompt).toContain("including an empty array");
+      expect(prompt).not.toMatch(/version 2/);
       expect(prompt).toMatch(/legacy/i);
       if (pass === "validator") {
         expect(prompt).toContain("eligibleFixedIds");
