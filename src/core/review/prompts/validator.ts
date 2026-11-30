@@ -159,63 +159,10 @@ ${sourceNote ? `\n${sourceNote}\n` : ""}
 
 ### Output: Write \`${validatedPath}\`
 
+Write compact JSON without indentation or whitespace outside strings. Preserve all fields and values, array order, and whitespace inside strings.
+
 \`\`\`json
-{
-  "version": 1,
-  "meta": {
-    "${t.metaRepoKey}": "${repoOrProject}",
-    "${t.metaEntityNumberKey}": ${entityNumber},
-    "headSha": "${headSha}",
-    "${t.metaBaseRefKey}": "${baseRef}",
-    "validatedAt": "<ISO timestamp>"
-  },
-  "results": [
-    {
-      "status": "approved",
-      "comment": {
-        "id": "f-stable-finding-id",
-        "title": "Requests lose their retry path after a disconnect",
-        "severity": "P1",
-        "category": "correctness",
-        "security": false,
-        "path": "src/index.ts",
-        "body": "One short paragraph explaining what breaks, when, and what to do.",
-        "why": "Trigger, affected path, and why existing guards do not prevent the bug.",
-        "verification": "Concrete code trace or test that confirms the issue.",
-        "also_at": [],
-        "agent_prompt": "Verify the finding against current code, then fix the retry path and add a regression test.",
-        "outside_diff": false,
-        "line": 42,
-        "startLine": null,
-        "side": "RIGHT",
-        "commit_id": "${headSha}"
-      }
-    },
-    {
-      "status": "rejected",
-      "candidate": {
-        "path": "src/other.ts",
-        "body": "[P2] ...",
-        "line": 10,
-        "startLine": null,
-        "side": "RIGHT",
-        "commit_id": "${headSha}"
-      },
-      "reason": "Not a real bug because ..."
-    }
-  ],
-  "reviewSummary": {
-    "status": "approved",
-    "body": "1-3 sentence overall assessment\\n\\n- optional whole-change observation (at most three bullets)",
-    "whatChanged": "A short factual walkthrough of the change",
-    "changes": [
-      { "area": "Networking", "files": ["src/index.ts"], "summary": "Changes reconnection handling." }
-    ],
-    "risk": { "level": "Medium", "reason": "The change alters failure recovery." },
-    "filesSkipped": [],
-    "guidelines": []
-  }
-}
+{"version":1,"meta":{"${t.metaRepoKey}":"${repoOrProject}","${t.metaEntityNumberKey}":${entityNumber},"headSha":"${headSha}","${t.metaBaseRefKey}":"${baseRef}","validatedAt":"<ISO timestamp>"},"results":[{"status":"approved","comment":{"id":"f-stable-finding-id","title":"Requests lose their retry path after a disconnect","severity":"P1","category":"correctness","security":false,"path":"src/index.ts","body":"One short paragraph explaining what breaks, when, and what to do.","why":"Trigger, affected path, and why existing guards do not prevent the bug.","verification":"Concrete code trace or test that confirms the issue.","also_at":[],"agent_prompt":"Verify the finding against current code, then fix the retry path and add a regression test.","outside_diff":false,"line":42,"startLine":null,"side":"RIGHT","commit_id":"${headSha}"}},{"status":"rejected","candidate":{"path":"src/other.ts","body":"[P2] ...","line":10,"startLine":null,"side":"RIGHT","commit_id":"${headSha}"},"reason":"Not a real bug because ..."}],"reviewSummary":{"status":"approved","body":"1-3 sentence overall assessment\\n\\n- optional whole-change observation (at most three bullets)","whatChanged":"A short factual walkthrough of the change","changes":[{"area":"Networking","files":["src/index.ts"],"summary":"Changes reconnection handling."}],"risk":{"level":"Medium","reason":"The change alters failure recovery."},"filesSkipped":[],"guidelines":[]}}
 \`\`\`
 
 Notes:
@@ -251,6 +198,8 @@ Notes:
   Report observed skipped files with reasons and actual source guideline citations
   with paths/line ranges. Runtime enrichment owns file counts, CODEOWNERS reviewer
   suggestions, configured pre-merge checks, and trusted security settings.
+* Copy supplied skipped-file metadata into \`reviewSummary.filesSkipped\`
+  unchanged. Preserve each \`path\` and \`reason\` string exactly; do not paraphrase.
 * Populate \`whatChanged\`, \`changes\`, and \`risk\` from the actual diff, not a layout template.
   Generate a small useful multi-component diagram only when diagram is auto; omit
   it when off or when no diagram helps. Emit effort only when effort is enabled.

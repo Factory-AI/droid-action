@@ -141,9 +141,13 @@ describe("generateReviewValidatorPrompt", () => {
     const prompt = generateReviewValidatorPrompt(context);
 
     expect(prompt).toContain("review_validated");
-    expect(prompt).toContain('"version": 1');
-    expect(prompt).toContain('"status": "approved"');
-    expect(prompt).toContain('"status": "rejected"');
+    const example = /```json\n([\s\S]*?)\n```/.exec(prompt)?.[1];
+    expect(example).toBeDefined();
+    const output = JSON.parse(example!);
+    expect(output.version).toBe(1);
+    expect(
+      output.results.map((result: { status: string }) => result.status),
+    ).toEqual(["approved", "rejected"]);
   });
 
   it("includes suggestion block rules reference when suggestions enabled", () => {
