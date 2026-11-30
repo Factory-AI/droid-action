@@ -322,7 +322,8 @@ describe("GitHub-only model settings projection", () => {
           {
             changedPaths: ["src/api.ts"],
             title: "Preserve the authorization guard",
-            description: "Fixes #123 and preserves the existing runtime policy.",
+            description:
+              "Fixes #123 and preserves the existing runtime policy.",
             codeowners: "/src/ @org/security",
             suggestReviewers: runtime.review_suggest_reviewers,
             includeEffort: runtime.review_effort,

@@ -1917,12 +1917,11 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         autoRunCount: 2,
         securityReviewedHead: BASE,
         futureMetadata: { nullable: null, ordered: [2, 1] },
-        findings: (
-          testCase.prior === "empty"
-            ? []
-            : testCase.prior === "unchanged"
-              ? [retained[1]!]
-              : retained
+        findings: (testCase.prior === "empty"
+          ? []
+          : testCase.prior === "unchanged"
+            ? [retained[1]!]
+            : retained
         ).map(stateFinding),
       };
       const previous = testCase.prior === "absent" ? null : prior;
