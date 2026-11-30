@@ -154,6 +154,12 @@ describe("platform prompt adapters carry repository review guidelines", () => {
         pass === "results" &&
         (_platform === "GitHub" || _platform === "GitLab")
       ) {
+        expect(prompt).toContain(
+          "Copy supplied skipped-file metadata into `reviewSummary.filesSkipped`\n  unchanged.",
+        );
+        expect(prompt).toContain(
+          "Preserve each `path` and `reason` string exactly; do not paraphrase.",
+        );
         expect(output.reviewSummary).toHaveProperty("whatChanged");
         expect(output.reviewSummary).toHaveProperty("changes");
         expect(output.reviewSummary).toHaveProperty("risk");

@@ -251,6 +251,8 @@ Notes:
   Report observed skipped files with reasons and actual source guideline citations
   with paths/line ranges. Runtime enrichment owns file counts, CODEOWNERS reviewer
   suggestions, configured pre-merge checks, and trusted security settings.
+* Copy supplied skipped-file metadata into \`reviewSummary.filesSkipped\`
+  unchanged. Preserve each \`path\` and \`reason\` string exactly; do not paraphrase.
 * Populate \`whatChanged\`, \`changes\`, and \`risk\` from the actual diff, not a layout template.
   Generate a small useful multi-component diagram only when diagram is auto; omit
   it when off or when no diagram helps. Emit effort only when effort is enabled.
