@@ -18,7 +18,7 @@ import { DroidRunType, resolveTagRunType, setDroidRunType } from "../run-type";
 import { DROID_APP_BOT_ID } from "../github/bot-identity";
 import {
   prepareConversationCommand,
-  refuseUnsupportedCommand,
+  prepareCommandResult,
 } from "./commands/conversation";
 import { decodeReviewState, hasSummaryMarker } from "../core/review/markers";
 import { fetchPRBranchData } from "../github/data/pr-fetcher";
@@ -159,7 +159,7 @@ export async function prepareTagExecution({
     (commandContext?.command === "fill" ||
       commandContext?.command === "security-full")
   ) {
-    return refuseUnsupportedCommand({
+    return prepareCommandResult({
       context,
       octokit,
       command: commandContext.command,

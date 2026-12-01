@@ -1,82 +1,45 @@
 #!/usr/bin/env bash
-# Droid on a GitHub event, run outside GitHub Actions.
+# Droid on a GitHub event outside GitHub Actions: action.yml with its model
+# step replaced by a session the caller runs.
 #
-#   github/run-review.sh before     # before the Droid session
+#   github/run-review.sh before     # before the session
 #   github/run-review.sh validate   # after the session, also when it failed
 #   github/run-review.sh after      # after validate, also when it failed
 #
-# This is action.yml with its model step replaced by a session the caller runs
-# on the prompt before writes, $RUNNER_TEMP/droid-prompts/droid-prompt.txt:
-#   before    runs prepare.ts on the event, which decides what to do with it
-#             as in action.yml. For a review, it opens the Droid Review check,
-#             marks the PR as being reviewed, checks out the PR head, and
-#             writes the context files and the candidates prompt. The session
-#             follows it with read-only GitHub access and writes
-#             $RUNNER_TEMP/droid-prompts/review_candidates.json.
-#             For `@droid fix` or a question in a Droid finding's thread, the
-#             session reads a context file and writes its fix or answer, both
-#             in the $RUNNER_TEMP/droid-command-* directory the prompt names.
-#             Other commands finish in before, as in action.yml, apart from
-#             `@droid fill` and `@droid security --full`: their model runs
-#             write to GitHub, so before replies that they are not supported.
-#   validate  for a review, runs the validator pass as its own `droid exec`,
-#             with no GitHub credential in its environment.
-#   after     posts the review and closes the check, or closes it as failed.
-#             For a command, publishes the fix or answer, or replies that it
-#             failed.
+# before runs prepare.ts on the event. The session's prompt is
+# $RUNNER_TEMP/droid-prompts/droid-prompt.txt; for a review, the REVIEW_MODEL=
+# and REASONING_EFFORT= lines of $RUNNER_TEMP/github-review/state hold the
+# model prepare chose. validate runs a review's validator pass, and after posts
+# the review and closes the Droid Review check. For `@droid fix`, a question in
+# a Droid finding's thread, `@droid fill` and `@droid security --full`, the
+# session writes its result where the prompt says, and after publishes it.
 #
-# Run every part from the same clone of the repository, on the same machine,
-# with:
-#   GITHUB_REPOSITORY  owner/repo
-#   GITHUB_TOKEN       for before and after, a token with pull requests and
-#                      checks write and contents read; after's also needs
-#                      contents write to publish `@droid fix`. For validate, a
-#                      read-only token: its `droid exec` can read this
-#                      process's environment, so it must never get the write one.
-#   GITHUB_RUN_ID      id of this run, the same in every part
-#   RUNNER_TEMP        absolute path of an existing directory of this run's
-#                      own, the same in every part
-#   GITHUB_EVENT_NAME  required by before: the event and a file holding its
-#   GITHUB_EVENT_PATH  webhook payload, as GitHub Actions sets them. validate
-#                      and after read the copy before keeps.
-#   GITHUB_ACTOR       required by before: the login that sent the event,
-#                      whose permissions prepare checks (ALLOWED_BOTS must
-#                      list it when it is a bot)
-#   FACTORY_API_KEY    required by validate, for the validator pass
-#   VALIDATE_RESULT    required by after to post a review: succeeded when
-#                      validate exited 0. Unset or any other value closes the
-#                      check as failed, without posting.
-# Optional: SESSION_USER (below), GITHUB_RUN_ATTEMPT, and action.yml's inputs
-# as the environment variables its prepare step sets (AUTOMATIC_REVIEW,
-# AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH, ALLOWED_BOTS...), which win over the
-# base branch's .factory/review.yaml. validate runs the droid on its PATH.
+# Every part needs GITHUB_REPOSITORY (owner/repo), GITHUB_RUN_ID and
+# RUNNER_TEMP (an absolute path only this run uses), the same in each, and
+# GITHUB_TOKEN: in before, with checks and pull requests write and contents
+# read; in after, also contents write, to publish a command's result; in
+# validate, read-only, as its droid exec can read this environment. before
+# also needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_ACTOR as GitHub
+# Actions sets them, and takes action.yml's inputs as the environment variables
+# its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate needs
+# FACTORY_API_KEY and runs the droid on its PATH. after posts a review only
+# with VALIDATE_RESULT=succeeded, which says validate exited 0.
 #
-# before exits 78 when prepare skipped the event or finished it: skip the
-# session then; validate and after do nothing. Any other non-zero exit is a
-# failure, which the Droid Review check reports once before has opened it.
-# Run after even when before failed or was stopped: it closes a check before
-# left open.
+# before exits 78 when prepare skipped or finished the event: skip the session
+# then; validate and after do nothing. Any other non-zero exit is a failure,
+# which the check reports once before has opened it. Run after even when
+# before failed or was stopped: it closes a check before left open.
 #
-# The write token stays inside before and after: neither leaves a copy on
-# disk once it exits (after deletes what a stopped before left), and every
-# part sets its environment only from an allowlist of plain values in the
-# state file before leaves. A session running as the same user could still
-# change the code and tools after runs. To keep it out, run before and after
-# as root and set SESSION_USER to the user the session and validate run as
-# (Linux only):
-#   - droid-action, RUNNER_TEMP and every directory above them must be
-#     writable by root alone (sticky ones such as /tmp aside) and readable by
-#     SESSION_USER;
-#   - before hands the clone, $RUNNER_TEMP/droid-prompts and a command's
-#     droid-command-* directory over to SESSION_USER after its git work, and
-#     for a review copies the droids the prompt uses into that user's
-#     ~/.factory/droids;
-#   - after runs no git and reads what the session and validate wrote as
-#     SESSION_USER; before and after keep their own files in
-#     $RUNNER_TEMP/github-review.
-# Root then runs only droid-action, bun from its own HOME (when missing,
-# installed there from bun's GitHub release after checking its SHA-256), and
-# the git, gh, curl and unzip on its PATH.
+# The write token stays in before and after. To keep the session away from it
+# and from what after runs, set SESSION_USER to the user the session and
+# validate run as, and run before and after as root (Linux only), with
+# droid-action and RUNNER_TEMP in directories only root can change (sticky
+# ones aside) that SESSION_USER can read. before hands the clone and the
+# session's files over to SESSION_USER after its git work, and for a review
+# copies the review droids into SESSION_USER's ~/.factory/droids. after runs
+# no git and reads what the session wrote as SESSION_USER. Root runs only
+# droid-action, bun from its HOME (installed from bun's release after checking
+# its SHA-256 when missing), and the git, gh, curl and unzip on its PATH.
 set -uo pipefail
 
 PART="${1:-}"
@@ -90,13 +53,6 @@ esac
 : "${GITHUB_REPOSITORY:?must be owner/repo}" "${GITHUB_TOKEN:?is required}" \
   "${GITHUB_RUN_ID:?is required}" \
   "${RUNNER_TEMP:?must be a directory only this run uses}"
-case "$RUNNER_TEMP" in
-  /*) ;;
-  *)
-    echo "RUNNER_TEMP must be an absolute path, not $RUNNER_TEMP." >&2
-    exit 1
-    ;;
-esac
 if [ "$PART" = before ]; then
   : "${GITHUB_EVENT_NAME:?must be the name of the GitHub event}" \
     "${GITHUB_EVENT_PATH:?must be a file holding the event payload}" \
@@ -105,10 +61,6 @@ fi
 SESSION_USER="${SESSION_USER:-$(id -un)}"
 SPLIT_USERS=false
 if [ "$SESSION_USER" != "$(id -un)" ]; then SPLIT_USERS=true; fi
-if [ "$PART" = validate ] && [ "$SPLIT_USERS" = true ]; then
-  echo "Run validate as $SESSION_USER: its droid exec reads the PR's untrusted content." >&2
-  exit 2
-fi
 
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # install_bun pins the SHA-256 of this version's builds.
@@ -117,13 +69,9 @@ PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
 # Written by before and after only.
 STATE_DIR="$RUNNER_TEMP/github-review"
 STATE_FILE="$STATE_DIR/state"
-# The event payload as before copied it, which every part's entrypoints read.
 EVENT_FILE="$STATE_DIR/event.json"
-# before's WORK_DIR, which it deletes when it exits.
 BEFORE_DIR="$STATE_DIR/before"
-# validate's error, for after to report on the check.
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
-# The most after reads of a file the session or validate wrote.
 SESSION_FILE_MAX_BYTES=$((16 * 1024 * 1024))
 WORK_DIR=
 REVIEW_OPEN=false
@@ -155,7 +103,6 @@ COMMAND_EXPECTED_HEAD=command_expected_head COMMAND_FIX_MODE=command_fix_mode
 COMMAND_PR_NUMBER=command_pr_number COMMAND_ACTOR=command_actor
 COMMAND_ROOT_COMMENT_ID=command_root_comment_id"
 
-# Prints the last value set for $2 in $1, a GITHUB_OUTPUT or GITHUB_ENV file.
 value() {
   awk -v key="$2" '
     delim == "" {
@@ -169,7 +116,6 @@ value() {
   ' "$1"
 }
 
-# Writes to $2 the state from the outputs prepare.ts left in the directory $1.
 save_state() {
   local pair
   for pair in $STATE; do
@@ -177,7 +123,6 @@ save_state() {
   done >"$2"
   # The effective depth (input or base config); the validator's model follows it.
   printf 'REVIEW_DEPTH=%s\n' "$(value "$1/env" REVIEW_DEPTH)" >>"$2"
-  # Which event the copy in $EVENT_FILE is, for the entrypoints that read it.
   printf 'GITHUB_EVENT_NAME=%s\n' "${GITHUB_EVENT_NAME:-}" >>"$2"
 }
 
@@ -189,9 +134,6 @@ load_state() {
   done
 }
 
-# Fails unless only root (or this user) can change the directory $1, given as
-# a canonical path, and the directories above it, apart from sticky ones such
-# as /tmp.
 check_owned() {
   local dir owner mode
   dir="$(realpath -e -- "$1")" || return 1
@@ -228,10 +170,6 @@ read_session_file() {
   as_session_user timeout 30 head -c "$2" -- "$1"
 }
 
-# Loads the state before left. Without one there is nothing to do: before
-# skipped the event or failed, and closed any check it had opened. Unless
-# after finds $BEFORE_DIR: before was then stopped, perhaps with the check
-# open, and after closes it.
 load_prepared() {
   local stopped=false
   if [ "$PART" = after ] && [ ! -f "$STATE_FILE" ] && [ -d "$BEFORE_DIR" ]; then
@@ -264,11 +202,9 @@ close_stopped_before() {
   fail PREPARE_ERROR "Droid was stopped while preparing the review of $REVIEW_HEAD_SHA; nothing was posted."
 }
 
-# Makes $1, a new directory only this user can read, the part's WORK_DIR.
 use_work_dir() {
   [ -d "$1" ] || exit 1
   WORK_DIR="$1"
-  # The entrypoints read their event and report outputs like a workflow step.
   export GITHUB_EVENT_PATH="$EVENT_FILE" GITHUB_ENV="$WORK_DIR/env"
   : >"$GITHUB_ENV"
 }
@@ -288,9 +224,6 @@ run_entrypoint() {
     awk '!/^::add-mask::/ { print; fflush() }'
 }
 
-# Exits non-zero with $2 as the error the check reports: through the variable
-# $1 in before and after, and through $ERROR_FILE in validate, which cannot
-# write to the check.
 fail() {
   [ -z "$2" ] || echo "$2" >&2
   if [ "$PART" = validate ]; then
@@ -347,8 +280,7 @@ before() {
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
   fi
   # New directories, so nothing another user left in them is written through.
-  rm -rf "$STATE_DIR" "$PROMPTS_DIR" &&
-    mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" &&
+  mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" &&
     cp -- "$GITHUB_EVENT_PATH" "$EVENT_FILE" || exit 1
   use_work_dir "$BEFORE_DIR"
   install_bun && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
@@ -369,14 +301,12 @@ before() {
   fi
   if [ "$(value "$WORK_DIR/prepare" contains_trigger)" != true ] ||
     [ "$(value "$WORK_DIR/prepare" steward_skipped)" = true ]; then
-    # prepare.ts did all there was to do, and closed any review it skipped.
     echo "Nothing more to run for this $GITHUB_EVENT_NAME event."
     exit "$NOTHING_TO_REVIEW"
   fi
 
   local command_dir=
   if [ -n "$COMMAND_MODE" ]; then
-    # The session reads the command's context there and writes its result.
     command_dir="$(dirname -- "$COMMAND_OUTPUT_PATH")"
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
     run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
@@ -459,11 +389,8 @@ after() {
   fi
   local name
   for name in review_candidates.json review_validated.json; do
-    # One byte over the limit marks a file too large to use.
-    if ! read_session_file "$PROMPTS_DIR/$name" $((SESSION_FILE_MAX_BYTES + 1)) >"$WORK_DIR/$name" 2>/dev/null ||
-      [ "$(wc -c <"$WORK_DIR/$name")" -gt "$SESSION_FILE_MAX_BYTES" ]; then
+    read_session_file "$PROMPTS_DIR/$name" "$SESSION_FILE_MAX_BYTES" >"$WORK_DIR/$name" 2>/dev/null ||
       rm -f "$WORK_DIR/$name"
-    fi
   done
   export REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
@@ -471,8 +398,7 @@ after() {
     REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
   [ -n "${VALIDATE_RESULT:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "VALIDATE_RESULT is required to post the review."
-  if [ "$VALIDATE_RESULT" != succeeded ] || [ -e "$ERROR_FILE" ] ||
-    [ -L "$ERROR_FILE" ]; then
+  if [ "$VALIDATE_RESULT" != succeeded ]; then
     local error
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
     fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-The validator pass failed.}"

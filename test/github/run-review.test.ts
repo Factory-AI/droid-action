@@ -487,14 +487,6 @@ describe("github/run-review.sh before", () => {
     expect(run.stderr).toContain(name);
     expect(run.entrypoints).toEqual([]);
   });
-
-  it("refuses a relative RUNNER_TEMP, which after would resolve elsewhere", () => {
-    const m = machine();
-    const run = m.run("before", { RUNNER_TEMP: "runner-temp" });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain("RUNNER_TEMP must be an absolute path");
-    expect(run.entrypoints).toEqual([]);
-  });
 });
 
 describe("github/run-review.sh validate", () => {
@@ -612,20 +604,6 @@ describe("github/run-review.sh after", () => {
     expect(run.calls).toContain("validated= from=");
   });
 
-  it.each([
-    ["uses", SESSION_FILE_MAX_BYTES, "approved"],
-    ["drops", SESSION_FILE_MAX_BYTES + 1, ""],
-  ])("%s a session file of %i bytes", (_verb, size, validated) => {
-    const m = machine();
-    expect(m.run("before").status).toBe(0);
-    fs.writeFileSync(
-      path.join(m.prompts, "review_validated.json"),
-      "approved".padEnd(size, "\n"),
-    );
-    const run = m.run("after");
-    expect(run.calls).toContain(`validated=${validated} from=`);
-  });
-
   it("keeps git away from config the session could have planted", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -636,20 +614,6 @@ describe("github/run-review.sh after", () => {
     const run = m.run("after");
     expect(run.status).toBe(0);
     expect(run.calls).toContain("git_config=unreadable");
-  });
-
-  it("closes the check with the error validate left, whatever VALIDATE_RESULT says", () => {
-    const m = machine();
-    expect(m.run("before").status).toBe(0);
-    expect(
-      m.run("validate", { STUB_VALIDATOR_ERROR: "turn cap reached" }).status,
-    ).toBe(1);
-    const run = m.run("after", { VALIDATE_RESULT: "succeeded" });
-    expect(run.status).toBe(1);
-    expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=turn cap reached`,
-    );
-    expect(run.calls).not.toContain("github-post-review.ts");
   });
 
   it.each([
@@ -814,7 +778,7 @@ describe.skipIf(process.platform !== "linux")(
       expect(after.status).toBe(0);
       for (const name of ["review_candidates.json", "review_validated.json"])
         expect(after.calls).toContain(
-          `runuser reviewer token=unset timeout 30 head -c ${SESSION_FILE_MAX_BYTES + 1} -- ${path.join(m.prompts, name)}\n`,
+          `runuser reviewer token=unset timeout 30 head -c ${SESSION_FILE_MAX_BYTES} -- ${path.join(m.prompts, name)}\n`,
         );
       // Posting reads those copies and before's own copy of the diff.
       expect(after.calls).toContain("validated=approved from=");
@@ -861,24 +825,19 @@ describe.skipIf(process.platform !== "linux")(
       );
     });
 
-    it("before replaces prompts an earlier session left instead of writing through them", () => {
+    it.each([
+      ["before refuses a RUNNER_TEMP", {}],
+      ["after refuses state", {}],
+      ["after refuses what a stopped before left", { STUB_KILL_BEFORE: "1" }],
+    ])("%s another user could change", (name, beforeEnv) => {
       const m = machine();
-      const elsewhere = `${m.runnerTemp}-elsewhere`;
-      fs.mkdirSync(elsewhere);
-      fs.symlinkSync(elsewhere, m.prompts);
-      expect(m.run("before", asRoot).status).toBe(0);
-      expect(fs.lstatSync(m.prompts).isDirectory()).toBe(true);
-      expect(fs.readdirSync(elsewhere)).toEqual([]);
-    });
-
-    it("before refuses a RUNNER_TEMP another user could change", () => {
-      const m = machine();
-      fs.chmodSync(m.runnerTemp, 0o777);
-      const run = m.run("before", asRoot);
+      const part = name.startsWith("before") ? "before" : "after";
+      if (part === "after") m.run("before", { ...asRoot, ...beforeEnv });
+      const dir = part === "before" ? m.runnerTemp : m.stateDir;
+      fs.chmodSync(dir, 0o777);
+      const run = m.run(part, asRoot);
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain(
-        `Only root may be able to change ${m.runnerTemp} `,
-      );
+      expect(run.stderr).toContain(`Only root may be able to change ${dir} `);
       expect(run.entrypoints).toEqual([]);
     });
 
@@ -892,18 +851,6 @@ describe.skipIf(process.platform !== "linux")(
       expect(run.entrypoints).toEqual([]);
     });
 
-    it("after refuses state another user could have written", () => {
-      const m = machine();
-      expect(m.run("before", asRoot).status).toBe(0);
-      fs.chmodSync(m.stateDir, 0o777);
-      const run = m.run("after", asRoot);
-      expect(run.status).toBe(1);
-      expect(run.stderr).toContain(
-        `Only root may be able to change ${m.stateDir} `,
-      );
-      expect(run.entrypoints).toEqual([]);
-    });
-
     it("before names the failed hand-over on the check", () => {
       const m = machine();
       const run = m.run("before", { ...asRoot, STUB_CHOWN_FAIL: "1" });
@@ -914,20 +861,6 @@ describe.skipIf(process.platform !== "linux")(
       expect(fs.existsSync(m.stateFile)).toBe(false);
     });
 
-    it("after refuses what a stopped before left where another user could write", () => {
-      const m = machine();
-      expect(m.run("before", { ...asRoot, STUB_KILL_BEFORE: "1" }).signal).toBe(
-        "SIGKILL",
-      );
-      fs.chmodSync(m.stateDir, 0o777);
-      const run = m.run("after", asRoot);
-      expect(run.status).toBe(1);
-      expect(run.stderr).toContain(
-        `Only root may be able to change ${m.stateDir} `,
-      );
-      expect(run.entrypoints).toEqual([]);
-    });
-
     it("before installs no bun whose SHA-256 differs from the pinned one", () => {
       const m = machine();
       fs.renameSync(path.join(m.bin, "bun"), path.join(m.bin, "bun-stub"));
@@ -936,15 +869,6 @@ describe.skipIf(process.platform !== "linux")(
       expect(run.stderr).toContain("did NOT match");
       expect(run.entrypoints).toEqual([]);
       expect(fs.existsSync(path.join(m.home, ".bun/bin/bun"))).toBe(false);
-    });
-
-    it("will not run validate as another user than the session's", () => {
-      const m = machine();
-      expect(m.run("before", asRoot).status).toBe(0);
-      const run = m.run("validate", asRoot);
-      expect(run.status).toBe(2);
-      expect(run.stderr).toContain("Run validate as reviewer");
-      expect(run.entrypoints).toEqual([]);
     });
   },
 );

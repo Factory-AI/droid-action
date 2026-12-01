@@ -22,6 +22,13 @@ import {
 import { redactCredentials } from "../../utils/redact-credentials";
 import { retryWithBackoff } from "../../utils/retry";
 import { replyToPullRequestComment } from "../../github/operations/comments/reply";
+import {
+  fetchPRBranchData,
+  fetchRepoDefaultBranch,
+} from "../../github/data/pr-fetcher";
+import { createPrompt } from "../../create-prompt";
+import { generateFillPrompt } from "../../create-prompt/templates/fill-prompt";
+import { generateSecurityReportResultPrompt } from "../../create-prompt/templates/security-report-prompt";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
@@ -97,20 +104,57 @@ function completed(reason: string): PrepareResult {
   };
 }
 
-/** Their model runs write to GitHub with tools that need the write token. */
-export async function refuseUnsupportedCommand(options: {
+/**
+ * A Factory run's session holds no write token: it writes the command's
+ * result, which github-post-command.ts publishes after the session.
+ */
+export async function prepareCommandResult(options: {
   context: ParsedGitHubContext;
   octokit: Octokits;
   command: "fill" | "security-full";
 }): Promise<PrepareResult> {
-  const name =
-    options.command === "fill" ? "@droid fill" : "@droid security --full";
-  await replyToCommand(
-    options.octokit,
-    options.context,
-    `\`${name}\` is not supported on Factory-run automations yet.`,
+  const { context, octokit, command } = options;
+  const { repository, entityNumber } = context;
+  const fill = command === "fill";
+  const outputPath = path.join(
+    await mkdtemp(
+      path.join(process.env.RUNNER_TEMP || "/tmp", "droid-command-"),
+    ),
+    fill ? "description.md" : "security_report_validated.json",
   );
-  return completed("command_unsupported");
+  // The PR head for fill; for a full scan, the default branch's head it scans.
+  let head: string;
+  if (fill) {
+    const pr = await fetchPRBranchData({
+      octokits: octokit,
+      repository,
+      prNumber: entityNumber,
+    });
+    head = pr.headRefOid;
+  } else {
+    const ref = await fetchRepoDefaultBranch({ octokits: octokit, repository });
+    head = (await octokit.rest.repos.getCommit({ ...repository, ref })).data
+      .sha;
+  }
+  await createPrompt({
+    githubContext: context,
+    generatePrompt: (prepared) =>
+      fill
+        ? generateFillPrompt(prepared, outputPath)
+        : generateSecurityReportResultPrompt(prepared, head, outputPath),
+  });
+  core.setOutput("run_code_review", "false");
+  core.setOutput("run_security_review", "false");
+  core.setOutput("command_mode", command);
+  core.setOutput("command_output_path", outputPath);
+  core.setOutput("command_expected_head", head);
+  core.setOutput(
+    "command_fix_mode",
+    (context.inputs.reviewConfig ?? reviewConfigFromEnvironment()).fix_mode,
+  );
+  core.setOutput("command_pr_number", String(entityNumber));
+  core.setOutput("command_actor", context.actor);
+  return { branchInfo: { baseBranch: "", currentBranch: "" }, mcpTools: "" };
 }
 
 export async function prepareConversationCommand(options: {

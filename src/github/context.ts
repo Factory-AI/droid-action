@@ -95,10 +95,7 @@ type BaseContext = {
     trackProgress: boolean;
     automaticReview: boolean;
     automaticSecurityReview: boolean;
-    /**
-     * Set by github/run-review.sh, whose session never holds a write token:
-     * `@droid fill` and `@droid security --full` get a "not supported" reply.
-     */
+    /** Set by github/run-review.sh, whose session holds no write token. */
     factoryAutomation?: boolean;
     securityModel: string;
     securitySeverityThreshold: string;
