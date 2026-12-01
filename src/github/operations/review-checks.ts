@@ -4,11 +4,6 @@ import type {
   ReviewSeverity,
 } from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
-import {
-  githubRetryDelayMs,
-  isGitHubPermissionError,
-  isGitHubRateLimitError,
-} from "../api/errors";
 
 export type ReviewCheckConclusion = "success" | "neutral" | "failure";
 export type ReviewCheckPolicy = {
@@ -46,28 +41,42 @@ export function reviewCheckConclusion(
   return blocking ? "failure" : open.length > 0 ? "neutral" : "success";
 }
 
-export const isPermissionError = isGitHubPermissionError;
+export function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("status" in error)) return false;
+  if (error.status === 401 || error.status === 404) return true;
+  return error.status === 403 && !isRateLimitError(error);
+}
+
+// GitHub returns 403 (not just 429) for primary and secondary rate limits:
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+function isRateLimitError(error: object): boolean {
+  const { message, response } = error as {
+    message?: unknown;
+    response?: { headers?: Record<string, unknown> };
+  };
+  return (
+    response?.headers?.["x-ratelimit-remaining"] === "0" ||
+    response?.headers?.["retry-after"] !== undefined ||
+    /rate limit/i.test(String(message))
+  );
+}
 
 /** A shared per-run callback deduplicates warnings across checks, reactions, and threads. */
 export async function optionalGitHubOperation<T>(
   operation: () => Promise<T>,
   warn: (message: string) => void,
   maxAttempts = 3,
-  shouldRetry: (error: Error) => boolean = (error) => !isPermissionError(error),
 ): Promise<T | undefined> {
   try {
     return await retryWithBackoff(operation, {
       maxAttempts,
       initialDelayMs: 250,
       maxDelayMs: 1000,
-      shouldRetry,
-      getRetryDelayMs: githubRetryDelayMs,
+      shouldRetry: (error) => !isPermissionError(error),
     });
-  } catch (error) {
+  } catch {
     warn(
-      isGitHubRateLimitError(error)
-        ? "Droid could not update all review metadata due to GitHub API rate limits. The review result is unchanged."
-        : "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
+      "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
     );
     return undefined;
   }

@@ -360,23 +360,6 @@ describe("trusted fix publisher", () => {
       expect(f.updates.every((update) => update.force === false)).toBe(true);
     },
   );
-  test("does not fall back to a stacked PR when branch update hits a 403 rate limit", async () => {
-    const f = fixture();
-    const originalGraphql = f.client.graphql;
-    f.client.graphql = (async (query: string, vars: any) => {
-      if (query.includes("updateRefs")) {
-        throw Object.assign(new Error("API rate limit exceeded"), {
-          status: 403,
-        });
-      }
-      return originalGraphql(query, vars);
-    }) as typeof originalGraphql;
-    await expect(publishReviewFix(f.client, binding, proposal)).rejects.toThrow(
-      "API rate limit exceeded",
-    );
-    expect(f.refs).toHaveLength(0);
-    expect(f.prs).toHaveLength(0);
-  });
   test("explicit pr mode never updates the source branch", async () => {
     const f = fixture();
     await publishReviewFix(f.client, { ...binding, mode: "pr" }, proposal);

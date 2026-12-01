@@ -9,7 +9,6 @@ import {
 } from "../../core/review/config";
 import { record } from "../../core/review/validated/finding";
 import { retryWithBackoff } from "../../utils/retry";
-import { githubRetryDelayMs, isGitHubPermissionError } from "../api/errors";
 
 export type ReviewConfigBaseClient = {
   rest: {
@@ -58,8 +57,7 @@ export async function loadReviewUxConfigFromBase(options: {
     retryWithBackoff(operation, {
       initialDelayMs: 200,
       maxDelayMs: 1000,
-      shouldRetry: (error) => !isGitHubPermissionError(error),
-      getRetryDelayMs: githubRetryDelayMs,
+      shouldRetry: (error) => status(error) !== 404 && status(error) !== 403,
     });
   const response = await request(() =>
     client.rest.pulls.get({ owner, repo, pull_number: prNumber }),

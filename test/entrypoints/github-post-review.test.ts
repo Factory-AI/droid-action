@@ -1,12 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  mock,
-  spyOn,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -257,64 +249,6 @@ describe("postGitHubReview", () => {
     expect(result.fallbackPosted).toBe(1);
     expect(result.findings?.[0]?.outside_diff).toBe(true);
     expect(createReview).not.toHaveBeenCalled();
-  });
-
-  it("retries createReview on GitHub 403 rate limits and does not misreport them as permission errors", async () => {
-    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: () => void,
-    ) => {
-      fn();
-      return 0;
-    }) as never);
-    try {
-      let attempts = 0;
-      const createReview = mock(async () => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw Object.assign(new Error("API rate limit exceeded"), {
-            status: 403,
-          });
-        }
-        return { data: { id: 901 } };
-      });
-      const recovered = await postGitHubReview({
-        client: {
-          rest: { pulls: { createReview } },
-        } as GitHubReviewCreateClient,
-        owner: "o",
-        repo: "r",
-        prNumber: 7,
-        comments: [comment()],
-        diff: DIFF,
-      });
-      expect(attempts).toBe(2);
-      expect(recovered.reviewId).toBe(901);
-      expect(recovered.posted).toBe(1);
-
-      const warnings: string[] = [];
-      const alwaysRateLimited = mock(async () => {
-        throw Object.assign(new Error("API rate limit exceeded"), {
-          status: 403,
-        });
-      });
-      const failed = await postGitHubReview({
-        client: {
-          rest: { pulls: { createReview: alwaysRateLimited } },
-        } as GitHubReviewCreateClient,
-        owner: "o",
-        repo: "r",
-        prNumber: 7,
-        comments: [comment()],
-        diff: DIFF,
-        warn: (msg) => warnings.push(msg),
-      });
-      expect(alwaysRateLimited).toHaveBeenCalledTimes(3);
-      expect(failed.failures).toHaveLength(1);
-      expect(failed.failures[0]!.error).toContain("rate limit");
-      expect(warnings).toHaveLength(0);
-    } finally {
-      timer.mockRestore();
-    }
   });
 });
 

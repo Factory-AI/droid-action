@@ -31,8 +31,6 @@ import {
   SUMMARY_MARKER,
 } from "../../../core/review/markers";
 import { renderReviewSummary } from "../../../core/review/render";
-import { retryWithBackoff } from "../../../utils/retry";
-import { githubRetryDelayMs, isGitHubPermissionError } from "../../api/errors";
 
 export async function createInitialComment(
   octokit: Octokit,
@@ -62,35 +60,25 @@ export async function createInitialComment(
     );
   }
 
-  let response;
-  let createdCommentKind: PrCommentKind = "issue-comment";
+  try {
+    let response;
+    let createdCommentKind: PrCommentKind = "issue-comment";
 
-  if (
-    (context.inputs.useStickyComment || reviewTracking) &&
-    context.isPR &&
-    (isPullRequestEvent(context) ||
-      (reviewTracking && !isPullRequestReviewCommentEvent(context)))
-  ) {
-    const stickyRetry = {
-      initialDelayMs: 250,
-      maxDelayMs: 1000,
-      shouldRetry: (error: Error) => !isGitHubPermissionError(error),
-      getRetryDelayMs: githubRetryDelayMs,
-    };
-    let existingComment;
-    if (typeof octokit.rest.issues.listComments === "function") {
+    if (
+      (context.inputs.useStickyComment || reviewTracking) &&
+      context.isPR &&
+      (isPullRequestEvent(context) ||
+        (reviewTracking && !isPullRequestReviewCommentEvent(context)))
+    ) {
+      let existingComment;
       for (let page = 1; !existingComment; page++) {
-        const comments = await retryWithBackoff(
-          () =>
-            octokit.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number: context.entityNumber,
-              per_page: 100,
-              page,
-            }),
-          stickyRetry,
-        );
+        const comments = await octokit.rest.issues.listComments({
+          owner,
+          repo,
+          issue_number: context.entityNumber,
+          per_page: 100,
+          page,
+        });
         existingComment = comments.data.find((comment) => {
           const idMatch = comment.user?.id === DROID_APP_BOT_ID;
           const configuredBotMatch =
@@ -103,49 +91,43 @@ export async function createInitialComment(
         });
         if (comments.data.length < 100) break;
       }
-    }
-    if (existingComment) {
-      if (reviewTracking)
-        issueCommentBody = renderReviewSummary({
-          state: "in_progress",
-          jobUrl: jobRunLink.match(/\((.*)\)/)?.[1],
-          previousBody: existingComment.body || "",
-          previousHead: decodeReviewState(existingComment.body || "")?.head,
-          reviewState:
-            decodeReviewState(existingComment.body || "") || undefined,
-          depth: process.env.REVIEW_DEPTH || "deep",
+      if (existingComment) {
+        if (reviewTracking)
+          issueCommentBody = renderReviewSummary({
+            state: "in_progress",
+            jobUrl: jobRunLink.match(/\((.*)\)/)?.[1],
+            previousBody: existingComment.body || "",
+            previousHead: decodeReviewState(existingComment.body || "")?.head,
+            reviewState:
+              decodeReviewState(existingComment.body || "") || undefined,
+            depth: process.env.REVIEW_DEPTH || "deep",
+          });
+        issueCommentBody = prepareDroidTrackingCommentBody(
+          issueCommentBody,
+          existingComment.body ?? "",
+          commentType === "review_and_security"
+            ? COMBINED_REVIEW_COMMENT_RUN_TYPE
+            : prValidationRunType,
+        );
+        if (reviewTracking && !hasSummaryMarker(issueCommentBody))
+          issueCommentBody = `${SUMMARY_MARKER}\n\n${issueCommentBody}`;
+        response = await octokit.rest.issues.updateComment({
+          owner,
+          repo,
+          comment_id: existingComment.id,
+          body: issueCommentBody,
         });
-      issueCommentBody = prepareDroidTrackingCommentBody(
-        issueCommentBody,
-        existingComment.body ?? "",
-        commentType === "review_and_security"
-          ? COMBINED_REVIEW_COMMENT_RUN_TYPE
-          : prValidationRunType,
-      );
-      if (reviewTracking && !hasSummaryMarker(issueCommentBody))
-        issueCommentBody = `${SUMMARY_MARKER}\n\n${issueCommentBody}`;
-      response = await retryWithBackoff(
-        () =>
-          octokit.rest.issues.updateComment({
-            owner,
-            repo,
-            comment_id: existingComment.id,
-            body: issueCommentBody,
-          }),
-        stickyRetry,
-      );
-    } else {
-      response = await octokit.rest.issues.createComment({
-        owner,
-        repo,
-        issue_number: context.entityNumber,
-        body: issueCommentBody,
-      });
-    }
-  } else if (isPullRequestReviewCommentEvent(context)) {
-    // Only use createReplyForReviewComment if it's a PR review comment AND we have a comment_id.
-    // Fall back to a regular issue comment only when the inline reply fails.
-    try {
+      } else {
+        // Create new comment if no existing one found
+        response = await octokit.rest.issues.createComment({
+          owner,
+          repo,
+          issue_number: context.entityNumber,
+          body: issueCommentBody,
+        });
+      }
+    } else if (isPullRequestReviewCommentEvent(context)) {
+      // Only use createReplyForReviewComment if it's a PR review comment AND we have a comment_id
       response = await octokit.rest.pulls.createReplyForReviewComment({
         owner,
         repo,
@@ -154,8 +136,8 @@ export async function createInitialComment(
         body: createInitialBody("inline-comment"),
       });
       createdCommentKind = "inline-comment";
-    } catch (error) {
-      console.error("Error in initial inline reply:", error);
+    } else {
+      // For all other cases (issues, issue comments, or missing comment_id)
       response = await octokit.rest.issues.createComment({
         owner,
         repo,
@@ -163,20 +145,33 @@ export async function createInitialComment(
         body: issueCommentBody,
       });
     }
-  } else {
-    // For all other cases (issues, issue comments, or missing comment_id)
-    response = await octokit.rest.issues.createComment({
-      owner,
-      repo,
-      issue_number: context.entityNumber,
-      body: issueCommentBody,
-    });
-  }
 
-  // Output the comment ID for downstream steps using GITHUB_OUTPUT
-  const githubOutput = process.env.GITHUB_OUTPUT!;
-  appendFileSync(githubOutput, `droid_comment_id=${response.data.id}\n`);
-  core.exportVariable("DROID_PR_COMMENT_KIND", createdCommentKind);
-  console.log(`✅ Created initial comment with ID: ${response.data.id}`);
-  return response.data;
+    // Output the comment ID for downstream steps using GITHUB_OUTPUT
+    const githubOutput = process.env.GITHUB_OUTPUT!;
+    appendFileSync(githubOutput, `droid_comment_id=${response.data.id}\n`);
+    core.exportVariable("DROID_PR_COMMENT_KIND", createdCommentKind);
+    console.log(`✅ Created initial comment with ID: ${response.data.id}`);
+    return response.data;
+  } catch (error) {
+    console.error("Error in initial comment:", error);
+
+    // Always fall back to regular issue comment if anything fails
+    try {
+      const response = await octokit.rest.issues.createComment({
+        owner,
+        repo,
+        issue_number: context.entityNumber,
+        body: issueCommentBody,
+      });
+
+      const githubOutput = process.env.GITHUB_OUTPUT!;
+      appendFileSync(githubOutput, `droid_comment_id=${response.data.id}\n`);
+      core.exportVariable("DROID_PR_COMMENT_KIND", "issue-comment");
+      console.log(`✅ Created fallback comment with ID: ${response.data.id}`);
+      return response.data;
+    } catch (fallbackError) {
+      console.error("Error creating fallback comment:", fallbackError);
+      throw fallbackError;
+    }
+  }
 }

@@ -11,16 +11,6 @@ export type RetryOptions = {
    * attempts. Defaults to retrying every error.
    */
   shouldRetry?: (error: Error) => boolean;
-  /**
-   * Optionally overrides the delay before the next attempt (for example,
-   * honoring a server Retry-After header). Returning undefined falls back
-   * to the exponential backoff delay.
-   */
-  getRetryDelayMs?: (
-    error: Error,
-    attempt: number,
-    defaultDelayMs: number,
-  ) => number | undefined;
 };
 
 export async function retryWithBackoff<T>(
@@ -33,7 +23,6 @@ export async function retryWithBackoff<T>(
     maxDelayMs = 20000,
     backoffFactor = 2,
     shouldRetry,
-    getRetryDelayMs,
   } = options;
 
   let delayMs = initialDelayMs;
@@ -56,15 +45,8 @@ export async function retryWithBackoff<T>(
       }
 
       if (attempt < maxAttempts) {
-        const overrideDelayMs = getRetryDelayMs?.(lastError, attempt, delayMs);
-        const waitMs =
-          typeof overrideDelayMs === "number" &&
-          Number.isFinite(overrideDelayMs) &&
-          overrideDelayMs >= 0
-            ? overrideDelayMs
-            : delayMs;
-        console.log(`Retrying in ${waitMs / 1000} seconds...`);
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        console.log(`Retrying in ${delayMs / 1000} seconds...`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         delayMs = Math.min(delayMs * backoffFactor, maxDelayMs);
       }
     }

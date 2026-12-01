@@ -6,8 +6,6 @@ import {
   renderReviewBody,
 } from "../../core/review/render";
 import { redactCredentials } from "../../utils/redact-credentials";
-import { retryWithBackoff } from "../../utils/retry";
-import { githubRetryDelayMs, isGitHubRateLimitError } from "../api/errors";
 
 export type GitHubReviewCommentPayload = {
   path: string;
@@ -66,33 +64,23 @@ export async function createGitHubCommentReview(options: {
         body: appendPrCommentMarker(comment.body, "inline-comment", runType),
       }))
     : richComments;
-  const response = await retryWithBackoff(
-    () =>
-      client.rest.pulls.createReview({
-        owner,
-        repo,
-        pull_number: prNumber,
-        event: "COMMENT",
-        ...(commitId ? { commit_id: commitId } : {}),
-        body:
-          options.rendered && body
-            ? redactCredentials(body)
-            : renderReviewBody({
-                state: "findings",
-                head: commitId ?? undefined,
-                findings: comments.map((comment) => normalizeFinding(comment)),
-              }),
-        ...(preparedComments && preparedComments.length > 0
-          ? { comments: preparedComments }
-          : {}),
-      }),
-    {
-      initialDelayMs: 1000,
-      maxDelayMs: 4000,
-      // Only retry explicit rate-limit rejections; never retry ambiguous POSTs.
-      shouldRetry: (error) => isGitHubRateLimitError(error),
-      getRetryDelayMs: githubRetryDelayMs,
-    },
-  );
+  const response = await client.rest.pulls.createReview({
+    owner,
+    repo,
+    pull_number: prNumber,
+    event: "COMMENT",
+    ...(commitId ? { commit_id: commitId } : {}),
+    body:
+      options.rendered && body
+        ? redactCredentials(body)
+        : renderReviewBody({
+            state: "findings",
+            head: commitId ?? undefined,
+            findings: comments.map((comment) => normalizeFinding(comment)),
+          }),
+    ...(preparedComments && preparedComments.length > 0
+      ? { comments: preparedComments }
+      : {}),
+  });
   return response.data.id;
 }

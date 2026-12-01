@@ -42,7 +42,6 @@ import { reviewConfigFromEnvironment } from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
-import { githubRetryDelayMs, isGitHubRateLimitError } from "../api/errors";
 import { isPermissionError } from "./review-checks";
 
 export type DroidReviewThread = {
@@ -506,7 +505,6 @@ export async function findReviewSummary(options: {
         initialDelayMs: 250,
         maxDelayMs: 1000,
         shouldRetry: (error) => !isPermissionError(error),
-        getRetryDelayMs: githubRetryDelayMs,
       },
     );
     const comment = response.data.find(
@@ -823,7 +821,6 @@ export async function prepareReviewLifecycle(options: {
   const { owner, repo } = options.context.repository;
   let existing;
   let lookupFailed = false;
-  let lookupRateLimited = false;
   try {
     existing = await findReviewSummary({
       octokit: options.octokit,
@@ -831,9 +828,8 @@ export async function prepareReviewLifecycle(options: {
       repo,
       prNumber: options.context.entityNumber,
     });
-  } catch (error) {
+  } catch {
     lookupFailed = true;
-    lookupRateLimited = isGitHubRateLimitError(error);
   }
   const state = decodeReviewState(existing?.body || "") ?? {
     head: "",
@@ -877,9 +873,7 @@ export async function prepareReviewLifecycle(options: {
   const warn = lifecycleWarning(run);
   if (lookupFailed)
     warn(
-      lookupRateLimited
-        ? "Droid could not read review metadata due to GitHub API rate limits; skipping new summary comment creation to avoid duplicates."
-        : "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
+      "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
   const jobUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${options.context.runId}`;
   run.checkId = await createReviewCheck({
@@ -914,35 +908,28 @@ export async function prepareReviewLifecycle(options: {
   };
   const rendered = renderReviewSummary(input);
   const body = `${config.review_summary === "description" ? renderReviewStateNote(state) : rendered}\n\n${sessionMarker(run, "active")}`;
-  // Never fall through to createComment when summary lookup failed: we cannot
-  // tell whether a sticky summary already exists, so creating one risks spam.
-  const skipSummaryWrite =
-    config.review_summary === "off" || (lookupFailed && !run.commentId);
-  const response = skipSummaryWrite
-    ? undefined
-    : await optionalGitHubOperation<{ data: { id: number } }>(
-        () =>
-          run.commentId
-            ? options.octokit.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: run.commentId,
-                body,
-              })
-            : options.octokit.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: run.prNumber,
-                body,
-              }),
-        warn,
-        3,
-        // updateComment is idempotent; createComment is only safe to retry when
-        // GitHub explicitly rejected the request with a rate-limit response.
-        run.commentId
-          ? (error) => !isPermissionError(error)
-          : (error) => isGitHubRateLimitError(error),
-      );
+  // If the lookup failed we can't tell whether a summary already exists, so
+  // creating one could duplicate it.
+  const response =
+    config.review_summary === "off" || (lookupFailed && !run.commentId)
+      ? undefined
+      : await optionalGitHubOperation<{ data: { id: number } }>(
+          () =>
+            run.commentId
+              ? options.octokit.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: run.commentId,
+                  body,
+                })
+              : options.octokit.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: run.prNumber,
+                  body,
+                }),
+          warn,
+        );
   if (response) run.commentId = response.data.id;
   if (config.review_summary === "description")
     await publishDescriptionSummary(options.octokit, run, input);

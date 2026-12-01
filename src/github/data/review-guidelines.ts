@@ -7,11 +7,6 @@ import {
 } from "../../core/review/artifacts/guidelines";
 import { REVIEW_GUIDELINES_SKILL_PATH } from "../../core/review/prompts/guidelines";
 import { retryWithBackoff } from "../../utils/retry";
-import {
-  getHttpStatus,
-  githubRetryDelayMs,
-  isGitHubRateLimitError,
-} from "../api/errors";
 
 /**
  * Load the repository's review guidelines skill from the pull request's
@@ -37,7 +32,6 @@ export async function fetchAndStoreReviewGuidelines(opts: {
           () => octokit.rest.repos.getContent({ owner, repo, path, ref }),
           {
             shouldRetry: isTransient,
-            getRetryDelayMs: githubRetryDelayMs,
             ...(retryDelayMs === undefined
               ? {}
               : { initialDelayMs: retryDelayMs }),
@@ -82,10 +76,9 @@ function isNotFound(error: unknown): boolean {
  * a code). A 404 is a stable answer and anything else is a bug in the call.
  */
 function isTransient(error: Error): boolean {
-  if (isGitHubRateLimitError(error)) return true;
-  const status = getHttpStatus(error);
+  const { status, code } = error as { status?: number; code?: string };
   if (status !== undefined) {
-    return status >= 500;
+    return status === 429 || status >= 500;
   }
-  return (error as { code?: string }).code !== undefined;
+  return code !== undefined;
 }

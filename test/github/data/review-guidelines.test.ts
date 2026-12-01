@@ -106,35 +106,6 @@ describe("fetchAndStoreReviewGuidelines", () => {
     expect(result?.body).toBe("# Rules\n\n- Keep PRs small.");
   });
 
-  it("retries a GitHub 403 rate limit when reading review guidelines", async () => {
-    let calls = 0;
-    const getContent = () => {
-      calls += 1;
-      return calls === 1
-        ? Promise.reject(
-            Object.assign(new Error("API rate limit exceeded"), {
-              status: 403,
-            }),
-          )
-        : Promise.resolve({
-            data: { content: Buffer.from(SKILL).toString("base64") },
-          });
-    };
-    const octokit = { rest: { repos: { getContent } } } as any;
-
-    const result = await fetchAndStoreReviewGuidelines({
-      octokit,
-      owner: "acme",
-      repo: "web",
-      baseRef: "main",
-      tempDir: "/tmp/test",
-      retryDelayMs: 0,
-    });
-
-    expect(calls).toBe(2);
-    expect(result?.body).toBe("# Rules\n\n- Keep PRs small.");
-  });
-
   it("keeps the review going when every attempt fails", async () => {
     const { octokit, spy } = octokitReturning(
       Object.assign(new Error("boom"), { status: 500 }),

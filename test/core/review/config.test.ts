@@ -344,44 +344,4 @@ describe("trusted base review configuration", () => {
       }),
     ).rejects.toThrow("regular UTF-8");
   });
-
-  it("retries 403 rate limits but not 403 permission errors when reading base config", async () => {
-    const loadWith = (get: () => Promise<any>) =>
-      loadReviewUxConfigFromBase({
-        client: {
-          rest: {
-            pulls: { get },
-            repos: {
-              getContent: async () => {
-                throw Object.assign(new Error("missing"), { status: 404 });
-              },
-            },
-            git,
-          },
-        },
-        owner: "owner",
-        repo: "repo",
-        prNumber: 7,
-      });
-
-    let rateCalls = 0;
-    const config = await loadWith(async () => {
-      if (++rateCalls === 1)
-        throw Object.assign(new Error("API rate limit exceeded"), {
-          status: 403,
-        });
-      return { data: { base: { sha: "a".repeat(40) } } };
-    });
-    expect(rateCalls).toBe(2);
-    expect(config.review_depth).toBe("deep");
-
-    let forbiddenCalls = 0;
-    await expect(
-      loadWith(async () => {
-        forbiddenCalls += 1;
-        throw Object.assign(new Error("Forbidden"), { status: 403 });
-      }),
-    ).rejects.toThrow("Forbidden");
-    expect(forbiddenCalls).toBe(1);
-  });
 });
