@@ -497,6 +497,28 @@ describe("review lifecycle production boundaries", () => {
     ).mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));
     await f.prepare();
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+  });
+  it("retries a 403 rate-limited summary lookup instead of creating a second sticky", async () => {
+    const f = fixture();
+    const list = f.octokit.rest.issues.listComments;
+    let attempts = 0;
+    spyOn(f.octokit.rest.issues, "listComments").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++attempts === 1)
+        throw Object.assign(
+          new Error("API rate limit exceeded for installation ID 39404519."),
+          { status: 403 },
+        );
+      return list(input);
+    }) as typeof list);
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    await f.prepare();
+    expect(attempts).toBe(2);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
   });
   for (const enabled of [false, true]) {
     it(`QA75 4138 honors prepared reaction=${enabled} over contrary ambient config`, async () => {

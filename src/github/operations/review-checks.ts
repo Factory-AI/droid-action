@@ -42,11 +42,22 @@ export function reviewCheckConclusion(
 }
 
 export function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("status" in error)) return false;
+  if (error.status === 401 || error.status === 404) return true;
+  return error.status === 403 && !isRateLimitError(error);
+}
+
+// GitHub returns 403 (not just 429) for primary and secondary rate limits:
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+function isRateLimitError(error: object): boolean {
+  const { message, response } = error as {
+    message?: unknown;
+    response?: { headers?: Record<string, unknown> };
+  };
   return (
-    !!error &&
-    typeof error === "object" &&
-    "status" in error &&
-    (error.status === 401 || error.status === 403 || error.status === 404)
+    response?.headers?.["x-ratelimit-remaining"] === "0" ||
+    response?.headers?.["retry-after"] !== undefined ||
+    /rate limit/i.test(String(message))
   );
 }
 
