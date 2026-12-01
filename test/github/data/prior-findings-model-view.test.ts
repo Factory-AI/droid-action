@@ -240,15 +240,22 @@ describe("GitHub prior findings model view", () => {
     if (lifecycle) {
       await writeFile(process.env.REVIEW_LIFECYCLE_PATH!, original);
     }
-    spyOn(childProcess, "execSync").mockImplementation(((command: string) => {
+    spyOn(childProcess, "execFileSync").mockImplementation(((
+      file: string,
+      args: readonly string[] = [],
+    ) => {
+      const command = [file, ...args].join(" ");
       if (command === "git rev-parse --is-shallow-repository") return "false\n";
-      if (command.startsWith("git fetch origin main:")) return "";
+      if (command.startsWith("git fetch origin refs/heads/main:")) return "";
       if (command.startsWith("git cat-file -e ")) return "";
       if (command.startsWith("git merge-base ")) return BASE;
       if (command.startsWith("git --no-pager diff "))
         return fixture.diff ?? DIFF;
+      // The direct diff in fetchImmutableReviewDiff stays unavailable, as in beforeEach.
+      if (command.startsWith("git --no-replace-objects "))
+        throw new Error("Synthetic unavailable previous tree.");
       throw new Error(`Unexpected synthetic command: ${command}`);
-    }) as typeof childProcess.execSync);
+    }) as typeof childProcess.execFileSync);
     const octokit = {
       rest: {
         issues: { listComments: async () => ({ data: [] }) },
