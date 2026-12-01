@@ -161,6 +161,8 @@ export async function loadBoundReviewLifecycle(
   octokit: Octokits,
   reviewSession?: ReviewSessionIdentity,
 ): Promise<ReviewLifecycleRun | null> {
+  const validatorSuperseded =
+    process.env.REVIEW_VALIDATOR_SUPERSEDED === "true";
   const runId = reviewSession?.runId ?? process.env.GITHUB_RUN_ID;
   const runAttempt = validatedRunAttempt(
     reviewSession?.runAttempt || process.env.GITHUB_RUN_ATTEMPT,
@@ -333,6 +335,9 @@ export async function loadBoundReviewLifecycle(
   } else run.pullRequest = undefined;
   if (run.incrementalBaseSha !== run.state.head)
     run.incrementalBaseSha = undefined;
+  // The trusted admission decision survives a later head rewind. A cache or
+  // candidate file cannot supply this output, and a later run starts afresh.
+  if (validatorSuperseded) run.superseded = true;
   return run;
 }
 /** Fetch a diff between immutable commits, never trust the model-writable on-disk artifact for resolution decisions. */
