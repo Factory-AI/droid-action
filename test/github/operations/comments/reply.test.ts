@@ -60,21 +60,14 @@ describe("shared non-idempotent comment reply transport", () => {
       expect(type === "review" ? f.comments : f.replies).toHaveLength(0);
     },
   );
-  test.each(["review", "issue"] as const)(
-    "retries only a rejected 429 for %s",
-    async (type) => {
-      const f = fixture([
-        Object.assign(new Error("rate limited"), { status: 429 }),
-      ]);
-      await replyToPullRequestComment({ ...options, type, octokit: f.octokit });
-      const calls = type === "review" ? f.replies : f.comments;
-      expect(calls).toHaveLength(2);
-      expect(calls[1]).toEqual(calls[0]);
-    },
-  );
-  test.each(["review", "issue"] as const)(
-    "retries a rejected GitHub 403 rate limit for %s",
-    async (type) => {
+  test.each([
+    ["review", 429, "rate limited"],
+    ["issue", 429, "rate limited"],
+    ["review", 403, "API rate limit exceeded for installation ID 39404519"],
+    ["issue", 403, "API rate limit exceeded for installation ID 39404519"],
+  ] as const)(
+    "retries rejected %s rate limit (%i)",
+    async (type, status, message) => {
       const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
         fn: () => void,
       ) => {
@@ -82,12 +75,7 @@ describe("shared non-idempotent comment reply transport", () => {
         return 0;
       }) as never);
       try {
-        const f = fixture([
-          Object.assign(
-            new Error("API rate limit exceeded for installation ID 39404519"),
-            { status: 403 },
-          ),
-        ]);
+        const f = fixture([Object.assign(new Error(message), { status })]);
         await replyToPullRequestComment({
           ...options,
           type,

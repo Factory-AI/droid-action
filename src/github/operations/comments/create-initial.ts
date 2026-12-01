@@ -71,6 +71,12 @@ export async function createInitialComment(
     (isPullRequestEvent(context) ||
       (reviewTracking && !isPullRequestReviewCommentEvent(context)))
   ) {
+    const stickyRetry = {
+      initialDelayMs: 250,
+      maxDelayMs: 1000,
+      shouldRetry: (error: Error) => !isGitHubPermissionError(error),
+      getRetryDelayMs: githubRetryDelayMs,
+    };
     let existingComment;
     if (typeof octokit.rest.issues.listComments === "function") {
       for (let page = 1; !existingComment; page++) {
@@ -83,12 +89,7 @@ export async function createInitialComment(
               per_page: 100,
               page,
             }),
-          {
-            initialDelayMs: 250,
-            maxDelayMs: 1000,
-            shouldRetry: (error) => !isGitHubPermissionError(error),
-            getRetryDelayMs: githubRetryDelayMs,
-          },
+          stickyRetry,
         );
         existingComment = comments.data.find((comment) => {
           const idMatch = comment.user?.id === DROID_APP_BOT_ID;
@@ -131,15 +132,9 @@ export async function createInitialComment(
             comment_id: existingComment.id,
             body: issueCommentBody,
           }),
-        {
-          initialDelayMs: 250,
-          maxDelayMs: 1000,
-          shouldRetry: (error) => !isGitHubPermissionError(error),
-          getRetryDelayMs: githubRetryDelayMs,
-        },
+        stickyRetry,
       );
     } else {
-      // Create new comment only when lookup succeeded and found no existing sticky comment
       response = await octokit.rest.issues.createComment({
         owner,
         repo,
