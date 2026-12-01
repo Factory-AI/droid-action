@@ -17,6 +17,7 @@ import { resolveReviewConfig } from "../../utils/review-depth";
 import { applyModelPolicyFallback } from "../../utils/model-policy";
 import { assertDroidRunType, DroidRunType } from "../../run-type";
 import { githubReviewSessionTagArg } from "../../utils/review-session-tag";
+import { authoritativeReviewTarget } from "../../github/operations/review-lifecycle";
 
 export async function prepareReviewValidatorMode(options: {
   context: GitHubContext;
@@ -24,7 +25,7 @@ export async function prepareReviewValidatorMode(options: {
   githubToken: string;
   trackingCommentId: number;
   runType?: DroidRunType;
-}): Promise<PrepareResult> {
+}): Promise<PrepareResult & { validatorSuperseded?: true }> {
   const {
     context,
     octokit,
@@ -40,6 +41,20 @@ export async function prepareReviewValidatorMode(options: {
     DroidRunType.SecurityReview,
   ]);
 
+  let preparedTarget: ReturnType<typeof authoritativeReviewTarget> | undefined;
+  if (
+    process.env.REVIEW_VALIDATOR_SKIP_OBSOLETE === "true" &&
+    process.env.REVIEW_AUTOMATIC === "true" &&
+    process.env.REVIEW_SECURITY_ONLY === "false" &&
+    runType === DroidRunType.Review
+  ) {
+    try {
+      preparedTarget = authoritativeReviewTarget();
+    } catch {
+      // Missing immutable metadata cannot authorize skipping existing work.
+    }
+  }
+
   const prData = await fetchPRBranchData({
     octokits: octokit,
     repository: {
@@ -48,6 +63,33 @@ export async function prepareReviewValidatorMode(options: {
     },
     prNumber: context.entityNumber,
   });
+
+  const completeHead = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+  if (
+    preparedTarget &&
+    preparedTarget.owner === context.repository.owner &&
+    preparedTarget.repo === context.repository.repo &&
+    preparedTarget.prNumber === context.entityNumber &&
+    completeHead.test(preparedTarget.head) &&
+    typeof prData.headRefOid === "string" &&
+    completeHead.test(prData.headRefOid) &&
+    preparedTarget.head.toLowerCase() !== prData.headRefOid.toLowerCase()
+  ) {
+    const reason = "The live PR head no longer matches the prepared review.";
+    core.notice(`${reason} Skipping the obsolete validator.`);
+    return {
+      commentId: trackingCommentId,
+      branchInfo: {
+        baseBranch: prData.baseRefName,
+        droidBranch: prData.headRefName,
+        currentBranch: prData.headRefName,
+      },
+      mcpTools: "",
+      skipped: true,
+      reason,
+      validatorSuperseded: true,
+    };
+  }
 
   // The PR head (checked out, or fetched to a ref for a fork) and the review
   // artifacts (diff, comments, description) were prepared by the candidates

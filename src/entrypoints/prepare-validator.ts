@@ -12,6 +12,7 @@ import {
 } from "../run-type";
 
 async function run() {
+  core.setOutput("validator_superseded", "false");
   try {
     const context = parseGitHubContext();
 
@@ -85,6 +86,11 @@ async function run() {
       runType,
     });
 
+    if (result.validatorSuperseded) {
+      core.setOutput("validator_should_run", "false");
+      core.setOutput("validator_superseded", "true");
+      return;
+    }
     core.setOutput("validator_should_run", "true");
     if (result?.mcpTools) core.setOutput("mcp_tools", result.mcpTools);
   } catch (error) {

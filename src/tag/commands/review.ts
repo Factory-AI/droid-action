@@ -58,6 +58,18 @@ export async function prepareReviewMode({
     null,
   ]);
 
+  // Capture admission scope before model execution, never from its artifacts.
+  core.setOutput(
+    "review_validator_skip_obsolete",
+    String(
+      runType === DroidRunType.Review &&
+        context.inputs.automaticReview === true &&
+        context.inputs.automaticSecurityReview === false &&
+        !isManualReviewRequest(context) &&
+        !fullReview,
+    ),
+  );
+
   const prData = await fetchPRBranchData({
     octokits: octokit,
     repository: context.repository,

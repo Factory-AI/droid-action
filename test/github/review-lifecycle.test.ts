@@ -47,6 +47,14 @@ import {
   reconcileFindings,
 } from "../../src/core/review/incremental";
 import { retryWithBackoff } from "../../src/utils/retry";
+import * as githubClient from "../../src/github/api/client";
+import * as githubContext from "../../src/github/context";
+import { PR_QUERY } from "../../src/github/api/queries/github";
+import prepareValidator from "../../src/entrypoints/prepare-validator";
+import { run as updateCommentLink } from "../../src/entrypoints/update-comment-link";
+import { parse as parseYaml } from "yaml";
+import * as prompts from "../../src/create-prompt";
+import { DroidRunType } from "../../src/run-type";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -398,6 +406,221 @@ describe("review lifecycle production boundaries", () => {
       },
     };
   }
+  for (const terminal of ["tracking", "finalize"])
+    for (const rewind of [false, true]) {
+      it(`obsolete validator ${terminal} completes its owned check neutrally without a validator artifact, rewind=${rewind}`, async () => {
+        const high = finding({
+          id: "f-high",
+          security: true,
+          securitySeverity: "high",
+        });
+        const critical = finding({
+          id: "f-critical",
+          security: true,
+          securitySeverity: "critical",
+          severity: "P0",
+        });
+        const f = fixture([high, critical]);
+        f.context.inputs.automaticReview = true;
+        f.context.inputs.automaticSecurityReview = false;
+        const prior = decodeReviewState(f.body())!;
+        prior.reviewed = [OLD];
+        prior.securityReviewedHead = OLD;
+        f.setSummary(
+          `${SUMMARY_MARKER}\n${encodeReviewState(prior)}\nSkipped files: large.bin (size limit).`,
+        );
+        await f.prepare();
+        const preparedBody = f.body();
+        const preparedState = decodeReviewState(preparedBody);
+        const preparedDescription = f.description();
+        const candidates = JSON.stringify({
+          meta: { headSha: HEAD },
+          comments: [],
+          reviewSummary: {
+            filesSkipped: [{ path: "large.bin", reason: "size limit" }],
+          },
+        });
+        const candidatePath = join(
+          directory,
+          "droid-prompts/review_candidates.json",
+        );
+        await writeFile(candidatePath, candidates);
+        Object.assign(process.env, {
+          GITHUB_TOKEN: "offline-fixture-token",
+          DROID_COMMENT_ID: "40",
+          DROID_EXEC_RUN_TYPE: DroidRunType.Review,
+          REVIEW_CANDIDATES_PATH: candidatePath,
+          REVIEW_VALIDATOR_SKIP_OBSOLETE: "true",
+        });
+        const graphql = f.octokit.graphql;
+        spyOn(f.octokit, "graphql").mockImplementation((async (
+          query: string,
+          input: any,
+        ) => {
+          if (query !== PR_QUERY) return graphql(query, input);
+          const pr = await f.octokit.rest.pulls.get({
+            owner: "o",
+            repo: "r",
+            pull_number: 7,
+          });
+          return {
+            repository: {
+              pullRequest: {
+                baseRefName: "main",
+                headRefName: "feature",
+                headRefOid: pr.data.head.sha,
+                isCrossRepository: false,
+                title: pr.data.title,
+                body: pr.data.body,
+              },
+            },
+          };
+        }) as typeof graphql);
+        spyOn(githubClient, "createOctokit").mockReturnValue(f.octokit);
+        spyOn(githubContext, "parseGitHubContext").mockReturnValue(f.context);
+        spyOn(core, "setSecret").mockImplementation(() => {});
+        spyOn(core, "notice").mockImplementation(() => {});
+        spyOn(core, "setFailed").mockImplementation((message) => {
+          throw new Error(String(message));
+        });
+        spyOn(core, "exportVariable").mockImplementation(() => {});
+        spyOn(prompts, "createPrompt").mockResolvedValue();
+        f.setSummary(preparedBody, "d".repeat(40));
+        await prepareValidator();
+        const action = parseYaml(
+          await readFile(new URL("../../action.yml", import.meta.url), "utf8"),
+        );
+        const steps = {
+          prepare: {
+            outputs: {
+              contains_trigger: "true",
+              steward_skipped: "false",
+              command_mode: "",
+              run_code_review: "true",
+            },
+          },
+          prepare_validator: { outputs },
+          droid: { outputs: { conclusion: "success" } },
+          droid_validator: { outputs: { conclusion: "" } },
+          post_review: { outputs: { conclusion: "" } },
+        };
+        const evaluate = (value: string) =>
+          new Function(
+            "steps",
+            `return (${value.replace(/^\$\{\{\s*|\s*\}\}$/g, "")});`,
+          )(steps);
+        const launch = mock(async () => {});
+        if (
+          evaluate(
+            action.runs.steps.find(
+              (step: { id?: string }) => step.id === "droid_validator",
+            ).if,
+          )
+        )
+          await launch();
+        expect(launch).not.toHaveBeenCalled();
+        expect(outputs.validator_superseded).toBe("true");
+        const terminalStep = action.runs.steps.find(
+          (step: { name: string }) =>
+            step.name ===
+            (terminal === "tracking"
+              ? "Update comment with job link"
+              : "Review lifecycle finalize"),
+        );
+        process.env.REVIEW_VALIDATOR_SUPERSEDED = String(
+          evaluate(terminalStep.env.REVIEW_VALIDATOR_SUPERSEDED),
+        );
+        process.env.DROID_SUCCESS = String(
+          evaluate(terminalStep.env.DROID_SUCCESS),
+        );
+        process.env.REVIEW_PHASE = "finalize";
+        if (rewind) f.setSummary(preparedBody, HEAD);
+        expect((await loadBoundReviewLifecycle(f.octokit))?.superseded).toBe(
+          true,
+        );
+        await expect(
+          readFile(join(directory, "droid-prompts/review_validated.json")),
+        ).rejects.toThrow("ENOENT");
+        const terminalStart = f.calls.length;
+        if (terminal === "tracking") await updateCommentLink();
+        await lifecyclePhase({ octokit: f.octokit });
+        const completed = await readReviewLifecycle();
+        expect(completed?.superseded).toBe(true);
+        expect(completed?.completed).toBe(true);
+        expect(completed?.renderInput?.state).toBe("skipped");
+        expect(completed?.state).toEqual(preparedState);
+        expect(completed?.state.securityReviewedHead).toBe(OLD);
+        expect(completed?.state.reviewed).not.toContain(HEAD);
+        expect(completed?.state.findings.map((item) => item.finding)).toEqual([
+          expect.objectContaining(high),
+          expect.objectContaining(critical),
+        ]);
+        expect(f.body()).toBe(preparedBody);
+        expect(f.description()).toBe(preparedDescription);
+        expect(await readFile(candidatePath, "utf8")).toBe(candidates);
+        const terminalCalls = f.calls.slice(terminalStart);
+        expect(
+          terminalCalls.filter((call) => call.method === "checkUpdate"),
+        ).toEqual([
+          expect.objectContaining({
+            input: expect.objectContaining({
+              check_run_id: 50,
+              status: "completed",
+              conclusion: "neutral",
+              output: expect.objectContaining({
+                title: expect.stringContaining("Superseded"),
+              }),
+            }),
+          }),
+        ]);
+        expect(
+          terminalCalls.some((call) =>
+            [
+              "createReview",
+              "updateComment",
+              "updatePR",
+              "reactionCreate",
+              "reactionDelete",
+              "reply",
+            ].includes(call.method),
+          ),
+        ).toBe(false);
+        if (terminal === "finalize" && rewind) {
+          // A later real preparation starts from trusted state, not the skipped cache.
+          process.env.GITHUB_RUN_ATTEMPT = "2";
+          await f.prepare("2");
+          await prepareValidator();
+          process.env.REVIEW_VALIDATOR_SUPERSEDED = String(
+            evaluate(terminalStep.env.REVIEW_VALIDATOR_SUPERSEDED),
+          );
+          expect(outputs.validator_superseded).toBe("false");
+          expect((await loadBoundReviewLifecycle(f.octokit))?.superseded).toBe(
+            false,
+          );
+          await f.post([]);
+          const state = decodeReviewState(f.body());
+          expect(state?.findings.map((item) => item.id)).toEqual([
+            "f-high",
+            "f-critical",
+          ]);
+          expect(state?.securityReviewedHead).toBe(OLD);
+          expect(
+            f.calls.filter((call) => call.method === "checkUpdate").at(-1)
+              ?.input.conclusion,
+          ).toBe("failure");
+        }
+      });
+    }
+  it("keeps the existing final stale-publication guard when the head moves after admission", async () => {
+    const f = fixture();
+    await f.prepare();
+    f.setSummary(f.body(), "d".repeat(40));
+    const oldBody = f.body();
+    await expect(f.post([])).rejects.toThrow("Review was superseded");
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    expect(f.body()).toBe(oldBody);
+    expect(outputs.review_posted).not.toBe("true");
+  });
   it("refuses attempt A after attempt B on the same workflow run and keeps B valid", async () => {
     const f = fixture([]);
     process.env.GITHUB_RUN_ATTEMPT = "1";

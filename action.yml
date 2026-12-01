@@ -913,6 +913,8 @@ runs:
           REVIEW_PUBLISHER_PATH="${REVIEW_PUBLISHER_PATH:-}" \
           GITHUB_TOKEN="${GITHUB_TOKEN:-}" \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" \
+          REVIEW_VALIDATOR_SKIP_OBSOLETE="${REVIEW_VALIDATOR_SKIP_OBSOLETE:-}" \
+          REPO_OWNER="${REPO_OWNER:-}" REPO_NAME="${REPO_NAME:-}" PR_NUMBER="${PR_NUMBER:-}" \
           REVIEW_VALIDATED_PATH="${REVIEW_VALIDATED_PATH:-}" \
           REVIEW_CANDIDATES_PATH="${REVIEW_CANDIDATES_PATH:-}" \
           DROID_COMMENT_ID="${DROID_COMMENT_ID:-}" \
@@ -942,6 +944,10 @@ runs:
         REVIEW_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         REVIEW_PUBLISHER_SHA256: ${{ steps.prepare.outputs.review_validator_publisher_sha256 }}
         REVIEW_PUBLISHER_PATH: ${{ steps.prepare.outputs.review_validator_publisher_path }}
+        REVIEW_VALIDATOR_SKIP_OBSOLETE: ${{ steps.prepare.outputs.review_validator_skip_obsolete }}
+        REPO_OWNER: ${{ steps.prepare.outputs.repo_owner }}
+        REPO_NAME: ${{ steps.prepare.outputs.repo_name }}
+        PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
         BASH_ENV: ""
         ENV: ""
         NODE_OPTIONS: ""
@@ -1416,6 +1422,7 @@ runs:
           TRACK_PROGRESS="${TRACK_PROGRESS:-}" \
           AUTOMATIC_REVIEW="${AUTOMATIC_REVIEW:-}" \
           AUTOMATIC_SECURITY_REVIEW="${AUTOMATIC_SECURITY_REVIEW:-}" \
+          REVIEW_VALIDATOR_SUPERSEDED="${REVIEW_VALIDATOR_SUPERSEDED:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
@@ -1428,6 +1435,7 @@ runs:
         REVIEW_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         REVIEW_PUBLISHER_SHA256: ${{ steps.prepare.outputs.review_tracking_publisher_sha256 }}
         REVIEW_PUBLISHER_PATH: ${{ steps.prepare.outputs.review_tracking_publisher_path }}
+        REVIEW_VALIDATOR_SUPERSEDED: ${{ steps.prepare_validator.outputs.validator_superseded }}
         REVIEW_SKIPPED: ${{ steps.prepare.outputs.review_skipped }}
         REVIEW_POSTED: ${{ steps.post_review.outputs.review_posted }}
         REVIEW_AUTOMATIC: ${{ steps.prepare.outputs.review_automatic }}
@@ -1549,6 +1557,7 @@ runs:
           DROID_VALIDATOR_ERROR_MESSAGE="${DROID_VALIDATOR_ERROR_MESSAGE:-}" \
           DROID_POST_ERROR_MESSAGE="${DROID_POST_ERROR_MESSAGE:-}" \
           PREPARE_ERROR="${PREPARE_ERROR:-}" \
+          REVIEW_VALIDATOR_SUPERSEDED="${REVIEW_VALIDATOR_SUPERSEDED:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
@@ -1591,6 +1600,7 @@ runs:
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
+        REVIEW_VALIDATOR_SUPERSEDED: ${{ steps.prepare_validator.outputs.validator_superseded }}
         REVIEW_PHASE: finalize
         DROID_SUCCESS: ${{ steps.droid.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.droid.outputs.error_message || '' }}
