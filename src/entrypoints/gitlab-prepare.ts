@@ -825,7 +825,7 @@ async function run(): Promise<void> {
               client,
               projectId,
               mrIid,
-              "failed",
+              "done",
               config.review_reactions,
               lifecycleAward,
             ),

@@ -1198,7 +1198,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               (r) => r.method === "POST" && r.path.endsWith("/award_emoji"),
             );
             expect(awards.map((r) => r.body.name)).toEqual(
-              phase === "initial-cache" ? [] : ["eyes", "confused"],
+              phase === "initial-cache" ? [] : ["eyes"],
             );
             expect(
               t.requests
@@ -2398,10 +2398,17 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         const completed = finalRequests.filter((r) => r.method === "PUT").at(-1)
           ?.body.body;
         expect(typeof completed).toBe("string");
-        if (testCase.missingResults)
+        if (testCase.missingResults) {
+          expect(completed).toContain("Droid couldn't finish this review.");
           expect(completed).toContain(
             "Review did not produce validated results",
           );
+          expect(
+            finalRequests.filter(
+              (r) => r.method === "POST" && r.path.endsWith("/award_emoji"),
+            ),
+          ).toEqual([]);
+        }
       });
     });
 

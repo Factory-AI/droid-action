@@ -64,7 +64,7 @@ inputs:
     required: false
     default: ""
   review_reactions:
-    description: "Lifecycle reactions: eyes while running, hooray when clean, confused on failure. Effective default true; no thumbs-up/down."
+    description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
     default: ""
   review_check_run:
