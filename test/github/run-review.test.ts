@@ -88,7 +88,7 @@ case "$*" in
         out run_code_review false
         out steward_skipped true
         ;;
-      fix | question)
+      fix | question | security-full)
         dir="$(mktemp -d "$RUNNER_TEMP/droid-command-XXXXXX")"
         echo '{"threads":[]}' > "$dir/context.json"
         echo "command prompt" > "$RUNNER_TEMP/droid-prompts/droid-prompt.txt"
@@ -101,6 +101,7 @@ case "$*" in
         out command_pr_number 7
         out command_actor "$GITHUB_ACTOR"
         out command_root_comment_id 100
+        [ "$run" != security-full ] || out install_security_skills true
         ;;
       steward)
         out droid_exec_run_type ci-steward
@@ -132,6 +133,8 @@ case "$*" in
     ;;
   *github-post-command.ts)
     echo "post-command token=$GITHUB_TOKEN mode=$COMMAND_MODE fix_mode=$COMMAND_FIX_MODE pr=$COMMAND_PR_NUMBER root=$COMMAND_ROOT_COMMENT_ID head=$COMMAND_EXPECTED_HEAD actor=$COMMAND_ACTOR repo=$REPO_OWNER/$REPO_NAME success=$DROID_SUCCESS output=$COMMAND_OUTPUT_PATH:$(cat "$COMMAND_OUTPUT_PATH" 2>/dev/null)" >> "$STUB_LOG"
+    bundle="$(dirname "$COMMAND_OUTPUT_PATH")/security_report.bundle"
+    [ ! -s "$bundle" ] || echo "bundle $(cat "$bundle")" >> "$STUB_LOG"
     if [ -n "\${STUB_POST_ERROR:-}" ]; then echo "::error::$STUB_POST_ERROR"; exit 1; fi
     ;;
 esac
@@ -167,6 +170,10 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 PY
 `;
 
+const DROID_STUB = `#!/usr/bin/env bash
+echo "droid $*" >> "__STUB_DIR__/calls.log"
+`;
+
 // Any user can read env(1)'s arguments in /proc/<pid>/cmdline.
 const ENV_STUB = `#!/usr/bin/env bash
 echo "env $*" >> "__STUB_DIR__/calls.log"
@@ -187,6 +194,7 @@ function machine() {
     chown: CHOWN_STUB,
     env: ENV_STUB,
     curl: CURL_STUB,
+    droid: DROID_STUB,
   };
   for (const [name, stub] of Object.entries(stubs))
     fs.writeFileSync(
@@ -730,6 +738,15 @@ describe("github/run-review.sh with @droid fix or a question", () => {
     );
     // Read through the copy, not the path the session controls.
     expect(after.calls).not.toContain(`output=${output}`);
+  });
+
+  it("installs a full scan's plugin and hands its commits to the publisher", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_RUN: "security-full" }).calls).toContain(
+      "droid plugin install security-engineer@factory-plugins --scope user\n",
+    );
+    fs.writeFileSync(path.join(m.prompts, "security_report.bundle"), "commits");
+    expect(m.run("after").calls).toContain("bundle commits\n");
   });
 
   it("tells the publisher when the session left no result", () => {

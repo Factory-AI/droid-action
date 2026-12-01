@@ -18,6 +18,7 @@ import * as actors from "../../src/github/validation/actor";
 import * as reviewMode from "../../src/tag/commands/review";
 import * as createInitial from "../../src/github/operations/comments/create-initial";
 import * as prFetcher from "../../src/github/data/pr-fetcher";
+import { git } from "../helpers/git";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
 
 const head = "a".repeat(40);
@@ -190,7 +191,7 @@ describe("command execution isolation and replies", () => {
       path.join(dir, "droid-prompts/droid-prompt.txt"),
       "utf8",
     );
-    expect(prompt).toContain(output("command_output_path"));
+    expect(prompt).toContain(path.basename(output("command_output_path")));
     expect(prompt).not.toContain("github_pr___update_pr_description");
     return {
       owner: "org",
@@ -238,8 +239,16 @@ describe("command execution isolation and replies", () => {
     ]);
     expect(listSpy).not.toHaveBeenCalled();
   });
-  test("on a Factory run, after opens a PR adding the @droid security --full report", async () => {
-    const source = "c".repeat(40);
+  test("on a Factory run, after pushes the @droid security --full commits and opens the report PR", async () => {
+    // A bare clone stands in for GitHub.
+    const work = path.join(dir, "work");
+    const remote = path.join(dir, "github/org/repo.git");
+    git(dir, "init", "-q", work);
+    git(work, "config", "user.name", "D");
+    git(work, "config", "user.email", "d@example.com");
+    git(work, "commit", "-q", "--allow-empty", "-m", "base");
+    const source = git(work, "rev-parse", "HEAD");
+    git(dir, "clone", "-q", "--bare", work, remote);
     client.rest.repos.getCommit = (async () => ({
       data: { sha: source },
     })) as unknown as typeof client.rest.repos.getCommit;
@@ -247,54 +256,93 @@ describe("command execution isolation and replies", () => {
       prFetcher,
       "fetchRepoDefaultBranch",
     ).mockResolvedValue("main");
-    const options = await factoryCommand("@droid security --full").finally(() =>
-      branchSpy.mockRestore(),
-    );
-    expect(options).toMatchObject({
-      mode: "security-full",
-      expectedHead: source,
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      SECURITY_MODEL: "security-model",
+      REVIEW_MODEL: "review-model",
+      // Sends the publisher's GitHub URLs to the bare clone. The longer prefix
+      // wins over a rewrite of all of github.com in the user's git config.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.file://${dir}/github/org/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/org/",
     });
-    // A patch the session reports is not published.
-    await writeFile(
-      options.outputPath,
-      `{"securityReport":{"sourceRevision":"${source}","outcomes":[{"id":"V1","disposition":"patched","fixCommit":"${"d".repeat(40)}","verification":"passed"}]},"results":[{"status":"approved","comment":{"id":"V1","title":"Tenant isolation fails","severity":"P1","security":true,"path":"src/auth.ts","line":8,"body":"A tenant reads another tenant's data.","outside_diff":true}}]}`,
-    );
-    const calls: Record<string, any> = {};
-    const record = (name: string, data: unknown) => async (value: unknown) => {
-      calls[name] = value;
-      return { data };
-    };
-    Object.assign(client.rest, {
-      git: { createRef: record("ref", {}) },
-      repos: {
+    try {
+      const options = await factoryCommand("@droid security --full").finally(
+        () => branchSpy.mockRestore(),
+      );
+      const prompts = path.join(dir, "droid-prompts");
+      expect(options).toMatchObject({
+        expectedHead: source,
+        outputPath: path.join(prompts, "security_report_validated.json"),
+      });
+      expect(output("install_security_skills")).toBe("true");
+      expect(output("review_model")).toBe("security-model");
+      const bundle = path.join(prompts, "security_report.bundle");
+      expect(
+        await readFile(path.join(prompts, "droid-prompt.txt"), "utf8"),
+      ).toContain(`git bundle create ${bundle} ${source}..HEAD`);
+      // The session commits its patch and bundles it.
+      git(
+        work,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "fix(security): [VULN-001]",
+      );
+      const fix = git(work, "rev-parse", "HEAD");
+      git(work, "bundle", "create", bundle, `${source}..HEAD`);
+      await writeFile(
+        options.outputPath,
+        `{"securityReport":{"sourceRevision":"${source}","outcomes":[{"id":"VULN-001","disposition":"patched","fixCommit":"${fix}","verification":"Tenant test passes"}]},"results":[{"status":"approved","comment":{"id":"VULN-001","title":"Tenant isolation fails","severity":"P1","security":true,"path":"auth.ts","line":1,"body":"A tenant reads another tenant's data.","outside_diff":true}}]}`,
+      );
+      const date = new Date().toISOString().slice(0, 10);
+      const branch = `droid/security-report-${date}`;
+      const created: any[] = [];
+      const bodies: string[] = [];
+      Object.assign(client.rest.repos, {
         get: async () => ({ data: { default_branch: "main" } }),
-        createOrUpdateFileContents: record("file", {}),
-      },
-    });
-    client.rest.pulls.create = record("pr", {
-      html_url: "https://github.com/org/repo/pull/13",
-    }) as unknown as typeof client.rest.pulls.create;
-    await postCommand(client, options);
-    const date = new Date().toISOString().slice(0, 10);
-    const report = calls.pr.body;
-    expect(report).toContain("**Manual remediation required.**");
-    expect(report).not.toContain("Reported patched");
-    expect(calls).toMatchObject({
-      ref: { ref: `refs/heads/droid/security-report-${date}`, sha: source },
-      file: {
-        branch: `droid/security-report-${date}`,
-        path: `.factory/security/reports/security-report-${date}.md`,
-        content: Buffer.from(report).toString("base64"),
-      },
-      pr: {
-        head: `droid/security-report-${date}`,
-        base: "main",
-        title: `fix(security): Security scan report - ${date} (1 finding)`,
-      },
-    });
-    expect(issueComments.map((comment) => comment.body)).toEqual([
-      "Full security report: https://github.com/org/repo/pull/13",
-    ]);
+      });
+      const user = { login: "droid-bot" };
+      Object.assign(client.rest.pulls, {
+        create: async (value: unknown) => {
+          created.push(value);
+          return {
+            data: { number: 13, html_url: "https://github.com/pr/13", user },
+          };
+        },
+        get: async () => ({
+          data: {
+            state: "open",
+            user,
+            head: { ref: branch, sha: fix, repo: { full_name: "org/repo" } },
+            base: { ref: "main", repo: { full_name: "org/repo" } },
+          },
+        }),
+        update: async (value: { body: string }) => {
+          bodies.push(value.body);
+          return { data: {} };
+        },
+      });
+      await postCommand(client, options);
+      expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(fix);
+      expect(created).toMatchObject([
+        {
+          head: branch,
+          base: "main",
+          title: `fix(security): Security scan report - ${date} (1 finding)`,
+        },
+      ]);
+      expect(bodies[0]).toContain(
+        `**Reported patched** in \`${fix.slice(0, 7)}\``,
+      );
+      expect(bodies[0]).toContain(`/blob/${source}/auth.ts`);
+      expect(issueComments.map((comment) => comment.body)).toEqual([
+        "Full security report: https://github.com/pr/13",
+      ]);
+    } finally {
+      process.env = saved;
+    }
   });
   test.each([
     ["fill", "update the PR description"],

@@ -7,12 +7,13 @@
 #   github/run-review.sh after      # after validate, also when it failed
 #
 # before runs prepare.ts on the event. The session's prompt is
-# $RUNNER_TEMP/droid-prompts/droid-prompt.txt; for a review, the REVIEW_MODEL=
-# and REASONING_EFFORT= lines of $RUNNER_TEMP/github-review/state hold the
-# model prepare chose. validate runs a review's validator pass, and after posts
-# the review and closes the Droid Review check. For `@droid fix`, a question in
-# a Droid finding's thread, `@droid fill` and `@droid security --full`, the
-# session writes its result where the prompt says, and after publishes it.
+# $RUNNER_TEMP/droid-prompts/droid-prompt.txt. For a review and for
+# `@droid security --full`, the REVIEW_MODEL= and REASONING_EFFORT= lines of
+# $RUNNER_TEMP/github-review/state hold the model prepare chose. validate runs
+# a review's validator pass, and after posts the review and closes the Droid
+# Review check. For `@droid fix`, a question in a Droid finding's thread,
+# `@droid fill` and `@droid security --full`, the session writes its result
+# where the prompt says, and after publishes it.
 #
 # Every part needs GITHUB_REPOSITORY (owner/repo), GITHUB_RUN_ID and
 # RUNNER_TEMP (an absolute path only this run uses), the same in each, and
@@ -35,9 +36,10 @@
 # validate run as, and run before and after as root (Linux only), with
 # droid-action and RUNNER_TEMP in directories only root can change (sticky
 # ones aside) that SESSION_USER can read. before hands the clone and the
-# session's files over to SESSION_USER after its git work, and for a review
-# copies the review droids into SESSION_USER's ~/.factory/droids. after runs
-# no git and reads what the session wrote as SESSION_USER. Root runs only
+# session's files over to SESSION_USER after its git work. As SESSION_USER, it
+# copies the review droids into ~/.factory/droids for a review, and installs
+# the security-engineer plugin for a full security scan. after runs no git in
+# the clone and reads what the session wrote as SESSION_USER. Root runs only
 # droid-action, bun from its HOME (installed from bun's release after checking
 # its SHA-256 when missing), and the git, gh, curl and unzip on its PATH.
 set -uo pipefail
@@ -321,6 +323,12 @@ before() {
   else
     fail PREPARE_ERROR "github/run-review.sh does not run $DROID_EXEC_RUN_TYPE runs."
   fi
+  if [ "$(value "$WORK_DIR/prepare" install_security_skills)" = true ]; then
+    # Root's PATH leaves out /usr/local/bin, where computers keep droid.
+    as_session_user env PATH="$PATH:/usr/local/bin" sh -c 'droid plugin marketplace add https://github.com/Factory-AI/factory-plugins 2>/dev/null
+      droid plugin install security-engineer@factory-plugins --scope user' >/dev/null ||
+      echo "warning: could not install the security-engineer plugin" >&2
+  fi
   if [ "$SPLIT_USERS" = true ]; then
     # Git is done, so the session may have the clone and its files.
     chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$(git rev-parse --show-toplevel)" \
@@ -383,6 +391,9 @@ after() {
     local success=true
     read_session_file "$COMMAND_OUTPUT_PATH" "$SESSION_FILE_MAX_BYTES" >"$WORK_DIR/command_output" 2>/dev/null ||
       { rm -f "$WORK_DIR/command_output"; success=false; }
+    # A full scan's commits, beside the result, where the publisher looks.
+    read_session_file "$PROMPTS_DIR/security_report.bundle" "$SESSION_FILE_MAX_BYTES" \
+      >"$WORK_DIR/security_report.bundle" 2>/dev/null
     run_entrypoint post src/entrypoints/github-post-command.ts \
       COMMAND_OUTPUT_PATH="$WORK_DIR/command_output" DROID_SUCCESS="$success"
     return

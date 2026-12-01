@@ -1,30 +1,12 @@
 import type { PreparedContext } from "../types";
 import type { ScanScope } from "../../tag/commands/security-scan";
 
-const VALIDATOR_FORMAT = `Use the review validator format: \`{"version":1,"results":[{"status":"approved","comment":{"id":"VULN-001","title":"Outcome title","severity":"P1","security":true,"securitySeverity":"high","path":"src/file.ts","line":10,"body":"Verified impact","why":"Reachability and guards","verification":"Exact regression check","agent_prompt":"Verify and fix this issue","outside_diff":true}}],"reviewSummary":{"body":"Assessment"}}\`. Include only independently validated findings; rejected findings must have status \`"rejected"\` and a reason.`;
-
-/** A full scan by a session that cannot write to GitHub: Droid publishes it. */
-export function generateSecurityReportResultPrompt(
-  context: PreparedContext,
-  sourceRevision: string,
-  outputPath: string,
-): string {
-  const severityThreshold =
-    context.githubContext?.inputs.securitySeverityThreshold ?? "medium";
-  return `You are performing a full repository security scan for ${context.repository}. The working tree is its default branch at ${sourceRevision}. Do not change branches, commit, push, or write to GitHub: Droid commits the report to a new branch and opens its pull request after this session.
-
-1. If \`.factory/threat-model.md\` exists, use it as context.
-2. Scan all source files, skipping \`node_modules\` and \`.git\`, for STRIDE vulnerabilities (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege).
-3. Validate each finding: is the vulnerable code reachable from user input, how easy is it to exploit, and what is its impact? Keep only high-confidence findings at or above ${severityThreshold} severity.
-4. With file write tools, write the results to ${outputPath}. ${VALIDATOR_FORMAT} Every finding is reported for manual remediation, so do not patch the code.
-`;
-}
-
 export function generateSecurityReportPrompt(
   context: PreparedContext,
   scanScope: ScanScope,
   branchName: string,
   sourceRevision?: string,
+  bundlePath?: string,
 ): string {
   const date = new Date().toISOString().split("T")[0];
   const repoFullName = context.repository;
@@ -112,18 +94,24 @@ For each file:
 ### Step 6: Generate Report
 - Create directory: \`mkdir -p .factory/security/reports\`
 - Write report to: \`.factory/security/reports/security-report-${date}.md\`
-- Also write the validator's structured results to \`$RUNNER_TEMP/droid-prompts/security_report_validated.json\`. ${VALIDATOR_FORMAT}
+- Also write the validator's structured results to \`$RUNNER_TEMP/droid-prompts/security_report_validated.json\`. Use the review validator format: \`{"version":1,"results":[{"status":"approved","comment":{"id":"VULN-001","title":"Outcome title","severity":"P1","security":true,"securitySeverity":"high","path":"src/file.ts","line":10,"body":"Verified impact","why":"Reachability and guards","verification":"Exact regression check","agent_prompt":"Verify and fix this issue","outside_diff":true}}],"reviewSummary":{"body":"Assessment"}}\`. Include only independently validated findings; rejected findings must have status \`"rejected"\` and a reason.
 - Add a scan-only top-level envelope to that same JSON: \`"securityReport":{"sourceRevision":"${sourceRevision ?? "<full original pre-patch SHA>"}","outcomes":[{"id":"VULN-001","disposition":"patched","fixCommit":"<full fix commit SHA>","verification":"<exact check and outcome>"},{"id":"VULN-002","disposition":"manual"}]}\`. Outcomes must refer only to approved finding IDs. Use \`patched\` only with a distinct full fix commit and a nonempty verification outcome; otherwise use \`manual\`. Never replace the original revision/locations with post-fix evidence.
 
-### Step 7: Create PR
+### Step 7: ${bundlePath ? "Hand Over the Commits" : "Create PR"}
 \`\`\`bash
 git add .
 git commit -m "fix(security): Security scan report - ${date}"
-git -c credential.helper= -c "credential.helper=!gh auth git-credential" push origin ${branchName}
+${
+  bundlePath
+    ? `git bundle create ${bundlePath} ${sourceRevision}..HEAD
+\`\`\`
+- Do not push, open a PR, or update a description: after this session, Droid pushes these commits to ${branchName}, opens the report PR and renders its description from the structured validator JSON.`
+    : `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push origin ${branchName}
 gh pr create --title "fix(security): Security scan report - ${date} (N findings)" \\
   --body "Droid is preparing the validated security report.${notifyTeam ? ` cc ${notifyTeam}` : ""}"
 \`\`\`
-- Read the structured validator JSON, then call \`github_pr___update_pr_description\` with \`mode: "security-report"\`, the explicit new report PR's number (never the triggering issue or original PR number), and the exact JSON string as \`body\`. The TypeScript renderer distinguishes reported patches from manual remediation and links evidence to the original scan revision. Do not use replace/merge/generated mode, write a free-form PR findings index, or submit a review event.
+- Read the structured validator JSON, then call \`github_pr___update_pr_description\` with \`mode: "security-report"\`, the explicit new report PR's number (never the triggering issue or original PR number), and the exact JSON string as \`body\`. The TypeScript renderer distinguishes reported patches from manual remediation and links evidence to the original scan revision. Do not use replace/merge/generated mode, write a free-form PR findings index, or submit a review event.`
+}
 
 ## Report Format
 

@@ -28,7 +28,8 @@ import {
 } from "../../github/data/pr-fetcher";
 import { createPrompt } from "../../create-prompt";
 import { generateFillPrompt } from "../../create-prompt/templates/fill-prompt";
-import { generateSecurityReportResultPrompt } from "../../create-prompt/templates/security-report-prompt";
+import { generateSecurityReportPrompt } from "../../create-prompt/templates/security-report-prompt";
+import { securityScanModel } from "./security-scan";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
@@ -116,10 +117,10 @@ export async function prepareCommandResult(options: {
   const { context, octokit, command } = options;
   const { repository, entityNumber } = context;
   const fill = command === "fill";
+  // Beside the prompt, where the scan prompt writes its results.
+  const prompts = path.join(process.env.RUNNER_TEMP || "/tmp", "droid-prompts");
   const outputPath = path.join(
-    await mkdtemp(
-      path.join(process.env.RUNNER_TEMP || "/tmp", "droid-command-"),
-    ),
+    prompts,
     fill ? "description.md" : "security_report_validated.json",
   );
   // The PR head for fill; for a full scan, the default branch's head it scans.
@@ -135,13 +136,22 @@ export async function prepareCommandResult(options: {
     const ref = await fetchRepoDefaultBranch({ octokits: octokit, repository });
     head = (await octokit.rest.repos.getCommit({ ...repository, ref })).data
       .sha;
+    core.setOutput("install_security_skills", "true");
+    // The model Actions runs the scan on, with no reasoning effort.
+    core.setOutput("review_model", (await securityScanModel()).model ?? "");
   }
   await createPrompt({
     githubContext: context,
     generatePrompt: (prepared) =>
       fill
         ? generateFillPrompt(prepared, outputPath)
-        : generateSecurityReportResultPrompt(prepared, head, outputPath),
+        : generateSecurityReportPrompt(
+            prepared,
+            { type: "full" },
+            `droid/security-report-${new Date().toISOString().slice(0, 10)}`,
+            head,
+            path.join(prompts, "security_report.bundle"),
+          ),
   });
   core.setOutput("run_code_review", "false");
   core.setOutput("run_security_review", "false");

@@ -1,14 +1,18 @@
 import * as core from "@actions/core";
-import { lstat, readFile } from "fs/promises";
+import { execFileSync } from "child_process";
+import { lstat, mkdtemp, readFile } from "fs/promises";
+import { tmpdir } from "os";
+import path from "path";
 import { createOctokit, type Octokits } from "../github/api/client";
 import { GITHUB_SERVER_URL } from "../github/api/config";
+import { ghAuthenticatedGit } from "../github/data/pr-checkout";
 import { listDroidThreads } from "../github/operations/review-lifecycle";
 import { publishReviewFix } from "../github/operations/review-fix";
 import { fixProposalSchema, type FixMode } from "../core/review/fix";
-import { renderSecurityReport } from "../core/review/render";
 import { pluralize } from "../core/review/render/helpers";
 import { parseSecurityReport } from "../core/review/security-report";
 import { handleUpdatePRDescription } from "../mcp/github-pr-server";
+import { DroidRunType } from "../run-type";
 import { redactCredentials } from "../utils/redact-credentials";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
 
@@ -142,48 +146,61 @@ const FAILURES: Record<PostCommandOptions["mode"], string> = {
   "security-full": "publish the security report",
 };
 
-// Opens a PR adding the report, as a full scan does in Actions. Nothing the
-// session changed is published, so every finding needs manual remediation.
+// Pushes the commits the session bundled to a new report branch, opens its PR
+// and renders its description with the scan's own handler: the steps a full
+// scan takes with its write token in Actions.
 async function publishSecurityReport(
   octokit: Octokits,
-  { owner, repo, expectedHead }: PostCommandOptions,
+  options: PostCommandOptions,
   text: string,
 ): Promise<string> {
-  const { review, provenance } = parseSecurityReport(text, expectedHead);
-  const outcomes = review.findings.map(({ id }) => ({
-    id,
-    disposition: "manual" as const,
-  }));
-  const body = renderSecurityReport({
-    state: review.findings.length ? "findings" : "clean",
-    findings: review.findings,
-    summary: review.summary,
-    securityReport: { ...provenance, outcomes },
-    repositoryUrl: `${GITHUB_SERVER_URL}/${owner}/${repo}`,
-  });
+  const { owner, repo, expectedHead, outputPath } = options;
+  const { review } = parseSecurityReport(text, expectedHead);
   const date = new Date().toISOString().slice(0, 10);
   const branch = `droid/security-report-${date}`;
-  const ref = `refs/heads/${branch}`;
-  await octokit.rest.git.createRef({ owner, repo, ref, sha: expectedHead });
-  await octokit.rest.repos.createOrUpdateFileContents({
-    owner,
-    repo,
-    branch,
-    path: `.factory/security/reports/security-report-${date}.md`,
-    message: `fix(security): Security scan report - ${date}`,
-    content: Buffer.from(body).toString("base64"),
-  });
-  const { data } = await octokit.rest.repos.get({ owner, repo });
+  const remote = `${GITHUB_SERVER_URL}/${owner}/${repo}.git`;
+  const env = {
+    ...process.env,
+    GIT_DIR: await mkdtemp(path.join(tmpdir(), "security-report-")),
+    GH_TOKEN: process.env.GITHUB_TOKEN,
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", ghAuthenticatedGit(args), { env, stdio: "pipe" });
+  git("init", "-q", "--bare");
+  git("fetch", "-q", "--depth=1", remote, expectedHead);
+  const bundle = path.join(path.dirname(outputPath), "security_report.bundle");
+  git("fetch", "-q", bundle, "HEAD");
+  git("push", "-q", remote, `FETCH_HEAD:refs/heads/${branch}`);
+  const { data: repository } = await octokit.rest.repos.get({ owner, repo });
   const findings = pluralize(review.findings.length, "finding");
-  const pr = await octokit.rest.pulls.create({
+  const { data: pr } = await octokit.rest.pulls.create({
     owner,
     repo,
     head: branch,
-    base: data.default_branch,
+    base: repository.default_branch,
     title: `fix(security): Security scan report - ${date} (${findings})`,
-    body,
+    body: "Droid is preparing the validated security report.",
   });
-  return pr.data.html_url;
+  // The handler takes the scan's context from the environment, where Actions
+  // puts it for its MCP server.
+  Object.assign(process.env, {
+    DROID_EXEC_RUN_TYPE: DroidRunType.SecurityScan,
+    SECURITY_REPORT_SOURCE_REVISION: expectedHead,
+    SECURITY_REPORT_BRANCH: branch,
+    SECURITY_REPORT_BASE_BRANCH: repository.default_branch,
+    SECURITY_REPORT_AUTHOR: pr.user.login,
+    SECURITY_REPORT_ACTOR: options.actor,
+    SECURITY_REPORT_TRIGGER_NUMBER: String(options.prNumber),
+  });
+  await handleUpdatePRDescription({
+    owner,
+    repo,
+    prNumber: pr.number,
+    body: text,
+    mode: "security-report",
+    octokit,
+  });
+  return pr.html_url;
 }
 
 export async function run(): Promise<void> {
