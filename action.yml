@@ -856,6 +856,39 @@ runs:
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: validated
 
+    # TASK27 TEST-ONLY OBSERVATION BEGIN
+    - name: TASK27 snapshot completed candidates
+      id: task27_candidates
+      if: steps.prepare.outputs.run_code_review == 'true' && steps.droid.outputs.conclusion == 'success'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 "$RUNNER_TEMP/task27-measure.py" candidates
+      env:
+        TASK23_REVIEW_OUTCOME: ${{ steps.droid.outcome }}
+        TASK27_PREPARED_HEAD: ${{ steps.prepare.outputs.review_head_sha }}
+
+    - name: TASK27 signal candidate boundary
+      if: steps.task27_candidates.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: task27-candidates-${{ github.run_id }}
+        path: ${{ runner.temp }}/task27-candidates.json
+        retention-days: 7
+        if-no-files-found: error
+
+    - name: TASK27 await controlled live head
+      if: steps.task27_candidates.outcome == 'success'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 "$RUNNER_TEMP/task27-measure.py" barrier
+      env:
+        GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
+        TASK27_PR: ${{ steps.prepare.outputs.pr_number }}
+        TASK27_PREPARED_HEAD: ${{ steps.prepare.outputs.review_head_sha }}
+    # TASK27 TEST-ONLY OBSERVATION END
+
     - name: Prepare validator
       id: prepare_validator
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true'
@@ -1597,6 +1630,29 @@ runs:
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.droid_validator.outputs.error_message || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
         PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || '' }}
+
+    # TASK27 TEST-ONLY FACTS BEGIN
+    - name: TASK27 observe actual stage outcomes
+      if: always() && steps.prepare.outputs.run_code_review == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 "$RUNNER_TEMP/task27-measure.py" facts
+      env:
+        GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
+        TASK27_PR: ${{ steps.prepare.outputs.pr_number }}
+        TASK27_PREPARED_HEAD: ${{ steps.prepare.outputs.review_head_sha }}
+        TASK27_CANDIDATE_OUTCOME: ${{ steps.droid.outcome }}
+        TASK27_CANDIDATE_CONCLUSION: ${{ steps.droid.outputs.conclusion }}
+        TASK27_VALIDATOR_OUTCOME: ${{ steps.droid_validator.outcome }}
+        TASK27_VALIDATOR_CONCLUSION: ${{ steps.droid_validator.outputs.conclusion }}
+        TASK27_VALIDATOR_SHOULD_RUN: ${{ steps.prepare_validator.outputs.validator_should_run }}
+        TASK27_VALIDATOR_SUPERSEDED: ${{ steps.prepare_validator.outputs.validator_superseded }}
+        TASK27_POST_OUTCOME: ${{ steps.post_review.outcome }}
+        TASK27_REVIEW_POSTED: ${{ steps.post_review.outputs.review_posted }}
+        TASK27_AUTOMATIC: ${{ steps.prepare.outputs.review_automatic }}
+        TASK27_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
+    # TASK27 TEST-ONLY FACTS END
 
     # Workflow artifacts are public on public repositories, so only a redacted
     # copy of selected files is ever staged, and only when asked for.
