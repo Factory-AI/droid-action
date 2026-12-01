@@ -19,13 +19,16 @@ import {
 } from "../../core/review/markers";
 import { planIncrementalReview } from "../../core/review/incremental";
 import {
+  parseReviewErrorCode,
   renderCheckRun,
   renderReviewSummary,
   renderReviewStateNote,
   renderStepSummary,
+  ReviewOutputBudgetError,
 } from "../../core/review/render";
 import type {
   CheckRunInput,
+  ReviewErrorCode,
   ReviewRenderInput,
 } from "../../core/review/render/types";
 import type { ReviewFinding } from "../../core/review/validated/types";
@@ -1010,11 +1013,56 @@ export async function advanceReviewLifecycle(options: {
   });
   await saveReviewLifecycle(run);
 }
+/**
+ * Picks the highest-priority failed step's error message together with that
+ * same step's structured error code so message and code never get mismatched
+ * across pipeline steps.
+ */
+export function selectStepError(
+  env: NodeJS.ProcessEnv,
+  options: { includePrepare?: boolean; preferPrepare?: boolean } = {},
+): { message?: string; code?: ReviewErrorCode } {
+  const candidates: Array<{ message?: string; code?: string }> = [
+    {
+      message: env.DROID_POST_ERROR_MESSAGE,
+      code: env.DROID_POST_ERROR_CODE,
+    },
+    {
+      message: env.DROID_VALIDATOR_ERROR_MESSAGE,
+      code: env.DROID_VALIDATOR_ERROR_CODE,
+    },
+    {
+      message: env.DROID_ERROR_MESSAGE,
+      code: env.DROID_ERROR_CODE,
+    },
+  ];
+  if (options.includePrepare !== false) {
+    const prepare = {
+      message: env.PREPARE_ERROR,
+      code: env.PREPARE_ERROR_CODE,
+    };
+    if (options.preferPrepare) {
+      candidates.unshift(prepare);
+    } else {
+      candidates.push(prepare);
+    }
+  }
+  for (const candidate of candidates) {
+    const message = candidate.message?.trim() || undefined;
+    const code = parseReviewErrorCode(candidate.code);
+    if (message || code) {
+      return { message, code };
+    }
+  }
+  return {};
+}
+
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
   run?: ReviewLifecycleRun;
   input?: ReviewRenderInput;
   error?: string;
+  errorCode?: ReviewErrorCode;
 }): Promise<void> {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
   if (!run || run.completed) return;
@@ -1025,7 +1073,13 @@ export async function finishReviewLifecycle(options: {
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
-    ...(failed ? { state: "failed", error: options.error } : {}),
+    ...(failed
+      ? {
+          state: "failed",
+          error: options.error,
+          ...(options.errorCode ? { errorCode: options.errorCode } : {}),
+        }
+      : {}),
     ...(run.superseded
       ? {
           state: "skipped",
@@ -1056,6 +1110,9 @@ export async function finishReviewLifecycle(options: {
           ? error.message
           : "The rendered review exceeded the platform output limit.",
       ),
+      ...(error instanceof ReviewOutputBudgetError
+        ? { errorCode: error.errorCode }
+        : {}),
       jobUrl: input.jobUrl,
     };
     summary = redactCredentials(renderReviewSummary(input));

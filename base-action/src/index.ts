@@ -6,6 +6,7 @@ import { IsolatedDroidError, runDroid } from "./run-droid";
 import { setupDroidSettings } from "./setup-droid-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { createCommandProfile, type CommandProfile } from "./command-profile";
+import { parseDroidErrorCode } from "./utils/error-codes";
 import { redactCredentials } from "./utils/redact-credentials";
 import { resolve } from "path";
 
@@ -47,6 +48,13 @@ async function run() {
       isolatedProfile: profile,
     });
   } catch (error) {
+    const errorCode =
+      error && typeof error === "object" && "errorCode" in error
+        ? parseDroidErrorCode((error as { errorCode?: unknown }).errorCode)
+        : undefined;
+    if (errorCode) {
+      core.setOutput("error_code", errorCode);
+    }
     core.setFailed(redactCredentials(`Action failed with error: ${error}`));
     core.setOutput("conclusion", "failure");
     if (profile) {

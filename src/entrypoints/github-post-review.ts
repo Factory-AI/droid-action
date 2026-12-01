@@ -80,6 +80,7 @@ import {
   type ReviewSessionIdentity,
 } from "../github/operations/review-lifecycle";
 import {
+  classifyActionErrorCode,
   isPermissionError,
   optionalGitHubOperation,
   reviewCheckConclusion,
@@ -959,8 +960,12 @@ async function markPreviousReviewsStale(
 if (import.meta.main) {
   run().catch((error) => {
     const message = errorMessage(error);
+    const errorCode = classifyActionErrorCode(error);
     console.error("github-post-review failed:", message);
     core.setOutput("conclusion", "failure");
+    if (errorCode) {
+      core.setOutput("error_code", errorCode);
+    }
     core.setOutput("error_message", message);
     process.exit(1);
   });

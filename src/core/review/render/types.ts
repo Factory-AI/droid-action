@@ -1,3 +1,4 @@
+import { DROID_ERROR_CODES } from "../../../../base-action/src/utils/error-codes";
 import type { ReviewState } from "../markers";
 import type { SecurityReportProvenance } from "../security-report";
 import type {
@@ -5,6 +6,31 @@ import type {
   ReviewFinding,
   ReviewSummaryData,
 } from "../validated/types";
+
+export const ACTION_REVIEW_ERROR_CODES = [
+  "fork_secrets_unavailable",
+  "diff_unavailable",
+  "output_too_large",
+] as const;
+
+export const REVIEW_ERROR_CODES = [
+  ...DROID_ERROR_CODES,
+  ...ACTION_REVIEW_ERROR_CODES,
+] as const;
+
+export type ReviewErrorCode = (typeof REVIEW_ERROR_CODES)[number];
+
+const REVIEW_ERROR_CODE_SET: ReadonlySet<string> = new Set(REVIEW_ERROR_CODES);
+
+export function parseReviewErrorCode(
+  value: unknown,
+): ReviewErrorCode | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return REVIEW_ERROR_CODE_SET.has(trimmed)
+    ? (trimmed as ReviewErrorCode)
+    : undefined;
+}
 
 export type BadgeMode = "image" | "emoji" | "text";
 export type RenderOptions = {
@@ -51,6 +77,7 @@ export type ReviewRenderInput = RenderOptions & {
   previousBody?: string;
   previousHead?: string;
   error?: string;
+  errorCode?: ReviewErrorCode;
   skipReason?: string;
   unchangedSuggestions?: number;
   reviewState?: ReviewState;
