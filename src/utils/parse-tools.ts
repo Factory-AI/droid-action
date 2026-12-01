@@ -55,6 +55,7 @@ export function normalizeDroidArgs(args: string): string {
  * mutation tools after the action deliberately removed them.
  */
 export function stripToolSelectionArgs(args: string): string {
+  // Preserve arguments unrelated to tool selection.
   return args
     .replace(
       /(?:^|\s)--(?:enabled-tools|disabled-tools)\s+(?:"[^"]*"|'[^']*'|[^\s]+)/g,
