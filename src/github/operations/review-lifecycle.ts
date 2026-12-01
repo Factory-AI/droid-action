@@ -875,7 +875,7 @@ export async function prepareReviewLifecycle(options: {
     warn(
       "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
-  const jobUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${options.context.runId}`;
+  const jobUrl = reviewJobUrl(run);
   run.checkId = await createReviewCheck({
     octokit: checkClient(options.octokit),
     owner,
@@ -1010,10 +1010,8 @@ export async function advanceReviewLifecycle(options: {
   });
   await saveReviewLifecycle(run);
 }
-function reviewJobUrl(run: ReviewLifecycleRun): string | undefined {
-  return run.runId
-    ? `${GITHUB_SERVER_URL}/${run.owner}/${run.repo}/actions/runs/${run.runId}`
-    : undefined;
+function reviewJobUrl(run: ReviewLifecycleRun): string {
+  return `${GITHUB_SERVER_URL}/${run.owner}/${run.repo}/actions/runs/${run.runId}`;
 }
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1035,7 +1033,7 @@ export async function finishReviewLifecycle(options: {
       ? {
           state: "failed",
           error: options.error,
-          jobUrl: prior.jobUrl ?? reviewJobUrl(run),
+          jobUrl: prior.jobUrl ?? (run.runId ? reviewJobUrl(run) : undefined),
         }
       : {}),
     ...(run.superseded

@@ -24,6 +24,7 @@ import {
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
+import { GITHUB_SERVER_URL } from "../../src/github/api/config";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -1702,7 +1703,7 @@ describe("review lifecycle production boundaries", () => {
     const body = f.body();
     expect(body).toContain("**Droid couldn't finish this review.**");
     expect(body).toContain(error);
-    expect(body).toContain("https://github.com/o/r/actions/runs/123");
+    expect(body).toContain(`${GITHUB_SERVER_URL}/o/r/actions/runs/123`);
     expect(
       f.calls.filter((call) => call.method === "createComment"),
     ).toHaveLength(0);
