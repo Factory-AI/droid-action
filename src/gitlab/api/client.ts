@@ -390,7 +390,7 @@ export class GitlabClient {
   addAward(
     projectId: string | number,
     mrIid: number,
-    name: "eyes" | "tada" | "confused",
+    name: "eyes" | "tada",
   ): Promise<GitlabAward> {
     return this.request(
       `${this.projectPath(projectId)}/merge_requests/${mrIid}/award_emoji`,

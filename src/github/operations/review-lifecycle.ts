@@ -875,7 +875,7 @@ export async function prepareReviewLifecycle(options: {
     warn(
       "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
-  const jobUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${options.context.runId}`;
+  const jobUrl = reviewJobUrl(run);
   run.checkId = await createReviewCheck({
     octokit: checkClient(options.octokit),
     owner,
@@ -1010,6 +1010,9 @@ export async function advanceReviewLifecycle(options: {
   });
   await saveReviewLifecycle(run);
 }
+function reviewJobUrl(run: ReviewLifecycleRun): string {
+  return `${GITHUB_SERVER_URL}/${run.owner}/${run.repo}/actions/runs/${run.runId}`;
+}
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
   run?: ReviewLifecycleRun;
@@ -1019,13 +1022,20 @@ export async function finishReviewLifecycle(options: {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
   if (!run || run.completed) return;
   const failed = !!options.error;
+  const prior = options.input ?? run.renderInput ?? { state: "failed" };
   let input: ReviewRenderInput = {
-    ...(options.input ?? run.renderInput ?? { state: "failed" }),
+    ...prior,
     head: run.head,
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
-    ...(failed ? { state: "failed", error: options.error } : {}),
+    ...(failed
+      ? {
+          state: "failed",
+          error: options.error,
+          jobUrl: prior.jobUrl ?? (run.runId ? reviewJobUrl(run) : undefined),
+        }
+      : {}),
     ...(run.superseded
       ? {
           state: "skipped",
@@ -1156,12 +1166,8 @@ export async function finishReviewLifecycle(options: {
               reaction_id: id,
             });
     }, warn);
-    const content =
-      failed || input.state === "failed"
-        ? "confused"
-        : input.state === "clean"
-          ? "hooray"
-          : undefined;
+    // Failures are explained by the summary above, not an ambiguous reaction.
+    const content = input.state === "clean" ? "hooray" : undefined;
     if (content)
       await optionalGitHubOperation(async () => {
         if (!(await ownsReviewSummary(options.octokit, run, true))) return;

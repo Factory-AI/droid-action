@@ -94,7 +94,7 @@ spec:
       description: "image, emoji, or text. Effective default: image."
       default: ""
     review_reactions:
-      description: "eyes / tada (clean) / confused lifecycle awards. Default: true."
+      description: "eyes / tada (clean) lifecycle awards; a failed run is explained in the review note instead. Default: true."
       default: ""
     review_check_run:
       description: "Publish Droid Review commit status (GitLab check-run analog). Default: true."
