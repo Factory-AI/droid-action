@@ -36,6 +36,14 @@ describe("isUsageLimitError", () => {
         "Your standard model budget is exhausted. You have been switched to kimi-k3 (Droid Core)",
       ),
     ).toBe(true);
+    expect(
+      isUsageLimitError("Token usage limit reached for this billing period."),
+    ).toBe(true);
+    expect(
+      isUsageLimitError(
+        "Droid could not run because a usage limit was reached: Token usage limit reached for this billing period.",
+      ),
+    ).toBe(true);
   });
 
   test("ignores other failures", () => {

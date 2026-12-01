@@ -8,6 +8,7 @@ import {
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
+import { isUsageLimitError } from "../../../../base-action/src/utils/usage-limit-error";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -348,7 +349,10 @@ export function friendlyReviewError(
       retry:
         "Update the FACTORY_API_KEY secret, then comment `@droid review` to retry.",
     };
-  if (/429|rate.?limit|quota|credit/.test(value))
+  if (
+    isUsageLimitError(error) ||
+    /429|rate.?limit|usage.?limit|quota|credit/.test(value)
+  )
     return {
       message: "A rate limit or usage quota stopped this review.",
       retry:
@@ -366,7 +370,7 @@ export function friendlyReviewError(
       retry:
         "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
     };
-  if (/too large|context.*limit|token.*limit/.test(value))
+  if (/too large|context.*limit|token.?limit/.test(value))
     return {
       message: "This change is too large to review in one run.",
       retry: `Split the change into smaller ${platform === "gitlab" ? "MRs" : "PRs"}, then comment \`@droid review\` to retry.`,

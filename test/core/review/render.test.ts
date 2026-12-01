@@ -6,9 +6,11 @@ import { normalizeFinding } from "../../../src/core/review/validated/finding";
 import {
   escapeMarkdown,
   fenced,
+  friendlyReviewError,
   pluralize,
   redactSecrets,
   relativeTime,
+  renderCheckRun,
   renderInlineComment,
   renderReviewSummary,
   renderStepSummary,
@@ -405,6 +407,40 @@ describe("shared rendering helpers", () => {
     );
     expect(validateRenderedMarkdown("</details>")).toContain(
       "Unmatched closing details tag",
+    );
+  });
+  it("classifies usage-limit errors as quota errors rather than oversized changes", () => {
+    const billingError =
+      "Droid could not run because a usage limit was reached: Token usage limit reached for this billing period.";
+    for (const error of [
+      billingError,
+      "402 Insufficient Balance",
+      "You've reached your 5-hour standard usage limit (resets in 1h 0min).",
+    ]) {
+      expect(friendlyReviewError(error).message).toBe(
+        "A rate limit or usage quota stopped this review.",
+      );
+    }
+    const summary = renderReviewSummary({
+      state: "failed",
+      head: "abcdef0",
+      error: billingError,
+    });
+    expect(summary).toContain(
+      "A rate limit or usage quota stopped this review.",
+    );
+    expect(summary).not.toContain("too large");
+    expect(summary).not.toContain("smaller PRs");
+    expect(
+      renderCheckRun({
+        state: "failed",
+        phase: "completed",
+        head: "abcdef0",
+        error: billingError,
+      }).summary,
+    ).toBe("A rate limit or usage quota stopped this review.");
+    expect(friendlyReviewError("Request exceeds token limit").message).toBe(
+      "This change is too large to review in one run.",
     );
   });
 });
