@@ -225,11 +225,7 @@ async function run(): Promise<void> {
       client,
       target.projectId,
       target.mrIid,
-      input.state === "failed"
-        ? "failed"
-        : input.state === "clean"
-          ? "clean"
-          : "done",
+      input.state === "clean" ? "clean" : "done",
       config.review_reactions,
       lifecycleAward,
     );

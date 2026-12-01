@@ -24,6 +24,7 @@ import {
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
+import { GITHUB_SERVER_URL } from "../../src/github/api/config";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -1824,9 +1825,32 @@ describe("review lifecycle production boundaries", () => {
     });
     expect(f.body()).toContain("couldn't finish");
     expect(
-      f.calls.filter((call) => call.method === "reactionCreate").at(-1)?.input
-        .content,
-    ).toBe("confused");
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
+  });
+  it("explains a failed run in the existing summary instead of a confused reaction", async () => {
+    const f = fixture();
+    await f.prepare();
+    const error =
+      "Error during droid execution: 402 Token usage limit reached for this billing period.";
+    await finishReviewLifecycle({ octokit: f.octokit, error });
+    const body = f.body();
+    expect(body).toContain("**Droid couldn't finish this review.**");
+    expect(body).toContain(error);
+    expect(body).toContain(`${GITHUB_SERVER_URL}/o/r/actions/runs/123`);
+    expect(
+      f.calls.filter((call) => call.method === "createComment"),
+    ).toHaveLength(0);
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
   });
   it("does not let marker-shaped human thread roots authorize resolution", async () => {
     const f = fixture();

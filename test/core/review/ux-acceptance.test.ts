@@ -728,11 +728,9 @@ describe("review UX production boundaries", () => {
       const reactions = api.calls.filter((call) =>
         call.url.pathname.endsWith("/reactions"),
       );
-      expect(
-        reactions.every((call) =>
-          ["hooray", "confused"].includes(String(call.body.content)),
-        ),
-      ).toBe(true);
+      expect(reactions.every((call) => call.body.content === "hooray")).toBe(
+        true,
+      );
     });
   }
 
@@ -809,7 +807,7 @@ describe("review UX production boundaries", () => {
       false,
     );
     expect(api.calls.some((call) => call.body.content === "confused")).toBe(
-      true,
+      false,
     );
   });
 
