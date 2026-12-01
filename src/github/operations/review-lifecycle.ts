@@ -908,8 +908,10 @@ export async function prepareReviewLifecycle(options: {
   };
   const rendered = renderReviewSummary(input);
   const body = `${config.review_summary === "description" ? renderReviewStateNote(state) : rendered}\n\n${sessionMarker(run, "active")}`;
+  // If the lookup failed we can't tell whether a summary already exists, so
+  // creating one could duplicate it.
   const response =
-    config.review_summary === "off"
+    config.review_summary === "off" || (lookupFailed && !run.commentId)
       ? undefined
       : await optionalGitHubOperation<{ data: { id: number } }>(
           () =>
