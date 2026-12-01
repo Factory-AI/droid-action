@@ -4,6 +4,11 @@ import type {
   ReviewSeverity,
 } from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
+import {
+  githubRetryDelayMs,
+  isGitHubPermissionError,
+  isGitHubRateLimitError,
+} from "../api/errors";
 
 export type ReviewCheckConclusion = "success" | "neutral" | "failure";
 export type ReviewCheckPolicy = {
@@ -41,31 +46,28 @@ export function reviewCheckConclusion(
   return blocking ? "failure" : open.length > 0 ? "neutral" : "success";
 }
 
-export function isPermissionError(error: unknown): boolean {
-  return (
-    !!error &&
-    typeof error === "object" &&
-    "status" in error &&
-    (error.status === 401 || error.status === 403 || error.status === 404)
-  );
-}
+export const isPermissionError = isGitHubPermissionError;
 
 /** A shared per-run callback deduplicates warnings across checks, reactions, and threads. */
 export async function optionalGitHubOperation<T>(
   operation: () => Promise<T>,
   warn: (message: string) => void,
   maxAttempts = 3,
+  shouldRetry: (error: Error) => boolean = (error) => !isPermissionError(error),
 ): Promise<T | undefined> {
   try {
     return await retryWithBackoff(operation, {
       maxAttempts,
       initialDelayMs: 250,
       maxDelayMs: 1000,
-      shouldRetry: (error) => !isPermissionError(error),
+      shouldRetry,
+      getRetryDelayMs: githubRetryDelayMs,
     });
-  } catch {
+  } catch (error) {
     warn(
-      "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
+      isGitHubRateLimitError(error)
+        ? "Droid could not update all review metadata due to GitHub API rate limits. The review result is unchanged."
+        : "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
     );
     return undefined;
   }

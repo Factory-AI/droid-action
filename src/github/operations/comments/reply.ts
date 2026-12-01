@@ -1,5 +1,6 @@
 import { redactCredentials } from "../../../utils/redact-credentials";
 import { retryWithBackoff } from "../../../utils/retry";
+import { githubRetryDelayMs, isGitHubRateLimitError } from "../../api/errors";
 
 type ReplyClient = {
   rest: {
@@ -65,8 +66,10 @@ export async function replyToPullRequestComment({
       {
         initialDelayMs: 1000,
         maxDelayMs: 4000,
-        // A rejected 429 is safe to repeat. An unknown POST result is not.
-        shouldRetry: (error) => "status" in error && error.status === 429,
+        // A rejected rate limit (429 or GitHub 403 rate limit) is safe to
+        // repeat. An unknown POST result is not.
+        shouldRetry: (error) => isGitHubRateLimitError(error),
+        getRetryDelayMs: githubRetryDelayMs,
       },
     );
   } catch (error) {

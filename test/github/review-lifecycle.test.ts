@@ -471,14 +471,114 @@ describe("review lifecycle production boundaries", () => {
     expect(result.skipReason).toContain("paused");
     expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
   });
-  it("QA75 2141 does not retry a permission-denied summary lookup", async () => {
+  it("QA75 2141 does not retry a permission-denied summary lookup and avoids duplicate comment creation", async () => {
     const f = fixture([]);
     const lookup = spyOn(
       f.octokit.rest.issues,
       "listComments",
     ).mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));
-    await f.prepare();
+    const result = await f.prepare();
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(result.commentId).toBe(0);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+  });
+  it("retries GitHub 403 rate-limited summary lookup and reuses the existing sticky comment", async () => {
+    const f = fixture();
+    const list = f.octokit.rest.issues.listComments;
+    let attempts = 0;
+    spyOn(f.octokit.rest.issues, "listComments").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++attempts === 1)
+        throw Object.assign(
+          new Error("API rate limit exceeded for installation ID 39404519."),
+          { status: 403 },
+        );
+      return list(input);
+    }) as typeof list);
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    const result = await f.prepare();
+    expect(attempts).toBe(2);
+    expect(result.commentId).toBe(40);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(true);
+  });
+  it("never falls through to createComment when rate-limited summary lookup exhausts retries", async () => {
+    const f = fixture([]);
+    const warnings: string[] = [];
+    spyOn(core, "warning").mockImplementation((msg) => {
+      warnings.push(String(msg));
+    });
+    const lookup = spyOn(
+      f.octokit.rest.issues,
+      "listComments",
+    ).mockRejectedValue(
+      Object.assign(
+        new Error("API rate limit exceeded for installation ID 39404519."),
+        { status: 403 },
+      ),
+    );
+    const result = await f.prepare();
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(result.commentId).toBe(0);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+    expect(warnings.some((w) => w.includes("rate limits"))).toBe(true);
+  });
+  it("retries 403 rate-limited getComment in loadBoundReviewLifecycle", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    const getComment = f.octokit.rest.issues.getComment;
+    let attempts = 0;
+    spyOn(f.octokit.rest.issues, "getComment").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++attempts === 1)
+        throw Object.assign(
+          new Error("API rate limit exceeded for installation ID 39404519."),
+          { status: 403 },
+        );
+      return getComment(input);
+    }) as typeof getComment);
+    const loaded = await loadBoundReviewLifecycle(f.octokit);
+    expect(attempts).toBe(2);
+    expect(loaded?.commentId).toBe(40);
+  });
+  it("retries createComment on explicit 403 rate limits but not on ambiguous 503 failures", async () => {
+    const f1 = fixture([]);
+    spyOn(f1.octokit.rest.issues, "listComments").mockResolvedValue({
+      data: [],
+    } as any);
+    let rateLimitedCalls = 0;
+    const origCreate = f1.octokit.rest.issues.createComment;
+    spyOn(f1.octokit.rest.issues, "createComment").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++rateLimitedCalls === 1)
+        throw Object.assign(new Error("API rate limit exceeded"), {
+          status: 403,
+        });
+      return origCreate(input);
+    }) as typeof origCreate);
+    const res1 = await f1.prepare();
+    expect(rateLimitedCalls).toBe(2);
+    expect(res1.commentId).toBe(40);
+
+    const f2 = fixture([]);
+    spyOn(f2.octokit.rest.issues, "listComments").mockResolvedValue({
+      data: [],
+    } as any);
+    let serverErrorCalls = 0;
+    spyOn(f2.octokit.rest.issues, "createComment").mockImplementation(
+      (async () => {
+        serverErrorCalls += 1;
+        throw Object.assign(new Error("ambiguous 503"), { status: 503 });
+      }) as unknown as typeof origCreate,
+    );
+    const res2 = await f2.prepare();
+    expect(serverErrorCalls).toBe(1);
+    expect(res2.commentId).toBe(0);
   });
   for (const enabled of [false, true]) {
     it(`QA75 4138 honors prepared reaction=${enabled} over contrary ambient config`, async () => {

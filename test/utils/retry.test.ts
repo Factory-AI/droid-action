@@ -90,4 +90,34 @@ describe("retryWithBackoff", () => {
     expect(attempts).toBe(1);
     expect(timeoutSpy).not.toHaveBeenCalled();
   });
+
+  it("honors getRetryDelayMs when provided and falls back to backoff when undefined", async () => {
+    let attempts = 0;
+
+    const result = await retryWithBackoff(
+      async () => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw Object.assign(new Error(`attempt ${attempts}`), {
+            overrideMs: attempts === 1 ? 750 : undefined,
+          });
+        }
+        return "ok";
+      },
+      {
+        maxAttempts: 3,
+        initialDelayMs: 10,
+        backoffFactor: 2,
+        getRetryDelayMs: (error) =>
+          (error as Error & { overrideMs?: number }).overrideMs,
+      },
+    );
+
+    expect(result).toBe("ok");
+    expect(attempts).toBe(3);
+    const delays = timeoutSpy.mock.calls.map(
+      (call: Parameters<typeof setTimeout>) => call[1]! as number,
+    );
+    expect(delays).toEqual([750, 20]);
+  });
 });

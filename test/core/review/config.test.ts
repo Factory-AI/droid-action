@@ -344,4 +344,58 @@ describe("trusted base review configuration", () => {
       }),
     ).rejects.toThrow("regular UTF-8");
   });
+
+  it("retries GitHub 403 rate limits but not 403 permission denials when reading base config", async () => {
+    let rateLimitedCalls = 0;
+    const config = await loadReviewUxConfigFromBase({
+      client: {
+        rest: {
+          pulls: {
+            get: async () => {
+              rateLimitedCalls += 1;
+              if (rateLimitedCalls === 1) {
+                throw Object.assign(new Error("API rate limit exceeded"), {
+                  status: 403,
+                });
+              }
+              return { data: { base: { sha: "a".repeat(40) } } };
+            },
+          },
+          repos: {
+            getContent: async () => {
+              throw Object.assign(new Error("missing"), { status: 404 });
+            },
+          },
+          git,
+        },
+      },
+      owner: "owner",
+      repo: "repo",
+      prNumber: 7,
+    });
+    expect(rateLimitedCalls).toBe(2);
+    expect(config.review_depth).toBe("deep");
+
+    let forbiddenCalls = 0;
+    await expect(
+      loadReviewUxConfigFromBase({
+        client: {
+          rest: {
+            pulls: {
+              get: async () => {
+                forbiddenCalls += 1;
+                throw Object.assign(new Error("Forbidden"), { status: 403 });
+              },
+            },
+            repos: { getContent: async () => ({ data: {} }) },
+            git,
+          },
+        },
+        owner: "owner",
+        repo: "repo",
+        prNumber: 7,
+      }),
+    ).rejects.toThrow("Forbidden");
+    expect(forbiddenCalls).toBe(1);
+  });
 });

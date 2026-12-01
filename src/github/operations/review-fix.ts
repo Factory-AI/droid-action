@@ -2,6 +2,11 @@ import type { Octokits } from "../api/client";
 import { retryWithBackoff } from "../../utils/retry";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
+  getHttpStatus,
+  githubRetryDelayMs,
+  isGitHubRateLimitError,
+} from "../api/errors";
+import {
   assertFixPath,
   chooseFixTarget,
   fixProposalSchema,
@@ -10,7 +15,11 @@ import {
 } from "../../core/review/fix";
 import { details, fenced, prose } from "../../core/review/render";
 
-const retryOptions = { initialDelayMs: 1000, maxDelayMs: 4000 };
+const retryOptions = {
+  initialDelayMs: 1000,
+  maxDelayMs: 4000,
+  getRetryDelayMs: githubRetryDelayMs,
+};
 export type FixBinding = {
   owner: string;
   repo: string;
@@ -387,12 +396,7 @@ export async function publishReviewFix(
 }
 
 function isPermissionFailure(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    Number(error.status) === 403
-  );
+  return getHttpStatus(error) === 403 && !isGitHubRateLimitError(error);
 }
 function diffPreview(
   path: string,
