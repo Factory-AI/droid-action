@@ -243,6 +243,37 @@ describe("trusted base review configuration", () => {
     ).toBeNull();
   });
 
+  it("keeps the GitHub opening-event wording when opened is disabled", () => {
+    expect(
+      automaticReviewSkipReason({
+        config: resolveReviewUxConfig({
+          inputs: { review_auto_triggers: "synchronize" },
+        }),
+        draft: false,
+        eventAction: "opened",
+        manual: false,
+      }),
+    ).toBe(
+      "automatic reviews of newly opened pull requests are turned off for this repository",
+    );
+  });
+
+  it.each(["unrecognized", "toString", "constructor"])(
+    "uses the quoted-event fallback for %s",
+    (eventAction) => {
+      expect(
+        automaticReviewSkipReason({
+          config: resolveReviewUxConfig(),
+          draft: false,
+          eventAction,
+          manual: false,
+        }),
+      ).toBe(
+        `automatic reviews of "${eventAction}" events are turned off for this repository`,
+      );
+    },
+  );
+
   it("falls back to deep for unknown action depth and warns without echoing input", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});
     try {

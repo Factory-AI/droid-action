@@ -398,6 +398,7 @@ async function run(): Promise<void> {
         draft: mr.draft,
         eventAction,
         manual: !automatic,
+        platform: "gitlab",
       }) ?? undefined;
   const diffHash = createHash("sha256")
     .update(buildDiffContent(fullChanges))
