@@ -303,6 +303,14 @@ export function shouldIgnoreReviewPath(
   );
 }
 
+const AUTO_TRIGGER_DESCRIPTIONS: Record<string, string> = {
+  opened: "newly opened pull requests",
+  reopened: "reopened pull requests",
+  synchronize: "new pushes",
+  ready_for_review: "pull requests marked ready for review",
+  edited: "pull request edits",
+};
+
 export function automaticReviewSkipReason(options: {
   config: ReviewUxConfig;
   draft: boolean;
@@ -315,7 +323,11 @@ export function automaticReviewSkipReason(options: {
   if (
     options.eventAction &&
     !options.config.review_auto_triggers.includes(options.eventAction)
-  )
-    return `automatic trigger ${options.eventAction} is disabled`;
+  ) {
+    const events =
+      AUTO_TRIGGER_DESCRIPTIONS[options.eventAction] ??
+      `"${options.eventAction}" events`;
+    return `automatic reviews of ${events} are turned off for this repository`;
+  }
   return null;
 }

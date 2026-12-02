@@ -220,7 +220,19 @@ describe("trusted base review configuration", () => {
         manual: false,
         eventAction: "edited",
       }),
-    ).toContain("disabled");
+    ).toBe(
+      "automatic reviews of pull request edits are turned off for this repository",
+    );
+    expect(
+      automaticReviewSkipReason({
+        config: { ...config, review_auto_triggers: ["opened"] },
+        draft: false,
+        manual: false,
+        eventAction: "synchronize",
+      }),
+    ).toBe(
+      "automatic reviews of new pushes are turned off for this repository",
+    );
     expect(
       automaticReviewSkipReason({
         config,
