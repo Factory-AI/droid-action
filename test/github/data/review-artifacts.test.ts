@@ -197,6 +197,60 @@ describe("review-artifacts", () => {
   });
 });
 
+it("returns original selected paths without exposing them in prompt artifacts", async () => {
+  const tempDir = await fsPromises.mkdtemp(
+    join(tmpdir(), "droid-review-diff-"),
+  );
+  const directory = "fixture-directory-to-redact";
+  const previousToken = process.env.GITHUB_TOKEN;
+  const previousLifecycle = process.env.REVIEW_LIFECYCLE_PATH;
+  process.env.GITHUB_TOKEN = directory;
+  process.env.REVIEW_LIFECYCLE_PATH = join(tempDir, "review_lifecycle.json");
+  const original = `diff --git a/src/${directory}/x.ts b/src/${directory}/x.ts\n`;
+  const exec = spyOn(childProcess, "execSync").mockImplementation(((
+    command: string,
+  ) => {
+    if (command.includes(" diff ")) return original;
+    return "false\n";
+  }) as typeof childProcess.execSync);
+  try {
+    const result = await computeReviewArtifacts({
+      baseRef: "main",
+      tempDir,
+      octokit: mockCommentPages([[]], [[]]),
+      owner: "owner",
+      repo: "repo",
+      prNumber: 99,
+      title: "Test PR",
+      body: "Test body",
+    });
+    expect(result.selectedPaths).toEqual({
+      paths: [`src/${directory}/x.ts`, `src/${directory}/x.ts`],
+      hasChanges: true,
+    });
+    const diff = await fsPromises.readFile(result.diffPath, "utf8");
+    expect(diff).toBe(
+      "diff --git a/src/[REDACTED]/x.ts b/src/[REDACTED]/x.ts\n",
+    );
+    const manifest = await fsPromises.readFile(
+      join(tempDir, "droid-prompts", "review_files.json"),
+      "utf8",
+    );
+    expect(JSON.parse(manifest)).toEqual({
+      reviewed: ["src/[REDACTED]/x.ts"],
+      skipped: [],
+    });
+  } finally {
+    exec.mockRestore();
+    if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = previousToken;
+    if (previousLifecycle === undefined)
+      delete process.env.REVIEW_LIFECYCLE_PATH;
+    else process.env.REVIEW_LIFECYCLE_PATH = previousLifecycle;
+    await fsPromises.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 function mockCommentPages(
   issuePages: readonly (readonly unknown[])[],
   reviewPages: readonly (readonly unknown[])[],

@@ -20,7 +20,8 @@ export async function fetchAndStoreReviewGuidelines(opts: {
   repo: string;
   baseRef: string;
   tempDir: string;
-  diffPath?: string;
+  diffPath: string;
+  selectedPaths?: { paths: readonly string[]; hasChanges: boolean };
   retryDelayMs?: number;
 }): Promise<RepoReviewGuidelines | undefined> {
   const { octokit, owner, repo, baseRef, tempDir, diffPath, retryDelayMs } =
@@ -29,6 +30,7 @@ export async function fetchAndStoreReviewGuidelines(opts: {
     ref: baseRef,
     promptsDir: `${tempDir}/droid-prompts`,
     diffPath,
+    selectedPaths: opts.selectedPaths,
     read: async (path, ref) => {
       try {
         const response = await retryWithBackoff(

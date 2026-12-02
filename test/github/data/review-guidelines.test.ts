@@ -45,6 +45,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "develop",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
     });
 
     expect(spy).toHaveBeenCalledWith({
@@ -75,6 +77,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 
@@ -101,6 +105,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 
@@ -120,6 +126,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 

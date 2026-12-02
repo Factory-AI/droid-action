@@ -28,6 +28,8 @@ describe("prepareReviewGuidelines", () => {
     const result = await prepareReviewGuidelines({
       ref: "release/2.0",
       promptsDir: "/tmp/p",
+      diffPath: "/tmp/p/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       read: async (filePath, ref) => {
         calls.push([filePath, ref]);
         return "---\nname: review-guidelines\n---\n# Rules\n- one\n";
@@ -53,6 +55,8 @@ describe("prepareReviewGuidelines", () => {
     const result = await prepareReviewGuidelines({
       ref: "main",
       promptsDir: "/tmp/p",
+      diffPath: "/tmp/p/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       read: async () => null,
     });
 
@@ -64,6 +68,8 @@ describe("prepareReviewGuidelines", () => {
     const result = await prepareReviewGuidelines({
       ref: "main",
       promptsDir: "/tmp/p",
+      diffPath: "/tmp/p/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       read: async () => "---\nname: review-guidelines\n---\n",
     });
 
@@ -77,6 +83,8 @@ describe("prepareReviewGuidelines", () => {
     const result = await prepareReviewGuidelines({
       ref: "main",
       promptsDir: "/tmp/p",
+      diffPath: "/tmp/p/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       read: async () => {
         throw new Error("rate limited");
       },
@@ -172,11 +180,37 @@ describe("prepareReviewGuidelines", () => {
           return "Global rules";
         },
       });
-      expect(calls).toEqual([".factory/skills/review-guidelines/SKILL.md"]);
-      expect(result?.body).toBe("Global rules");
+      expect(calls).toEqual([
+        ".factory/skills/review-guidelines/SKILL.md",
+        "REVIEW.md",
+      ]);
+      expect(result?.body).toContain("Scope: entire repository");
     } finally {
       readDiff.mockRestore();
     }
+  });
+
+  it("keeps safe ancestors when only the basename or a deeper segment is unsafe", async () => {
+    const calls: string[] = [];
+    await prepareReviewGuidelines({
+      ref: "main",
+      promptsDir: "/tmp/p",
+      diffPath: "/tmp/p/pr.diff",
+      selectedPaths: {
+        hasChanges: true,
+        paths: ["frontend/path%2Fparams.json", "assets/%2e%2e/logo.png"],
+      },
+      read: async (path) => {
+        calls.push(path);
+        return null;
+      },
+    });
+    expect(calls).toEqual([
+      ".factory/skills/review-guidelines/SKILL.md",
+      "REVIEW.md",
+      "assets/REVIEW.md",
+      "frontend/REVIEW.md",
+    ]);
   });
 
   it("uses Git's actual rename and copy names instead of guessing sibling paths", async () => {

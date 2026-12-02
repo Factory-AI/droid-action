@@ -6,6 +6,7 @@ import {
   stripSkillFrontmatter,
 } from "../prompts/guidelines";
 import { reviewPathsFromDiff } from "../validated/diff";
+import { redactCredentials } from "../../../utils/redact-credentials";
 
 /** Basename of the on-disk copy, next to the diff and description. */
 export const REVIEW_GUIDELINES_ARTIFACT = "review_guidelines.md";
@@ -37,7 +38,8 @@ export type StoredReviewGuidelines = Pick<
 export async function prepareReviewGuidelines(opts: {
   ref: string;
   promptsDir: string;
-  diffPath?: string;
+  diffPath: string;
+  selectedPaths?: { paths: readonly string[]; hasChanges: boolean };
   read: (filePath: string, ref: string) => Promise<string | null>;
 }): Promise<RepoReviewGuidelines | undefined> {
   const { ref, promptsDir, diffPath, read } = opts;
@@ -45,9 +47,12 @@ export async function prepareReviewGuidelines(opts: {
   const global = await readGlobalGuidelines(source, () =>
     read(REVIEW_GUIDELINES_SKILL_PATH, ref),
   );
-  const scoped = diffPath
-    ? await readScopedGuidelines(diffPath, ref, read)
-    : [];
+  const scoped = await readScopedGuidelines(
+    diffPath,
+    ref,
+    read,
+    opts.selectedPaths,
+  );
   const body = scoped.length
     ? [
         SCOPED_PREAMBLE,
@@ -109,22 +114,23 @@ function scopedDirectories(paths: Iterable<string>): string[] {
   const directories = new Map<string, number>();
   for (const path of paths) {
     const segments = path.split("/");
-    if (
-      /[\\\x00-\x1f\x7f-\x9f]|^[a-z]:|%(?:25|2e|2f|5c)/i.test(path) ||
-      segments.some(
-        (segment) => !segment || segment === "." || segment === "..",
-      )
-    ) {
-      continue;
-    }
-    directories.set("", 0);
+    if (!segments.at(-1) || /^[a-z]:/i.test(path)) continue;
     let directory = "";
     for (
       let i = 0;
       i < segments.length - 1 && i < MAX_SCOPED_LOOKUPS - 1;
       i++
     ) {
-      directory += `${segments[i]}/`;
+      const segment = segments[i];
+      if (
+        !segment ||
+        segment === "." ||
+        segment === ".." ||
+        /[\\\x00-\x1f\x7f-\x9f]|%(?:25|2e|2f|5c)/i.test(segment)
+      ) {
+        break;
+      }
+      directory += `${segment}/`;
       directories.set(directory, i + 1);
     }
   }
@@ -138,17 +144,24 @@ async function readScopedGuidelines(
   diffPath: string,
   ref: string,
   read: (filePath: string, ref: string) => Promise<string | null>,
+  selectedPaths?: { paths: readonly string[]; hasChanges: boolean },
 ): Promise<string[]> {
-  let diff: string;
-  try {
-    diff = await readFile(diffPath, "utf8");
-  } catch {
-    console.warn(
-      "Could not read the review diff for directory guideline discovery",
-    );
-    return [];
+  if (!selectedPaths) {
+    try {
+      const diff = await readFile(diffPath, "utf8");
+      selectedPaths = {
+        paths: reviewPathsFromDiff(diff),
+        hasChanges: Boolean(diff.trim()),
+      };
+    } catch {
+      console.warn(
+        "Could not read the review diff for directory guideline discovery",
+      );
+      return [];
+    }
   }
-  const directories = scopedDirectories(reviewPathsFromDiff(diff));
+  if (!selectedPaths.hasChanges) return [];
+  const directories = ["", ...scopedDirectories(selectedPaths.paths)];
   if (directories.length > MAX_SCOPED_LOOKUPS) {
     console.warn(
       `Directory review guideline discovery limited to ${MAX_SCOPED_LOOKUPS} lookups`,
@@ -165,7 +178,7 @@ async function readScopedGuidelines(
           try {
             const body = (await read(`${directory}REVIEW.md`, ref))?.trim();
             if (!body) return undefined;
-            const scope = JSON.stringify(directory).replace(
+            const scope = JSON.stringify(redactCredentials(directory)).replace(
               /[<>`]/g,
               (char) =>
                 `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,

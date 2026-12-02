@@ -31,6 +31,7 @@ const MOCK_REVIEW_ARTIFACTS = {
   diffPath: "/tmp/droid-prompts/pr.diff",
   commentsPath: "/tmp/droid-prompts/existing_comments.json",
   descriptionPath: "/tmp/droid-prompts/pr_description.txt",
+  selectedPaths: { paths: ["file.ts"], hasChanges: true },
 };
 
 describe("prepareSecurityReviewMode", () => {
