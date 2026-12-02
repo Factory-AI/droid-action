@@ -12,6 +12,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# These identities are for newly created disposable repositories only.
+# Do not use the caller's Git configuration for the fixtures.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+init_source() {
+  local format=$1 dir=$2
+  git init --quiet --object-format="$format" "$dir"
+  git -C "$dir" config --local user.name 'Disposable Release Test'
+  git -C "$dir" config --local user.email 'release-test@example.invalid'
+}
+
 mkdir -m 700 "$work/signer" "$work/verifier"
 export GNUPGHOME="$work/signer"
 gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
@@ -21,9 +31,8 @@ gpg --batch --pinentry-mode loopback --passphrase '' --quick-add-key "$fingerpri
 subkey=$(gpg --batch --with-colons --list-keys "$fingerprint" | awk -F: '$1 == "sub" { subkey=1 } subkey && $1 == "fpr" { print $10; exit }')
 
 cd -- "$work"
-git init --quiet --object-format=sha1 source
+init_source sha1 source
 cd source
-git var GIT_COMMITTER_IDENT >/dev/null
 git commit --quiet --no-gpg-sign --allow-empty -m 'Test release target'
 target=$(git rev-parse HEAD)
 git commit --quiet --no-gpg-sign --allow-empty -m 'Different test target'
@@ -68,7 +77,7 @@ reject 'tag already exists' bash "$create_tag" "$tag" "$other" "$fingerprint"
 reject 'verification failed; do not publish' bash "$create_tag" v14.3.0 "$other" "$subkey"
 git verify-tag v14.3.0 >/dev/null 2>&1
 
-git init --quiet --object-format=sha256 "$work/sha256"
+init_source sha256 "$work/sha256"
 (
   cd -- "$work/sha256"
   git commit --quiet --no-gpg-sign --allow-empty -m 'SHA-256 test release target'
@@ -93,9 +102,11 @@ export GNUPGHOME="$work/verifier"
 reject "Can't check signature" env LC_ALL=C git -C "$work/customer" tag -v "$tag"
 gpg --batch --import "$work/test-public-key.gpg"
 for mirror in "$work/official" "$work/customer"; do
-  [[ $(git -C "$mirror" rev-parse "$ref") == "$object" ]]
-  [[ $(git -C "$mirror" rev-parse "$ref^{commit}") == "$target" ]]
-  git -C "$mirror" tag -v "$tag" >/dev/null 2>&1
+  mirrored_object=$(git -C "$mirror" rev-parse --verify "$ref")
+  [[ $mirrored_object == "$object" ]]
+  [[ $(git -C "$mirror" cat-file -t "$mirrored_object") == tag ]]
+  git -C "$mirror" -c gpg.format=openpgp verify-tag "$mirrored_object" >/dev/null 2>&1
+  [[ $(git -C "$mirror" rev-parse "$mirrored_object^{commit}") == "$target" ]]
 done
 printf 'ok - both bare mirrors preserve the tag object and its verifiable signature\n'
 

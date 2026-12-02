@@ -198,10 +198,13 @@ values in Factory's release announcement. With that keyring selected, run:
 ```bash
 (
   set -e
+  export GIT_NO_REPLACE_OBJECTS=1
   git fetch --no-tags "$mirror_url" "refs/tags/$tag:refs/tags/$tag"
-  test "$(git rev-parse --verify "refs/tags/$tag^{tag}")" = "$expected_tag_oid"
-  git -c gpg.format=openpgp tag -v "$tag"
-  git rev-parse --verify "refs/tags/$tag^{commit}"
+  tag_oid=$(git rev-parse --verify "refs/tags/$tag")
+  test "$tag_oid" = "$expected_tag_oid"
+  test "$(git cat-file -t "$tag_oid")" = tag
+  git -c gpg.format=openpgp verify-tag "$tag_oid"
+  git rev-parse --verify "$tag_oid^{commit}"
 )
 ```
 
@@ -211,9 +214,16 @@ final line is the verified commit ID. A valid signature authenticates the
 tag object and what it points to. It cannot stop a server from moving the
 tag ref to a different object, even another signed object. Comparing the tag
 object ID with the independently published value detects that substitution.
-Pin the verified version in both the template include and `droid_action_ref`
-if using tag-based setup. This operator check is not performed automatically
-by the component and does not prevent later tag movement.
+
+This is an operator check, not a guarantee about what the GitLab component
+runs. The component does not verify tag signatures or tag object IDs.
+Its `git clone --branch` checkout can select a same-named branch instead of
+the verified tag. Do not use a short tag name in `droid_action_ref` as proof
+that CI runs verified code. For a workflow that requires this guarantee,
+fetch the exact `refs/tags/<version>` ref in a trusted checkout step, check
+the independently obtained object ID and signer as above, and use that
+same object's peeled commit in detached HEAD before executing any code from
+the checkout. Use a separately trusted template for that checkout step.
 
 For a private mirror, sync the original `refs/tags/<version>` ref through Git,
 including the annotated tag object. Do not recreate a tag from the peeled
