@@ -4,6 +4,13 @@ export type GitlabUser = {
   name?: string;
 };
 
+export type GitlabMember = {
+  access_level: number;
+  expires_at?: string | null;
+  state?: string;
+  membership_state?: string;
+};
+
 export type GitlabMr = {
   id: number;
   iid: number;

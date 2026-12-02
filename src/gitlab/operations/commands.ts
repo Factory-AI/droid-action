@@ -28,6 +28,7 @@ import {
 } from "../../utils/redact-credentials";
 import type { GitlabClient } from "../api/client";
 import { GITLAB_SERVER_URL } from "../api/config";
+import { GitlabNoteTrust } from "../data/note-trust";
 import { setupGitlabToken } from "../token";
 import type { GitlabCommitAction, GitlabMr } from "../types";
 import {
@@ -120,19 +121,25 @@ export async function dispatchGitlabCommand(options: {
   mr: GitlabMr;
   config: ReviewUxConfig;
   noteId: number;
+  noteTrust?: GitlabNoteTrust;
   execute?: CommandExecution;
   push?: typeof pushFixCommit;
 }): Promise<GitlabCommandResult> {
   const { client, projectId, mr, config } = options;
+  const noteTrust = options.noteTrust ?? new GitlabNoteTrust(client, projectId);
   const note = await client.getNote(projectId, mr.iid, options.noteId);
-  const member = await client.getMember(projectId, note.author.id);
-  if (!hasGitlabWriteAccess(member))
+  if (!(await noteTrust.isActiveWriter(note.author?.id)))
     throw new Error(
       "Droid commands require an active GitLab Developer, Maintainer, or Owner",
     );
   const parsed = parseDroidCommand(note.body);
   if (!parsed) return { handled: true };
-  const memory = await loadReviewMemory(client, projectId, mr.iid);
+  const memory = await loadReviewMemory(
+    client,
+    projectId,
+    mr.iid,
+    noteTrust.currentUser(),
+  );
   if (note.author.id === memory.user.id) return { handled: true };
   const discussions = await client.listDiscussions(projectId, mr.iid);
   const thread = discussions.find(
@@ -221,8 +228,11 @@ export async function dispatchGitlabCommand(options: {
     return { handled: true };
   }
   const execute = options.execute ?? executeGitlabCommand;
-  const changes = await client.getMrChanges(projectId, mr.iid);
-  const context = `${UNTRUSTED_FINDING_PREAMBLE}\n\nUntrusted MR data:\n${JSON.stringify({ title: mr.title, description: mr.description, head: mr.diff_refs.head_sha, notes: thread?.notes ?? [], diff: changes.changes })}`;
+  const [changes, notes] = await Promise.all([
+    client.getMrChanges(projectId, mr.iid),
+    noteTrust.filter(thread?.notes ?? []),
+  ]);
+  const context = `${UNTRUSTED_FINDING_PREAMBLE}\n\nUntrusted MR data:\n${JSON.stringify({ title: mr.title, description: mr.description, head: mr.diff_refs.head_sha, notes, diff: changes.changes })}`;
   try {
     if (parsed.command === "fill") {
       const answer = await execute(
