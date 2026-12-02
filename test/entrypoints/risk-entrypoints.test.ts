@@ -38,6 +38,9 @@ import {
 
 type Received = { path: string; headers: Headers; body: unknown };
 
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 /** A stand-in for Factory that records each request and answers with JSON. */
 function fakeFactory(answer: unknown) {
   const received: Received[] = [];
@@ -163,6 +166,7 @@ describe("risk action entrypoints", () => {
         manual: false,
         reviewOutcome: "success",
         capabilities: ["incremental"],
+        invocationId: expect.stringMatching(UUID),
         run: plan.run,
       });
       expect(outputs).toEqual({
@@ -351,6 +355,7 @@ describe("risk action entrypoints", () => {
         pr: 456,
         manual: true,
         capabilities: ["incremental"],
+        invocationId: expect.stringMatching(UUID),
         run: { ...plan.run, trigger: "workflow_dispatch" },
       });
     });
