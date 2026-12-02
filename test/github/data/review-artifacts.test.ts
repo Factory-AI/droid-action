@@ -9,6 +9,7 @@ import * as childProcess from "child_process";
 import * as fsPromises from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
+import * as lifecycle from "../../../src/github/operations/review-lifecycle";
 
 describe("review-artifacts", () => {
   let execSyncSpy: ReturnType<typeof spyOn>;
@@ -215,6 +216,135 @@ function mockCommentPages(
     },
   } as unknown as Parameters<typeof fetchAndStoreComments>[0];
 }
+
+describe("candidate diff navigation", () => {
+  const savedFlag = process.env.REVIEW_DIFF_NAVIGATION;
+  const savedIgnore = process.env.REVIEW_IGNORE_PATHS;
+  let dir = "";
+  let exec: ReturnType<typeof spyOn>;
+  let readLifecycle: ReturnType<typeof spyOn>;
+  const blocks = [
+    "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n",
+    "diff --git a/src/old.ts b/src/new.ts\nsimilarity index 100%\nrename from src/old.ts\nrename to src/new.ts\n",
+    "diff --git a/optional/x.ts b/optional/x.ts\n--- a/optional/x.ts\n+++ b/optional/x.ts\n@@ -1 +1 @@\n-old\n+new\n",
+  ];
+
+  beforeEach(async () => {
+    dir = await fsPromises.mkdtemp(join(tmpdir(), "review-navigation-"));
+    exec = spyOn(childProcess, "execSync").mockReturnValue(blocks.join(""));
+    readLifecycle = spyOn(lifecycle, "readReviewLifecycle").mockResolvedValue(
+      null,
+    );
+    delete process.env.REVIEW_IGNORE_PATHS;
+  });
+  afterEach(async () => {
+    exec.mockRestore();
+    readLifecycle.mockRestore();
+    for (const [key, value] of Object.entries({
+      REVIEW_DIFF_NAVIGATION: savedFlag,
+      REVIEW_IGNORE_PATHS: savedIgnore,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fsPromises.rm(dir, { recursive: true, force: true });
+  });
+  const prepare = () =>
+    computeReviewArtifacts({
+      baseRef: "main",
+      tempDir: dir,
+      octokit: mockCommentPages([[]], [[]]),
+      owner: "owner",
+      repo: "repo",
+      prNumber: 42,
+      title: "Public fixture",
+      body: "Navigation only",
+    });
+
+  it("adds exact physical ranges only on explicit opt-in, without changing artifact bytes", async () => {
+    process.env.REVIEW_DIFF_NAVIGATION = "true";
+    const result = await prepare();
+    expect(result.diffNavigation).toEqual({
+      ranges: [
+        {
+          oldPath: "src/a.ts",
+          newPath: "src/a.ts",
+          startLine: 1,
+          lineCount: 6,
+        },
+        {
+          oldPath: "src/old.ts",
+          newPath: "src/new.ts",
+          startLine: 7,
+          lineCount: 4,
+        },
+        {
+          oldPath: "optional/x.ts",
+          newPath: "optional/x.ts",
+          startLine: 11,
+          lineCount: 6,
+        },
+      ],
+    });
+    expect(await fsPromises.readFile(result.diffPath, "utf8")).toBe(
+      blocks.join(""),
+    );
+    expect(
+      JSON.parse(
+        await fsPromises.readFile(
+          join(dir, "droid-prompts/review_files.json"),
+          "utf8",
+        ),
+      ),
+    ).toEqual({
+      reviewed: ["src/a.ts", "src/new.ts", "optional/x.ts"],
+      skipped: [],
+    });
+  });
+
+  it("indexes only the final configured diff, retaining rename blocks", async () => {
+    process.env.REVIEW_DIFF_NAVIGATION = "true";
+    process.env.REVIEW_IGNORE_PATHS = "optional/**";
+    const result = await prepare();
+    expect(result.diffNavigation?.ranges).toHaveLength(2);
+    expect(await fsPromises.readFile(result.diffPath, "utf8")).toBe(
+      blocks.slice(0, 2).join(""),
+    );
+  });
+
+  it("keeps the complete diff when opt-in navigation is ambiguous or over budget", async () => {
+    process.env.REVIEW_DIFF_NAVIGATION = "true";
+    const ambiguous =
+      "diff --git a/old b/file.ts b/old b/file.ts\nold mode 100644\nnew mode 100755\n" +
+      blocks[0];
+    const large = Array.from({ length: 3000 }, (_, i) =>
+      blocks[0]!.replaceAll("src/a.ts", `src/public-${i}.ts`),
+    ).join("");
+    for (const diff of [ambiguous, large]) {
+      exec.mockReturnValue(diff);
+      const result = await prepare();
+      expect(result.diffNavigation).toBeUndefined();
+      expect(Object.keys(result)).not.toContain("diffNavigation");
+      expect(await fsPromises.readFile(result.diffPath, "utf8")).toBe(diff);
+    }
+  });
+
+  it("leaves disabled and misspelled flags byte-identical to the existing path", async () => {
+    for (const flag of [undefined, "false", "TRUE", "1"]) {
+      if (flag === undefined) delete process.env.REVIEW_DIFF_NAVIGATION;
+      else process.env.REVIEW_DIFF_NAVIGATION = flag;
+      const result = await prepare();
+      expect(Object.keys(result).sort()).toEqual([
+        "commentsPath",
+        "descriptionPath",
+        "diffPath",
+      ]);
+      expect(await fsPromises.readFile(result.diffPath, "utf8")).toBe(
+        blocks.join(""),
+      );
+    }
+  });
+});
 
 describe("fetchAndStoreComments", () => {
   let tempDir: string;

@@ -31,6 +31,7 @@ export function generateReviewCandidatesPrompt(
     baseRef: context.eventData.baseBranch ?? "unknown",
     diffPath:
       context.reviewArtifacts?.diffPath ?? "$RUNNER_TEMP/droid-prompts/pr.diff",
+    diffNavigation: context.reviewArtifacts?.diffNavigation,
     commentsPath:
       context.reviewArtifacts?.commentsPath ??
       "$RUNNER_TEMP/droid-prompts/existing_comments.json",

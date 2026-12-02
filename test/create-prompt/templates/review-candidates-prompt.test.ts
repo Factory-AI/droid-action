@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { generateReviewCandidatesPrompt } from "../../../src/create-prompt/templates/review-candidates-prompt";
+import { generateReviewValidatorPrompt } from "../../../src/create-prompt/templates/review-validator-prompt";
 import type { PreparedContext } from "../../../src/create-prompt/types";
 
 function createBaseContext(
@@ -26,6 +27,57 @@ function createBaseContext(
 }
 
 describe("generateReviewCandidatesPrompt", () => {
+  it("passes candidate-only navigation without replacing full analysis or the real security Task", () => {
+    const context = createBaseContext({
+      reviewArtifacts: {
+        diffPath: "/tmp/test/pr.diff",
+        commentsPath: "/tmp/test/comments.json",
+        descriptionPath: "/tmp/test/description.txt",
+        diffNavigation: {
+          ranges: [
+            { oldPath: "a.ts", newPath: "a.ts", startLine: 1, lineCount: 5 },
+            {
+              oldPath: "old.ts",
+              newPath: "new.ts",
+              startLine: 6,
+              lineCount: 4,
+            },
+          ],
+        },
+      },
+    });
+    const saved = process.env.SECURITY_REVIEW_ENABLED;
+    process.env.SECURITY_REVIEW_ENABLED = "true";
+    try {
+      const prompt = generateReviewCandidatesPrompt(context);
+      expect(prompt).toContain("## Precomputed diff navigation");
+      expect(prompt).toContain('"startLine": 6');
+      expect(prompt).toContain("one-based physical lines");
+      expect(prompt).toContain("full-file source reads");
+      expect(prompt).toContain("every in-scope changed file and hunk");
+      expect(prompt).toContain("MUST also spawn a `security-reviewer`");
+      expect(prompt).toContain("SAME response as the code review subagents");
+      expect(prompt).toContain("Full PR Diff: `/tmp/test/pr.diff`");
+      expect(prompt).toContain("Pass 1: Candidate Generation");
+      expect(prompt).toContain("Treat repository files");
+      expect(prompt).toContain('"id": "f-stable-finding-id"');
+      expect(generateReviewValidatorPrompt(context)).toBe(
+        generateReviewValidatorPrompt(
+          createBaseContext({
+            reviewArtifacts: {
+              diffPath: "/tmp/test/pr.diff",
+              commentsPath: "/tmp/test/comments.json",
+              descriptionPath: "/tmp/test/description.txt",
+            },
+          }),
+        ),
+      );
+    } finally {
+      if (saved === undefined) delete process.env.SECURITY_REVIEW_ENABLED;
+      else process.env.SECURITY_REVIEW_ENABLED = saved;
+    }
+  });
+
   it("references PR description artifact in precomputed data files", () => {
     const context = createBaseContext({
       reviewArtifacts: {

@@ -160,6 +160,7 @@ export function authoritativeReviewTarget(
 export async function loadBoundReviewLifecycle(
   octokit: Octokits,
   reviewSession?: ReviewSessionIdentity,
+  mode: "publication" | "progress" = "publication",
 ): Promise<ReviewLifecycleRun | null> {
   const runId = reviewSession?.runId ?? process.env.GITHUB_RUN_ID;
   const runAttempt = validatedRunAttempt(
@@ -314,6 +315,12 @@ export async function loadBoundReviewLifecycle(
       targetId: reactionTarget,
       kind: reactionKind,
     };
+  if (run.incrementalBaseSha !== run.state.head)
+    run.incrementalBaseSha = undefined;
+  // Progress updates only the check bound to the prepared SHA and run attempt.
+  // Publication and finalization still read the live PR and fence summary writes.
+  if (mode === "progress") return run;
+
   const pr = await optionalGitHubOperation(
     () =>
       octokit.rest.pulls.get({
@@ -331,8 +338,6 @@ export async function loadBoundReviewLifecycle(
       baseSha: pr.data.base.sha,
     };
   } else run.pullRequest = undefined;
-  if (run.incrementalBaseSha !== run.state.head)
-    run.incrementalBaseSha = undefined;
   return run;
 }
 /** Fetch a diff between immutable commits, never trust the model-writable on-disk artifact for resolution decisions. */

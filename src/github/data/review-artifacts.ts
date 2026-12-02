@@ -26,6 +26,7 @@ import {
   pathsFromDiffHeader,
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
+import { buildReviewDiffNavigation } from "../../core/review/artifacts/diff-navigation";
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
 
@@ -444,5 +445,14 @@ export async function computeReviewArtifacts(opts: {
       });
     }
   }
-  return { diffPath, commentsPath, descriptionPath };
+  const diffNavigation =
+    process.env.REVIEW_DIFF_NAVIGATION === "true"
+      ? buildReviewDiffNavigation(filtered)
+      : undefined;
+  return {
+    diffPath,
+    commentsPath,
+    descriptionPath,
+    ...(diffNavigation ? { diffNavigation } : {}),
+  };
 }

@@ -1671,6 +1671,86 @@ describe("review lifecycle production boundaries", () => {
     );
     expect(f.calls).toEqual([]);
   });
+  it("updates progress without reading PR metadata, then publishes with fresh reads", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    expect(process.env.REVIEW_CHECK_ID).toBe("50");
+    const listReviews = spyOn(f.octokit.rest.pulls, "listReviews");
+    const active = f.body();
+    for (const phase of ["candidates", "validated", "posted"]) {
+      process.env.REVIEW_PHASE = phase;
+      f.calls.length = 0;
+      await lifecyclePhase({ octokit: f.octokit });
+      expect(f.calls.map((call) => call.method)).toEqual([
+        "getComment",
+        "checkGet",
+        "checkUpdate",
+      ]);
+      expect(f.calls.at(-1)?.input).toMatchObject({
+        check_run_id: 50,
+        status: "in_progress",
+      });
+      expect(f.body()).toBe(active);
+    }
+    expect(listReviews).not.toHaveBeenCalled();
+
+    f.calls.length = 0;
+    await f.post([{ status: "approved", comment: finding() }]);
+    expect(f.calls.map((call) => call.method)).toContain("getPR");
+    expect(listReviews).toHaveBeenCalledTimes(1);
+    expect(
+      f.calls.find((call) => call.method === "createReview")?.input,
+    ).toMatchObject({ commit_id: HEAD });
+    expect(decodeReviewState(f.body())?.head).toBe(HEAD);
+    expect(f.body()).toContain("droid-review-completed:v1");
+  });
+  it("does not reuse progress state after the head changes before publication", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    process.env.REVIEW_PHASE = "posted";
+    await lifecyclePhase({ octokit: f.octokit });
+    const active = f.body();
+    f.setSummary(active, "d".repeat(40));
+    f.calls.length = 0;
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("superseded");
+    expect(f.calls.map((call) => call.method)).toContain("getPR");
+    expect(f.calls.map((call) => call.method)).not.toContain("createReview");
+    expect(f.calls.map((call) => call.method)).not.toContain("updateComment");
+    expect(f.body()).toBe(active);
+  });
+  it("does not advance the reviewed head after an ambiguous review submission", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    process.env.REVIEW_PHASE = "posted";
+    await lifecyclePhase({ octokit: f.octokit });
+    const rejectCreate = Object.assign(async () => {
+      throw new Error("Review response lost");
+    }, f.octokit.rest.pulls.createReview);
+    const create = spyOn(
+      f.octokit.rest.pulls,
+      "createReview",
+    ).mockImplementation(rejectCreate);
+    const listReviews = spyOn(f.octokit.rest.pulls, "listReviews");
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("all 1 approved comments failed to post");
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(listReviews).not.toHaveBeenCalled();
+    const result = JSON.parse(
+      await readFile(
+        join(directory, "droid-prompts/review_post_results.json"),
+        "utf8",
+      ),
+    );
+    expect(result).toMatchObject({ posted: 0, failed: 1 });
+    expect(decodeReviewState(f.body())?.head).toBe(OLD);
+    expect(f.body()).toContain("Review response lost");
+    expect(
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+    ).toMatchObject({ status: "completed", conclusion: "neutral" });
+  });
   it("drops a planted clean disposition and false completed flag at the real finalizer entrypoint", async () => {
     const f = fixture();
     await f.prepare();

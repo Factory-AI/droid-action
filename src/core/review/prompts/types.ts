@@ -1,4 +1,5 @@
 import type { ReviewUxConfig } from "../config";
+import type { ReviewDiffNavigation } from "../artifacts/diff-navigation";
 
 /**
  * Shared types for the platform-agnostic review prompts.
@@ -120,6 +121,8 @@ export interface ReviewPromptContext {
   baseRef: string;
   /** On-disk path to the diff artifact */
   diffPath: string;
+  /** Candidate-only physical file-block ranges; never a coverage filter. */
+  diffNavigation?: ReviewDiffNavigation;
   /** On-disk path to existing-comments JSON */
   commentsPath: string;
   /** On-disk path to description text */

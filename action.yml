@@ -697,6 +697,7 @@ runs:
         ENV: ""
         BASH_ENV: ""
         DROID_COMMAND_MODE: ${{ steps.prepare.outputs.command_mode }}
+        TASK32_OBSERVER_PHASE: candidate
         # Base-action inputs
         INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
@@ -1109,6 +1110,9 @@ runs:
           PATH="$PATH" \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           DROID_COMMAND_MODE="${DROID_COMMAND_MODE:-}" \
+          TASK32_OBSERVER_DIR="${TASK32_OBSERVER_DIR:-}" \
+          TASK32_OBSERVER_PHASE="${TASK32_OBSERVER_PHASE:-}" \
+          TASK32_OBSERVER_DIFF_PATH="${TASK32_OBSERVER_DIFF_PATH:-}" \
           FACTORY_DROID_AUTO_UPDATE_ENABLED="${FACTORY_DROID_AUTO_UPDATE_ENABLED:-}" \
           HOME="${HOME:-}" \
           REVIEW_CLI_SHA256="${REVIEW_CLI_SHA256:-}" \
@@ -1149,6 +1153,7 @@ runs:
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
         DROID_COMMAND_MODE: ""
+        TASK32_OBSERVER_PHASE: validator
         FACTORY_DROID_AUTO_UPDATE_ENABLED: "false"
         HOME: ${{ steps.review_cli.outputs.review_home }}
         PATH: ${{ steps.review_cli.outputs.review_path }}

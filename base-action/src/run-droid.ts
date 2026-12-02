@@ -19,6 +19,7 @@ import {
   isUsageLimitError,
 } from "./utils/usage-limit-error";
 import { redactCredentials } from "./utils/redact-credentials";
+import { configureNativeObserver } from "./utils/native-observer";
 
 const execAsync = promisify(exec);
 
@@ -56,6 +57,7 @@ export function buildDroidEnv(
       value === undefined ||
       WITHHELD_ENV_NAMES.has(name) ||
       name.startsWith("INPUT_") ||
+      name.startsWith("TASK32_") ||
       name.startsWith("COMMAND_")
     ) {
       continue;
@@ -359,6 +361,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   }
 
   const config = prepareRunConfig(promptPath, options);
+  const observeNative = configureNativeObserver();
 
   // Log prompt file size
   let promptSize = "unknown";
@@ -452,17 +455,33 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getStderrTail = (): string => stderrTail;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
 
-  const runDroidOnce = (): Promise<number> => {
+  let startIndex = 0;
+  let retryAttempt = 0;
+  const runDroidOnce = (reason = "native"): Promise<number> => {
     stderrTail = "";
     lastAgentLoopError = null;
     const turns = createTurnCounter();
     let turnLimitHit = false;
+    const droidEnv =
+      options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env);
+    const observation = observeNative?.({
+      executable: droidExecutable,
+      args: currentDroidArgs,
+      prompt: config.promptPath,
+      env: droidEnv,
+      cwd: options.isolatedProfile?.cwd ?? process.cwd(),
+      attempt: ++startIndex,
+      retryAttempt,
+      reason,
+    });
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
       stdio: ["ignore", "pipe", "pipe"],
-      env:
-        options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env),
+      env: droidEnv,
       ...(options.isolatedProfile ? { cwd: options.isolatedProfile.cwd } : {}),
     });
+    droidProcess.on("spawn", () =>
+      observation?.event("spawn", { pid: droidProcess.pid }),
+    );
 
     const stopForTurnLimit = () => {
       if (turnLimitHit) return;
@@ -508,6 +527,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
     // Handle Droid process errors
     droidProcess.on("error", (error) => {
+      observation?.event("spawn_error", {
+        code: "code" in error ? error.code : null,
+      });
       console.error("Error spawning Droid process:", error);
     });
 
@@ -519,6 +541,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
       try {
         const parsed = JSON.parse(line);
+        observation?.observeParsedEvent(parsed);
         if (!sessionId && typeof parsed === "object" && parsed !== null) {
           const detectedSessionId = parsed.session_id;
           if (
@@ -526,6 +549,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             detectedSessionId.trim()
           ) {
             sessionId = detectedSessionId;
+            observation?.event("session", { session_id: sessionId });
             console.log(`Detected Droid session: ${sessionId}`);
           }
         }
@@ -572,6 +596,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     };
 
     droidProcess.stdout.on("data", (data) => {
+      observation?.stdout(data);
       stdoutBuffer += data.toString();
       const lines = stdoutBuffer.split("\n");
       stdoutBuffer = lines.pop() ?? "";
@@ -594,7 +619,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
     // Wait for Droid Exec to finish
     return new Promise<number>((resolve, reject) => {
-      droidProcess.on("close", (code) => {
+      droidProcess.on("close", (code, signal) => {
+        observation?.close({ code, signal, turn_limit_hit: turnLimitHit });
         if (turnLimitHit) {
           reject(new MaxTurnsExceededError(maxTurns!));
           return;
@@ -617,6 +643,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   try {
     await retryWithBackoff(
       async () => {
+        retryAttempt += 1;
         try {
           lastExitCode = await runDroidOnce();
           // A CLI that predates tier aliases rejects them before doing any
@@ -633,7 +660,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
             currentDroidArgs = replaceModelArg(currentDroidArgs, legacyModel);
-            lastExitCode = await runDroidOnce();
+            lastExitCode = await runDroidOnce("legacy_alias");
           }
         } catch (error) {
           if (error instanceof MaxTurnsExceededError) {

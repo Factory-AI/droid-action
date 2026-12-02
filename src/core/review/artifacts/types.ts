@@ -1,3 +1,5 @@
+import type { ReviewDiffNavigation } from "./diff-navigation";
+
 /**
  * Shared shape for the three on-disk review artifacts. Both GitHub and
  * GitLab pipelines pre-compute the same trio (diff, existing comments,
@@ -12,6 +14,8 @@ export type ReviewArtifactPaths = {
   diffPath: string;
   commentsPath: string;
   descriptionPath: string;
+  /** Optional candidate navigation, derived from the final diff bytes. */
+  diffNavigation?: ReviewDiffNavigation;
 };
 
 /**

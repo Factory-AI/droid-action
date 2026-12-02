@@ -22,12 +22,13 @@ export async function run(
   )
     return;
   const octokit = options.octokit ?? createOctokit(process.env.GITHUB_TOKEN!);
+  const phase = process.env.REVIEW_PHASE || "finalize";
   const lifecycle = await loadBoundReviewLifecycle(
     octokit,
     options.reviewSession,
+    phase === "finalize" ? "publication" : "progress",
   );
   if (!lifecycle || lifecycle.completed) return;
-  const phase = process.env.REVIEW_PHASE || "finalize";
   if (phase === "finalize") {
     const error =
       process.env.DROID_POST_ERROR_MESSAGE ||
