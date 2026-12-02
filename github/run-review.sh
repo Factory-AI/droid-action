@@ -60,13 +60,10 @@ if [ "$PART" = before ]; then
     "${GITHUB_EVENT_PATH:?must be a file holding the event payload}" \
     "${GITHUB_ACTOR:?must be the login that sent the event}"
 fi
-SESSION_USER="${SESSION_USER:-$(id -un)}"
-SPLIT_USERS=false
-if [ "$SESSION_USER" != "$(id -un)" ]; then SPLIT_USERS=true; fi
-
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# install_bun pins the SHA-256 of this version's builds.
-BUN_VERSION=1.2.11
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+
 PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
 # Written by before and after only.
 STATE_DIR="$RUNNER_TEMP/github-review"
@@ -74,10 +71,8 @@ STATE_FILE="$STATE_DIR/state"
 EVENT_FILE="$STATE_DIR/event.json"
 BEFORE_DIR="$STATE_DIR/before"
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
-SESSION_FILE_MAX_BYTES=$((16 * 1024 * 1024))
 WORK_DIR=
 REVIEW_OPEN=false
-NOTHING_TO_REVIEW=78
 
 export REPO_OWNER="${GITHUB_REPOSITORY%%/*}" REPO_NAME="${GITHUB_REPOSITORY#*/}"
 export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
@@ -87,7 +82,6 @@ export REVIEW_LIFECYCLE_PATH="$STATE_DIR/review_lifecycle.json"
 # The previous reviewed head's diff to this head, which prepare computes with
 # git for posting: after runs no git.
 export REVIEW_PRIOR_DIFF_PATH="$STATE_DIR/review_prior_diff.json"
-export PATH="$HOME/.bun/bin:$PATH"
 
 # What validate and after need from prepare.ts, as ENV_NAME=output_name. The
 # other outputs stay in $WORK_DIR, which is deleted on exit: some hold the token.
@@ -136,42 +130,6 @@ load_state() {
   done
 }
 
-check_owned() {
-  local dir owner mode
-  dir="$(realpath -e -- "$1")" || return 1
-  if [ "$dir" != "$1" ]; then
-    echo "Give $1 as $dir, without symbolic links, when SESSION_USER is set." >&2
-    return 1
-  fi
-  while :; do
-    read -r owner mode <<<"$(stat -c '%u %a' -- "$dir")"
-    if { [ "$owner" != 0 ] && [ "$owner" != "$(id -u)" ]; } ||
-      { ((8#$mode & 8#22)) && ! ((8#$mode & 8#1000)); }; then
-      echo "Only root may be able to change $dir when SESSION_USER is set." >&2
-      return 1
-    fi
-    [ "$dir" = / ] && return
-    dir="$(dirname -- "$dir")"
-  done
-}
-
-# Runs a command as SESSION_USER, with none of this environment: the session
-# user can read the environments of its own processes.
-as_session_user() {
-  if [ "$SPLIT_USERS" = true ]; then
-    env -i PATH="$PATH" runuser -u "$SESSION_USER" -- "$@"
-  else
-    "$@"
-  fi
-}
-
-# Prints the session's file $1, read as SESSION_USER for at most 30 seconds
-# and $2 bytes, so a FIFO or a link to a device cannot stall after or fill
-# its disk.
-read_session_file() {
-  as_session_user timeout 30 head -c "$2" -- "$1"
-}
-
 load_prepared() {
   local stopped=false
   if [ "$PART" = after ] && [ ! -f "$STATE_FILE" ] && [ -d "$BEFORE_DIR" ]; then
@@ -211,18 +169,17 @@ use_work_dir() {
   : >"$GITHUB_ENV"
 }
 
-# Runs an entrypoint the way action.yml does, from the current directory but
-# with bun reading neither bunfig.toml nor .env from it, with its temporary
-# files and outputs in $WORK_DIR. Leading arguments go to env(1), where any
-# user can read them in /proc: pass the write token in the environment.
-# @actions/core prints ::add-mask:: commands holding the token for the
-# Actions runner; nothing reads them here, so they are dropped.
+# Runs an entrypoint the way action.yml does, through BUN_RUN, keeping its
+# temporary files and outputs in $WORK_DIR. Leading arguments go to env(1),
+# where any user can read them in /proc: pass the write token in the
+# environment. @actions/core prints ::add-mask:: commands holding the token
+# for the Actions runner; nothing reads them here, so they are dropped.
 run_entrypoint() {
   local step="$1" file="$2"
   shift 2
   : >"$WORK_DIR/$step"
   env "$@" TMPDIR="$WORK_DIR" GITHUB_OUTPUT="$WORK_DIR/$step" \
-    bun --config=/dev/null --env-file=/dev/null run "$DROID_ACTION_DIR/$file" |
+    "${BUN_RUN[@]}" "$DROID_ACTION_DIR/$file" |
     awk '!/^::add-mask::/ { print; fflush() }'
 }
 
@@ -248,35 +205,6 @@ finish() {
 }
 trap finish EXIT
 
-# Installs bun from its GitHub release without running any script from the
-# network, and only a build whose SHA-256 matches the one pinned here.
-install_bun() {
-  command -v bun >/dev/null 2>&1 && return
-  local build sum
-  case "$(uname -sm)" in
-    "Linux x86_64")
-      # As bun's installer does, CPUs without AVX2 get the baseline build.
-      if grep -q avx2 /proc/cpuinfo; then
-        build=linux-x64 sum=e481258190f8930a915ff52b5a0717b83d8f29dbd188294c9d45e37464dcf9e0
-      else
-        build=linux-x64-baseline sum=fa854c8daf814d8f8a41a875d14794a52904f2be18d6072450c1b526952d8aa8
-      fi
-      ;;
-    "Linux aarch64")
-      build=linux-aarch64 sum=ac863aad053ef69d1d0f60d89ab313c61dccaaa962b2c4d7436c3efdba9595bb
-      ;;
-    *)
-      echo "No bun build is pinned for $(uname -sm); put bun $BUN_VERSION on PATH." >&2
-      return 1
-      ;;
-  esac
-  echo "Installing bun $BUN_VERSION ($build)"
-  curl --retry 5 --retry-delay 2 -fsSL -o "$WORK_DIR/bun.zip" \
-    "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-$build.zip" &&
-    echo "$sum  $WORK_DIR/bun.zip" | sha256sum -c --quiet - &&
-    mkdir -p "$HOME/.bun/bin" && unzip -joq "$WORK_DIR/bun.zip" "bun-$build/bun" -d "$HOME/.bun/bin"
-}
-
 before() {
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
@@ -285,7 +213,7 @@ before() {
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" &&
     cp -- "$GITHUB_EVENT_PATH" "$EVENT_FILE" || exit 1
   use_work_dir "$BEFORE_DIR"
-  install_bun && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   # `git clone --depth 1` fetches only the default branch, and gh pr checkout
   # cannot track a PR branch outside the fetch refspec.
   git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' || exit 1
@@ -312,11 +240,7 @@ before() {
     command_dir="$(dirname -- "$COMMAND_OUTPUT_PATH")"
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
     run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
-    # The security-reviewer subagent the candidates prompt can ask for, copied
-    # into the HOME sh sees as the session user.
-    # shellcheck disable=SC2016
-    as_session_user sh -c 'mkdir -p "$HOME/.factory/droids" && cp -r "$1/." "$HOME/.factory/droids/"' \
-      sh "$DROID_ACTION_DIR/.factory/droids" ||
+    copy_review_droids ||
       fail PREPARE_ERROR "Could not copy the review droids into $SESSION_USER's ~/.factory/droids."
     cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
       fail PREPARE_ERROR "Could not keep a copy of the PR diff for posting."
@@ -351,7 +275,7 @@ validate() {
   fi
   [ -n "${FACTORY_API_KEY:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "FACTORY_API_KEY is required for the validator pass."
-  install_bun || fail DROID_VALIDATOR_ERROR_MESSAGE "Could not install bun."
+  install_bun "$WORK_DIR" || fail DROID_VALIDATOR_ERROR_MESSAGE "Could not install bun."
 
   # As in action.yml, the validator gets no effort for the "default" label.
   local effort="$REASONING_EFFORT"

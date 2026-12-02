@@ -8,7 +8,7 @@ const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const HEAD = "a".repeat(40);
 const WRITE_TOKEN = "ghs_write_token";
 const READ_TOKEN = "ghs_read_token";
-// run-review.sh's SESSION_FILE_MAX_BYTES.
+// lib/factory-run.sh's SESSION_FILE_MAX_BYTES.
 const SESSION_FILE_MAX_BYTES = 16 * 1024 * 1024;
 // Webhook payloads, trimmed to a few fields for the stubs to print.
 const EVENTS = {
@@ -208,9 +208,14 @@ function machine() {
   // it are the test's own.
   const action = path.join(root, "action");
   fs.mkdirSync(path.join(action, "github"), { recursive: true });
+  fs.mkdirSync(path.join(action, "lib"));
   fs.copyFileSync(
     path.join(REPO_ROOT, "github/run-review.sh"),
     path.join(action, "github/run-review.sh"),
+  );
+  fs.copyFileSync(
+    path.join(REPO_ROOT, "lib/factory-run.sh"),
+    path.join(action, "lib/factory-run.sh"),
   );
   fs.cpSync(
     path.join(REPO_ROOT, ".factory/droids"),
