@@ -140,6 +140,7 @@ function setup(
     refreshProject?: number;
     refreshNativeId?: number;
     guidelines?: string;
+    scopedGuidelines?: string;
     compareTimeout?: boolean;
   } = {},
 ) {
@@ -191,15 +192,21 @@ function setup(
       });
     }
     if (url.pathname.includes("/repository/files/")) {
-      if (
-        options.guidelines !== undefined &&
-        decodeURIComponent(url.pathname).endsWith(
-          "/.factory/skills/review-guidelines/SKILL.md/raw",
-        )
-      )
-        return new Response(options.guidelines, {
-          headers: { "Content-Type": "text/plain" },
-        });
+      const rawFile = /\/repository\/files\/([^/]+)\/raw$/.exec(url.pathname);
+      if (rawFile?.[1] !== undefined) {
+        const filePath = decodeURIComponent(rawFile[1]);
+        const content =
+          filePath === ".factory/skills/review-guidelines/SKILL.md"
+            ? options.guidelines
+            : filePath === "src/REVIEW.md"
+              ? options.scopedGuidelines
+              : undefined;
+        return content === undefined
+          ? notFound()
+          : new Response(content, {
+              headers: { "Content-Type": "text/plain" },
+            });
+      }
       if (
         decodeURIComponent(url.pathname).includes("/.factory/security/reports/")
       )
@@ -962,6 +969,60 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.rm(directory, { recursive: true, force: true });
     }
   }
+
+  it("applies scoped review guidelines from the GitLab target branch in both passes", async () => {
+    const options = {
+      noState: true,
+      guidelines: "# Global target rules",
+      scopedGuidelines: "Use the scoped src rule.",
+    };
+    const t = setup(options);
+    await environment(async (directory) => {
+      const policy = spyOn(
+        modelPolicy,
+        "applyModelPolicyFallback",
+      ).mockResolvedValue({ model: "gpt-5.4", reasoningEffort: undefined });
+      try {
+        await prepareRun();
+        const prepared = JSON.parse(
+          await fs.readFile(path.join(directory, "state.json"), "utf8"),
+        );
+        expect(prepared.reviewGuidelines).toEqual({
+          source: "repository review guidelines@main",
+          path: path.join(directory, "review_guidelines.md"),
+        });
+        const body = await fs.readFile(prepared.reviewGuidelines.path, "utf8");
+        expect(body).toContain(options.guidelines);
+        expect(body).toContain(
+          '### Scope: `"src/"`\n\nUse the scoped src rule.',
+        );
+        const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
+        const promptPath = path.join(directory, "prompt.txt");
+        expect(await fs.readFile(promptPath, "utf8")).toContain(block);
+
+        const targetReads = () =>
+          t.requests
+            .map((request) => decodeURIComponent(request.path))
+            .filter((request) => request.includes("/src/REVIEW.md/raw"));
+        expect(targetReads()).toEqual([
+          "/api/v4/projects/42/repository/files/src/REVIEW.md/raw?ref=main",
+        ]);
+
+        options.scopedGuidelines = "Wrong scoped snapshot.";
+        await fs.writeFile(
+          prepared.candidatesPath,
+          JSON.stringify({ comments: [] }),
+        );
+        await validatorPrepareRun();
+        const validator = await fs.readFile(promptPath, "utf8");
+        expect(validator).toContain(block);
+        expect(validator).not.toContain("Wrong scoped snapshot.");
+        expect(targetReads()).toHaveLength(1);
+      } finally {
+        policy.mockRestore();
+      }
+    });
+  });
 
   it("prepares real artifacts, a rich progress note and queued/running statuses", async () => {
     const t = setup({ noState: true });

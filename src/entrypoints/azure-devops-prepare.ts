@@ -289,6 +289,7 @@ export async function run(
     ? await prepareReviewGuidelines({
         ref: state.targetBranch,
         promptsDir: outDir,
+        diffPath: artifacts.diffPath,
         read: (filePath, ref) => client.getFileAtBranch(filePath, ref),
       })
     : undefined;
