@@ -21,7 +21,7 @@ const cleanup: string[] = [];
 const fakeCliEnvironment = {
   PATH: "/dev/null",
   FACTORY_API_KEY: "synthetic-factory-key",
-  FACTORY_API_BASE_URL: "http://127.0.0.1:9",
+  FACTORY_API_BASE_URL: "https://test.api.factory.ai",
   FACTORY_API_URL: "http://127.0.0.1:9",
   HTTP_PROXY: "",
   HTTPS_PROXY: "",
@@ -140,6 +140,27 @@ describe("file-only command CLI profile isolation", () => {
       "droid-fix",
     ]);
   });
+
+  it.each(["https://evil.example", "https://factory.ai.evil.com"])(
+    "refuses to build a profile that would send the API key to %s",
+    async (url) => {
+      const parent = await mkdtemp(join(tmpdir(), "profile-host-refused-"));
+      cleanup.push(parent);
+      await expect(
+        withEnvironment(
+          {
+            FACTORY_API_KEY: "test-factory-key",
+            FACTORY_API_BASE_URL: url,
+            TMPDIR: parent,
+            TMP: parent,
+            TEMP: parent,
+          },
+          () => createCommandProfile("fix"),
+        ),
+      ).rejects.toThrow(`Refusing to send the Factory API key to ${url}`);
+      expect(await readdir(parent)).toEqual([]);
+    },
+  );
 
   it("cleans its own profile idempotently without removing caller-owned output", async () => {
     const outside = await mkdtemp(
