@@ -4,9 +4,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  pinnedKeys,
   readPin,
-  TARGETS,
-  type TargetKey,
+  targetOf,
   writePin,
 } from "../../scripts/bump-droid-cli";
 
@@ -36,22 +36,23 @@ function sha(algorithm: "sha256" | "sha512", data: string) {
   return createHash(algorithm).update(data).digest("hex");
 }
 
-async function which(tool: string) {
-  for (const entry of ["/usr/bin", "/bin", "/usr/local/bin"]) {
-    const candidate = path.join(entry, tool);
-    try {
-      await fs.access(candidate);
-      return candidate;
-    } catch {}
-  }
-  return undefined;
-}
-
+// Puts a tool on the installer's PATH. Where GNU sha256sum or sha512sum is
+// missing (stock macOS), an equivalent shasum wrapper stands in for it.
 async function link(...tools: string[]) {
   for (const tool of tools) {
-    const target = await which(tool);
-    if (!target) throw new Error(`${tool} is not installed`);
-    await fs.symlink(target, path.join(bin, tool));
+    const target = Bun.which(tool);
+    if (target) {
+      await fs.symlink(target, path.join(bin, tool));
+      continue;
+    }
+    const bits = tool.match(/^sha(256|512)sum$/)?.[1];
+    const shasum = Bun.which("shasum");
+    if (!bits || !shasum) throw new Error(`${tool} is not installed`);
+    await fs.writeFile(
+      path.join(bin, tool),
+      `#!/bin/sh\nexec ${shasum} -a ${bits} "$@"\n`,
+      { mode: 0o755 },
+    );
   }
 }
 
@@ -105,9 +106,10 @@ cp "$file" "$out"
   );
 
   // The installer under test, pinned to the fake builds served above.
-  const sha512 = {} as Record<TargetKey, string>;
-  for (const key of Object.keys(TARGETS) as TargetKey[]) {
-    const target = TARGETS[key];
+  const source = await fs.readFile(installer, "utf8");
+  const sha512: Record<string, string> = {};
+  for (const key of pinnedKeys(source)) {
+    const target = targetOf(key);
     sha512[key] = sha("sha512", binaryFor(target));
     await serve(
       `factory-cli/releases/${PINNED}/${target}/droid`,
@@ -115,13 +117,7 @@ cp "$file" "$out"
     );
   }
   script = path.join(dir, "install-droid.sh");
-  await fs.writeFile(
-    script,
-    writePin(await fs.readFile(installer, "utf8"), {
-      version: PINNED,
-      sha512,
-    }),
-  );
+  await fs.writeFile(script, writePin(source, { version: PINNED, sha512 }));
 });
 
 afterEach(async () => {
@@ -299,9 +295,16 @@ describe("install-droid.sh", () => {
 });
 
 describe("droid CLI pin", () => {
-  it("pins a version and a SHA-512 for every build", async () => {
+  it("pins a SHA-512 for every build the installer can select", async () => {
     const pin = readPin(await fs.readFile(installer, "utf8"));
-    expect(Object.keys(pin.sha512).sort()).toEqual(Object.keys(TARGETS).sort());
+    expect(Object.keys(pin.sha512).map(targetOf).sort()).toEqual([
+      "darwin/arm64",
+      "darwin/x64",
+      "darwin/x64-baseline",
+      "linux/arm64",
+      "linux/x64",
+      "linux/x64-baseline",
+    ]);
   });
 
   it("rewrites every pinned line in place", async () => {
@@ -309,11 +312,8 @@ describe("droid CLI pin", () => {
     const next = {
       version: "9.8.7",
       sha512: Object.fromEntries(
-        (Object.keys(TARGETS) as TargetKey[]).map((key) => [
-          key,
-          sha("sha512", key),
-        ]),
-      ) as Record<TargetKey, string>,
+        pinnedKeys(source).map((key) => [key, sha("sha512", key)]),
+      ),
     };
     const rewritten = writePin(source, next);
     expect(readPin(rewritten)).toEqual(next);
@@ -322,13 +322,20 @@ describe("droid CLI pin", () => {
 
   it("refuses to write a pin without every build's SHA-512", async () => {
     const source = await fs.readFile(installer, "utf8");
+    const { LINUX_ARM64: _, ...partial } = readPin(source).sha512;
+    expect(() =>
+      writePin(source, { version: "9.8.7", sha512: partial }),
+    ).toThrow("linux/arm64");
+  });
+
+  it("refuses a SHA-512 for a build the installer does not pin", async () => {
+    const source = await fs.readFile(installer, "utf8");
     const pin = readPin(source);
-    const { LINUX_ARM64: _, ...partial } = pin.sha512;
     expect(() =>
       writePin(source, {
         version: pin.version,
-        sha512: partial as Record<TargetKey, string>,
+        sha512: { ...pin.sha512, WINDOWS_X64: sha("sha512", "exe") },
       }),
-    ).toThrow("linux/arm64");
+    ).toThrow("WINDOWS_X64");
   });
 });

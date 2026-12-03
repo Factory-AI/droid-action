@@ -188,9 +188,9 @@ runs:
     - name: Install Droid CLI
       shell: bash
       run: |
-        sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        "$HOME/.local/bin/droid" --version
+        sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$RUNNER_TEMP/droid-cli" "$DROID_VERSION"
+        echo "$RUNNER_TEMP/droid-cli" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/droid-cli/droid" --version
       env:
         DROID_VERSION: ${{ inputs.droid_version }}
 

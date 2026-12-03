@@ -138,8 +138,7 @@ mkdir -p "$dest" || fail "could not create $dest"
 # Staged on the destination filesystem so the final mv is a rename, which
 # leaves no half-written droid on PATH.
 staged="$(mktemp "$dest/.droid.XXXXXX")" || fail "could not write to $dest"
-if ! { cp "$work/droid" "$staged" && chmod 755 "$staged" && mv -f "$staged" "$dest/droid"; }; then
-  rm -f "$staged"
+trap 'rm -f "$staged"; rm -rf "$work"' EXIT
+{ cp "$work/droid" "$staged" && chmod 755 "$staged" && mv -f "$staged" "$dest/droid"; } ||
   fail "could not install droid into $dest"
-fi
 echo "Installed droid CLI $version to $dest/droid"

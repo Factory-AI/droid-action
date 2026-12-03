@@ -193,7 +193,8 @@ spec:
       description: |
         Git tag or branch of droid-action to clone at runtime (SHAs are
         not supported because the clone uses `--branch`). The same ref
-        SHOULD match the `include: remote:` URL above.
+        MUST match the ref you include this template from: a ref that
+        predates `lib/install-droid.sh` fails before installing the droid CLI.
         Internal: most users leave this at the default.
       default: "main"
     droid_version:
@@ -274,6 +275,12 @@ droid-review:
     - cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile
     # From here on the working directory is the untrusted MR checkout.
     - cd "$CI_PROJECT_DIR"
+    # A droid_action_ref older than this template has no pinned installer.
+    - |
+      if [ ! -f "$DROID_ACTION_DIR/lib/install-droid.sh" ]; then
+        echo "droid_action_ref '$DROID_ACTION_REF' predates the pinned droid CLI installer this template needs. Set droid_action_ref to the ref you include the template from." >&2
+        exit 1
+      fi
     - sh "$DROID_ACTION_DIR/lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
     - export PATH="$HOME/.local/bin:$PATH"
     - droid --version

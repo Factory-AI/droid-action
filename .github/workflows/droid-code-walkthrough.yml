@@ -22,11 +22,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Install Factory Droid
+      # This job holds FACTORY_API_KEY, so it only runs the droid CLI the base
+      # branch pins. A PR that changes the pin, such as an automated bump, is
+      # skipped rather than running its proposed binary with the key.
+      - name: Check the droid CLI pin
+        id: pin
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          sh lib/install-droid.sh "$HOME/.local/bin"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if git diff --quiet "origin/$BASE_REF" HEAD -- lib/install-droid.sh; then
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping the walkthrough: this pull request changes the pinned droid CLI."
+          fi
+      - name: Install Factory Droid
+        if: steps.pin.outputs.unchanged == 'true'
+        run: |
+          sh lib/install-droid.sh "$RUNNER_TEMP/droid-cli"
+          echo "$RUNNER_TEMP/droid-cli" >> "$GITHUB_PATH"
       - name: Generate code walkthrough
+        if: steps.pin.outputs.unchanged == 'true'
         timeout-minutes: 15
         env:
           FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}

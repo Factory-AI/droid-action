@@ -1,13 +1,14 @@
 name: Bump droid CLI
 
 # Moves the droid CLI pin in lib/install-droid.sh to the newest release and
-# keeps one rolling pull request into dev with the change. The SHA-512s are
-# computed here from the downloaded builds; a reviewer merges the PR.
+# keeps one rolling pull request with the change. The SHA-512s are computed
+# here from the downloaded builds; a reviewer merges the PR.
 #
 # A PR opened with the default GITHUB_TOKEN does not trigger CI. Set the
-# DROID_CLI_BUMP_TOKEN secret (a GitHub App installation or fine-grained token
-# with contents and pull-requests write on this repository) so CI runs on the
-# bump PR; without it, close and reopen the PR to run CI.
+# DROID_CLI_BUMP_TOKEN secret to a fine-grained personal access token with
+# contents and pull-requests write on this repository so CI runs on the bump
+# PR. Do not store a GitHub App installation token there: it expires after an
+# hour. Without the secret, close and reopen the PR to run CI.
 
 on:
   schedule:
@@ -33,13 +34,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      BASE: dev
       BRANCH: droid/bump-droid-cli
       GH_TOKEN: ${{ secrets.DROID_CLI_BUMP_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dev
-          token: ${{ secrets.DROID_CLI_BUMP_TOKEN || github.token }}
+          ref: ${{ env.BASE }}
+          token: ${{ env.GH_TOKEN }}
 
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
         with:
@@ -57,6 +59,14 @@ jobs:
           VERSION: ${{ steps.bump.outputs.version }}
           PREVIOUS: ${{ steps.bump.outputs.previous }}
         run: |
+          open_pr="$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')"
+          # Leave an open PR that already pins these exact builds alone, so a
+          # rerun does not replace the commit under review.
+          if [ -n "$open_pr" ] && git fetch --quiet origin "$BRANCH" &&
+            git diff --quiet FETCH_HEAD -- lib/install-droid.sh; then
+            echo "PR #$open_pr already pins droid CLI $VERSION"
+            exit 0
+          fi
           title="chore: bump droid CLI to $VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
@@ -66,18 +76,17 @@ jobs:
           body="$(cat <<BODY
           Pins droid CLI $VERSION (was $PREVIOUS) in \`lib/install-droid.sh\`.
 
-          The bump workflow downloaded every pinned build from
-          \`downloads.factory.ai/factory-cli/releases/$VERSION/\`, computed each
-          SHA-512 itself, and checked each build against the .sha256 published
-          next to it. Before merging, confirm $VERSION is a published Factory
-          CLI release and that the diff changes only the version and the six
-          SHA-512 lines.
+          The bump workflow downloaded every pinned build from the release
+          bucket, computed each SHA-512 itself, and checked each build against
+          the .sha256 published next to it. Before merging, confirm $VERSION
+          is a published Factory CLI release and that the diff changes only
+          the version and the SHA-512 lines.
 
           [Workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           BODY
           )"
-          if [ -n "$(gh pr list --head "$BRANCH" --base dev --state open --json number --jq '.[].number')" ]; then
-            gh pr edit "$BRANCH" --title "$title" --body "$body"
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --title "$title" --body "$body"
           else
-            gh pr create --base dev --head "$BRANCH" --title "$title" --body "$body"
+            gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body "$body"
           fi

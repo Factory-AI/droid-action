@@ -101,9 +101,9 @@ runs:
       run: |
         if [ -z "${{ inputs.path_to_droid_executable }}" ]; then
           echo "Installing Droid CLI..."
-          sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/droid" --version
+          sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$RUNNER_TEMP/droid-cli" "$DROID_VERSION"
+          echo "$RUNNER_TEMP/droid-cli" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/droid-cli/droid" --version
         else
           echo "Using custom Droid executable: ${{ inputs.path_to_droid_executable }}"
           DROID_DIR=$(dirname "${{ inputs.path_to_droid_executable }}")
