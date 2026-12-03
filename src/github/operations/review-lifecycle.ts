@@ -11,6 +11,7 @@ import {
   decodeReviewState,
   encodeReviewState,
   findReviewSummaryRange,
+  hasActiveReviewSessionMarker,
   hasSummaryMarker,
   SUMMARY_MARKER,
   hasReviewSessionMarker,
@@ -518,6 +519,31 @@ async function ownsReviewSummary(
   if (!owned) run.superseded = true;
   return owned;
 }
+/**
+ * Checks whether this run still owns the summary session marker before removing
+ * its eyes reaction. Unlike ownsReviewSummary, does not require the PR head SHA
+ * to match: if new commits landed without starting a newer Droid review session,
+ * this run still owns the eyes reaction and must remove it.
+ */
+async function ownsReactionSession(
+  octokit: Octokits,
+  run: ReviewLifecycleRun,
+): Promise<boolean> {
+  if (!run.commentId || !run.runId) return false;
+  const viewer = await viewerLogin(octokit);
+  const comment = await octokit.rest.issues.getComment({
+    owner: run.owner,
+    repo: run.repo,
+    comment_id: run.commentId,
+  });
+  const body = comment.data.body || "";
+  return (
+    trustedAuthor(comment.data.user, viewer) &&
+    comment.data.issue_url.endsWith(`/issues/${run.prNumber}`) &&
+    hasSummaryMarker(body) &&
+    (hasSession(body, run, "active") || hasSession(body, run, "completed"))
+  );
+}
 export async function findReviewSummary(options: {
   octokit: Octokits;
   owner: string;
@@ -791,6 +817,7 @@ async function createEyes(
   context: ParsedGitHubContext,
   run: ReviewLifecycleRun,
   enabled: boolean,
+  supersedingActiveSession = false,
 ): Promise<void> {
   if (!enabled) return;
   const target =
@@ -827,8 +854,14 @@ async function createEyes(
             }),
     lifecycleWarning(run),
   );
-  // 200 means the token user already had this shared reaction, not a new run-owned award.
-  if (response?.status === 201)
+  // 200 means the token user already had this shared reaction. Never adopt a
+  // preexisting 200 reaction unless this run superseded an active Droid review
+  // session on the same PR issue (whose earlier run will leave the shared eyes
+  // untouched once it sees this run's session marker).
+  if (
+    response?.status === 201 ||
+    (response?.status === 200 && supersedingActiveSession && kind === "issue")
+  )
     run.reaction = { id: response.data.id, kind, targetId: target };
 }
 export async function prepareReviewLifecycle(options: {
@@ -937,11 +970,8 @@ export async function prepareReviewLifecycle(options: {
       jobUrl,
       warn,
     });
-  await createEyes(
-    options.octokit,
-    options.context,
-    run,
-    config.review_reactions && config.review_summary !== "off",
+  const supersedingActiveSession = hasActiveReviewSessionMarker(
+    existing?.body || "",
   );
   const input: ReviewRenderInput = {
     state: run.skipReason ? "skipped" : "in_progress",
@@ -980,6 +1010,16 @@ export async function prepareReviewLifecycle(options: {
           warn,
         );
   if (response) run.commentId = response.data.id;
+  await createEyes(
+    options.octokit,
+    options.context,
+    run,
+    config.review_reactions &&
+      config.review_summary !== "off" &&
+      !!response &&
+      (!run.skipReason || supersedingActiveSession),
+    supersedingActiveSession,
+  );
   if (config.review_summary === "description")
     await publishDescriptionSummary(options.octokit, run, input);
   for (const [key, value] of Object.entries({
@@ -1208,10 +1248,10 @@ export async function finishReviewLifecycle(options: {
     ...output,
     warn,
   });
-  if (config.review_reactions && run.reaction && !run.superseded) {
+  if (config.review_reactions && run.reaction) {
     const { id, targetId, kind } = run.reaction;
     await optionalGitHubOperation(async () => {
-      if (!(await ownsReviewSummary(options.octokit, run, true))) return;
+      if (!(await ownsReactionSession(options.octokit, run))) return;
       return kind === "review_comment"
         ? options.octokit.rest.reactions.deleteForPullRequestComment({
             owner: run.owner,
@@ -1234,7 +1274,8 @@ export async function finishReviewLifecycle(options: {
             });
     }, warn);
     // Failures are explained by the summary above, not an ambiguous reaction.
-    const content = input.state === "clean" ? "hooray" : undefined;
+    const content =
+      !run.superseded && input.state === "clean" ? "hooray" : undefined;
     if (content)
       await optionalGitHubOperation(async () => {
         if (!(await ownsReviewSummary(options.octokit, run, true))) return;

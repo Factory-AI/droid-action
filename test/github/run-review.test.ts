@@ -117,8 +117,15 @@ case "$*" in
     ;;
   *prepare-validator.ts)
     echo "validator-prompt effort=[$REASONING_EFFORT] depth=$REVIEW_DEPTH model=$REVIEW_MODEL comment=$DROID_COMMENT_ID token=$GITHUB_TOKEN prior=$REVIEW_PRIOR_FINDINGS_PATH $(event)" >> "$STUB_LOG"
-    if [ "\${STUB_CANDIDATES:-valid}" = invalid ]; then out validator_should_run false; exit 0; fi
+    if [ "\${STUB_CANDIDATES:-valid}" = invalid ]; then out validator_should_run false; out validator_short_circuited false; exit 0; fi
+    if [ "\${STUB_CANDIDATES:-valid}" = empty ]; then
+      echo '{"version":1,"results":[]}' > "$REVIEW_VALIDATED_PATH"
+      out validator_should_run false
+      out validator_short_circuited true
+      exit 0
+    fi
     out validator_should_run true
+    out validator_short_circuited false
     out droid_args '--enabled-tools "Read"'
     out mcp_tools '{"mcpServers":{}}'
     ;;
@@ -564,6 +571,20 @@ describe("github/run-review.sh validate", () => {
     });
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.errorFile)).toBe(false);
+  });
+
+  it("short-circuits droid exec when prepare-validator reports zero candidates and still lets after post", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const val = m.run("validate", { STUB_CANDIDATES: "empty" });
+    expect(val.status).toBe(0);
+    expect(val.entrypoints).toEqual(["src/entrypoints/prepare-validator.ts"]);
+    expect(fs.existsSync(m.errorFile)).toBe(false);
+
+    const after = m.run("after");
+    expect(after.status).toBe(0);
+    expect(after.calls).toContain('validated={"version":1,"results":[]}');
+    expect(after.calls).not.toContain("phase=finalize");
   });
 
   it.each([

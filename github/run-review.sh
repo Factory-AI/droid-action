@@ -282,6 +282,10 @@ validate() {
   if [ "$effort" = default ]; then effort=; fi
   run_entrypoint validator-prompt src/entrypoints/prepare-validator.ts REASONING_EFFORT="$effort" ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "$(value "$WORK_DIR/validator-prompt" prepare_error)"
+  if [ "$(value "$WORK_DIR/validator-prompt" validator_short_circuited)" = true ]; then
+    echo "Skipping validator pass: Pass 1 found 0 candidates and no prior open findings."
+    exit 0
+  fi
   if [ "$(value "$WORK_DIR/validator-prompt" validator_should_run)" = false ]; then
     fail DROID_VALIDATOR_ERROR_MESSAGE "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi

@@ -148,6 +148,16 @@ export function hasReviewSessionMarker(body: string, marker: string): boolean {
   return sessions.length === 1 && sessions[0] === marker;
 }
 
+/** True only when the summary carries a single top-level active session marker. */
+export function hasActiveReviewSessionMarker(body: string): boolean {
+  const sessions = topLevelComments(body).filter((comment) =>
+    /^<!-- droid-review-(?:active|completed):v1 /.test(comment),
+  );
+  return (
+    sessions.length === 1 && /^<!-- droid-review-active:v1 /.test(sessions[0]!)
+  );
+}
+
 /** Historical review text must not carry a prior session into a new summary. */
 export function stripReviewSessionMarkers(body: string): string {
   const sessions = topLevelCommentSpans(body).filter((comment) =>

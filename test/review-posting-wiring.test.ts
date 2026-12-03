@@ -104,4 +104,54 @@ describe("review safety wiring", () => {
       "max_turns",
     );
   });
+
+  for (const relativePath of [
+    "action.yml",
+    "review/action.yml",
+    "security/action.yml",
+  ]) {
+    it(`posts and finalizes cleanly when Pass 2 is short-circuited in ${relativePath}`, () => {
+      const action = loadAction(relativePath);
+      const postedLifecycle = action.runs.steps.find(
+        (step: any) => step.name === "Review lifecycle posted",
+      );
+      const postReview = stepById(action, "post_review");
+      const finalize = action.runs.steps.find(
+        (step: any) => step.name === "Review lifecycle finalize",
+      );
+
+      expect(postedLifecycle.if).toContain(
+        "steps.prepare_validator.outputs.validator_short_circuited == 'true'",
+      );
+      expect(postReview.if).toContain(
+        "steps.prepare_validator.outputs.validator_short_circuited == 'true'",
+      );
+      expect(finalize.env.DROID_SUCCESS).toContain(
+        "steps.prepare_validator.outputs.validator_short_circuited == 'true' && steps.post_review.outputs.conclusion == 'success'",
+      );
+    });
+  }
+
+  it("finalizes review lifecycle in action.yml even if prepare fails after opening it", () => {
+    const action = loadAction("action.yml");
+    const finalize = action.runs.steps.find(
+      (step: any) => step.name === "Review lifecycle finalize",
+    );
+
+    expect(finalize.if).toContain("always()");
+    expect(finalize.if).toContain(
+      "steps.prepare.outputs.review_head_sha != ''",
+    );
+    expect(finalize.if).toContain(
+      "steps.prepare.outputs.steward_skipped != 'true'",
+    );
+    expect(finalize.if).toContain(
+      "steps.prepare.outputs.review_skipped != 'true'",
+    );
+  });
+
+  it("grants checks: write in the repository's own droid-review workflow", () => {
+    const workflow = loadAction(".github/workflows/droid-review.yml");
+    expect(workflow.jobs["droid-review"].permissions.checks).toBe("write");
+  });
 });
