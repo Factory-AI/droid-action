@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0
       - name: Install Factory Droid
         run: |
-          curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+          sh lib/install-droid.sh "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Generate code walkthrough
         timeout-minutes: 15

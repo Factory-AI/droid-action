@@ -155,6 +155,10 @@ inputs:
     description: "Fail the check run for high security findings, never request changes. Effective default false."
     required: false
     default: ""
+  droid_version:
+    description: "Droid CLI version to install. Leave empty (recommended) for the release this droid-action pins, installed only if it matches the pinned SHA-512. Set to 'latest' for the newest release instead, checked only against the checksum published next to it, with a warning in the log. Any other version fails unless it is the pinned one."
+    required: false
+    default: ""
 
 outputs:
   conclusion:
@@ -180,9 +184,11 @@ runs:
     - name: Install Droid CLI
       shell: bash
       run: |
-        curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+        sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         "$HOME/.local/bin/droid" --version
+      env:
+        DROID_VERSION: ${{ inputs.droid_version }}
 
     # Every `bun run` passes --config=/dev/null --env-file=/dev/null so Bun
     # does not load bunfig.toml (preload scripts) or .env files from the

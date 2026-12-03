@@ -196,6 +196,15 @@ spec:
         SHOULD match the `include: remote:` URL above.
         Internal: most users leave this at the default.
       default: "main"
+    droid_version:
+      description: |
+        Droid CLI version to install. Leave empty (recommended) for the
+        release this droid-action pins, installed only if it matches the
+        pinned SHA-512. `latest` installs the newest release instead,
+        checked only against the checksum published next to it, with a
+        warning in the job log. Any other version fails unless it is the
+        pinned one.
+      default: ""
     stage:
       description: |
         GitLab CI stage to assign the droid-review job to. The consuming
@@ -219,6 +228,7 @@ droid-review:
     DROID_ACTION_DIR: "/tmp/droid-action"
     DROID_ACTION_REPO: "$[[ inputs.droid_action_repo ]]"
     DROID_ACTION_REF: "$[[ inputs.droid_action_ref ]]"
+    DROID_VERSION: "$[[ inputs.droid_version ]]"
     AUTOMATIC_REVIEW: "$[[ inputs.automatic_review ]]"
     REVIEW_DEPTH: "$[[ inputs.review_depth ]]"
     REVIEW_MODEL: "$[[ inputs.review_model ]]"
@@ -264,7 +274,7 @@ droid-review:
     - cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile
     # From here on the working directory is the untrusted MR checkout.
     - cd "$CI_PROJECT_DIR"
-    - curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+    - sh "$DROID_ACTION_DIR/lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
     - export PATH="$HOME/.local/bin:$PATH"
     - droid --version
     # Copy bundled custom droids (e.g. security-reviewer) into the runner's

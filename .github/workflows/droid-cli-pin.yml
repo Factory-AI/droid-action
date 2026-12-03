@@ -1,0 +1,36 @@
+name: Droid CLI pin
+
+# Installs the pinned droid CLI on real runners whenever the pin or its
+# installer changes, so a bump PR proves its hashes match the published builds.
+
+on:
+  pull_request:
+    paths:
+      - lib/install-droid.sh
+      - .github/workflows/droid-cli-pin.yml
+  push:
+    branches: [dev, main]
+    paths:
+      - lib/install-droid.sh
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned droid CLI
+        run: sh lib/install-droid.sh "$RUNNER_TEMP/droid-bin"
+      - name: Check the installed version
+        run: |
+          pinned="$(sed -n 's/^DROID_CLI_VERSION=//p' lib/install-droid.sh)"
+          installed="$("$RUNNER_TEMP/droid-bin/droid" --version)"
+          echo "pinned=$pinned installed=$installed"
+          [ "$installed" = "$pinned" ]

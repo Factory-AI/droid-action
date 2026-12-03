@@ -137,6 +137,10 @@ inputs:
     description: "Optional path to a custom Droid CLI executable. If provided, skips automatic installation and uses this executable instead. WARNING: Using an older version may cause problems if the action begins taking advantage of new Droid Exec features. Review runs pass a JSON `--tag` (supported since the June 2026 CLI); an older CLI stores the JSON as a literal tag name and the session is not classified as a code review. This input is typically not needed unless you're debugging something specific or have unique needs in your environment."
     required: false
     default: ""
+  droid_version:
+    description: "Droid CLI version to install. Leave empty (recommended) for the release this droid-action pins, installed only if it matches the pinned SHA-512. Set to 'latest' for the newest release instead, checked only against the checksum published next to it, with a warning in the log. Any other version fails unless it is the pinned one."
+    required: false
+    default: ""
   path_to_bun_executable:
     description: "Optional path to a custom Bun executable. If provided, skips automatic Bun installation and uses this executable instead. WARNING: Using an incompatible version may cause problems if the action requires specific Bun features. This input is typically not needed unless you're debugging something specific or have unique needs in your environment."
     required: false
@@ -398,9 +402,11 @@ runs:
       shell: bash
       run: |
         echo "Installing Droid CLI..."
-        curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+        sh "$GITHUB_ACTION_PATH/lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         "$HOME/.local/bin/droid" --version
+      env:
+        DROID_VERSION: ${{ inputs.droid_version }}
 
     - name: Setup Custom Droid Path
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && inputs.path_to_droid_executable != ''

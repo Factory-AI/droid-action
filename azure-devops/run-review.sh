@@ -166,8 +166,8 @@ if [ -z "${FACTORY_API_KEY:-}" ] || is_unexpanded "$FACTORY_API_KEY"; then
 fi
 
 if ! command -v droid >/dev/null 2>&1; then
-  curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh ||
-    fail "Failed to install the droid CLI (needs access to app.factory.ai and downloads.factory.ai)"
+  sh "$DROID_ACTION_DIR/lib/install-droid.sh" "$HOME/.local/bin" "${DROID_VERSION:-}" ||
+    fail "Failed to install the droid CLI (needs access to downloads.factory.ai)"
 fi
 droid --version
 

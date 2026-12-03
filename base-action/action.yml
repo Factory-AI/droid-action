@@ -44,6 +44,10 @@ inputs:
     description: "Optional path to a custom Droid CLI executable. If provided, skips automatic installation and uses this executable instead."
     required: false
     default: ""
+  droid_version:
+    description: "Droid CLI version to install. Leave empty (recommended) for the release this droid-action pins, installed only if it matches the pinned SHA-512. Set to 'latest' for the newest release instead, checked only against the checksum published next to it, with a warning in the log. Any other version fails unless it is the pinned one."
+    required: false
+    default: ""
   path_to_bun_executable:
     description: "Optional path to a custom Bun executable. If provided, skips automatic Bun installation and uses this executable instead. WARNING: Using an incompatible version may cause problems if the action requires specific Bun features. This input is typically not needed unless you're debugging something specific or have unique needs in your environment."
     required: false
@@ -97,7 +101,7 @@ runs:
       run: |
         if [ -z "${{ inputs.path_to_droid_executable }}" ]; then
           echo "Installing Droid CLI..."
-          curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+          sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/droid" --version
         else
@@ -105,6 +109,8 @@ runs:
           DROID_DIR=$(dirname "${{ inputs.path_to_droid_executable }}")
           echo "$DROID_DIR" >> "$GITHUB_PATH"
         fi
+      env:
+        DROID_VERSION: ${{ inputs.droid_version }}
 
     - name: Run Droid Exec Action
       shell: bash

@@ -117,8 +117,8 @@ if [ ! -d "$DROID_ACTION_DIR/node_modules" ] || [ "$(cat "$DEPS_STAMP" 2>/dev/nu
   echo "$deps_hash" >"$DEPS_STAMP" 2>/dev/null || true
 fi
 if ! command -v droid >/dev/null 2>&1; then
-  curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh ||
-    fail "Droid CLI install failed (needs access to app.factory.ai)"
+  sh "$DROID_ACTION_DIR/lib/install-droid.sh" "$HOME/.local/bin" "${DROID_VERSION:-}" ||
+    fail "Droid CLI install failed (needs access to downloads.factory.ai)"
 fi
 droid --version
 

@@ -13,6 +13,10 @@ inputs:
     description: "Learn from review comments written by bots (such as Droid's own reviews) as well as by people. Set to 'false' to learn from people's comments only."
     required: false
     default: "true"
+  droid_version:
+    description: "Droid CLI version to install. Leave empty (recommended) for the release this droid-action pins, installed only if it matches the pinned SHA-512. Set to 'latest' for the newest release instead, checked only against the checksum published next to it, with a warning in the log. Any other version fails unless it is the pinned one."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -31,9 +35,11 @@ runs:
     - name: Install Droid CLI
       shell: bash
       run: |
-        curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+        sh "$GITHUB_ACTION_PATH/../lib/install-droid.sh" "$HOME/.local/bin" "$DROID_VERSION"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         "$HOME/.local/bin/droid" --version
+      env:
+        DROID_VERSION: ${{ inputs.droid_version }}
 
     # Reads only the builtin skill, so it runs before any token exists. Models
     # that write files with ApplyPatch drop Create, so both are allowed.
