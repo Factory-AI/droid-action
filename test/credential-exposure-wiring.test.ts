@@ -123,6 +123,21 @@ describe("credential exposure wiring", () => {
     });
   }
 
+  // The exchange checks the job's own token as a second proof of the run.
+  for (const [relativePath, id] of [
+    ["action.yml", "prepare"],
+    ["prepare/action.yml", "prepare"],
+    ["review/action.yml", "token"],
+    ["security/action.yml", "token"],
+    ["review-guidelines/action.yml", "mine"],
+    ["review-guidelines/publish/action.yml", "publish"],
+  ] as const) {
+    it(`hands the job's GITHUB_TOKEN to the exchange in ${relativePath}`, () => {
+      const step = stepById(loadAction(relativePath), id);
+      expect(step.env.WORKFLOW_GITHUB_TOKEN).toBe("${{ github.token }}");
+    });
+  }
+
   // Its token is an output the caller's later steps use, for example to push
   // or merge, so narrowing it here would break those workflows.
   it("leaves the prepare sub-action's App token unnarrowed", () => {
