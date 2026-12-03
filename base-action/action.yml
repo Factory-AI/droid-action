@@ -90,7 +90,7 @@ runs:
       shell: bash
       run: |
         cd ${GITHUB_ACTION_PATH}
-        bun install --frozen-lockfile
+        bun install
 
     - name: Install Droid CLI
       shell: bash

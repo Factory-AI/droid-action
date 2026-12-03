@@ -298,7 +298,7 @@ runs:
       shell: bash
       run: |
         cd ${GITHUB_ACTION_PATH}
-        bun install --frozen-lockfile
+        bun install
 
     # Every `bun run` passes --config=/dev/null --env-file=/dev/null. Bun
     # otherwise loads bunfig.toml (including preload scripts) and .env files
@@ -389,7 +389,7 @@ runs:
       run: |
         echo "Installing base-action dependencies..."
         cd ${GITHUB_ACTION_PATH}/base-action
-        bun install --frozen-lockfile
+        bun install
         echo "Base-action dependencies installed"
         cd -
 

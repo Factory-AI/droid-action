@@ -29,7 +29,7 @@ runs:
       shell: bash
       run: |
         cd ${{ github.action_path }}/../..
-        bun install --frozen-lockfile
+        bun install
 
     - name: Open the guidelines PR
       id: publish

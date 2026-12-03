@@ -265,7 +265,7 @@ runs:
       shell: bash
       run: |
         cd ${{ github.action_path }}/..
-        bun install --frozen-lockfile
+        bun install
 
     # Every `bun run` passes --config=/dev/null --env-file=/dev/null so Bun
     # does not load bunfig.toml (preload scripts) or .env files from the

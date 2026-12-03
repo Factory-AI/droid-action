@@ -63,16 +63,10 @@ copy_review_droids() {
 
 # Installs bun from its GitHub release, downloading into the directory $1,
 # without running any script from the network, and only a build whose SHA-256
-# matches the one pinned here. A bun elsewhere on PATH is the runner's own
-# choice and is used as is; the one installed here is replaced once
-# BUN_VERSION moves past it, so persistent runners pick up a new pin.
+# matches the one pinned here.
 install_bun() {
-  local bun build sum
-  bun="$(command -v bun || true)"
-  if [ -n "$bun" ] && { [ "$bun" != "$HOME/.bun/bin/bun" ] ||
-    [ "$("$bun" --version 2>/dev/null)" = "$BUN_VERSION" ]; }; then
-    return
-  fi
+  command -v bun >/dev/null 2>&1 && return
+  local build sum
   case "$(uname -sm)" in
     "Linux x86_64")
       # As bun's installer does, CPUs without AVX2 get the baseline build.

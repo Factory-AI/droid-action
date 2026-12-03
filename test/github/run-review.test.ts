@@ -10,9 +10,6 @@ const WRITE_TOKEN = "ghs_write_token";
 const READ_TOKEN = "ghs_read_token";
 // lib/factory-run.sh's SESSION_FILE_MAX_BYTES.
 const SESSION_FILE_MAX_BYTES = 16 * 1024 * 1024;
-const BUN_VERSION = fs
-  .readFileSync(path.join(REPO_ROOT, "lib/factory-run.sh"), "utf8")
-  .match(/^BUN_VERSION=(.+)$/m)![1]!;
 // Webhook payloads, trimmed to a few fields for the stubs to print.
 const EVENTS = {
   pull_request: {
@@ -894,34 +891,6 @@ describe.skipIf(process.platform !== "linux")(
       expect(run.stderr).toContain("did NOT match");
       expect(run.entrypoints).toEqual([]);
       expect(fs.existsSync(path.join(m.home, ".bun/bin/bun"))).toBe(false);
-    });
-
-    it.each([
-      ["reinstalls a stale bun it installed earlier", "1.2.11"],
-      ["reuses the bun it installed when it is current", BUN_VERSION],
-    ])("before %s", (_name, installed) => {
-      const m = machine();
-      fs.renameSync(path.join(m.bin, "bun"), path.join(m.bin, "bun-stub"));
-      const managed = path.join(m.home, ".bun/bin/bun");
-      fs.mkdirSync(path.dirname(managed), { recursive: true });
-      fs.writeFileSync(
-        managed,
-        `#!/usr/bin/env bash\n[ "$1" = --version ] && { echo ${installed}; exit 0; }\nexec ${path.join(m.bin, "bun-stub")} "$@"\n`,
-        { mode: 0o755 },
-      );
-      const run = m.run("before", asRoot);
-      if (installed === BUN_VERSION) {
-        expect(run.status).toBe(0);
-        expect(run.stdout).not.toContain("Installing bun");
-        expect(run.entrypoints[0]).toBe("bun install --frozen-lockfile");
-      } else {
-        // The download stub never matches the pinned SHA-256, so reaching
-        // the check shows the stale bun was not used.
-        expect(run.status).toBe(1);
-        expect(run.stdout).toContain(`Installing bun ${BUN_VERSION}`);
-        expect(run.stderr).toContain("did NOT match");
-        expect(run.entrypoints).toEqual([]);
-      }
     });
   },
 );

@@ -173,9 +173,9 @@ runs:
       shell: bash
       run: |
         cd ${{ github.action_path }}/..
-        bun install --frozen-lockfile
+        bun install
         cd ${{ github.action_path }}/../base-action
-        bun install --frozen-lockfile
+        bun install
 
     - name: Install Droid CLI
       shell: bash
