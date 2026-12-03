@@ -22,11 +22,12 @@ describe("droid-review GitLab template defaults", () => {
     expect(specInputs().automatic_review?.default).toBe("");
   });
 
-  it("passes review_defaults to the job, empty unless set", () => {
+  it("passes review_defaults to the job unexpanded, empty unless set", () => {
     const [, job] = parseAllDocuments(readFileSync(TEMPLATE_PATH, "utf8"));
     expect(specInputs().review_defaults?.default).toBe("");
-    expect(job!.toJS()["droid-review"].variables.REVIEW_DEFAULTS).toBe(
-      "$[[ inputs.review_defaults ]]",
-    );
+    expect(job!.toJS()["droid-review"].variables.REVIEW_DEFAULTS).toEqual({
+      value: "$[[ inputs.review_defaults ]]",
+      expand: false,
+    });
   });
 });
