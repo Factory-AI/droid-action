@@ -1,5 +1,39 @@
 import type { GitHubContext } from "../context";
-import { extractCommandFromContext, parseDroidCommand } from "./command-parser";
+import {
+  extractCommandFromContext,
+  parseDroidCommand,
+  type ParsedCommand,
+} from "./command-parser";
+
+/**
+ * A description keeps its @droid mentions across pushes and edits, so a body
+ * command is new only when this event opened the entity or edited it in.
+ */
+export function isNewBodyCommand(
+  context: GitHubContext,
+  command: ParsedCommand,
+): boolean {
+  if (command.location !== "body" || context.eventAction === "opened")
+    return true;
+  if (context.eventAction !== "edited") return false;
+  const changes = "changes" in context.payload ? context.payload.changes : null;
+  if (!changes || typeof changes !== "object" || !("body" in changes))
+    return false;
+  const body = changes.body;
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("from" in body) ||
+    (typeof body.from !== "string" && body.from !== null)
+  )
+    return false;
+  const previous = parseDroidCommand(body.from ?? "");
+  return !(
+    previous?.raw.trim().toLowerCase() === command.raw.trim().toLowerCase() &&
+    previous.fullReview === command.fullReview &&
+    previous.focus === command.focus
+  );
+}
 
 /** A persistent description hint is not a new request on every push. */
 export function isManualReviewRequest(
@@ -24,26 +58,5 @@ export function isManualReviewRequest(
     ).includes(command.command)
   )
     return false;
-  if (context.eventAction === "edited") {
-    const changes =
-      "changes" in context.payload ? context.payload.changes : null;
-    if (!changes || typeof changes !== "object" || !("body" in changes))
-      return false;
-    const body = changes.body;
-    if (
-      !body ||
-      typeof body !== "object" ||
-      !("from" in body) ||
-      (typeof body.from !== "string" && body.from !== null)
-    )
-      return false;
-    const previous = parseDroidCommand(body.from ?? "");
-    if (
-      previous?.raw.trim().toLowerCase() === command.raw.trim().toLowerCase() &&
-      previous.fullReview === command.fullReview &&
-      previous.focus === command.focus
-    )
-      return false;
-  }
-  return true;
+  return isNewBodyCommand(context, command);
 }
