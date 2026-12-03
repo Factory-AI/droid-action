@@ -1,6 +1,7 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { normalizeReviewDepth } from "../../utils/review-depth";
+import type { ReviewPlatform } from "../../utils/review-session-tag";
 
 const list = z.array(z.string().min(1).max(500)).max(200);
 const sections = z.array(
@@ -303,11 +304,20 @@ export function shouldIgnoreReviewPath(
   );
 }
 
+const AUTO_TRIGGER_DESCRIPTIONS: Record<string, string> = {
+  opened: "newly opened pull requests",
+  reopened: "reopened pull requests",
+  synchronize: "new pushes",
+  ready_for_review: "pull requests marked ready for review",
+  edited: "pull request edits",
+};
+
 export function automaticReviewSkipReason(options: {
   config: ReviewUxConfig;
   draft: boolean;
   eventAction?: string;
   manual: boolean;
+  platform?: ReviewPlatform;
 }): string | null {
   if (options.manual) return null;
   if (options.draft && !options.config.review_drafts)
@@ -315,7 +325,16 @@ export function automaticReviewSkipReason(options: {
   if (
     options.eventAction &&
     !options.config.review_auto_triggers.includes(options.eventAction)
-  )
-    return `automatic trigger ${options.eventAction} is disabled`;
+  ) {
+    const { eventAction, platform } = options;
+    // GitLab infers "opened" when it has no previous review, not from a webhook.
+    const events =
+      platform === "gitlab" && eventAction === "opened"
+        ? "merge requests without a previous review"
+        : Object.hasOwn(AUTO_TRIGGER_DESCRIPTIONS, eventAction)
+          ? AUTO_TRIGGER_DESCRIPTIONS[eventAction]
+          : `"${eventAction}" events`;
+    return `automatic reviews of ${events} are turned off for this repository`;
+  }
   return null;
 }

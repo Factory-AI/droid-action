@@ -991,6 +991,26 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
+  it("explains the skipped first review of an existing merge request", async () => {
+    const t = setup({
+      noState: true,
+      yaml: "review_auto_triggers: [synchronize]",
+    });
+    await environment(async (directory) => {
+      await prepareRun();
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(false);
+      const note = t.requests.find(
+        (r) => r.method === "PUT" && r.path.endsWith("/notes/1"),
+      );
+      expect(note?.body.body).toContain(
+        "**Review skipped:** automatic reviews of merge requests without a previous review are turned off for this repository",
+      );
+    });
+  });
+
   it("retains target-branch guidelines and lifecycle state across both real prepare passes", async () => {
     const options = {
       noState: true,
