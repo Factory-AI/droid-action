@@ -151,16 +151,20 @@ pool:
 Self-hosted agents need:
 
 - Linux or macOS, x64 or arm64. Windows agents are not supported.
-- `bash`, `git`, `curl`, and `sha256sum` or `shasum`. `unzip` is only
+- `bash`, `git`, `curl`, and `sha512sum` or `shasum`. `unzip` is only
   needed when bun is not preinstalled.
 - bun 1.4.5 runs the TypeScript steps. If `bun` is not on `PATH`, the
-  script installs it into `~/.bun`. Node.js is not required.
+  script downloads it from bun's GitHub release into `~/.bun`, after
+  checking it against a pinned SHA-512. Linux (glibc or Alpine musl) and
+  macOS builds are pinned. To use another version, put that bun on `PATH`.
+  Node.js is not required.
 - The droid CLI is installed into `~/.local/bin` when `droid` is not
   already on `PATH`.
 - HTTPS egress to your collection URL, `github.com` (unless you mirror
   droid-action), `registry.npmjs.org`, `app.factory.ai`,
-  `api.factory.ai`, `downloads.factory.ai`, and `bun.sh` (only when bun
-  is not preinstalled).
+  `api.factory.ai`, `downloads.factory.ai`, and, only when bun is not
+  preinstalled, `github.com` and `release-assets.githubusercontent.com`
+  for the bun release.
 
 ## 2. Variables and secrets
 

@@ -883,12 +883,12 @@ describe.skipIf(process.platform !== "linux")(
       expect(fs.existsSync(m.stateFile)).toBe(false);
     });
 
-    it("before installs no bun whose SHA-256 differs from the pinned one", () => {
+    it("before installs no bun whose SHA-512 differs from the pinned one", () => {
       const m = machine();
       fs.renameSync(path.join(m.bin, "bun"), path.join(m.bin, "bun-stub"));
       const run = m.run("before", asRoot);
       expect(run.status).toBe(1);
-      expect(run.stderr).toContain("did NOT match");
+      expect(run.stderr).toContain("does not match its pinned SHA-512");
       expect(run.entrypoints).toEqual([]);
       expect(fs.existsSync(path.join(m.home, ".bun/bin/bun"))).toBe(false);
     });

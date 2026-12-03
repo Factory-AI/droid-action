@@ -55,12 +55,16 @@ echo '{"type":"completion","session_id":"s"}'
 exit "\${STUB_DROID_EXIT:-0}"
 `;
 
-function runScript(env: Record<string, string> = {}, cwd?: string) {
+function runScript(
+  env: Record<string, string> = {},
+  cwd?: string,
+  { bun = true } = {},
+) {
   const root = tempDir("ado-run-");
   dirs.push(root);
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "bun"), BUN_STUB, { mode: 0o755 });
+  if (bun) fs.writeFileSync(path.join(bin, "bun"), BUN_STUB, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "droid"), DROID_STUB, { mode: 0o755 });
   const log = path.join(root, "calls.log");
   fs.writeFileSync(log, "");
@@ -146,6 +150,23 @@ describe("azure-devops/run-review.sh", () => {
     // The published directory is staged by the redacting collector only.
     expect(run.calls).toContain(`collect debug=${run.debugDir}`);
     expect(fs.readdirSync(run.debugDir)).toEqual(["partial.txt"]);
+  });
+
+  it("refuses to install a DROID_BUN_VERSION other than the pinned bun", () => {
+    const run = runScript({ DROID_BUN_VERSION: "1.2.11" }, undefined, {
+      bun: false,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toMatch(
+      /DROID_BUN_VERSION is 1\.2\.11, but only bun \S+ can be installed\. Put bun 1\.2\.11 on PATH, or unset DROID_BUN_VERSION\./,
+    );
+    expect(run.calls).toBe("");
+  });
+
+  it("uses a bun already on PATH whatever DROID_BUN_VERSION says", () => {
+    const run = runScript({ DROID_BUN_VERSION: "1.2.11" });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("bun install --frozen-lockfile");
   });
 
   it("publishes an empty debug directory when redacted staging fails", () => {

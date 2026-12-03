@@ -13,13 +13,12 @@
 # treat this job like any other job that runs untrusted code.
 #
 # Agent requirements: Linux or macOS (x64/arm64) with bash, git, curl;
-# unzip too when bun is not preinstalled.
+# unzip and sha512sum or shasum too when bun is not preinstalled.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DROID_ACTION_DIR="${DROID_ACTION_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 TMP_ROOT="${AGENT_TEMPDIRECTORY:-${TMPDIR:-/tmp}}"
-BUN_VERSION="${DROID_BUN_VERSION:-1.4.5}"
 
 export DROID_PROMPT_FILE="${DROID_PROMPT_FILE:-$TMP_ROOT/droid-prompts/droid-prompt.txt}"
 PROMPTS_DIR="$(dirname "$DROID_PROMPT_FILE")"
@@ -94,11 +93,16 @@ run_without_tokens() {
 # ---- Tooling ---------------------------------------------------------------
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
 
-if ! command -v bun >/dev/null 2>&1; then
-  echo "Installing bun $BUN_VERSION"
-  curl --retry 5 --retry-delay 2 -fsSL https://bun.sh/install | bash -s "bun-v$BUN_VERSION" ||
-    fail "Failed to install bun (needs curl, unzip, and access to bun.sh and github.com)"
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || fail "Could not load $DROID_ACTION_DIR/lib/factory-run.sh"
+# Only the pinned bun version can be installed, since only its checksums are
+# known. A bun already on PATH is used as is.
+if [ -n "${DROID_BUN_VERSION:-}" ] && [ "$DROID_BUN_VERSION" != "$BUN_VERSION" ] &&
+  ! command -v bun >/dev/null 2>&1; then
+  fail "DROID_BUN_VERSION is $DROID_BUN_VERSION, but only bun $BUN_VERSION can be installed. Put bun $DROID_BUN_VERSION on PATH, or unset DROID_BUN_VERSION."
 fi
+install_bun "$TMP_ROOT" ||
+  fail "Failed to install bun $BUN_VERSION (needs curl, unzip, sha512sum or shasum, and access to github.com)"
 
 if [ "${DROID_SKIP_DEPENDENCY_INSTALL:-}" != "true" ]; then
   (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) ||

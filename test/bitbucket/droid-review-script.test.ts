@@ -275,6 +275,11 @@ describe("bitbucket/droid-review.sh", () => {
     await fs.mkdir(path.join(action, "node_modules"), { recursive: true });
     await fs.writeFile(path.join(action, "package.json"), "{}");
     await fs.writeFile(path.join(action, "bun.lock"), "lock v1");
+    await fs.mkdir(path.join(action, "lib"));
+    await fs.copyFile(
+      path.join(ROOT, "lib/factory-run.sh"),
+      path.join(action, "lib/factory-run.sh"),
+    );
     const fakeBin = path.join(tmp, "fake-bun");
     await fs.mkdir(fakeBin);
     await fs.writeFile(

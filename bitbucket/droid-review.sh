@@ -100,13 +100,10 @@ trap finish EXIT
 # ---- Setup ----------------------------------------------------------------
 command -v git >/dev/null 2>&1 || fail "git is required on the CI agent"
 command -v curl >/dev/null 2>&1 || fail "curl is required on the CI agent"
-if ! command -v bun >/dev/null 2>&1; then
-  echo "bun not found; installing bun 1.4.5"
-  # From the scratch directory: the installer runs the new bun, which must
-  # not see a bunfig.toml or .env in the pull request's checkout.
-  (cd "$RUN_DIR" && curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" >/dev/null) ||
-    fail "bun is required and could not be installed (the installer needs unzip)"
-fi
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || fail "could not load $DROID_ACTION_DIR/lib/factory-run.sh"
+install_bun "$RUN_DIR" ||
+  fail "bun $BUN_VERSION is required and could not be installed (needs unzip and access to github.com)"
 # Reinstall when the dependencies changed since the last install, not only
 # when node_modules is missing (a persistent agent keeps an old checkout).
 DEPS_STAMP="$DROID_ACTION_DIR/node_modules/.droid-deps-hash"

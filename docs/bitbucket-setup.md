@@ -41,7 +41,7 @@ A fixed path such as `/tmp/droid-action` is fine in Bitbucket Pipelines, where e
 
 Both `droid exec` passes run without the Bitbucket credentials in their environment (including any other variable holding the same secret, such as Bamboo's `bamboo_..._SECRET`) and without any tool that can post to the pull request. The steps that hold the credentials run from the action checkout with `bun --config=/dev/null --env-file=/dev/null`, so `.env` or `bunfig.toml` files in the pull request are never loaded. Everything they publish (comments, error details, build statuses) has the job's credentials redacted. They keep `Execute` for investigating the code, so treat the review job like any CI job that builds untrusted code.
 
-The agent needs `bash`, `git`, `curl`, and `bun` 1.4.5 (the script installs bun if `unzip` is available). It needs outbound HTTPS to:
+The agent needs `bash`, `git`, `curl`, and `bun` 1.4.5. When bun is not on `PATH`, the script downloads the pinned bun from its GitHub release and checks it against a pinned SHA-512, which needs `unzip` and `sha512sum` or `shasum`. Linux (glibc or Alpine musl) and macOS builds are pinned. It needs outbound HTTPS to:
 
 - `github.com`, to clone droid-action (or your mirror's host, if you change the clone URL).
 - `registry.npmjs.org`, for `bun install` of droid-action's dependencies.
@@ -49,7 +49,7 @@ The agent needs `bash`, `git`, `curl`, and `bun` 1.4.5 (the script installs bun 
 - `downloads.factory.ai`, for the Droid CLI binary and its checksum.
 - `api.factory.ai`, for the Factory API that `droid exec` calls.
 - Your Bitbucket API host: `api.bitbucket.org` on Cloud, or your server URL on Data Center.
-- Only when bun is not preinstalled (Jenkins, Bamboo, or other CI): `bun.sh` for the installer, plus `github.com` and `release-assets.githubusercontent.com` for the bun release download.
+- Only when bun is not preinstalled (Jenkins, Bamboo, or other CI): `github.com` and `release-assets.githubusercontent.com`, for the bun release download.
 - Only in the Pipelines templates: `deb.debian.org`, where the `oven/bun` image installs `git` and `curl` with `apt-get`.
 - Only when `ORG_GUIDELINES_SOURCE` is a URL or git repository: that host.
 
