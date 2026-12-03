@@ -1655,7 +1655,9 @@ describe("review lifecycle production boundaries", () => {
       }),
     });
 
-    expect(skipped.skipReason).toBe("automatic trigger labeled is disabled");
+    expect(skipped.skipReason).toBe(
+      'automatic reviews of "labeled" events are turned off for this repository',
+    );
     expect(outputs.review_check_id).toBe("");
     expect(checkCalls()).toHaveLength(settled);
   });
