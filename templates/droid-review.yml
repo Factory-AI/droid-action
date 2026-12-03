@@ -263,6 +263,9 @@ droid-review:
     - apt-get install -y -qq --no-install-recommends git ca-certificates curl procps
     # Fetch the exact ref rather than cloning, so droid_action_ref can be a
     # branch, a tag, or a full commit SHA (git clone only takes the first two).
+    # mkdir fails on an existing directory, as git clone did, so a checkout
+    # left by an earlier job (hooks included) is never reused.
+    - mkdir "$DROID_ACTION_DIR"
     - git init -q "$DROID_ACTION_DIR"
     - git -C "$DROID_ACTION_DIR" fetch --depth 1 "$DROID_ACTION_REPO" "$DROID_ACTION_REF"
     - git -C "$DROID_ACTION_DIR" checkout -q FETCH_HEAD

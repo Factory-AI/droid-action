@@ -24,6 +24,7 @@ What you get, matching the GitLab and GitHub integrations:
 Every CI system runs the same commands, with the action fetched to a directory outside the checkout under review:
 
 ```sh
+mkdir /tmp/droid-action
 git init -q /tmp/droid-action
 git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "${DROID_ACTION_REF:-main}"
 git -C /tmp/droid-action checkout -q FETCH_HEAD

@@ -50,6 +50,7 @@ pipeline {
             apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
             DROID_ACTION_DIR="$WORKSPACE@tmp/droid-action"
             rm -rf "$DROID_ACTION_DIR"
+            mkdir "$DROID_ACTION_DIR"
             git init -q "$DROID_ACTION_DIR"
             git -C "$DROID_ACTION_DIR" fetch --depth 1 https://github.com/Factory-AI/droid-action.git "$DROID_ACTION_REF"
             git -C "$DROID_ACTION_DIR" checkout -q FETCH_HEAD

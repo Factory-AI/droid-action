@@ -43,6 +43,7 @@ Droid review:
             export DROID_BITBUCKET_TOKEN="$bamboo_DROID_BITBUCKET_TOKEN_SECRET"
             DROID_TMP="$(mktemp -d)"
             trap 'rm -rf "$DROID_TMP"' EXIT
+            mkdir "$DROID_TMP/droid-action"
             git init -q "$DROID_TMP/droid-action"
             git -C "$DROID_TMP/droid-action" fetch --depth 1 https://github.com/Factory-AI/droid-action.git "$bamboo_DROID_ACTION_REF"
             git -C "$DROID_TMP/droid-action" checkout -q FETCH_HEAD

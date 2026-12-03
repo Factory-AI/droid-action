@@ -102,6 +102,7 @@ steps:
       mkdir -p "$AGENT_TEMPDIRECTORY/droid-debug"
       DROID_ACTION_DIR="$AGENT_TEMPDIRECTORY/droid-action"
       rm -rf "$DROID_ACTION_DIR"
+      mkdir "$DROID_ACTION_DIR"
       git init -q "$DROID_ACTION_DIR"
       git -C "$DROID_ACTION_DIR" fetch --quiet --depth 1 "$DROID_ACTION_REPO" "$DROID_ACTION_REF"
       git -C "$DROID_ACTION_DIR" checkout -q FETCH_HEAD

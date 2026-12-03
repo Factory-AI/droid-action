@@ -139,6 +139,7 @@ pipelines:
           image: oven/bun:1.2.11
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
+            - mkdir /tmp/droid-action
             - git init -q /tmp/droid-action
             - git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "${DROID_ACTION_REF:-main}"
             - git -C /tmp/droid-action checkout -q FETCH_HEAD

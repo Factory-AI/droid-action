@@ -1,9 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
 
-// Every template fetches droid-action with the same four commands. Run them,
+// Every template fetches droid-action with the same five commands. Run them,
 // as written in each file, against a local repository standing in for the
 // clone URL.
 
@@ -22,9 +28,12 @@ function fetchCommands(file: string): string[] {
   const lines = readFileSync(path.join(ROOT, file), "utf8")
     .split("\n")
     .map((l) => l.trim().replace(/^- /, ""));
-  const start = lines.findIndex((l) => l.startsWith("git init -q "));
+  const start = lines.findIndex(
+    (l, i) =>
+      l.startsWith("mkdir ") && lines[i + 1]?.startsWith("git init -q "),
+  );
   expect(start).toBeGreaterThanOrEqual(0);
-  return lines.slice(start, start + 4);
+  return lines.slice(start, start + 5);
 }
 
 let tmp: string;
@@ -60,8 +69,17 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function run(file: string, ref: string, gitShim?: string) {
-  const dir = mkdtempSync(path.join(tmp, "checkout-")) + "/droid-action";
+function run(
+  file: string,
+  ref: string,
+  {
+    gitShim,
+    dir = mkdtempSync(path.join(tmp, "checkout-")) + "/droid-action",
+  }: {
+    gitShim?: string;
+    dir?: string;
+  } = {},
+) {
   const script = fetchCommands(file)
     .join("\n")
     .replaceAll("/tmp/droid-action", dir);
@@ -124,12 +142,31 @@ describe.each(TEMPLATES)("%s fetches droid-action", (file) => {
       `#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo ${tip};; *) exec ${realGit} "$@";; esac\n`,
       { mode: 0o755 },
     );
-    const pinned = run(file, first, shim);
+    const pinned = run(file, first, { gitShim: shim });
     expect(pinned.exitCode).not.toBe(0);
     expect(pinned.stderr).toContain(
       `droid-action checkout does not match the pinned commit ${first}`,
     );
     // Only full SHAs are checked; a branch moves by design.
-    expect(run(file, "main", shim).exitCode).toBe(0);
+    expect(run(file, "main", { gitShim: shim }).exitCode).toBe(0);
+  });
+
+  it("refuses to reuse a checkout directory left by an earlier job", () => {
+    // git clone rejected a non-empty destination; git init would reuse it and
+    // let checkout run whatever hooks were planted there.
+    const dir = mkdtempSync(path.join(tmp, "stale-")) + "/droid-action";
+    git("init", "-q", dir);
+    const marker = path.join(
+      tmp,
+      `hook-ran-${path.basename(path.dirname(dir))}`,
+    );
+    writeFileSync(
+      path.join(dir, ".git/hooks/post-checkout"),
+      `#!/bin/sh\ntouch ${marker}\n`,
+      { mode: 0o755 },
+    );
+    const stale = run(file, "main", { dir });
+    expect(stale.exitCode).not.toBe(0);
+    expect(existsSync(marker)).toBe(false);
   });
 });
