@@ -43,7 +43,10 @@ Droid review:
             export DROID_BITBUCKET_TOKEN="$bamboo_DROID_BITBUCKET_TOKEN_SECRET"
             DROID_TMP="$(mktemp -d)"
             trap 'rm -rf "$DROID_TMP"' EXIT
-            git clone --depth 1 --branch "$bamboo_DROID_ACTION_REF" https://github.com/Factory-AI/droid-action.git "$DROID_TMP/droid-action"
+            git init -q "$DROID_TMP/droid-action"
+            git -C "$DROID_TMP/droid-action" fetch --depth 1 https://github.com/Factory-AI/droid-action.git "$bamboo_DROID_ACTION_REF"
+            git -C "$DROID_TMP/droid-action" checkout -q FETCH_HEAD
+            if echo "$bamboo_DROID_ACTION_REF" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C "$DROID_TMP/droid-action" rev-parse HEAD)" != "$bamboo_DROID_ACTION_REF" ]; then echo "droid-action checkout does not match the pinned commit $bamboo_DROID_ACTION_REF" >&2; exit 1; fi
             bash "$DROID_TMP/droid-action/bitbucket/droid-review.sh"
   artifacts:
     - name: droid-debug

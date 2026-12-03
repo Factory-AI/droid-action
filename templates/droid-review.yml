@@ -191,9 +191,10 @@ spec:
       default: "https://gitlab.com/factory-components/droid-action.git"
     droid_action_ref:
       description: |
-        Git tag or branch of droid-action to clone at runtime (SHAs are
-        not supported because the clone uses `--branch`). The same ref
-        SHOULD match the `include: remote:` URL above.
+        Git branch, tag, or full 40-character commit SHA of droid-action
+        to fetch at runtime. A SHA pins an exact commit, and the job fails
+        if the checkout does not match it. The same ref SHOULD match the
+        `include: remote:` URL above.
         Internal: most users leave this at the default.
       default: "main"
     stage:
@@ -260,7 +261,12 @@ droid-review:
     # procps provides `ps`, which droid uses to find and stop child
     # processes (subagents, background commands, MCP servers).
     - apt-get install -y -qq --no-install-recommends git ca-certificates curl procps
-    - git clone --depth 1 --branch "$DROID_ACTION_REF" "$DROID_ACTION_REPO" "$DROID_ACTION_DIR"
+    # Fetch the exact ref rather than cloning, so droid_action_ref can be a
+    # branch, a tag, or a full commit SHA (git clone only takes the first two).
+    - git init -q "$DROID_ACTION_DIR"
+    - git -C "$DROID_ACTION_DIR" fetch --depth 1 "$DROID_ACTION_REPO" "$DROID_ACTION_REF"
+    - git -C "$DROID_ACTION_DIR" checkout -q FETCH_HEAD
+    - if echo "$DROID_ACTION_REF" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C "$DROID_ACTION_DIR" rev-parse HEAD)" != "$DROID_ACTION_REF" ]; then echo "droid-action checkout does not match the pinned commit $DROID_ACTION_REF" >&2; exit 1; fi
     - cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile
     # From here on the working directory is the untrusted MR checkout.
     - cd "$CI_PROJECT_DIR"

@@ -6,20 +6,25 @@ import { parse } from "yaml";
 const ROOT = path.resolve(import.meta.dir, "../..");
 const read = (p: string) => readFileSync(path.join(ROOT, p), "utf8");
 
-const CLONE =
-  'git clone --depth 1 --branch "${DROID_ACTION_REF:-main}" https://github.com/Factory-AI/droid-action.git /tmp/droid-action';
+const FETCH = [
+  "git init -q /tmp/droid-action",
+  'git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "${DROID_ACTION_REF:-main}"',
+  "git -C /tmp/droid-action checkout -q FETCH_HEAD",
+];
 const RUN = "bash /tmp/droid-action/bitbucket/droid-review.sh";
 
 function expectReviewStep(step: any) {
   expect(step.name).toBe("Droid code review");
   expect(step.image).toBe("oven/bun:1.2.11");
   expect(step["max-time"]).toBeGreaterThan(0);
-  expect(step.script).toHaveLength(3);
+  expect(step.script).toHaveLength(6);
   expect(step.script[0]).toContain("apt-get install");
   expect(step.script[0]).toContain("git");
   expect(step.script[0]).toContain("curl");
-  expect(step.script[1]).toBe(CLONE);
-  expect(step.script[2]).toBe(RUN);
+  expect(step.script.slice(1, 4)).toEqual(FETCH);
+  // Line 4 checks a pinned SHA; test/droid-action-fetch.test.ts runs it.
+  expect(step.script[4]).toContain("rev-parse HEAD");
+  expect(step.script[5]).toBe(RUN);
   expect(step.artifacts).toEqual([".droid-debug/**"]);
 }
 

@@ -56,7 +56,7 @@ describe("azure-devops/droid-review.yml", () => {
     });
     const script = step.bash as string;
     expect(script).toContain(
-      'git clone --quiet --depth 1 --branch "$DROID_ACTION_REF" "$DROID_ACTION_REPO"',
+      'git -C "$DROID_ACTION_DIR" fetch --quiet --depth 1 "$DROID_ACTION_REPO" "$DROID_ACTION_REF"',
     );
     const runPath = script.match(/bash "\$DROID_ACTION_DIR\/(\S+)"/)?.[1];
     expect(runPath).toBe("azure-devops/run-review.sh");

@@ -102,7 +102,10 @@ steps:
       mkdir -p "$AGENT_TEMPDIRECTORY/droid-debug"
       DROID_ACTION_DIR="$AGENT_TEMPDIRECTORY/droid-action"
       rm -rf "$DROID_ACTION_DIR"
-      git clone --quiet --depth 1 --branch "$DROID_ACTION_REF" "$DROID_ACTION_REPO" "$DROID_ACTION_DIR"
+      git init -q "$DROID_ACTION_DIR"
+      git -C "$DROID_ACTION_DIR" fetch --quiet --depth 1 "$DROID_ACTION_REPO" "$DROID_ACTION_REF"
+      git -C "$DROID_ACTION_DIR" checkout -q FETCH_HEAD
+      if echo "$DROID_ACTION_REF" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C "$DROID_ACTION_DIR" rev-parse HEAD)" != "$DROID_ACTION_REF" ]; then echo "droid-action checkout does not match the pinned commit $DROID_ACTION_REF" >&2; exit 1; fi
       bash "$DROID_ACTION_DIR/azure-devops/run-review.sh"
     displayName: Droid code review
     env:
@@ -131,7 +134,8 @@ steps:
 The file is self-contained: it clones droid-action at `DROID_ACTION_REF`
 at run time, so no GitHub service connection or cross-project repository
 permission is needed, and fixes reach you without editing the file. Pin a
-release tag in `DROID_ACTION_REF` if you want fully reproducible runs.
+full commit SHA (or a release tag) in `DROID_ACTION_REF` if you want fully
+reproducible runs; with a SHA, the job fails if the checkout does not match it.
 On Azure DevOps Server or restricted networks, point `DROID_ACTION_REPO`
 at an internal mirror.
 

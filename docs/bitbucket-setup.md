@@ -21,10 +21,13 @@ What you get, matching the GitLab and GitHub integrations:
 
 ## How it runs
 
-Every CI system runs the same two commands, with the action cloned to a directory outside the checkout under review:
+Every CI system runs the same commands, with the action fetched to a directory outside the checkout under review:
 
 ```sh
-git clone --depth 1 --branch "${DROID_ACTION_REF:-main}" https://github.com/Factory-AI/droid-action.git /tmp/droid-action
+git init -q /tmp/droid-action
+git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "${DROID_ACTION_REF:-main}"
+git -C /tmp/droid-action checkout -q FETCH_HEAD
+if echo "${DROID_ACTION_REF:-}" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C /tmp/droid-action rev-parse HEAD)" != "${DROID_ACTION_REF:-}" ]; then echo "droid-action checkout does not match the pinned commit ${DROID_ACTION_REF:-}" >&2; exit 1; fi
 bash /tmp/droid-action/bitbucket/droid-review.sh
 ```
 
@@ -53,7 +56,7 @@ The agent needs `bash`, `git`, `curl`, and `bun` 1.2.x (the script installs bun 
 - Only in the Pipelines templates: `deb.debian.org`, where the `oven/bun` image installs `git` and `curl` with `apt-get`.
 - Only when `ORG_GUIDELINES_SOURCE` is a URL or git repository: that host.
 
-**Pinning:** `DROID_ACTION_REF` is a branch or tag (not a SHA). Pin a release tag for reproducible runs. Set `DROID_ACTION_REPO` and change the clone URL to use a private mirror.
+**Pinning:** `DROID_ACTION_REF` is a branch, a tag, or a full 40-character commit SHA. Pin a commit SHA (or a release tag) for reproducible runs; with a SHA, the job fails if the checkout does not match it. A private mirror must serve commits by SHA, which GitHub, GitLab 13.2 and later, and Git servers using protocol v2 do. Set `DROID_ACTION_REPO` and change the clone URL to use a private mirror.
 
 ## Credentials
 

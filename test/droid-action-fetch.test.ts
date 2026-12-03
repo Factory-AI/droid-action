@@ -1,0 +1,135 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import * as path from "path";
+
+// Every template fetches droid-action with the same four commands. Run them,
+// as written in each file, against a local repository standing in for the
+// clone URL.
+
+const ROOT = path.resolve(import.meta.dir, "..");
+const UPSTREAM = "https://github.com/Factory-AI/droid-action.git";
+const TEMPLATES = [
+  "templates/droid-review.yml",
+  "azure-devops/droid-review.yml",
+  "bitbucket/pipelines/bitbucket-pipelines.yml",
+  "bitbucket/pipelines/shared-pipeline.yml",
+  "bitbucket/examples/Jenkinsfile",
+  "bitbucket/examples/bamboo-specs.yml",
+];
+
+function fetchCommands(file: string): string[] {
+  const lines = readFileSync(path.join(ROOT, file), "utf8")
+    .split("\n")
+    .map((l) => l.trim().replace(/^- /, ""));
+  const start = lines.findIndex((l) => l.startsWith("git init -q "));
+  expect(start).toBeGreaterThanOrEqual(0);
+  return lines.slice(start, start + 4);
+}
+
+let tmp: string;
+let remote: string;
+let first: string;
+let tip: string;
+
+function git(...args: string[]): string {
+  const run = Bun.spawnSync(["git", ...args], { stderr: "pipe" });
+  if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+  return run.stdout.toString().trim();
+}
+
+beforeAll(() => {
+  tmp = mkdtempSync(path.join(tmpdir(), "droid-action-fetch-"));
+  const src = path.join(tmp, "src");
+  git("init", "-q", "-b", "main", src);
+  git("-C", src, "config", "user.email", "test@example.com");
+  git("-C", src, "config", "user.name", "test");
+  for (const n of ["one", "two"]) {
+    writeFileSync(path.join(src, "file"), n);
+    git("-C", src, "add", "file");
+    git("-C", src, "commit", "-q", "-m", n);
+  }
+  first = git("-C", src, "rev-parse", "HEAD~1");
+  tip = git("-C", src, "rev-parse", "HEAD");
+  git("-C", src, "tag", "v1", first);
+  remote = path.join(tmp, "remote.git");
+  git("clone", "-q", "--bare", src, remote);
+});
+
+afterAll(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function run(file: string, ref: string, gitShim?: string) {
+  const dir = mkdtempSync(path.join(tmp, "checkout-")) + "/droid-action";
+  const script = fetchCommands(file)
+    .join("\n")
+    .replaceAll("/tmp/droid-action", dir);
+  const env: Record<string, string> = {
+    PATH: process.env.PATH!,
+    HOME: tmp,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
+    GIT_CONFIG_VALUE_0: UPSTREAM,
+    DROID_ACTION_DIR: dir,
+    DROID_ACTION_REPO: UPSTREAM,
+    DROID_ACTION_REF: ref,
+    bamboo_DROID_ACTION_REF: ref,
+    DROID_TMP: path.dirname(dir),
+  };
+  if (gitShim) env.PATH = `${gitShim}:${env.PATH}`;
+  const proc = Bun.spawnSync(["bash", "-e", "-c", script], {
+    env,
+    stderr: "pipe",
+  });
+  const head = Bun.spawnSync(["git", "-C", dir, "rev-parse", "HEAD"]);
+  return {
+    exitCode: proc.exitCode,
+    stderr: proc.stderr.toString(),
+    head: head.stdout.toString().trim(),
+  };
+}
+
+describe.each(TEMPLATES)("%s fetches droid-action", (file) => {
+  it("does not use git clone --branch, which rejects SHAs", () => {
+    expect(readFileSync(path.join(ROOT, file), "utf8")).not.toContain(
+      "--branch",
+    );
+  });
+
+  it("checks out a branch", () => {
+    expect(run(file, "main")).toMatchObject({ exitCode: 0, head: tip });
+  });
+
+  it("checks out a tag", () => {
+    expect(run(file, "v1")).toMatchObject({ exitCode: 0, head: first });
+  });
+
+  it("checks out a commit SHA that is not a branch tip", () => {
+    expect(run(file, first)).toMatchObject({ exitCode: 0, head: first });
+  });
+
+  it("fails for a SHA the remote does not have", () => {
+    expect(run(file, "0".repeat(40)).exitCode).not.toBe(0);
+  });
+
+  it("fails when the checkout does not match a pinned SHA", () => {
+    // A git whose `rev-parse HEAD` reports another commit stands in for a
+    // fetch that resolved the SHA to something else.
+    const shim = mkdtempSync(path.join(tmp, "shim-"));
+    const realGit = Bun.which("git")!;
+    writeFileSync(
+      path.join(shim, "git"),
+      `#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo ${tip};; *) exec ${realGit} "$@";; esac\n`,
+      { mode: 0o755 },
+    );
+    const pinned = run(file, first, shim);
+    expect(pinned.exitCode).not.toBe(0);
+    expect(pinned.stderr).toContain(
+      `droid-action checkout does not match the pinned commit ${first}`,
+    );
+    // Only full SHAs are checked; a branch moves by design.
+    expect(run(file, "main", shim).exitCode).toBe(0);
+  });
+});
