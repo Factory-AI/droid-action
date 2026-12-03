@@ -479,6 +479,16 @@ describe("shared rendering helpers", () => {
     );
 
     expect(
+      friendlyReviewError(
+        "generic failure",
+        "github",
+        "reasoning_effort_policy_blocked",
+      ).message,
+    ).toBe(
+      "The selected reasoning effort level is not allowed by your organization's policy.",
+    );
+
+    expect(
       friendlyReviewError("generic failure", "github", "invalid_model").message,
     ).toBe("The selected model is not a recognized model id.");
 

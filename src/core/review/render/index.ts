@@ -453,6 +453,13 @@ export function friendlyReviewError(
           retry:
             "Remove the model override or choose an organization-approved model, then comment `@droid review` to retry.",
         };
+      case "reasoning_effort_policy_blocked":
+        return {
+          message:
+            "The selected reasoning effort level is not allowed by your organization's policy.",
+          retry:
+            "Choose an allowed reasoning effort level or contact your organization admin, then comment `@droid review` to retry.",
+        };
       case "invalid_model":
         return {
           message: "The selected model is not a recognized model id.",

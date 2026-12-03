@@ -10,6 +10,7 @@ export const CLI_ERROR_CODES = [
   "rate_limit",
   "permission_denied",
   "model_policy_blocked",
+  "reasoning_effort_policy_blocked",
   "invalid_model",
   "context_too_large",
   "timeout",
