@@ -41,7 +41,7 @@
 # the security-engineer plugin for a full security scan. after runs no git in
 # the clone and reads what the session wrote as SESSION_USER. Root runs only
 # droid-action, bun from its HOME (installed from bun's release after checking
-# its SHA-256 when missing), and the git, gh, curl and unzip on its PATH.
+# its SHA-512 when missing), and the git, gh, curl and unzip on its PATH.
 set -uo pipefail
 
 PART="${1:-}"

@@ -75,7 +75,7 @@ sha512_of() {
 # matches the one pinned here. The build is the one bun's installer picks.
 install_bun() {
   command -v bun >/dev/null 2>&1 && return
-  local build sum
+  local build sum staged
   case "$(uname -sm)" in
     "Linux x86_64") build=linux-x64 ;;
     "Linux aarch64" | "Linux arm64") build=linux-aarch64 ;;
@@ -119,5 +119,12 @@ install_bun() {
     echo "The bun $BUN_VERSION download ($build) does not match its pinned SHA-512 (needs sha512sum or shasum)." >&2
     return 1
   fi
-  mkdir -p "$HOME/.bun/bin" && unzip -joq "$1/bun.zip" "bun-$build/bun" -d "$HOME/.bun/bin"
+  # Staged beside its destination and renamed into place, so a concurrent run
+  # never finds a partly written bun and a failed extraction leaves none.
+  staged="$HOME/.bun/bin/.bun-$$"
+  mkdir -p "$HOME/.bun/bin" &&
+    unzip -pq "$1/bun.zip" "bun-$build/bun" >"$staged" &&
+    chmod 755 "$staged" &&
+    mv -f "$staged" "$HOME/.bun/bin/bun" ||
+    { rm -f "$staged"; return 1; }
 }

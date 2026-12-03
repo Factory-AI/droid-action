@@ -50,6 +50,7 @@ function machine({ sha512sum = true } = {}) {
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   const tools = ["bash", "id", "grep", "cut", "mkdir", "unzip", "python3"];
+  tools.push("chmod", "mv", "rm");
   if (sha512sum) tools.push("sha512sum");
   for (const tool of tools) {
     fs.symlinkSync(Bun.which(tool)!, path.join(bin, tool));
@@ -68,6 +69,10 @@ function machine({ sha512sum = true } = {}) {
   const home = path.join(root, "home");
   return {
     home,
+    stub(name: string, body: string) {
+      fs.rmSync(path.join(bin, name), { force: true });
+      fs.writeFileSync(path.join(bin, name), body, { mode: 0o755 });
+    },
     run(env: Record<string, string>) {
       const proc = Bun.spawnSync(
         [
@@ -140,6 +145,32 @@ describe("install_bun", () => {
     expect(run.status).toBe(0);
     expect(run.calls[1]).toMatch(/^shasum -a 512 -- \S+\/bun\.zip$/);
     expect(run.installed).toBe(true);
+    const bun = path.join(m.home, ".bun/bin/bun");
+    expect(fs.statSync(bun).mode & 0o777).toBe(0o755);
+    expect(fs.readFileSync(bun, "utf8")).toBe("#!/bin/sh\necho stub bun\n");
+    expect(fs.readdirSync(path.dirname(bun))).toEqual(["bun"]);
+  });
+
+  it("leaves no partly written bun when extraction fails", () => {
+    const pinned = /darwin-aarch64\) sum=([0-9a-f]{128})/.exec(
+      fs.readFileSync(LIB, "utf8"),
+    )![1]!;
+    const m = machine({ sha512sum: false });
+    const bunBin = path.join(m.home, ".bun/bin");
+    // Writes half a binary wherever unzip was told to put it, then fails.
+    m.stub(
+      "unzip",
+      `#!/usr/bin/env bash
+dir=""
+while [ $# -gt 0 ]; do [ "$1" = -d ] && dir="$2"; shift; done
+if [ -n "$dir" ]; then printf partial > "$dir/bun"; else printf partial; fi
+exit 9
+`,
+    );
+    const run = m.run({ STUB_UNAME: "Darwin arm64", STUB_SUM: pinned });
+    expect(run.status).not.toBe(0);
+    expect(run.installed).toBe(false);
+    expect(fs.readdirSync(bunBin)).toEqual([]);
   });
 
   it("pins a 128-character SHA-512 for every build", () => {
