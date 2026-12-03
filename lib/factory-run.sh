@@ -6,7 +6,7 @@ SESSION_USER="${SESSION_USER:-$(id -un)}"
 SPLIT_USERS=false
 if [ "$SESSION_USER" != "$(id -un)" ]; then SPLIT_USERS=true; fi
 # install_bun pins the SHA-256 of this version's builds.
-BUN_VERSION=1.2.11
+BUN_VERSION=1.4.5
 SESSION_FILE_MAX_BYTES=$((16 * 1024 * 1024))
 # A before part's exit code for a run with nothing to do: the caller skips the
 # session.
@@ -71,13 +71,13 @@ install_bun() {
     "Linux x86_64")
       # As bun's installer does, CPUs without AVX2 get the baseline build.
       if grep -q avx2 /proc/cpuinfo; then
-        build=linux-x64 sum=e481258190f8930a915ff52b5a0717b83d8f29dbd188294c9d45e37464dcf9e0
+        build=linux-x64 sum=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
       else
-        build=linux-x64-baseline sum=fa854c8daf814d8f8a41a875d14794a52904f2be18d6072450c1b526952d8aa8
+        build=linux-x64-baseline sum=dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463
       fi
       ;;
     "Linux aarch64")
-      build=linux-aarch64 sum=ac863aad053ef69d1d0f60d89ab313c61dccaaa962b2c4d7436c3efdba9595bb
+      build=linux-aarch64 sum=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
       ;;
     *)
       echo "No bun build is pinned for $(uname -sm); put bun $BUN_VERSION on PATH." >&2

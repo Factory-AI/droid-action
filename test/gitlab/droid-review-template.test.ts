@@ -33,7 +33,7 @@ beforeEach(async () => {
   await fs.mkdir(work);
   const bin = path.join(tmp, "bin");
   await fs.mkdir(bin);
-  // npm's Bun 1.2.11 package names its executable bun.exe. Expose that exact
+  // npm's Bun 1.4.5 package names its executable bun.exe. Expose that exact
   // running binary as bun, rather than relying on its directory's filename.
   await fs.symlink(process.execPath, path.join(bin, "bun"));
   await fs.writeFile(path.join(bin, "droid"), "#!/bin/sh\nexit 0\n", {
