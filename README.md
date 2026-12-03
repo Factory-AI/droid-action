@@ -139,11 +139,12 @@ pipelines:
           image: oven/bun:1.2.11
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
+            - DROID_ACTION_REF="${DROID_ACTION_REF:-7532947b1428df2eb93ad5f92bc2b348fa3469bb}"
             - mkdir /tmp/droid-action
             - git init -q /tmp/droid-action
-            - git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "${DROID_ACTION_REF:-main}"
+            - git -C /tmp/droid-action fetch --depth 1 https://github.com/Factory-AI/droid-action.git "$DROID_ACTION_REF"
             - git -C /tmp/droid-action checkout -q FETCH_HEAD
-            - if echo "${DROID_ACTION_REF:-}" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C /tmp/droid-action rev-parse HEAD)" != "${DROID_ACTION_REF:-}" ]; then echo "droid-action checkout does not match the pinned commit ${DROID_ACTION_REF:-}" >&2; exit 1; fi
+            - if echo "$DROID_ACTION_REF" | grep -Eqx '[0-9a-f]{40}' && [ "$(git -C /tmp/droid-action rev-parse HEAD)" != "$DROID_ACTION_REF" ]; then echo "droid-action checkout does not match the pinned commit $DROID_ACTION_REF" >&2; exit 1; fi
             - bash /tmp/droid-action/bitbucket/droid-review.sh
 ```
 

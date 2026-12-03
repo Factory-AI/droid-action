@@ -8,7 +8,7 @@
 # Self-hosted agents (always on Azure DevOps Server): replace the pool with
 #   pool:
 #     name: <your agent pool>
-# The agent needs Linux or macOS with bash, git, and curl (plus unzip when
+# The agent needs Linux or macOS with bash, git 1.8.5+, and curl (plus unzip when
 # bun is not installed).
 trigger: none
 pr: none
@@ -22,7 +22,7 @@ variables:
   - name: DROID_ACTION_REPO
     value: https://github.com/Factory-AI/droid-action.git
   - name: DROID_ACTION_REF
-    value: main
+    value: 7532947b1428df2eb93ad5f92bc2b348fa3469bb
 
 steps:
   - checkout: self

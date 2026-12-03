@@ -1,6 +1,6 @@
 # Bitbucket templates
 
-Copy-ready CI files that run the Droid code review on Bitbucket pull requests. Each one clones droid-action at `DROID_ACTION_REF` and runs [`droid-review.sh`](droid-review.sh), so the files stay small and pick up fixes without edits.
+Copy-ready CI files that run the Droid code review on Bitbucket pull requests. Each one fetches droid-action at `DROID_ACTION_REF` and runs [`droid-review.sh`](droid-review.sh), so the files stay small. `DROID_ACTION_REF` defaults to the commit the files were released with; set it to `main` to pick up fixes without editing the files.
 
 | File                                                                     | Variant                | Where it goes in your repository                                                 |
 | ------------------------------------------------------------------------ | ---------------------- | -------------------------------------------------------------------------------- |

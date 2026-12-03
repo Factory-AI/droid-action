@@ -8,6 +8,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
+import { currentPin } from "../scripts/pin-droid-action-ref";
 
 // Every template fetches droid-action with the same five commands. Run them,
 // as written in each file, against a local repository standing in for the
@@ -33,7 +34,11 @@ function fetchCommands(file: string): string[] {
       l.startsWith("mkdir ") && lines[i + 1]?.startsWith("git init -q "),
   );
   expect(start).toBeGreaterThanOrEqual(0);
-  return lines.slice(start, start + 5);
+  // Bitbucket Pipelines templates set the pinned default on the line before.
+  const from = lines[start - 1]?.startsWith("DROID_ACTION_REF=")
+    ? start - 1
+    : start;
+  return lines.slice(from, start + 5);
 }
 
 let tmp: string;
@@ -71,7 +76,7 @@ afterAll(() => {
 
 function run(
   file: string,
-  ref: string,
+  ref: string | undefined,
   {
     gitShim,
     dir = mkdtempSync(path.join(tmp, "checkout-")) + "/droid-action",
@@ -80,9 +85,12 @@ function run(
     dir?: string;
   } = {},
 ) {
+  // The local remote does not have the real pinned commit; `first` stands
+  // in for it.
   const script = fetchCommands(file)
     .join("\n")
-    .replaceAll("/tmp/droid-action", dir);
+    .replaceAll("/tmp/droid-action", dir)
+    .replaceAll(currentPin(ROOT), first);
   const env: Record<string, string> = {
     PATH: process.env.PATH!,
     HOME: tmp,
@@ -92,10 +100,12 @@ function run(
     GIT_CONFIG_VALUE_0: UPSTREAM,
     DROID_ACTION_DIR: dir,
     DROID_ACTION_REPO: UPSTREAM,
-    DROID_ACTION_REF: ref,
-    bamboo_DROID_ACTION_REF: ref,
     DROID_TMP: path.dirname(dir),
   };
+  if (ref !== undefined) {
+    env.DROID_ACTION_REF = ref;
+    env.bamboo_DROID_ACTION_REF = ref;
+  }
   if (gitShim) env.PATH = `${gitShim}:${env.PATH}`;
   const proc = Bun.spawnSync(["bash", "-e", "-c", script], {
     env,
@@ -108,6 +118,38 @@ function run(
     head: head.stdout.toString().trim(),
   };
 }
+
+// A git whose `rev-parse HEAD` reports another commit stands in for a fetch
+// that resolved the SHA to something else.
+function wrongHeadShim(): string {
+  const shim = mkdtempSync(path.join(tmp, "shim-"));
+  const realGit = Bun.which("git")!;
+  writeFileSync(
+    path.join(shim, "git"),
+    `#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo ${tip};; *) exec ${realGit} "$@";; esac\n`,
+    { mode: 0o755 },
+  );
+  return shim;
+}
+
+// The other templates take the default from a pipeline variable, which
+// test/pin-droid-action-ref.test.ts checks.
+describe.each([
+  "bitbucket/pipelines/bitbucket-pipelines.yml",
+  "bitbucket/pipelines/shared-pipeline.yml",
+])("%s without DROID_ACTION_REF", (file) => {
+  it("checks out the pinned commit", () => {
+    expect(run(file, undefined)).toMatchObject({ exitCode: 0, head: first });
+  });
+
+  it("fails when the checkout does not match the pinned commit", () => {
+    const pinned = run(file, undefined, { gitShim: wrongHeadShim() });
+    expect(pinned.exitCode).not.toBe(0);
+    expect(pinned.stderr).toContain(
+      `droid-action checkout does not match the pinned commit ${first}`,
+    );
+  });
+});
 
 describe.each(TEMPLATES)("%s fetches droid-action", (file) => {
   it("does not use git clone --branch, which rejects SHAs", () => {
@@ -133,15 +175,7 @@ describe.each(TEMPLATES)("%s fetches droid-action", (file) => {
   });
 
   it("fails when the checkout does not match a pinned SHA", () => {
-    // A git whose `rev-parse HEAD` reports another commit stands in for a
-    // fetch that resolved the SHA to something else.
-    const shim = mkdtempSync(path.join(tmp, "shim-"));
-    const realGit = Bun.which("git")!;
-    writeFileSync(
-      path.join(shim, "git"),
-      `#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo ${tip};; *) exec ${realGit} "$@";; esac\n`,
-      { mode: 0o755 },
-    );
+    const shim = wrongHeadShim();
     const pinned = run(file, first, { gitShim: shim });
     expect(pinned.exitCode).not.toBe(0);
     expect(pinned.stderr).toContain(

@@ -27,7 +27,7 @@ pipeline {
     timeout(time: 60, unit: 'MINUTES')
   }
   environment {
-    DROID_ACTION_REF = 'main'
+    DROID_ACTION_REF = '7532947b1428df2eb93ad5f92bc2b348fa3469bb'
     REVIEW_DEPTH = 'deep'
     AUTOMATIC_SECURITY_REVIEW = 'false'
     // Set to 'true' and require the `droid-review` build in Bitbucket to

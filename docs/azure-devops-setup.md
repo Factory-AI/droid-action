@@ -74,7 +74,7 @@ into your repository, for example at `azure-pipelines/droid-review.yml`:
 # Self-hosted agents (always on Azure DevOps Server): replace the pool with
 #   pool:
 #     name: <your agent pool>
-# The agent needs Linux or macOS with bash, git, and curl (plus unzip when
+# The agent needs Linux or macOS with bash, git 1.8.5+, and curl (plus unzip when
 # bun is not installed).
 trigger: none
 pr: none
@@ -88,7 +88,7 @@ variables:
   - name: DROID_ACTION_REPO
     value: https://github.com/Factory-AI/droid-action.git
   - name: DROID_ACTION_REF
-    value: main
+    value: 7532947b1428df2eb93ad5f92bc2b348fa3469bb
 
 steps:
   - checkout: self
@@ -132,11 +132,13 @@ steps:
       publishLocation: Container
 ```
 
-The file is self-contained: it clones droid-action at `DROID_ACTION_REF`
+The file is self-contained: it fetches droid-action at `DROID_ACTION_REF`
 at run time, so no GitHub service connection or cross-project repository
-permission is needed, and fixes reach you without editing the file. Pin a
-full commit SHA (or a release tag) in `DROID_ACTION_REF` if you want fully
-reproducible runs; with a SHA, the job fails if the checkout does not match it.
+permission is needed. `DROID_ACTION_REF` defaults to the droid-action commit
+this file was released with, so runs stay the same until you change it. Set
+it to `main` to pick up fixes without editing the file, or to a release tag
+or another full commit SHA; with a SHA, the job fails if the checkout does not
+match it.
 On Azure DevOps Server or restricted networks, point `DROID_ACTION_REPO`
 at an internal mirror.
 

@@ -28,7 +28,7 @@ describe("azure-devops/droid-review.yml", () => {
     expect(vars.DROID_ACTION_REPO).toBe(
       "https://github.com/Factory-AI/droid-action.git",
     );
-    expect(vars.DROID_ACTION_REF).toBe("main");
+    expect(vars.DROID_ACTION_REF).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("checks out full history without persisting credentials", () => {

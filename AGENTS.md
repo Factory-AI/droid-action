@@ -23,6 +23,16 @@ bun run format:check    # Check code formatting
 bun run typecheck       # Run TypeScript type checker
 ```
 
+## Releasing
+
+The copy-ready GitLab, Bitbucket and Azure DevOps templates default `droid_action_ref` to a droid-action commit. `scripts/pin-droid-action-ref.ts` owns every place that default appears. Before opening a dev → main release PR, pin the current dev head and merge that change into dev:
+
+```bash
+bun scripts/pin-droid-action-ref.ts set "$(git rev-parse origin/dev)"
+```
+
+The `release-pin` CI job fails a PR into main unless its head is the pinned commit plus the pin change and nothing else. A hotfix into main follows the same rule: commit the fix, then pin that commit in a second commit.
+
 ## Architecture Overview
 
 This is a GitHub Action that enables Droid to interact with GitHub PRs and issues. The action operates in two main phases:

@@ -192,11 +192,13 @@ spec:
     droid_action_ref:
       description: |
         Git branch, tag, or full 40-character commit SHA of droid-action
-        to fetch at runtime. A SHA pins an exact commit, and the job fails
-        if the checkout does not match it. The same ref SHOULD match the
-        `include: remote:` URL above.
+        to fetch at runtime. Defaults to the commit this template was
+        released with, so the template and the code it runs always match.
+        Set "main" to follow the latest release instead; if you set it, use
+        the same ref as your `include:`. A SHA pins an exact commit, and the
+        job fails if the checkout does not match it.
         Internal: most users leave this at the default.
-      default: "main"
+      default: "7532947b1428df2eb93ad5f92bc2b348fa3469bb"
     stage:
       description: |
         GitLab CI stage to assign the droid-review job to. The consuming
