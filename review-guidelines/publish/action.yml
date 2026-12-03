@@ -23,13 +23,13 @@ runs:
     - name: Install Bun
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Install Dependencies
       shell: bash
       run: |
         cd ${{ github.action_path }}/../..
-        bun install
+        bun install --frozen-lockfile
 
     - name: Open the guidelines PR
       id: publish

@@ -136,7 +136,7 @@ pipelines:
     "**":
       - step:
           name: Droid code review
-          image: oven/bun:1.2.11
+          image: oven/bun:1.4.5
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
             - git clone --depth 1 --branch "${DROID_ACTION_REF:-main}" https://github.com/Factory-AI/droid-action.git /tmp/droid-action

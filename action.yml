@@ -283,7 +283,7 @@ runs:
       if: inputs.path_to_bun_executable == ''
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # https://github.com/oven-sh/setup-bun/releases/tag/v2.0.2
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Setup Custom Bun Path
       if: inputs.path_to_bun_executable != ''
@@ -298,7 +298,7 @@ runs:
       shell: bash
       run: |
         cd ${GITHUB_ACTION_PATH}
-        bun install
+        bun install --frozen-lockfile
 
     # Every `bun run` passes --config=/dev/null --env-file=/dev/null. Bun
     # otherwise loads bunfig.toml (including preload scripts) and .env files
@@ -389,7 +389,7 @@ runs:
       run: |
         echo "Installing base-action dependencies..."
         cd ${GITHUB_ACTION_PATH}/base-action
-        bun install
+        bun install --frozen-lockfile
         echo "Base-action dependencies installed"
         cd -
 
