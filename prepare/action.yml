@@ -106,6 +106,10 @@ inputs:
     description: "Opt-in checks: title,description,linked_issue. Effective default none; [] explicitly clears base checks."
     required: false
     default: ""
+  review_defaults:
+    description: "Review settings as YAML in the .factory/review.yaml format, for org-wide workflows. Applied below the repository's base-branch .factory/review.yaml, which overrides them; nonempty inputs override both. Empty adds no defaults."
+    required: false
+    default: ""
   security_severity_threshold:
     description: "Minimum security severity: critical, high, medium (effective default), or low. Empty inherits base config."
     required: false
@@ -317,6 +321,7 @@ runs:
         REVIEW_CATEGORY_CHIPS: ${{ inputs.review_category_chips }}
         REVIEW_SUGGEST_REVIEWERS: ${{ inputs.review_suggest_reviewers }}
         REVIEW_PRE_MERGE_CHECKS: ${{ inputs.review_pre_merge_checks }}
+        REVIEW_DEFAULTS: ${{ inputs.review_defaults }}
         SECURITY_SEVERITY_THRESHOLD: ${{ inputs.security_severity_threshold }}
         SECURITY_BLOCK_ON_CRITICAL: ${{ inputs.security_block_on_critical }}
         SECURITY_BLOCK_ON_HIGH: ${{ inputs.security_block_on_high }}

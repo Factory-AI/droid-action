@@ -366,6 +366,18 @@ describe("GitLab review UX v2", () => {
     ).toContain(`ref=${BASE}`);
   });
 
+  it("applies review_defaults above GitLab built-ins and below the target-branch file", async () => {
+    const t = setup({ yaml: "review_badges: emoji\n" });
+    const result = await loadGitlabReviewConfig(t.client, 42, mr, {
+      REVIEW_DEFAULTS:
+        "badges: text\ndepth: shallow\nauto_review:\n  enabled: false\n  security: false\n",
+    });
+    expect(result.review_badges).toBe("emoji");
+    expect(result.review_depth).toBe("shallow");
+    expect(result.automatic_review).toBe(false);
+    expect(result.automatic_security_review).toBe(false);
+  });
+
   it("rejects a symlink config instead of reading its target as YAML", async () => {
     const t = setup({ yaml: "review_badges: emoji", configMode: "120000" });
     await expect(loadGitlabReviewConfig(t.client, 42, mr, {})).rejects.toThrow(
