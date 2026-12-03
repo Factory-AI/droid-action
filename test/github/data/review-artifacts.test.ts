@@ -197,23 +197,36 @@ describe("review-artifacts", () => {
   });
 });
 
+// A page given as an Error is the API failing on that page.
+type CommentPage = readonly unknown[] | Error;
+
 function mockCommentPages(
-  issuePages: readonly (readonly unknown[])[],
-  reviewPages: readonly (readonly unknown[])[],
+  issuePages: readonly CommentPage[],
+  reviewPages: readonly CommentPage[],
+  requests: string[] = [],
 ): Parameters<typeof fetchAndStoreComments>[0] {
   const listComments =
-    (pages: readonly (readonly unknown[])[]) =>
+    (endpoint: string, pages: readonly CommentPage[]) =>
     async ({ page = 1 }: { page?: number }) => {
+      requests.push(`${endpoint} page ${page}`);
       const data = pages[page - 1];
+      if (data instanceof Error) throw data;
       if (!data) throw new Error(`Unexpected comment page: ${page}`);
       return { data };
     };
   return {
     rest: {
-      issues: { listComments: listComments(issuePages) },
-      pulls: { listReviewComments: listComments(reviewPages) },
+      issues: { listComments: listComments("issue", issuePages) },
+      pulls: { listReviewComments: listComments("review", reviewPages) },
     },
   } as unknown as Parameters<typeof fetchAndStoreComments>[0];
+}
+
+function comments(count: number, firstId: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: firstId + i,
+    body: `Comment ${firstId + i}`,
+  }));
 }
 
 describe("fetchAndStoreComments", () => {
@@ -436,4 +449,110 @@ describe("fetchAndStoreComments", () => {
     );
     expect(JSON.stringify([firstIssuePage, firstReviewPage])).toBe(before);
   });
+
+  it("writes an empty history after one request per endpoint", async () => {
+    const requests: string[] = [];
+
+    const path = await fetchAndStoreComments(
+      mockCommentPages([[]], [[]], requests),
+      "owner",
+      "repo",
+      42,
+      tempDir,
+    );
+
+    expect(JSON.parse(await fsPromises.readFile(path, "utf8"))).toEqual({
+      issueComments: [],
+      reviewComments: [],
+    });
+    expect(requests.sort()).toEqual(["issue page 1", "review page 1"]);
+  });
+
+  it("stops at the empty page after exactly 100 comments", async () => {
+    const issueComments = comments(100, 1);
+    const reviewComments = comments(100, 1001);
+    const requests: string[] = [];
+
+    const path = await fetchAndStoreComments(
+      mockCommentPages([issueComments, []], [reviewComments, []], requests),
+      "owner",
+      "repo",
+      42,
+      tempDir,
+    );
+
+    expect(JSON.parse(await fsPromises.readFile(path, "utf8"))).toEqual({
+      issueComments,
+      reviewComments,
+    });
+    expect(requests.sort()).toEqual([
+      "issue page 1",
+      "issue page 2",
+      "review page 1",
+      "review page 2",
+    ]);
+  });
+
+  it("keeps author replies that arrive after the first page", async () => {
+    const findings = comments(100, 1001);
+    const reply = {
+      id: 1101,
+      in_reply_to_id: 1042,
+      body: "Intentional: the cache is rebuilt on every deploy.",
+      user: { login: "pr-author" },
+    };
+    const discussion = comments(100, 1);
+    const discussionReply = {
+      id: 101,
+      body: "Answered above, not changing this.",
+      user: { login: "pr-author" },
+    };
+    const requests: string[] = [];
+
+    const path = await fetchAndStoreComments(
+      mockCommentPages(
+        [discussion, [discussionReply]],
+        [findings, [reply]],
+        requests,
+      ),
+      "owner",
+      "repo",
+      42,
+      tempDir,
+    );
+
+    expect(JSON.parse(await fsPromises.readFile(path, "utf8"))).toEqual({
+      issueComments: [...discussion, discussionReply],
+      reviewComments: [...findings, reply],
+    });
+    expect(requests).toContain("issue page 2");
+    expect(requests).toContain("review page 2");
+  });
+
+  it.each(["issue", "review"] as const)(
+    "fails without writing a partial history when a later %s page fails",
+    async (endpoint) => {
+      const failure = new Error(`${endpoint} page 2 failed`);
+      const later = (forEndpoint: typeof endpoint) =>
+        forEndpoint === endpoint ? failure : [];
+
+      await expect(
+        fetchAndStoreComments(
+          mockCommentPages(
+            [comments(100, 1), later("issue")],
+            [comments(100, 1001), later("review")],
+          ),
+          "owner",
+          "repo",
+          42,
+          tempDir,
+        ),
+      ).rejects.toThrow(failure.message);
+      await expect(
+        fsPromises.access(
+          join(tempDir, "droid-prompts", "existing_comments.json"),
+        ),
+      ).rejects.toThrow();
+    },
+  );
 });
