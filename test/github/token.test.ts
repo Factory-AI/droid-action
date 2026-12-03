@@ -53,6 +53,7 @@ describe("setupGitHubToken", () => {
 
   test("fetches token via OIDC exchange when override is absent", async () => {
     delete process.env.OVERRIDE_GITHUB_TOKEN;
+    delete process.env.FACTORY_API_KEY;
 
     const fetchMock = mock(async (_url: string, _init?: RequestInit) => ({
       ok: true,
@@ -75,6 +76,9 @@ describe("setupGitHubToken", () => {
     expect(getIdTokenSpy).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toStrictEqual({
+      Authorization: "Bearer oidc-token",
+    });
     expect(setSecretSpy).toHaveBeenCalledWith("app-token");
     expect(setOutputSpy).toHaveBeenCalledWith("GITHUB_TOKEN", "app-token");
     expect(retrySpy).toHaveBeenCalledTimes(2);
@@ -111,6 +115,38 @@ describe("setupGitHubToken", () => {
     });
     expect(JSON.parse(String(init?.body))).toEqual({
       permissions: { contents: "read", pull_requests: "write" },
+    });
+
+    setOutputSpy.mockRestore();
+    setSecretSpy.mockRestore();
+    getIdTokenSpy.mockRestore();
+    retrySpy.mockRestore();
+  });
+
+  test("sends the Factory API key so the exchange can check its organization", async () => {
+    delete process.env.OVERRIDE_GITHUB_TOKEN;
+    process.env.FACTORY_API_KEY = "fk-test-key";
+
+    const fetchMock = mock(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      json: async () => ({ token: "app-token" }),
+    }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const setOutputSpy = spyOn(core, "setOutput").mockImplementation(() => {});
+    const setSecretSpy = spyOn(core, "setSecret").mockImplementation(() => {});
+    const getIdTokenSpy = spyOn(core, "getIDToken").mockResolvedValue(
+      "oidc-token",
+    );
+    const retrySpy = spyOn(retryModule, "retryWithBackoff").mockImplementation(
+      <T>(operation: () => Promise<T>) => operation(),
+    );
+
+    await setupGitHubToken();
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      Authorization: "Bearer oidc-token",
+      "x-factory-api-key": "fk-test-key",
     });
 
     setOutputSpy.mockRestore();
