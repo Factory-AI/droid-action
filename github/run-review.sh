@@ -37,11 +37,14 @@
 # droid-action and RUNNER_TEMP in directories only root can change (sticky
 # ones aside) that SESSION_USER can read. before hands the clone and the
 # session's files over to SESSION_USER after its git work. As SESSION_USER, it
-# copies the review droids into ~/.factory/droids for a review, and installs
-# the security-engineer plugin for a full security scan. after runs no git in
-# the clone and reads what the session wrote as SESSION_USER. Root runs only
-# droid-action, bun from its HOME (installed from bun's release after checking
-# its SHA-256 when missing), and the git, gh, curl and unzip on its PATH.
+# copies the review droids into ~/.factory/droids for a review, or into the
+# droids directory of SESSION_FACTORY_DIR when the session's droid keeps its
+# user files elsewhere (a non-production Factory droid uses ~/.factory-dev),
+# and installs the security-engineer plugin for a full security scan. after
+# runs no git in the clone and reads what the session wrote as SESSION_USER.
+# Root runs only droid-action, bun from its HOME (installed from bun's release
+# after checking its SHA-256 when missing), and the git, gh, curl and unzip on
+# its PATH.
 set -uo pipefail
 
 PART="${1:-}"
@@ -240,8 +243,10 @@ before() {
     command_dir="$(dirname -- "$COMMAND_OUTPUT_PATH")"
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
     run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
+    local droids_dir="$SESSION_USER's ~/.factory/droids"
+    if [ -n "${SESSION_FACTORY_DIR:-}" ]; then droids_dir="$SESSION_FACTORY_DIR/droids"; fi
     copy_review_droids ||
-      fail PREPARE_ERROR "Could not copy the review droids into $SESSION_USER's ~/.factory/droids."
+      fail PREPARE_ERROR "Could not copy the review droids into $droids_dir."
     cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
       fail PREPARE_ERROR "Could not keep a copy of the PR diff for posting."
   else

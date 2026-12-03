@@ -468,6 +468,16 @@ describe("github/run-review.sh before", () => {
     );
   });
 
+  it("copies the review droids into SESSION_FACTORY_DIR when the caller sets it", () => {
+    const m = machine();
+    const factoryDir = path.join(m.home, ".factory-dev");
+    expect(m.run("before", { SESSION_FACTORY_DIR: factoryDir }).status).toBe(0);
+    expect(
+      fs.existsSync(path.join(factoryDir, "droids/security-reviewer.md")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(m.home, ".factory"))).toBe(false);
+  });
+
   it("names a failed diff copy on the check", () => {
     const m = machine();
     const run = m.run("before", { STUB_NO_DIFF: "1" });
