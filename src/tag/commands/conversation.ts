@@ -22,6 +22,14 @@ import {
 import { redactCredentials } from "../../utils/redact-credentials";
 import { retryWithBackoff } from "../../utils/retry";
 import { replyToPullRequestComment } from "../../github/operations/comments/reply";
+import {
+  fetchPRBranchData,
+  fetchRepoDefaultBranch,
+} from "../../github/data/pr-fetcher";
+import { createPrompt } from "../../create-prompt";
+import { generateFillPrompt } from "../../create-prompt/templates/fill-prompt";
+import { generateSecurityReportPrompt } from "../../create-prompt/templates/security-report-prompt";
+import { securityScanModel } from "./security-scan";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
@@ -95,6 +103,68 @@ function completed(reason: string): PrepareResult {
     branchInfo: { baseBranch: "", currentBranch: "" },
     mcpTools: "",
   };
+}
+
+/**
+ * A Factory run's session holds no write token: it writes the command's
+ * result, which github-post-command.ts publishes after the session.
+ */
+export async function prepareCommandResult(options: {
+  context: ParsedGitHubContext;
+  octokit: Octokits;
+  command: "fill" | "security-full";
+}): Promise<PrepareResult> {
+  const { context, octokit, command } = options;
+  const { repository, entityNumber } = context;
+  const fill = command === "fill";
+  // Beside the prompt, where the scan prompt writes its results.
+  const prompts = path.join(process.env.RUNNER_TEMP || "/tmp", "droid-prompts");
+  const outputPath = path.join(
+    prompts,
+    fill ? "description.md" : "security_report_validated.json",
+  );
+  // The PR head for fill; for a full scan, the default branch's head it scans.
+  let head: string;
+  if (fill) {
+    const pr = await fetchPRBranchData({
+      octokits: octokit,
+      repository,
+      prNumber: entityNumber,
+    });
+    head = pr.headRefOid;
+  } else {
+    const ref = await fetchRepoDefaultBranch({ octokits: octokit, repository });
+    head = (await octokit.rest.repos.getCommit({ ...repository, ref })).data
+      .sha;
+    core.setOutput("install_security_skills", "true");
+    // The model Actions runs the scan on, with no reasoning effort.
+    core.setOutput("review_model", (await securityScanModel()).model ?? "");
+  }
+  await createPrompt({
+    githubContext: context,
+    generatePrompt: (prepared) =>
+      fill
+        ? generateFillPrompt(prepared, outputPath)
+        : generateSecurityReportPrompt(
+            prepared,
+            { type: "full" },
+            `droid/security-report-${new Date().toISOString().slice(0, 10)}`,
+            head,
+            path.join(prompts, "security_report.bundle"),
+          ),
+  });
+  core.setOutput("run_code_review", "false");
+  core.setOutput("run_security_review", "false");
+  core.setOutput("command_mode", command);
+  core.setOutput("command_output_path", outputPath);
+  core.setOutput("command_expected_head", head);
+  core.setOutput(
+    "command_fix_mode",
+    (context.inputs.reviewConfig ?? reviewConfigFromEnvironment()).fix_mode,
+  );
+  core.setOutput("command_pr_number", String(entityNumber));
+  core.setOutput("command_actor", context.actor);
+  return { branchInfo: { baseBranch: "", currentBranch: "" }, mcpTools: "" };
 }
 
 export async function prepareConversationCommand(options: {
