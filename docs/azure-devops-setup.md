@@ -75,7 +75,9 @@ into your repository, for example at `azure-pipelines/droid-review.yml`:
 #   pool:
 #     name: <your agent pool>
 # The agent needs Linux or macOS with bash, git 1.8.5+, and curl (plus unzip when
-# bun is not installed).
+# bun is not installed). A DROID_ACTION_REPO mirror must serve commits by SHA;
+# with git older than 2.5 it must also advertise allow-tip-sha1-in-want, as
+# github.com does. Otherwise set DROID_ACTION_REF to a branch or release tag.
 trigger: none
 pr: none
 
@@ -140,7 +142,11 @@ it to `main` to pick up fixes without editing the file, or to a release tag
 or another full commit SHA; with a SHA, the job fails if the checkout does not
 match it.
 On Azure DevOps Server or restricted networks, point `DROID_ACTION_REPO`
-at an internal mirror.
+at an internal mirror. To fetch the default SHA, the mirror must serve
+commits by SHA, which GitHub, GitLab 13.2 and later, and Git servers using
+protocol v2 do. An agent with git older than 2.5 also needs the mirror to
+advertise `allow-tip-sha1-in-want`, as github.com and gitlab.com do;
+otherwise set `DROID_ACTION_REF` to a branch or release tag.
 
 Keep `fetchDepth: 0`: the diff is computed from the local clone. Also
 clear any "Shallow fetch" override in the pipeline's settings.

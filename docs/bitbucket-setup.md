@@ -58,7 +58,7 @@ The agent needs `bash`, `git` 1.8.5 or later, `curl`, and `bun` 1.2.x (the scrip
 - Only in the Pipelines templates: `deb.debian.org`, where the `oven/bun` image installs `git` and `curl` with `apt-get`.
 - Only when `ORG_GUIDELINES_SOURCE` is a URL or git repository: that host.
 
-**Pinning:** `DROID_ACTION_REF` defaults to the droid-action commit the templates were released with, so a copied file keeps running that commit until you change it. Set it to `main` to follow the latest release, or to a release tag or another full 40-character commit SHA. With a SHA, the job fails if the checkout does not match it. A private mirror must serve commits by SHA, which GitHub, GitLab 13.2 and later, and Git servers using protocol v2 do. Set `DROID_ACTION_REPO` and change the clone URL to use a private mirror.
+**Pinning:** `DROID_ACTION_REF` defaults to the droid-action commit the templates were released with, so a copied file keeps running that commit until you change it. Set it to `main` to follow the latest release, or to a release tag or another full 40-character commit SHA. With a SHA, the job fails if the checkout does not match it. A private mirror must serve commits by SHA, which GitHub, GitLab 13.2 and later, and Git servers using protocol v2 do. An agent with git older than 2.5 also needs the mirror to advertise `allow-tip-sha1-in-want`, as github.com and gitlab.com do; otherwise set `DROID_ACTION_REF` to a branch or release tag. Set `DROID_ACTION_REPO` and change the clone URL to use a private mirror.
 
 ## Credentials
 

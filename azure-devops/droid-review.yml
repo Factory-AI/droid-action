@@ -9,7 +9,9 @@
 #   pool:
 #     name: <your agent pool>
 # The agent needs Linux or macOS with bash, git 1.8.5+, and curl (plus unzip when
-# bun is not installed).
+# bun is not installed). A DROID_ACTION_REPO mirror must serve commits by SHA;
+# with git older than 2.5 it must also advertise allow-tip-sha1-in-want, as
+# github.com does. Otherwise set DROID_ACTION_REF to a branch or release tag.
 trigger: none
 pr: none
 

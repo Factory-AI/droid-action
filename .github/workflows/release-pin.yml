@@ -1,0 +1,30 @@
+name: Release pin
+
+# A release must ship templates whose default droid_action_ref is the commit
+# being released. See "Releasing" in AGENTS.md.
+on:
+  pull_request:
+    branches: [main]
+    # edited covers a pull request retargeted to main without a new push.
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The PR head, not the merge commit GitHub creates with main.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.11
+      - run: bun scripts/pin-droid-action-ref.ts check

@@ -196,7 +196,9 @@ spec:
         released with, so the template and the code it runs always match.
         Set "main" to follow the latest release instead; if you set it, use
         the same ref as your `include:`. A SHA pins an exact commit, and the
-        job fails if the checkout does not match it.
+        job fails if the checkout does not match it. A private mirror must
+        serve commits by SHA; with git older than 2.5 on the runner it must
+        also advertise allow-tip-sha1-in-want, as gitlab.com does.
         Internal: most users leave this at the default.
       default: "7532947b1428df2eb93ad5f92bc2b348fa3469bb"
     stage:

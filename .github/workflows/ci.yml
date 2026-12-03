@@ -42,19 +42,3 @@ jobs:
           bun-version: 1.2.11
       - run: bun install --frozen-lockfile
       - run: bun run format:check
-
-  # A release must ship templates whose default droid_action_ref is the
-  # commit being released. See "Releasing" in AGENTS.md.
-  release-pin:
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The PR head, not the merge commit GitHub creates with main.
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.2.11
-      - run: bun scripts/pin-droid-action-ref.ts check

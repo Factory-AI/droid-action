@@ -31,7 +31,7 @@ The copy-ready GitLab, Bitbucket and Azure DevOps templates default `droid_actio
 bun scripts/pin-droid-action-ref.ts set "$(git rev-parse origin/dev)"
 ```
 
-The `release-pin` CI job fails a PR into main unless its head is the pinned commit plus the pin change and nothing else. A hotfix into main follows the same rule: commit the fix, then pin that commit in a second commit.
+The `release-pin` workflow (`.github/workflows/release-pin.yml`) fails a PR into main unless its head is the pinned commit plus the pin change and nothing else. A hotfix into main follows the same rule: commit the fix, then pin that commit in a second commit.
 
 ## Architecture Overview
 

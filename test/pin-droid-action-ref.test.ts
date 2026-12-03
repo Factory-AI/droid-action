@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
+  chmodSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import {
   checkRelease,
   currentPin,
   setPin,
+  writePin,
 } from "../scripts/pin-droid-action-ref";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -59,6 +61,20 @@ describe("default droid_action_ref", () => {
   });
 });
 
+describe("release-pin workflow", () => {
+  it("runs on pull requests into main, including ones retargeted there", () => {
+    const workflow = readFileSync(
+      path.join(ROOT, ".github/workflows/release-pin.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain("    branches: [main]\n");
+    expect(workflow).toContain(
+      "    types: [opened, synchronize, reopened, edited]\n",
+    );
+    expect(workflow).toContain("bun scripts/pin-droid-action-ref.ts check");
+  });
+});
+
 describe("release pin check", () => {
   let repo: string;
   let base: string;
@@ -86,7 +102,7 @@ describe("release pin check", () => {
   });
 
   function branchFrom(commit: string) {
-    git(repo, "checkout", "-q", "--detach", commit);
+    git(repo, "checkout", "-q", "-f", "--detach", commit);
   }
 
   it("passes when only the pin changed after the pinned commit", () => {
@@ -127,6 +143,46 @@ describe("release pin check", () => {
     commitAll("pin a commit from another branch");
     expect(checkRelease(repo)).toEqual([
       `pinned commit ${side} is not an ancestor of HEAD`,
+    ]);
+  });
+
+  it("checks the committed pin, not an uncommitted one", () => {
+    branchFrom(base);
+    setPin(repo, base);
+    commitAll("pin");
+    writeFileSync(path.join(repo, "code.ts"), "two\n");
+    const head = commitAll("more code");
+    setPin(repo, head);
+    expect(checkRelease(repo)).toEqual([
+      `code.ts changed after the pinned commit ${base}`,
+    ]);
+  });
+
+  it("rejects an annotated tag's object SHA in set and check", () => {
+    branchFrom(base);
+    git(repo, "tag", "-f", "-a", "v-test", "-m", "v-test", base);
+    const tag = git(repo, "rev-parse", "v-test");
+    expect(tag).not.toBe(base);
+    expect(() => setPin(repo, tag)).toThrow(
+      `${tag} is not a commit in this repository`,
+    );
+    for (const site of PIN_SITES) {
+      const file = path.join(repo, site.file);
+      writeFileSync(file, writePin(site, readFileSync(file, "utf8"), tag));
+    }
+    commitAll("pin a tag object");
+    expect(checkRelease(repo)).toEqual([
+      `pinned ${tag} is not a commit in this repository`,
+    ]);
+  });
+
+  it("fails when a pin site's file mode changed", () => {
+    branchFrom(base);
+    setPin(repo, base);
+    chmodSync(path.join(repo, "templates/droid-review.yml"), 0o755);
+    commitAll("pin and chmod");
+    expect(checkRelease(repo)).toEqual([
+      `templates/droid-review.yml changed mode after the pinned commit ${base}`,
     ]);
   });
 

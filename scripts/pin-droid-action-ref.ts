@@ -72,18 +72,26 @@ export function writePin(site: PinSite, content: string, sha: string): string {
   );
 }
 
-export function readPins(root: string): Map<string, string> {
+// Reads the pins from the working tree, or from commit `rev` when given.
+export function readPins(root: string, rev?: string): Map<string, string> {
   return new Map(
-    PIN_SITES.map((site) => [
-      site.file,
-      readPin(site, readFileSync(path.join(root, site.file), "utf8")),
-    ]),
+    PIN_SITES.map((site) => {
+      let content: string;
+      if (rev === undefined) {
+        content = readFileSync(path.join(root, site.file), "utf8");
+      } else {
+        const show = git(root, "show", `${rev}:${site.file}`);
+        if (!show.ok) throw new Error(`${site.file}: ${show.err}`);
+        content = show.out;
+      }
+      return [site.file, readPin(site, content)];
+    }),
   );
 }
 
 // Returns the one SHA every site agrees on, or throws naming the disagreement.
-export function currentPin(root: string): string {
-  const pins = readPins(root);
+export function currentPin(root: string, rev?: string): string {
+  const pins = readPins(root, rev);
   const values = new Set(pins.values());
   const [pin] = values;
   if (values.size !== 1 || !FULL_SHA.test(pin!)) {
@@ -98,6 +106,9 @@ export function currentPin(root: string): string {
 export function setPin(root: string, sha: string): void {
   if (!FULL_SHA.test(sha)) {
     throw new Error(`not a full lowercase 40-character commit SHA: ${sha}`);
+  }
+  if (!isCommit(root, sha)) {
+    throw new Error(`${sha} is not a commit in this repository`);
   }
   for (const site of PIN_SITES) {
     const file = path.join(root, site.file);
@@ -117,28 +128,44 @@ function git(root: string, ...args: string[]) {
   };
 }
 
+// The checkout guards compare the fetched commit's SHA with the pin, so an
+// annotated tag's object SHA, which git peels to a commit, can never match.
+function isCommit(root: string, sha: string): boolean {
+  const type = git(root, "cat-file", "-t", sha);
+  return type.ok && type.out.trim() === "commit";
+}
+
 // Fails unless HEAD is the pinned commit plus nothing but the pin itself, so
-// a release always ships templates that fetch the code being released.
+// a release always ships templates that fetch the code being released. The
+// pin is read from HEAD, not the working tree, since HEAD is what ships.
 export function checkRelease(root: string): string[] {
   let pin: string;
   try {
-    pin = currentPin(root);
+    pin = currentPin(root, "HEAD");
   } catch (e) {
     return [(e as Error).message];
   }
-  if (!git(root, "cat-file", "-e", `${pin}^{commit}`).ok) {
-    return [`pinned commit ${pin} is not in this repository's history`];
+  if (!isCommit(root, pin)) {
+    return [`pinned ${pin} is not a commit in this repository`];
   }
   if (!git(root, "merge-base", "--is-ancestor", pin, "HEAD").ok) {
     return [`pinned commit ${pin} is not an ancestor of HEAD`];
   }
-  const changed = git(root, "diff", "--name-only", "--no-renames", pin, "HEAD");
+  const changed = git(root, "diff", "--raw", "-z", "--no-renames", pin, "HEAD");
   if (!changed.ok) return [changed.err];
+  // -z --raw output is ":<old mode> <new mode> <old> <new> <status>\0<path>\0".
+  const fields = changed.out.split("\0");
   const problems: string[] = [];
-  for (const file of changed.out.split("\n").filter(Boolean)) {
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [oldMode, newMode] = fields[i]!.slice(1).split(" ");
+    const file = fields[i + 1]!;
     const site = PIN_SITES.find((s) => s.file === file);
     if (!site) {
       problems.push(`${file} changed after the pinned commit ${pin}`);
+      continue;
+    }
+    if (oldMode !== newMode) {
+      problems.push(`${file} changed mode after the pinned commit ${pin}`);
       continue;
     }
     const before = git(root, "show", `${pin}:${file}`);
@@ -162,11 +189,12 @@ if (import.meta.main) {
   const root = path.resolve(import.meta.dir, "..");
   const [command, arg] = process.argv.slice(2);
   if (command === "set" && arg) {
-    if (!git(root, "cat-file", "-e", `${arg}^{commit}`).ok) {
-      console.error(`${arg} is not a commit in this repository`);
+    try {
+      setPin(root, arg);
+    } catch (e) {
+      console.error((e as Error).message);
       process.exit(1);
     }
-    setPin(root, arg);
     console.log(`Pinned ${PIN_SITES.length} sites to ${arg}`);
   } else if (command === "check" && !arg) {
     const problems = checkRelease(root);
@@ -179,7 +207,9 @@ if (import.meta.main) {
       );
       process.exit(1);
     }
-    console.log(`Release head matches the pinned commit ${currentPin(root)}`);
+    console.log(
+      `Release head matches the pinned commit ${currentPin(root, "HEAD")}`,
+    );
   } else {
     console.error("usage: pin-droid-action-ref.ts set <sha> | check");
     process.exit(2);
