@@ -48,6 +48,10 @@ import * as path from "node:path";
 import * as modelPolicy from "../../src/utils/model-policy";
 import * as droidSettings from "../../base-action/src/setup-droid-settings";
 import * as reviewUx from "../../src/gitlab/operations/review-ux";
+import {
+  reviewPassTagsFromShim,
+  seedActionCheckout,
+} from "../utils/session-tag-helpers";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -872,6 +876,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       "CI_PROJECT_URL",
       "CI_MERGE_REQUEST_IID",
       "CI_COMMIT_SHA",
+      "CI_JOB_ID",
+      "DROID_ACTION_DIR",
+      "CI_PROJECT_DIR",
       "CI_API_V4_URL",
       "CI_PIPELINE_SOURCE",
       "DROID_STATE_FILE",
@@ -966,17 +973,36 @@ describe("GitLab v2 production entrypoints, local API only", () => {
   it("prepares real artifacts, a rich progress note and queued/running statuses", async () => {
     const t = setup({ noState: true });
     await environment(async (directory) => {
+      const actionDir = path.join(directory, "action runtime");
+      await fs.mkdir(actionDir);
+      const actionSha = seedActionCheckout(actionDir);
+      expect(actionSha).not.toBe(HEAD);
+      process.env.DROID_ACTION_DIR = actionDir;
+      process.env.CI_PROJECT_DIR = directory;
+      process.env.CI_JOB_ID = "19";
       await prepareRun();
       const prepared = JSON.parse(
         await fs.readFile(path.join(directory, "state.json"), "utf8"),
       );
       expect(prepared.shouldRunReview).toBe(true);
       expect(prepared.reviewConfig.review_badges).toBe("image");
-      expect(
-        await fs.readFile(path.join(directory, "resolved-env.sh"), "utf8"),
-      ).toContain(
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain(
         'DROID_LIFECYCLE_AWARD_CONTEXT=\'{"projectId":"42","mrIid":7,"id":3}\'',
       );
+      const [candidates, validator] = reviewPassTagsFromShim(shim);
+      for (const [tag, pass] of [
+        [candidates, "candidates"],
+        [validator, "validator"],
+      ]) {
+        expect(tag).toMatchObject({
+          name: "code-review",
+          metadata: { actionSha, pass, platform: "gitlab", runId: "19" },
+        });
+      }
       expect(
         await fs.readFile(path.join(directory, "prompt.txt"), "utf8"),
       ).toContain("Trusted review settings");

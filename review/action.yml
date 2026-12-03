@@ -212,6 +212,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/generate-review-prompt.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
