@@ -1,4 +1,5 @@
 import * as core from "@actions/core";
+import { assertFactoryApiBaseUrl } from "../../base-action/src/utils/factory-api-url";
 
 /**
  * Subset of the Factory org model policy returned by
@@ -70,8 +71,9 @@ function collectCustomModelIds(customModels: unknown): string[] {
 /**
  * Fetch the organization's model policy using the Factory API key.
  * Returns null when the org has no policy or when the policy cannot be
- * determined (network error, unexpected payload, etc). Callers must treat
- * null as "no restriction" so a policy lookup failure never breaks a run.
+ * determined (network error, unexpected payload, a base URL outside Factory's
+ * hosts, etc). The key is never sent to a host outside Factory's. Callers must
+ * treat null as "no restriction" so a policy lookup failure never breaks a run.
  */
 export async function fetchModelPolicy(
   factoryApiKey: string,
@@ -84,6 +86,10 @@ export async function fetchModelPolicy(
   const timeoutMs = options?.timeoutMs ?? FETCH_TIMEOUT_MS;
 
   try {
+    assertFactoryApiBaseUrl(
+      baseUrl,
+      options?.baseUrl ? "baseUrl" : "FACTORY_API_BASE_URL",
+    );
     const response = await fetch(
       `${baseUrl.replace(/\/$/, "")}/api/organization/managed-settings`,
       {
