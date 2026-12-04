@@ -128,6 +128,43 @@ export function reviewCheckExternalId(
   return runId ? `${runId}:${runAttempt}` : undefined;
 }
 
+/**
+ * Adopts an open review check that a hosted trigger already queued for this
+ * run (`FACTORY_AUTOMATION=true`), matched by `name` and `external_id`, so
+ * droid-action updates it in place instead of creating a duplicate. Returns
+ * `undefined` when none is open or listing fails.
+ */
+export async function adoptReviewCheck(options: {
+  octokit: Octokits;
+  owner: string;
+  repo: string;
+  head: string;
+  runId?: string;
+  runAttempt?: string;
+  securityOnly?: boolean;
+}): Promise<number | undefined> {
+  if (process.env.FACTORY_AUTOMATION !== "true") return undefined;
+  const externalId = reviewCheckExternalId(options.runId, options.runAttempt);
+  if (!externalId) return undefined;
+  try {
+    const { data } = await options.octokit.rest.checks.listForRef({
+      owner: options.owner,
+      repo: options.repo,
+      ref: options.head,
+      check_name: reviewCheckName(options.securityOnly),
+      filter: "all",
+      per_page: 100,
+    });
+    const existing = data.check_runs.find(
+      (check) =>
+        check.external_id === externalId && check.status !== "completed",
+    );
+    return existing?.id;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createReviewCheck(options: {
   octokit: Octokits;
   owner: string;
@@ -137,9 +174,14 @@ export async function createReviewCheck(options: {
   runAttempt?: string;
   securityOnly?: boolean;
   enabled?: boolean;
+  adopt?: boolean;
   jobUrl?: string;
   warn: (message: string) => void;
 }): Promise<number | undefined> {
+  if (options.adopt !== false) {
+    const adopted = await adoptReviewCheck(options);
+    if (adopted !== undefined) return adopted;
+  }
   if (options.enabled === false) return undefined;
   const externalId = reviewCheckExternalId(options.runId, options.runAttempt);
   if (!externalId) {

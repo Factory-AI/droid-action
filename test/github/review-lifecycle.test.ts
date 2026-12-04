@@ -1204,6 +1204,122 @@ describe("review lifecycle production boundaries", () => {
       status: "queued",
     });
   });
+  it("adopts a pre-created queued check in hosted runs without creating a duplicate", async () => {
+    process.env.FACTORY_AUTOMATION = "true";
+    const f = fixture([]);
+    spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+      data: {
+        check_runs: [
+          {
+            id: 99,
+            name: "Droid Review",
+            head_sha: HEAD,
+            external_id: "123:1",
+            status: "queued",
+          },
+        ],
+      },
+    } as any);
+    const prepared = await f.prepare();
+    expect(prepared.run.checkId).toBe(99);
+    expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
+    expect(
+      f.calls.find((call) => call.method === "checkUpdate")!.input,
+    ).toMatchObject({
+      check_run_id: 99,
+      status: "in_progress",
+    });
+  });
+  it("does not adopt completed or unrelated checks in hosted runs", async () => {
+    process.env.FACTORY_AUTOMATION = "true";
+    const f = fixture([]);
+    spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+      data: {
+        check_runs: [
+          {
+            id: 98,
+            name: "Droid Review",
+            head_sha: HEAD,
+            external_id: "123:1",
+            status: "completed",
+          },
+          {
+            id: 97,
+            name: "Droid Review",
+            head_sha: HEAD,
+            external_id: "999:1",
+            status: "queued",
+          },
+        ],
+      },
+    } as any);
+    const prepared = await f.prepare();
+    expect(prepared.run.checkId).toBe(50);
+    expect(
+      f.calls.filter((call) => call.method === "checkCreate"),
+    ).toHaveLength(1);
+  });
+  it("adopts and settles a pre-created queued check when a hosted run skips", async () => {
+    process.env.FACTORY_AUTOMATION = "true";
+    const f = fixture([]);
+    spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+      data: {
+        check_runs: [
+          {
+            id: 99,
+            name: "Droid Review",
+            head_sha: HEAD,
+            external_id: "123:1",
+            status: "queued",
+          },
+        ],
+      },
+    } as any);
+    const prepared = await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason: "Nothing to review.",
+    });
+    expect(prepared.run.checkId).toBe(99);
+    expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
+    expect(
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+    ).toMatchObject({
+      check_run_id: 99,
+      status: "completed",
+      conclusion: "neutral",
+    });
+  });
+  it("adopts a pre-created eyes reaction (HTTP 200) only in hosted runs and removes it on finish", async () => {
+    const fActions = fixture([]);
+    spyOn(fActions.octokit.rest.reactions, "createForIssue").mockResolvedValue({
+      status: 200,
+      data: { id: 77 },
+    } as any);
+    const preparedActions = await fActions.prepare();
+    expect(preparedActions.run.reaction).toBeUndefined();
+
+    process.env.FACTORY_AUTOMATION = "true";
+    const fHosted = fixture([]);
+    spyOn(fHosted.octokit.rest.reactions, "createForIssue").mockResolvedValue({
+      status: 200,
+      data: { id: 77 },
+    } as any);
+    const preparedHosted = await fHosted.prepare();
+    expect(preparedHosted.run.reaction).toEqual({
+      id: 77,
+      kind: "issue",
+      targetId: 7,
+    });
+    await fHosted.post([]);
+    expect(
+      fHosted.calls.find((call) => call.method === "reactionDelete")?.input,
+    ).toMatchObject({
+      issue_number: 7,
+      reaction_id: 77,
+    });
+  });
   for (const control of [
     {
       name: "explicit restored fix",
