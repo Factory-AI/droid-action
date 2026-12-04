@@ -1,9 +1,29 @@
 import type { GitHubContext } from "../context";
 import {
+  asBodyCommand,
+  descriptionOf,
   extractCommandFromContext,
-  parseDroidCommand,
+  parseDroidMentions,
   type ParsedCommand,
 } from "./command-parser";
+
+/** The command the parser keyed on, without separators or later description prose. */
+function commandKey(command: ParsedCommand): string {
+  const named = command.raw.replace(/^@droid/i, "");
+  const words =
+    command.command === "unknown" && !named.trim()
+      ? /^[^\s,:;.!?]*/.exec(command.text ?? "")![0]
+      : named;
+  return JSON.stringify([
+    command.command,
+    words
+      .replace(/[\s,:;.!?]+/g, " ")
+      .trim()
+      .toLowerCase(),
+    command.fullReview ?? false,
+    command.focus ?? "",
+  ]);
+}
 
 /**
  * A description keeps its @droid mentions across pushes and edits, so a body
@@ -27,12 +47,17 @@ export function isNewBodyCommand(
     (typeof body.from !== "string" && body.from !== null)
   )
     return false;
-  const previous = parseDroidCommand(body.from ?? "");
-  return !(
-    previous?.raw.trim().toLowerCase() === command.raw.trim().toLowerCase() &&
-    previous.fullReview === command.fullReview &&
-    previous.focus === command.focus
+  const previous = new Set(
+    parseDroidMentions(body.from ?? "").map((mention) =>
+      commandKey(asBodyCommand(mention)),
+    ),
   );
+  // Every unrecognized mention gets the same help reply, so any new one counts.
+  const current =
+    command.command === "unknown"
+      ? parseDroidMentions(descriptionOf(context) ?? "").map(asBodyCommand)
+      : [command];
+  return current.some((mention) => !previous.has(commandKey(mention)));
 }
 
 /** A persistent description hint is not a new request on every push. */
@@ -42,10 +67,9 @@ export function isManualReviewRequest(
 ): boolean {
   if (context.eventName !== "pull_request") return true;
   if (
-    (mode === "security"
+    mode === "security"
       ? context.inputs.automaticSecurityReview
-      : context.inputs.automaticReview) ||
-    !["opened", "edited"].includes(context.eventAction ?? "")
+      : context.inputs.automaticReview
   )
     return false;
   const command = extractCommandFromContext(context);
