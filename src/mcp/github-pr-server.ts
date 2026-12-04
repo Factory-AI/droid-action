@@ -219,6 +219,10 @@ export async function handleUpdatePRDescription({
       head: existing.data.head?.sha,
       securityReport: provenance,
       repositoryUrl: `${GITHUB_SERVER_URL}/${owner}/${repo}`,
+      labels:
+        process.env.SECURITY_REPORT_LABELS === "blocking"
+          ? "blocking"
+          : "priority",
     });
     const live = await octokit.rest.pulls.get({
       owner,

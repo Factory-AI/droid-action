@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { reviewPromptSettingsFromEnvironment } from "../../../../src/core/review/prompts/settings";
 import { generateReviewCandidatesPrompt } from "../../../../src/create-prompt/templates/review-candidates-prompt";
 import { generateReviewValidatorPrompt } from "../../../../src/create-prompt/templates/review-validator-prompt";
+import { generateSecurityCandidatesPrompt } from "../../../../src/create-prompt/templates/security-review-prompt";
 import type { PreparedContext } from "../../../../src/create-prompt/types";
 import { generateGitlabReviewCandidatesPrompt } from "../../../../src/gitlab/prompts/candidates";
 import { generateGitlabReviewValidatorPrompt } from "../../../../src/gitlab/prompts/validator";
@@ -38,7 +39,7 @@ const gitlab = {
 };
 const heading = "### Finding labels: Blocking and Non-blocking";
 const mapping =
-  'write `"severity": "P1"` for a Blocking finding and `"severity": "P2"` for a Non-blocking finding';
+  "P0 for a Blocking finding that meets the P0 bar, P1 for any other Blocking finding, and P2 for a Non-blocking finding";
 const forward = "Give this section to every reviewer subagent";
 
 describe("review_labels in review prompts", () => {
@@ -56,6 +57,7 @@ describe("review_labels in review prompts", () => {
     for (const prompt of [
       generateReviewCandidatesPrompt(github),
       generateReviewValidatorPrompt(github),
+      generateSecurityCandidatesPrompt(github),
       generateGitlabReviewCandidatesPrompt({
         ...gitlab,
         reviewSettings: reviewPromptSettingsFromEnvironment({}),
@@ -77,6 +79,9 @@ describe("review_labels in review prompts", () => {
     }
     expect(candidates).toContain(forward);
     expect(validator).not.toContain(forward);
+    const security = generateSecurityCandidatesPrompt(github);
+    expect(security).toContain(heading);
+    expect(security).toContain(mapping);
   });
 
   it("defines both labels and their stored severity in GitLab prompts", () => {

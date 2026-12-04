@@ -128,6 +128,36 @@ describe("issue-triggered security report capability is scoped to its new report
       "41",
     );
   });
+  it("forwards the blocking label mode to the report server only when it is on", async () => {
+    const env = async (reviewConfig?: object) =>
+      JSON.parse(
+        await prepareMcpTools({
+          githubToken: "test-only",
+          owner: "o",
+          repo: "r",
+          runType: DroidRunType.SecurityScan,
+          allowedTools: ["github_pr___update_pr_description"],
+          mode: "tag",
+          context: createMockContext({
+            isPR: false,
+            entityNumber: 41,
+            inputs: { reviewConfig },
+          } as any),
+          securityReportTarget: {
+            sourceRevision: SOURCE,
+            branch: BRANCH,
+            baseBranch: "main",
+            author: "factory-droid[bot]",
+          },
+        } as any),
+      ).mcpServers.github_pr.env;
+    expect(
+      (await env({ review_labels: "blocking" })).SECURITY_REPORT_LABELS,
+    ).toBe("blocking");
+    expect(await env({ review_labels: "priority" })).not.toHaveProperty(
+      "SECURITY_REPORT_LABELS",
+    );
+  });
   it("does not install the PR server for an ordinary issue", async () => {
     const result = JSON.parse(
       await prepareMcpTools({
@@ -184,6 +214,13 @@ describe("security reports preserve pre-patch source and explicit remediation ou
     expect(body).not.toContain(`/blob/${FIXED}/src/patched.ts`);
     expect(f.updates).toHaveLength(1);
     expect(f.updates[0].pull_number).toBe(7);
+  });
+  it("labels findings Blocking in the report when the scan runs with blocking labels", async () => {
+    expect(await fixture().publish()).toContain("· P1");
+    process.env.SECURITY_REPORT_LABELS = "blocking";
+    const body = await fixture().publish();
+    expect(body).toContain("· Blocking");
+    expect(body).not.toContain("· P1");
   });
   it("qualifies legacy scan results without inventing remediation or fixed-head evidence", async () => {
     const f = fixture();

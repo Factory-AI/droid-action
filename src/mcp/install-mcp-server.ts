@@ -221,6 +221,9 @@ export async function prepareMcpTools(
             SECURITY_REPORT_AUTHOR: reportTarget.author,
             SECURITY_REPORT_ACTOR: context.actor,
             SECURITY_REPORT_TRIGGER_NUMBER: context.entityNumber.toString(),
+            ...(context.inputs.reviewConfig?.review_labels === "blocking" && {
+              SECURITY_REPORT_LABELS: "blocking",
+            }),
           }),
         },
       };

@@ -175,16 +175,16 @@ function labelCounts(
   labels?: LabelMode,
 ): Array<[string, number]> {
   const c = severityCounts(findings);
-  return labels === "blocking"
-    ? [
-        ["Blocking", c.p0 + c.p1],
-        ["Non-blocking", c.p2],
-      ]
-    : [
-        ["P0", c.p0],
-        ["P1", c.p1],
-        ["P2", c.p2],
-      ];
+  const counts = new Map<string, number>();
+  for (const [severity, count] of [
+    ["P0", c.p0],
+    ["P1", c.p1],
+    ["P2", c.p2],
+  ] as const) {
+    const label = severityLabel(severity, labels);
+    counts.set(label, (counts.get(label) ?? 0) + count);
+  }
+  return [...counts];
 }
 export function renderCountsTable(
   findings: ReviewFinding[],

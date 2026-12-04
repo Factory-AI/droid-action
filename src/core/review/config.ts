@@ -295,6 +295,15 @@ export function reviewConfigEnvironment(
   };
 }
 
+/** Settings as written into prompts; the default label mode is left out so default prompts do not change. */
+export function reviewConfigForPrompt<
+  T extends Partial<Pick<ReviewUxConfig, "review_labels">>,
+>(config: T): T | Omit<T, "review_labels"> {
+  if (config.review_labels !== "priority") return config;
+  const { review_labels: _, ...rest } = config;
+  return rest;
+}
+
 export function shouldIgnoreReviewPath(
   filePath: string,
   config: Pick<ReviewUxConfig, "review_ignore_paths">,

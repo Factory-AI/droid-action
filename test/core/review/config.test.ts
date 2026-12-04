@@ -4,6 +4,7 @@ import {
   parseReviewConfigYaml,
   resolveReviewUxConfig,
   reviewConfigEnvironment,
+  reviewConfigForPrompt,
   reviewConfigFromEnvironment,
   shouldIgnoreReviewPath,
 } from "../../../src/core/review/config";
@@ -387,5 +388,20 @@ describe("trusted base review configuration", () => {
         prNumber: 7,
       }),
     ).rejects.toThrow("regular UTF-8");
+  });
+});
+
+describe("review settings written into prompts", () => {
+  it("leaves out the default label mode and keeps the blocking one", () => {
+    const config = resolveReviewUxConfig({});
+    expect(config.review_labels).toBe("priority");
+    expect(JSON.stringify(reviewConfigForPrompt(config))).not.toContain(
+      "review_labels",
+    );
+    expect(
+      JSON.stringify(
+        reviewConfigForPrompt({ ...config, review_labels: "blocking" }),
+      ),
+    ).toContain('"review_labels":"blocking"');
   });
 });
