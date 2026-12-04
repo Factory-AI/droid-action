@@ -1732,7 +1732,8 @@ describe("review lifecycle production boundaries", () => {
       octokit: f.octokit,
       context: f.context,
       headSha: HEAD,
-      skipReason: "automatic trigger labeled is disabled",
+      skipReason:
+        'automatic reviews of "labeled" events are turned off for this repository',
     });
     expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
   });
