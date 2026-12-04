@@ -1944,6 +1944,17 @@ describe("review lifecycle production boundaries", () => {
       expect(f.body().includes("model policy")).toBe(!!note);
     },
   );
+  it("finalizes a failed session with DROID_ERROR_MESSAGE in the summary", async () => {
+    const error =
+      "The review session exceeded the maximum of 100 turns and was stopped.";
+    const f = fixture([]);
+    await f.prepare();
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_MESSAGE = error;
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.body()).toContain("**Droid couldn't finish this review.**");
+    expect(f.body()).toContain(error);
+  });
   it("explains a failed run in the existing summary instead of a confused reaction", async () => {
     const f = fixture();
     await f.prepare();

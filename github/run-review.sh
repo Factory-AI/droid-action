@@ -28,8 +28,14 @@
 # validate needs FACTORY_API_KEY and runs the droid on its PATH, with
 # FACTORY_ENV=$SESSION_FACTORY_ENV and its settings in $SESSION_FACTORY_DIR.
 # after posts a review only with VALIDATE_RESULT=succeeded, which says
-# validate exited 0. Set REVIEW_JOB_URL in before and after to the page for
-# this run, which the check and Droid's comments link to as "View job".
+# validate exited 0. When a review's session failed, the caller sets
+# SESSION_ERROR_MESSAGE, why it failed, in validate and after: validate then
+# skips the validator, and after closes the review with that reason. A
+# command ignores it, as in Actions. When validate failed without writing its
+# own error (it was killed, or never started), the caller sets
+# VALIDATE_ERROR_MESSAGE, why, in after. Set REVIEW_JOB_URL in before and
+# after to the page for this run, which the check and Droid's comments link
+# to as "View job".
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
@@ -290,6 +296,11 @@ validate() {
     echo "@droid $COMMAND_MODE has no validator pass; nothing to do."
     exit 0
   fi
+  # As action.yml skips its validator step after a failed session step.
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ]; then
+    echo "The review session failed; skipping the validator pass."
+    exit 0
+  fi
   local name
   for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] ||
@@ -364,12 +375,14 @@ after() {
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
     REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" \
     REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
+  # action.yml's finalize reports a failed session step as DROID_ERROR_MESSAGE.
+  [ -z "${SESSION_ERROR_MESSAGE:-}" ] || fail DROID_ERROR_MESSAGE "$SESSION_ERROR_MESSAGE"
   [ -n "${VALIDATE_RESULT:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "VALIDATE_RESULT is required to post the review."
   if [ "$VALIDATE_RESULT" != succeeded ]; then
     local error
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
-    fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-The validator pass failed.}"
+    fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted

@@ -116,6 +116,7 @@ case "$*" in
   *github-review-lifecycle.ts)
     echo "lifecycle-env automation=\${FACTORY_AUTOMATION-unset}" >> "$STUB_LOG"
     echo "lifecycle-note [\${MODEL_FALLBACK_NOTE-unset}]" >> "$STUB_LOG"
+    [ -z "\${DROID_ERROR_MESSAGE:-}" ] || echo "lifecycle-droid-error [$DROID_ERROR_MESSAGE]" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -551,6 +552,22 @@ describe("github/run-review.sh validate", () => {
     },
   );
 
+  it("skips the validator after a failed review session", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(m.errorFile, "stale error\n");
+    const run = m.run("validate", {
+      SESSION_ERROR_MESSAGE:
+        "The review did not finish within the 60-minute limit.",
+    });
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.stdout).toContain(
+      "The review session failed; skipping the validator pass.",
+    );
+    expect(fs.existsSync(m.errorFile)).toBe(false);
+  });
+
   it("clears an earlier attempt's error when it succeeds", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -679,6 +696,55 @@ describe("github/run-review.sh after", () => {
         `lifecycle phase=finalize check=11 head=${HEAD} success=false error=${error}`,
       );
       expect(run.calls).not.toContain("github-post-review.ts");
+    },
+  );
+
+  it.each(["succeeded", "failed"])(
+    "closes the check with the session's error before validate's result [%s]",
+    (result) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const error =
+        "The review session exceeded the maximum of 100 turns and was stopped.";
+      const run = m.run("after", {
+        SESSION_ERROR_MESSAGE: error,
+        VALIDATE_RESULT: result,
+        VALIDATE_ERROR_MESSAGE: "The validate script did not finish.",
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(error);
+      expect(run.calls).toContain(
+        `lifecycle-droid-error [${error}]\nlifecycle phase=finalize check=11 head=${HEAD} success=false error= pr=7`,
+      );
+      expect(run.calls).not.toContain("github-post-review.ts");
+    },
+  );
+
+  it.each([
+    [
+      false,
+      "The validate script did not finish within the run's 60-minute limit.",
+    ],
+    [true, "turn cap reached"],
+  ])(
+    "reports VALIDATE_ERROR_MESSAGE only without validate's own error (error file: %p)",
+    (errorFile, error) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      if (errorFile)
+        expect(
+          m.run("validate", { STUB_VALIDATOR_ERROR: "turn cap reached" })
+            .status,
+        ).toBe(1);
+      const run = m.run("after", {
+        VALIDATE_RESULT: "failed",
+        VALIDATE_ERROR_MESSAGE:
+          "The validate script did not finish within the run's 60-minute limit.",
+      });
+      expect(run.status).toBe(1);
+      expect(run.calls).toContain(
+        `lifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
+      );
     },
   );
 
@@ -816,8 +882,13 @@ describe("github/run-review.sh with @droid fix or a question", () => {
     expect(validate.stdout).toContain("nothing to do");
 
     fs.writeFileSync(output, "It leaks the token.");
-    // A command has no validator pass to wait for.
-    const after = m.run("after", { VALIDATE_RESULT: "" });
+    // A command has no validator pass to wait for, and as in Actions its
+    // publisher gets no session error.
+    const after = m.run("after", {
+      VALIDATE_RESULT: "",
+      SESSION_ERROR_MESSAGE:
+        "The review did not finish within the 60-minute limit.",
+    });
     expect(after.status).toBe(0);
     expect(after.entrypoints).toEqual([
       "src/entrypoints/github-post-command.ts",
