@@ -171,7 +171,7 @@ PY
 `;
 
 const DROID_STUB = `#!/usr/bin/env bash
-echo "droid $*" >> "__STUB_DIR__/calls.log"
+echo "droid FACTORY_ENV=\${FACTORY_ENV-unset} $*" >> "__STUB_DIR__/calls.log"
 `;
 
 // Any user can read env(1)'s arguments in /proc/<pid>/cmdline.
@@ -272,6 +272,7 @@ function machine() {
           GITHUB_RUN_ID: "run-1",
           GITHUB_ACTOR: "octocat",
           SESSION_FACTORY_DIR: factoryDir,
+          SESSION_FACTORY_ENV: "session-env",
           FACTORY_API_KEY: "fk-123",
           // What a caller passes after when validate exited 0.
           VALIDATE_RESULT: "succeeded",
@@ -497,6 +498,7 @@ describe("github/run-review.sh before", () => {
     "GITHUB_EVENT_NAME",
     "GITHUB_EVENT_PATH",
     "SESSION_FACTORY_DIR",
+    "SESSION_FACTORY_ENV",
   ])("fails before doing anything without %s", (name) => {
     const m = machine();
     const run = m.run("before", { [name]: "" });
@@ -752,7 +754,7 @@ describe("github/run-review.sh with @droid fix or a question", () => {
   it("installs a full scan's plugin and hands its commits to the publisher", () => {
     const m = machine();
     expect(m.run("before", { STUB_RUN: "security-full" }).calls).toContain(
-      "droid plugin install security-engineer@factory-plugins --scope user\n",
+      "droid FACTORY_ENV=session-env plugin install security-engineer@factory-plugins --scope user\n",
     );
     fs.writeFileSync(path.join(m.prompts, "security_report.bundle"), "commits");
     expect(m.run("after").calls).toContain("bundle commits\n");

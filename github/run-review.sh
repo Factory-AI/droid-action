@@ -21,11 +21,12 @@
 # read; in after, also contents write, to publish a command's result; in
 # validate, read-only, as its droid exec can read this environment. before
 # also needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_ACTOR as GitHub
-# Actions sets them, and SESSION_FACTORY_DIR, the Factory config directory the
-# session's droid reads. It takes action.yml's inputs as the environment
-# variables its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate
-# needs FACTORY_API_KEY and runs the droid on its PATH. after posts a review
-# only with VALIDATE_RESULT=succeeded, which says validate exited 0.
+# Actions sets them, and SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, the
+# Factory config directory and FACTORY_ENV of the session's droid. It takes
+# action.yml's inputs as the environment variables its prepare step sets
+# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate needs FACTORY_API_KEY and runs
+# the droid on its PATH. after posts a review only with
+# VALIDATE_RESULT=succeeded, which says validate exited 0.
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
@@ -39,11 +40,11 @@
 # ones aside) that SESSION_USER can read. before hands the clone and the
 # session's files over to SESSION_USER after its git work. As SESSION_USER, it
 # copies the review droids into $SESSION_FACTORY_DIR/droids for a review, and
-# installs the security-engineer plugin for a full security scan. after runs
-# no git in the clone and reads what the session wrote as SESSION_USER. Root
-# runs only droid-action, bun from its HOME (installed from bun's release after
-# checking its SHA-256 when missing), and the git, gh, curl and unzip on its
-# PATH.
+# installs the security-engineer plugin with FACTORY_ENV=$SESSION_FACTORY_ENV
+# for a full security scan. after runs no git in the clone and reads what the
+# session wrote as SESSION_USER. Root runs only droid-action, bun from its HOME
+# (installed from bun's release after checking its SHA-256 when missing), and
+# the git, gh, curl and unzip on its PATH.
 set -uo pipefail
 
 PART="${1:-}"
@@ -61,7 +62,8 @@ if [ "$PART" = before ]; then
   : "${GITHUB_EVENT_NAME:?must be the name of the GitHub event}" \
     "${GITHUB_EVENT_PATH:?must be a file holding the event payload}" \
     "${GITHUB_ACTOR:?must be the login that sent the event}" \
-    "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
+    "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
+    "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
 fi
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
@@ -251,8 +253,9 @@ before() {
     fail PREPARE_ERROR "github/run-review.sh does not run $DROID_EXEC_RUN_TYPE runs."
   fi
   if [ "$(value "$WORK_DIR/prepare" install_security_skills)" = true ]; then
-    # Root's PATH leaves out /usr/local/bin, where computers keep droid.
-    as_session_user env PATH="$PATH:/usr/local/bin" sh -c 'droid plugin marketplace add https://github.com/Factory-AI/factory-plugins 2>/dev/null
+    # Root's PATH leaves out /usr/local/bin, where computers keep droid, and
+    # FACTORY_ENV picks the directory droid installs the plugin into.
+    as_session_user env PATH="$PATH:/usr/local/bin" FACTORY_ENV="$SESSION_FACTORY_ENV" sh -c 'droid plugin marketplace add https://github.com/Factory-AI/factory-plugins 2>/dev/null
       droid plugin install security-engineer@factory-plugins --scope user' >/dev/null ||
       echo "warning: could not install the security-engineer plugin" >&2
   fi
