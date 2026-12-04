@@ -1,5 +1,5 @@
 import * as core from "@actions/core";
-import { REVIEW_CONFIG_KEYS } from "../core/review/config";
+import { REVIEW_INPUT_KEYS } from "../core/review/config";
 
 export function collectActionInputsPresence(): void {
   const inputDefaults: Record<string, string> = {
@@ -38,7 +38,7 @@ export function collectActionInputsPresence(): void {
   };
   // Config-enabled inputs use an empty omission sentinel. Explicit false/0
   // remain distinguishable from an omitted workflow input.
-  for (const key of REVIEW_CONFIG_KEYS) inputDefaults[key] = "";
+  for (const key of REVIEW_INPUT_KEYS) inputDefaults[key] = "";
 
   const allInputsJson = process.env.ALL_INPUTS;
   if (!allInputsJson) {
