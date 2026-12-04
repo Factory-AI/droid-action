@@ -16,7 +16,9 @@ import { createMockContext } from "../mockContext";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
 import {
   SUMMARY_MARKER,
+  decodeReviewState,
   encodeReviewState,
+  hasSummaryMarker,
   summaryMarker,
 } from "../../src/core/review/markers";
 import {
@@ -24,6 +26,7 @@ import {
   loadBoundReviewLifecycle,
   prepareReviewLifecycle,
   replaceReviewDescription,
+  setReviewPaused,
 } from "../../src/github/operations/review-lifecycle";
 
 const HEAD = "a".repeat(40);
@@ -234,6 +237,67 @@ describe("review check names", () => {
     const unnamed = await prepare(github.octokit, "126");
     expect(unnamed.commentId).toBe(10);
     expect(stateIds(unnamed.state)).toEqual(["f-legacy"]);
+  });
+
+  it.each([
+    ["Droid Review", false, "Droid Review"],
+    ["Droid Security Review", true, "Droid Security Review"],
+    ["Droid Review", true, "Droid Security Review"],
+  ])(
+    "treats the default name %p as unset (security-only: %p)",
+    async (configured, securityOnly, expected) => {
+      const github = fakeGitHub([
+        { id: 10, body: summary(SUMMARY_MARKER, "f-legacy") },
+      ]);
+      process.env.REVIEW_CHECK_NAME = configured;
+      const run = await prepare(github.octokit, "123", securityOnly);
+      expect(run.commentId).toBe(10);
+      expect(stateIds(run.state)).toEqual(["f-legacy"]);
+      expect(github.comments).toHaveLength(1);
+      expect(github.checks.map((check) => check.name)).toEqual([expected]);
+    },
+  );
+
+  it("names the expected and actual check when before and after disagree", async () => {
+    process.env.REVIEW_CHECK_NAME = NAME;
+    const github = fakeGitHub([]);
+    await prepare(github.octokit, "123");
+    for (const [name, value] of Object.entries(outputs))
+      process.env[name.toUpperCase()] = value;
+    process.env.REVIEW_CHECK_NAME = OTHER;
+
+    await expect(loadBoundReviewLifecycle(github.octokit)).rejects.toThrow(
+      `no summary marker for the ${OTHER} check`,
+    );
+    // Without a summary comment the check binding is what rejects the run.
+    delete process.env.REVIEW_COMMENT_ID;
+    await expect(loadBoundReviewLifecycle(github.octokit)).rejects.toThrow(
+      `is named ${NAME}, not ${OTHER}`,
+    );
+  });
+
+  it("pauses and resumes in the named check's own summary", async () => {
+    const legacy = summary(SUMMARY_MARKER, "f-legacy");
+    const github = fakeGitHub([{ id: 10, body: legacy }]);
+    process.env.REVIEW_CHECK_NAME = NAME;
+    const options = {
+      octokit: github.octokit,
+      owner: "o",
+      repo: "r",
+      prNumber: 7,
+    };
+
+    await setReviewPaused({ ...options, paused: true });
+    expect(github.comments).toHaveLength(2);
+    const named = github.comments[1]!;
+    expect(hasSummaryMarker(named.body, NAME)).toBe(true);
+    expect(decodeReviewState(named.body)?.paused).toBe(true);
+    expect(github.comments[0]!.body).toBe(legacy);
+
+    await setReviewPaused({ ...options, paused: false });
+    expect(github.comments).toHaveLength(2);
+    expect(decodeReviewState(github.comments[1]!.body)?.paused).toBe(false);
+    expect(github.comments[0]!.body).toBe(legacy);
   });
 
   it("keeps one description block per check name", () => {

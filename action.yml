@@ -207,7 +207,7 @@ inputs:
     required: false
     default: ""
   review_check_name:
-    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only."
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
     required: false
     default: ""
   fail_on_severity:

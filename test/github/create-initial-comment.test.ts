@@ -25,6 +25,7 @@ import { SUMMARY_MARKER, summaryMarker } from "../../src/core/review/markers";
 
 describe("createInitialComment", () => {
   const originalGitHubOutput = process.env.GITHUB_OUTPUT;
+  const originalReviewCheckName = process.env.REVIEW_CHECK_NAME;
   let tempDir: string;
 
   beforeEach(() => {
@@ -35,7 +36,11 @@ describe("createInitialComment", () => {
 
   afterEach(() => {
     mock.restore();
-    delete process.env.REVIEW_CHECK_NAME;
+    if (originalReviewCheckName === undefined) {
+      delete process.env.REVIEW_CHECK_NAME;
+    } else {
+      process.env.REVIEW_CHECK_NAME = originalReviewCheckName;
+    }
     rmSync(tempDir, { recursive: true, force: true });
     if (originalGitHubOutput === undefined) {
       delete process.env.GITHUB_OUTPUT;
@@ -283,6 +288,7 @@ describe("createInitialComment", () => {
     });
 
     it("leaves a named summary alone without a name and adopts the legacy one", async () => {
+      delete process.env.REVIEW_CHECK_NAME;
       const { octokit, updateComment, createComment } = github([
         { id: 1, body: `${summaryMarker(NAME)}\n\nNamed\n\n${runType}` },
         { id: 2, body: `${SUMMARY_MARKER}\n\nLegacy\n\n${runType}` },

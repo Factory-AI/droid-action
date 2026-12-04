@@ -239,7 +239,6 @@ function readJson(body: string, name: string): Record<string, unknown> | null {
   return null;
 }
 
-/** Check names of the summary markers in `body`; null is the unnamed marker. */
 /** Whether `body` is the summary of exactly this check: named or not, never another. */
 export function hasSummaryMarker(
   body: string,

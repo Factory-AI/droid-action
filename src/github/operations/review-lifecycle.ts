@@ -241,16 +241,19 @@ export async function loadBoundReviewLifecycle(
       warn,
     );
     const viewer = await viewerLogin(octokit);
-    if (
-      comment &&
-      (!trustedAuthor(comment.data.user, viewer) ||
-        !hasSummaryMarker(comment.data.body || "") ||
-        !comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
-    )
-      throw new Error(
-        "The prepared summary is not an owned review comment on this PR.",
-      );
     if (comment) {
+      if (!trustedAuthor(comment.data.user, viewer))
+        throw new Error(
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+        );
+      if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
+        throw new Error(
+          `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
+        );
+      if (!hasSummaryMarker(comment.data.body || ""))
+        throw new Error(
+          `The prepared summary comment ${commentId} has no summary marker for the ${reviewCheckName(run.securityOnly)} check; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.commentId = commentId;
       run.state = decodeReviewState(comment.data.body || "") ?? {
         head: "",
@@ -287,19 +290,26 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    if (
-      check &&
-      (check.data.head_sha !== target.head ||
-        !expectedCheckExternalId ||
-        check.data.external_id !== expectedCheckExternalId ||
-        ![reviewCheckName(false), reviewCheckName(true)].includes(
-          check.data.name,
-        ))
-    )
-      throw new Error(
-        "The prepared check run does not belong to this reviewed commit.",
-      );
     if (check) {
+      if (check.data.head_sha !== target.head)
+        throw new Error(
+          `The prepared check run ${checkId} is on commit ${check.data.head_sha}, not on the reviewed commit ${target.head}.`,
+        );
+      if (!expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} cannot be bound to this workflow run because the run ID is unknown.`,
+        );
+      if (check.data.external_id !== expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} belongs to workflow run ${check.data.external_id}, not to ${expectedCheckExternalId}.`,
+        );
+      const expectedNames = [
+        ...new Set([reviewCheckName(false), reviewCheckName(true)]),
+      ];
+      if (!expectedNames.includes(check.data.name))
+        throw new Error(
+          `The prepared check run ${checkId} is named ${check.data.name}, not ${expectedNames.join(" or ")}; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.checkId = checkId;
       // A configured name is the same for both kinds of run, so only the
       // default names tell a security-only check apart.

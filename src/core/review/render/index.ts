@@ -8,7 +8,10 @@ import {
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
-import { reviewCheckNameFromEnvironment } from "../config";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -495,7 +498,7 @@ function reviewSummaryBody(
       ? `### ${input.blocked ? "🔴 Blocking issues found" : findings.length ? "🟡 Changes recommended" : "🟢 Looks good to merge"}`
       : "",
     input.blocked
-      ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? "Droid Review")} check is blocking this change at the configured severity threshold.`
+      ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? DEFAULT_REVIEW_CHECK_NAME)} check is blocking this change at the configured severity threshold.`
       : "",
     notice,
     findings.length
