@@ -82,6 +82,9 @@ EVENT_FILE="$STATE_DIR/event.json"
 BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
+# The validator pass's model-policy fallback note, which validate writes as
+# the session user.
+VALIDATE_NOTE_FILE="$PROMPTS_DIR/github-review-model-fallback-note"
 WORK_DIR=
 REVIEW_OPEN=false
 
@@ -280,7 +283,7 @@ before() {
 validate() {
   # after then finds this run's outcome only: no earlier error, and no
   # results the validator did not write.
-  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH"
+  rm -f "$ERROR_FILE" "$VALIDATE_NOTE_FILE" "$REVIEW_VALIDATED_PATH"
   use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "$COMMAND_MODE" ]; then
@@ -316,7 +319,13 @@ validate() {
   if [ -n "${FACTORY_API_BASE_URL:-}" ]; then
     validator_env+=(FACTORY_API_BASE_URL="$FACTORY_API_BASE_URL")
   fi
-  run_entrypoint validator base-action/src/index.ts "${validator_env[@]}" ||
+  run_entrypoint validator base-action/src/index.ts "${validator_env[@]}"
+  local status=$? note
+  # action.yml's order: the validator prompt's note, then the validator's.
+  note="$(value "$WORK_DIR/validator-prompt" model_fallback_note)"
+  [ -n "$note" ] || note="$(value "$WORK_DIR/validator" model_fallback_note)"
+  if [ -n "$note" ]; then printf '%s\n' "$note" >"$VALIDATE_NOTE_FILE"; fi
+  [ "$status" -eq 0 ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "$(value "$WORK_DIR/validator" error_message)"
 }
 
@@ -341,6 +350,10 @@ after() {
     run_entrypoint post src/entrypoints/github-post-command.ts \
       COMMAND_OUTPUT_PATH="$WORK_DIR/command_output" DROID_SUCCESS="$success"
     return
+  fi
+  # After prepare's note, as action.yml orders them.
+  if [ -z "$MODEL_FALLBACK_NOTE" ]; then
+    MODEL_FALLBACK_NOTE="$(read_session_file "$VALIDATE_NOTE_FILE" 2000 2>/dev/null | head -n 1)"
   fi
   local name
   for name in review_candidates.json review_validated.json; do

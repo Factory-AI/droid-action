@@ -122,11 +122,13 @@ case "$*" in
     echo "validator-prompt effort=[$REASONING_EFFORT] depth=$REVIEW_DEPTH model=$REVIEW_MODEL comment=$DROID_COMMENT_ID token=$GITHUB_TOKEN prior=$REVIEW_PRIOR_FINDINGS_PATH $(event)" >> "$STUB_LOG"
     if [ "\${STUB_CANDIDATES:-valid}" = invalid ]; then out validator_should_run false; exit 0; fi
     out validator_should_run true
+    [ -z "\${STUB_VALIDATOR_PROMPT_NOTE:-}" ] || out model_fallback_note "$STUB_VALIDATOR_PROMPT_NOTE"
     out droid_args '--enabled-tools "Read"'
     out mcp_tools '{"mcpServers":{}}'
     ;;
   *base-action/src/index.ts)
     printf '%s\\n' "$received_env" > "__STUB_DIR__/validator.env"
+    [ -z "\${STUB_VALIDATOR_NOTE:-}" ] || out model_fallback_note "$STUB_VALIDATOR_NOTE"
     if [ -n "\${STUB_VALIDATOR_ERROR:-}" ]; then out error_message "$STUB_VALIDATOR_ERROR"; exit 1; fi
     echo approved > "$(dirname "$INPUT_PROMPT_FILE")/review_validated.json"
     ;;
@@ -688,6 +690,46 @@ describe("github/run-review.sh after", () => {
     // FACTORY_AUTOMATION makes the failed check a failure, not neutral.
     expect(run.calls).toContain(
       `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+    );
+  });
+
+  // action.yml's order: prepare's note, the validator prompt's, the validator's.
+  it.each([
+    [{}, { STUB_VALIDATOR_NOTE: "validator note" }, "validator note"],
+    [
+      {},
+      {
+        STUB_VALIDATOR_PROMPT_NOTE: "prompt note",
+        STUB_VALIDATOR_NOTE: "validator note",
+      },
+      "prompt note",
+    ],
+    [
+      { STUB_FALLBACK_NOTE: "prepare note" },
+      { STUB_VALIDATOR_PROMPT_NOTE: "prompt note" },
+      "prepare note",
+    ],
+  ])(
+    "posts with validate's fallback note after prepare's (%p, %p)",
+    (beforeEnv, validateEnv, note) => {
+      const m = machine();
+      expect(m.run("before", beforeEnv).status).toBe(0);
+      expect(m.run("validate", validateEnv).status).toBe(0);
+      expect(m.run("after").calls).toContain(`automation=true note=[${note}] `);
+    },
+  );
+
+  it("finalizes with the note of a validator that failed", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const validate = m.run("validate", {
+      STUB_VALIDATOR_NOTE: "validator note",
+      STUB_VALIDATOR_ERROR: "turn cap reached",
+    });
+    expect(validate.status).toBe(1);
+    const run = m.run("after", { VALIDATE_RESULT: "failed" });
+    expect(run.calls).toContain(
+      "lifecycle-note [validator note]\nlifecycle phase=finalize",
     );
   });
 
