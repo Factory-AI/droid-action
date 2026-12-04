@@ -38,5 +38,6 @@ runs:
       env:
         ACTION_ROOT: ${{ github.action_path }}/../..
         OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token }}
+        WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         # Only to check that the published files do not contain it.
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}

@@ -26,12 +26,17 @@ async function exchangeForAppToken(
 ): Promise<string> {
   // Without a body the endpoint mints a token with every permission the app
   // holds. An endpoint that predates narrowing ignores the body the same way.
+  // The job's own GITHUB_TOKEN is a second proof that this request comes from
+  // a running job of the repository the OIDC token names; GitHub signs it, not
+  // the caller. An endpoint that predates the check ignores the header.
+  const jobToken = process.env.WORKFLOW_GITHUB_TOKEN?.trim();
   const response = await fetch(
     "https://app.factory.ai/api/github/token-exchange",
     {
       method: "POST",
       headers: {
         Authorization: `Bearer ${oidcToken}`,
+        ...(jobToken && { "X-GitHub-Actions-Token": jobToken }),
         ...(permissions && { "Content-Type": "application/json" }),
       },
       ...(permissions && { body: JSON.stringify({ permissions }) }),

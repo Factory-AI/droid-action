@@ -53,6 +53,7 @@ describe("setupGitHubToken", () => {
 
   test("fetches token via OIDC exchange when override is absent", async () => {
     delete process.env.OVERRIDE_GITHUB_TOKEN;
+    delete process.env.WORKFLOW_GITHUB_TOKEN;
 
     const fetchMock = mock(async (_url: string, _init?: RequestInit) => ({
       ok: true,
@@ -75,6 +76,9 @@ describe("setupGitHubToken", () => {
     expect(getIdTokenSpy).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty(
+      "X-GitHub-Actions-Token",
+    );
     expect(setSecretSpy).toHaveBeenCalledWith("app-token");
     expect(setOutputSpy).toHaveBeenCalledWith("GITHUB_TOKEN", "app-token");
     expect(retrySpy).toHaveBeenCalledTimes(2);
@@ -111,6 +115,38 @@ describe("setupGitHubToken", () => {
     });
     expect(JSON.parse(String(init?.body))).toEqual({
       permissions: { contents: "read", pull_requests: "write" },
+    });
+
+    setOutputSpy.mockRestore();
+    setSecretSpy.mockRestore();
+    getIdTokenSpy.mockRestore();
+    retrySpy.mockRestore();
+  });
+
+  test("sends the job's GITHUB_TOKEN alongside the OIDC token", async () => {
+    delete process.env.OVERRIDE_GITHUB_TOKEN;
+    process.env.WORKFLOW_GITHUB_TOKEN = "job-token";
+
+    const fetchMock = mock(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      json: async () => ({ token: "app-token" }),
+    }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const setOutputSpy = spyOn(core, "setOutput").mockImplementation(() => {});
+    const setSecretSpy = spyOn(core, "setSecret").mockImplementation(() => {});
+    const getIdTokenSpy = spyOn(core, "getIDToken").mockResolvedValue(
+      "oidc-token",
+    );
+    const retrySpy = spyOn(retryModule, "retryWithBackoff").mockImplementation(
+      <T>(operation: () => Promise<T>) => operation(),
+    );
+
+    await setupGitHubToken();
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Authorization: "Bearer oidc-token",
+      "X-GitHub-Actions-Token": "job-token",
     });
 
     setOutputSpy.mockRestore();
