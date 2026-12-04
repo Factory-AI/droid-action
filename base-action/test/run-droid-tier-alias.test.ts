@@ -8,7 +8,9 @@ import { runDroid } from "../src/run-droid";
 /**
  * Stand-in for a Droid CLI that predates tier aliases: any `*-latest-*`
  * model fails fast with `Invalid model:`. With DROID_FAKE_BLOCKED set, that
- * concrete model is rejected by the org policy pre-flight instead. Records
+ * concrete model is rejected by the org policy pre-flight instead. It knows no
+ * `no-such-model` either, and lists more models after saying so than
+ * runDroid keeps of stderr, as for an organization with many models. Records
  * the args of every invocation.
  */
 const PRE_ALIAS_DROID = `#!/usr/bin/env bash
@@ -16,6 +18,12 @@ echo "$*" >> "$DROID_FAKE_INVOCATIONS"
 case "$*" in
   *-latest-*)
     echo "Invalid model: $(echo "$*" | grep -oE '[a-z0-9]+-latest-[a-z]+')" >&2
+    exit 1 ;;
+  *"--model no-such-model"*)
+    echo "Invalid model: no-such-model" >&2
+    echo "Available built-in models:" >&2
+    printf 'model-%s, ' $(seq 1 400) >&2
+    echo >&2
     exit 1 ;;
 esac
 if [ -n "$DROID_FAKE_BLOCKED" ] && [[ "$*" == *"--model $DROID_FAKE_BLOCKED"* ]]; then
@@ -26,7 +34,7 @@ echo '{"type":"result","is_error":false,"result":"ok"}'
 exit 0
 `;
 
-describe("runDroid with a CLI that predates tier aliases", () => {
+describe("runDroid with a model the installed CLI rejects", () => {
   let dir: string;
   let fakeDroid: string;
   let promptPath: string;
@@ -106,5 +114,21 @@ describe("runDroid with a CLI that predates tier aliases", () => {
     const calls = await invocations();
     expect(calls).toHaveLength(3);
     expect(calls[2]).not.toContain("--model");
+  }, 20000);
+
+  test("retries on the organization's default model when the list after `Invalid model:` outgrows the stderr kept", async () => {
+    await runDroid(promptPath, {
+      pathToDroidExecutable: fakeDroid,
+      droidArgs: "--model no-such-model --reasoning-effort high",
+      showFullOutput: "false",
+    });
+
+    expect(outputs.conclusion).toBe("success");
+    expect(outputs.model_fallback_note).toContain(
+      "The model `no-such-model` is not a recognized model id",
+    );
+    const calls = await invocations();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).not.toContain("--model");
   }, 20000);
 });

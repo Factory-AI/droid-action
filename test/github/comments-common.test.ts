@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   appendPrCommentMarker,
   COMBINED_REVIEW_COMMENT_RUN_TYPE,
@@ -15,11 +15,23 @@ import { GITHUB_SERVER_URL } from "../../src/github/api/config";
 import { DroidRunType } from "../../src/run-type";
 
 describe("comments common helpers", () => {
+  afterEach(() => {
+    delete process.env.REVIEW_JOB_URL;
+  });
+
   it("creates a job run link using the configured GitHub server", () => {
     const link = createJobRunLink("factory", "droid", "12345");
 
     expect(link).toBe(
       `[View job](${GITHUB_SERVER_URL}/factory/droid/actions/runs/12345)`,
+    );
+  });
+
+  it("links the job at REVIEW_JOB_URL when the caller names one", () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+
+    expect(createJobRunLink("factory", "droid", "12345")).toBe(
+      "[View job](https://app.factory.ai/sessions/s1)",
     );
   });
 

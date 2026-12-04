@@ -48,6 +48,10 @@ import * as path from "node:path";
 import * as modelPolicy from "../../src/utils/model-policy";
 import * as droidSettings from "../../base-action/src/setup-droid-settings";
 import * as reviewUx from "../../src/gitlab/operations/review-ux";
+import {
+  reviewPassTagsFromShim,
+  seedActionCheckout,
+} from "../utils/session-tag-helpers";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -140,6 +144,7 @@ function setup(
     refreshProject?: number;
     refreshNativeId?: number;
     guidelines?: string;
+    scopedGuidelines?: string;
     compareTimeout?: boolean;
   } = {},
 ) {
@@ -191,15 +196,21 @@ function setup(
       });
     }
     if (url.pathname.includes("/repository/files/")) {
-      if (
-        options.guidelines !== undefined &&
-        decodeURIComponent(url.pathname).endsWith(
-          "/.factory/skills/review-guidelines/SKILL.md/raw",
-        )
-      )
-        return new Response(options.guidelines, {
-          headers: { "Content-Type": "text/plain" },
-        });
+      const rawFile = /\/repository\/files\/([^/]+)\/raw$/.exec(url.pathname);
+      if (rawFile?.[1] !== undefined) {
+        const filePath = decodeURIComponent(rawFile[1]);
+        const content =
+          filePath === ".factory/skills/review-guidelines/SKILL.md"
+            ? options.guidelines
+            : filePath === "src/REVIEW.md"
+              ? options.scopedGuidelines
+              : undefined;
+        return content === undefined
+          ? notFound()
+          : new Response(content, {
+              headers: { "Content-Type": "text/plain" },
+            });
+      }
       if (
         decodeURIComponent(url.pathname).includes("/.factory/security/reports/")
       )
@@ -872,6 +883,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       "CI_PROJECT_URL",
       "CI_MERGE_REQUEST_IID",
       "CI_COMMIT_SHA",
+      "CI_JOB_ID",
+      "DROID_ACTION_DIR",
+      "CI_PROJECT_DIR",
       "CI_API_V4_URL",
       "CI_PIPELINE_SOURCE",
       "DROID_STATE_FILE",
@@ -963,20 +977,93 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     }
   }
 
+  it("applies scoped review guidelines from the GitLab target branch in both passes", async () => {
+    const options = {
+      noState: true,
+      guidelines: "# Global target rules",
+      scopedGuidelines: "Use the scoped src rule.",
+    };
+    const t = setup(options);
+    await environment(async (directory) => {
+      const policy = spyOn(
+        modelPolicy,
+        "applyModelPolicyFallback",
+      ).mockResolvedValue({ model: "gpt-5.4", reasoningEffort: undefined });
+      try {
+        await prepareRun();
+        const prepared = JSON.parse(
+          await fs.readFile(path.join(directory, "state.json"), "utf8"),
+        );
+        expect(prepared.reviewGuidelines).toEqual({
+          source: "repository review guidelines@main",
+          path: path.join(directory, "review_guidelines.md"),
+        });
+        const body = await fs.readFile(prepared.reviewGuidelines.path, "utf8");
+        expect(body).toContain(options.guidelines);
+        expect(body).toContain(
+          '### Scope: `"src/"`\n\nUse the scoped src rule.',
+        );
+        const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
+        const promptPath = path.join(directory, "prompt.txt");
+        expect(await fs.readFile(promptPath, "utf8")).toContain(block);
+
+        const targetReads = () =>
+          t.requests
+            .map((request) => decodeURIComponent(request.path))
+            .filter((request) => request.includes("/src/REVIEW.md/raw"));
+        expect(targetReads()).toEqual([
+          "/api/v4/projects/42/repository/files/src/REVIEW.md/raw?ref=main",
+        ]);
+
+        options.scopedGuidelines = "Wrong scoped snapshot.";
+        await fs.writeFile(
+          prepared.candidatesPath,
+          JSON.stringify({ comments: [] }),
+        );
+        await validatorPrepareRun();
+        const validator = await fs.readFile(promptPath, "utf8");
+        expect(validator).toContain(block);
+        expect(validator).not.toContain("Wrong scoped snapshot.");
+        expect(targetReads()).toHaveLength(1);
+      } finally {
+        policy.mockRestore();
+      }
+    });
+  });
+
   it("prepares real artifacts, a rich progress note and queued/running statuses", async () => {
     const t = setup({ noState: true });
     await environment(async (directory) => {
+      const actionDir = path.join(directory, "action runtime");
+      await fs.mkdir(actionDir);
+      const actionSha = seedActionCheckout(actionDir);
+      expect(actionSha).not.toBe(HEAD);
+      process.env.DROID_ACTION_DIR = actionDir;
+      process.env.CI_PROJECT_DIR = directory;
+      process.env.CI_JOB_ID = "19";
       await prepareRun();
       const prepared = JSON.parse(
         await fs.readFile(path.join(directory, "state.json"), "utf8"),
       );
       expect(prepared.shouldRunReview).toBe(true);
       expect(prepared.reviewConfig.review_badges).toBe("image");
-      expect(
-        await fs.readFile(path.join(directory, "resolved-env.sh"), "utf8"),
-      ).toContain(
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain(
         'DROID_LIFECYCLE_AWARD_CONTEXT=\'{"projectId":"42","mrIid":7,"id":3}\'',
       );
+      const [candidates, validator] = reviewPassTagsFromShim(shim);
+      for (const [tag, pass] of [
+        [candidates, "candidates"],
+        [validator, "validator"],
+      ]) {
+        expect(tag).toMatchObject({
+          name: "code-review",
+          metadata: { actionSha, pass, platform: "gitlab", runId: "19" },
+        });
+      }
       expect(
         await fs.readFile(path.join(directory, "prompt.txt"), "utf8"),
       ).toContain("Trusted review settings");

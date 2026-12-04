@@ -1,4 +1,4 @@
-import { GITHUB_SERVER_URL } from "../../api/config";
+import { GITHUB_SERVER_URL, githubJobUrl } from "../../api/config";
 import { sanitizeContent } from "../../utils/sanitizer";
 import {
   decodeReviewState,
@@ -74,8 +74,7 @@ export function createJobRunLink(
   repo: string,
   runId: string,
 ): string {
-  const jobRunUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${runId}`;
-  return `[View job](${jobRunUrl})`;
+  return `[View job](${githubJobUrl(owner, repo, runId)})`;
 }
 
 export function createBranchLink(

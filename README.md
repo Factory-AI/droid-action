@@ -463,7 +463,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 
 ### Base-branch repository configuration
 
-Precedence is built-in defaults, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
+Precedence is built-in defaults, then Factory-supplied defaults in the `REVIEW_DEFAULTS` environment variable (JSON with the same keys and rules as `.factory/review.yaml`), then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
 
 ```yaml
 # .factory/review.yaml, merged to the base branch
@@ -551,6 +551,10 @@ Additional checks for this codebase:
 ```
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
+
+Add a `REVIEW.md` to a directory, for example `frontend/REVIEW.md`, to give both passes additional guidance for changes in that directory and its descendants. A root `REVIEW.md` applies to the whole repository. Global skill guidance still applies; changing a guideline file in the pull request does not change the rules for that review.
+
+The action looks for `REVIEW.md` files only in the root and ancestor directories of paths in the review diff. Renames include both paths, and deletions include the old path. Discovery is limited to 24 distinct lookups, starting at the root and proceeding from shallower to deeper directories, and 32 KiB of directory guidance per review. The existing global skill is not subject to these limits.
 
 ### Learning guidelines from past reviews
 

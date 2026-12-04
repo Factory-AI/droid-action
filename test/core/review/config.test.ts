@@ -1,4 +1,4 @@
-import { describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import {
   automaticReviewSkipReason,
   parseReviewConfigYaml,
@@ -404,4 +404,52 @@ describe("review settings written into prompts", () => {
       ),
     ).toContain('"review_labels":"blocking"');
   });
+});
+
+describe("Factory review defaults (REVIEW_DEFAULTS)", () => {
+  afterEach(() => {
+    delete process.env.REVIEW_DEFAULTS;
+  });
+
+  it.each([
+    ["security_block_on_critical", true],
+    ["security_block_on_high", false],
+  ] as const)(
+    "puts %s from REVIEW_DEFAULTS above built-in defaults and below review.yaml and inputs",
+    (key, builtIn) => {
+      const resolve = (options: { yaml?: boolean; input?: boolean } = {}) =>
+        resolveReviewUxConfig({
+          ...(options.yaml === undefined
+            ? {}
+            : { fileConfig: parseReviewConfigYaml(`${key}: ${options.yaml}`) }),
+          inputs: {
+            [key]: options.input === undefined ? "" : String(options.input),
+          },
+        })[key];
+
+      expect(resolve()).toBe(builtIn);
+      process.env.REVIEW_DEFAULTS = JSON.stringify({ [key]: !builtIn });
+      expect(resolve()).toBe(!builtIn);
+      expect(resolve({ yaml: builtIn })).toBe(builtIn);
+      expect(resolve({ yaml: builtIn, input: !builtIn })).toBe(!builtIn);
+    },
+  );
+
+  it.each([
+    ["{", "Invalid REVIEW_DEFAULTS: not valid JSON"],
+    [
+      '{"security_block_on_high": "yes"}',
+      "Invalid REVIEW_DEFAULTS: security_block_on_high: invalid value",
+    ],
+    [
+      '{"security_block_on_hgih": true}',
+      "Invalid REVIEW_DEFAULTS: root: unknown configuration setting",
+    ],
+  ])(
+    "fails, as a malformed review.yaml does, on REVIEW_DEFAULTS=%s",
+    (raw, message) => {
+      process.env.REVIEW_DEFAULTS = raw;
+      expect(() => resolveReviewUxConfig()).toThrow(message);
+    },
+  );
 });
