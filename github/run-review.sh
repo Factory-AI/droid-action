@@ -82,6 +82,7 @@ WORK_DIR=
 REVIEW_OPEN=false
 
 export REPO_OWNER="${GITHUB_REPOSITORY%%/*}" REPO_NAME="${GITHUB_REPOSITORY#*/}"
+export FACTORY_AUTOMATION=true
 export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
 export REVIEW_VALIDATED_PATH="$PROMPTS_DIR/review_validated.json"
 export REVIEW_PRIOR_FINDINGS_PATH="$PROMPTS_DIR/review_prior_findings.json"
@@ -225,8 +226,7 @@ before() {
   # cannot track a PR branch outside the fetch refspec.
   git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' || exit 1
 
-  OVERRIDE_GITHUB_TOKEN="$GITHUB_TOKEN" run_entrypoint prepare src/entrypoints/prepare.ts \
-    REVIEW_CONFIG_JSON= FACTORY_AUTOMATION=true
+  OVERRIDE_GITHUB_TOKEN="$GITHUB_TOKEN" run_entrypoint prepare src/entrypoints/prepare.ts REVIEW_CONFIG_JSON=
   local status=$?
   save_state "$WORK_DIR" "$WORK_DIR/state"
   load_state "$WORK_DIR/state"

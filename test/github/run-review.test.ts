@@ -113,6 +113,7 @@ case "$*" in
     if [ -n "\${STUB_KILL_BEFORE:-}" ]; then kill -9 "$PPID"; exit 0; fi
     ;;
   *github-review-lifecycle.ts)
+    echo "lifecycle-env automation=\${FACTORY_AUTOMATION-unset}" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -128,7 +129,7 @@ case "$*" in
     echo approved > "$(dirname "$INPUT_PROMPT_FILE")/review_validated.json"
     ;;
   *github-post-review.ts)
-    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
+    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID automation=\${FACTORY_AUTOMATION-unset} bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
     if [ -n "\${STUB_POST_ERROR:-}" ]; then out error_message "$STUB_POST_ERROR"; exit 1; fi
     ;;
   *github-post-command.ts)
@@ -359,9 +360,7 @@ describe("github/run-review.sh before", () => {
       `prepare actor=octocat event=pull_request:${JSON.stringify(EVENTS.pull_request)} automation=true auto=[unset] security=[unset] config=[] override=${WRITE_TOKEN} cwd=${m.checkout} prior=${path.join(m.prompts, "review_prior_findings.json")} prior_diff=${path.join(m.stateDir, "review_prior_diff.json")}`,
     );
     // The token reaches prepare through its environment, not env(1)'s arguments.
-    expect(run.calls).toContain(
-      "env REVIEW_CONFIG_JSON= FACTORY_AUTOMATION=true TMPDIR=",
-    );
+    expect(run.calls).toContain("env REVIEW_CONFIG_JSON= TMPDIR=");
     for (const call of run.calls
       .split("\n")
       .filter((l) => l.startsWith("env ")))
@@ -457,7 +456,7 @@ describe("github/run-review.sh before", () => {
     const run = m.run("before", env);
     expect(run.status).toBe(1);
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
+      `lifecycle-env automation=true\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
     );
     expect(fs.existsSync(m.stateFile)).toBe(false);
   });
@@ -621,7 +620,7 @@ describe("github/run-review.sh after", () => {
     );
     expect(run.calls).toContain(`lifecycle phase=posted check=11 head=${HEAD}`);
     expect(run.calls).toContain(
-      `post token=${WRITE_TOKEN} effort=[default] check=11`,
+      `post token=${WRITE_TOKEN} effort=[default] check=11 automation=true`,
     );
     expect(run.calls).toContain("validated=approved");
     // The prior diff prepare kept, in before's own directory.
@@ -675,8 +674,9 @@ describe("github/run-review.sh after", () => {
     expect(m.run("before").status).toBe(0);
     const run = m.run("after", { STUB_POST_ERROR: "422 Unprocessable" });
     expect(run.status).toBe(1);
+    // FACTORY_AUTOMATION makes the failed check a failure, not neutral.
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+      `lifecycle-env automation=true\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
     );
   });
 

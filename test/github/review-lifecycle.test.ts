@@ -1067,6 +1067,46 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  // github/run-review.sh sets FACTORY_AUTOMATION; Actions never does.
+  it.each([
+    ["a failed run", "true", "failure"],
+    ["a failed run", "unset", "neutral"],
+    ["a run whose review failed to post", "true", "failure"],
+    ["a run whose review failed to post", "unset", "neutral"],
+    ["a failed run the PR head moved past", "true", "neutral"],
+    ["a skipped run", "true", "neutral"],
+  ] as const)(
+    "concludes %s with FACTORY_AUTOMATION=%s as %s",
+    async (name, automation, conclusion) => {
+      if (automation === "true") process.env.FACTORY_AUTOMATION = automation;
+      else delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      if (name === "a skipped run")
+        await prepareReviewLifecycle({
+          octokit: f.octokit,
+          context: f.context,
+          headSha: HEAD,
+          skipReason: "automatic trigger labeled is disabled",
+        });
+      else await f.prepare();
+      if (name === "a failed run the PR head moved past")
+        f.setSummary(f.body(), OLD);
+      if (name === "a run whose review failed to post") {
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+      } else if (name !== "a skipped run") {
+        process.env.DROID_SUCCESS = "false";
+        await lifecyclePhase({ octokit: f.octokit });
+      }
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)!.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it.each(["queued", "in_progress"])(
     "finalizes only its own %s check after another same-head run completes",
     async (status) => {
