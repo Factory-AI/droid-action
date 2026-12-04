@@ -73,6 +73,7 @@ case "$*" in
         out review_config_json '{"review_depth":"shallow"}'
         out review_model openai-latest-fast
         out review_reasoning_effort default
+        [ -z "\${STUB_FALLBACK_NOTE:-}" ] || out model_fallback_note "$STUB_FALLBACK_NOTE"
         printf 'REVIEW_DEPTH<<EOF\\nshallow\\nEOF\\n' >> "$GITHUB_ENV"
         if [ "$run" = skipped-review ]; then
           out run_code_review false
@@ -114,6 +115,7 @@ case "$*" in
     ;;
   *github-review-lifecycle.ts)
     echo "lifecycle-env automation=\${FACTORY_AUTOMATION-unset}" >> "$STUB_LOG"
+    echo "lifecycle-note [\${MODEL_FALLBACK_NOTE-unset}]" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -129,7 +131,7 @@ case "$*" in
     echo approved > "$(dirname "$INPUT_PROMPT_FILE")/review_validated.json"
     ;;
   *github-post-review.ts)
-    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID automation=\${FACTORY_AUTOMATION-unset} bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
+    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID automation=\${FACTORY_AUTOMATION-unset} note=[\${MODEL_FALLBACK_NOTE-unset}] bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
     if [ -n "\${STUB_POST_ERROR:-}" ]; then out error_message "$STUB_POST_ERROR"; exit 1; fi
     ;;
   *github-post-command.ts)
@@ -461,7 +463,7 @@ describe("github/run-review.sh before", () => {
     const run = m.run("before", env);
     expect(run.status).toBe(1);
     expect(run.calls).toContain(
-      `lifecycle-env automation=true\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
+      `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
     );
     expect(fs.existsSync(m.stateFile)).toBe(false);
   });
@@ -685,7 +687,18 @@ describe("github/run-review.sh after", () => {
     expect(run.status).toBe(1);
     // FACTORY_AUTOMATION makes the failed check a failure, not neutral.
     expect(run.calls).toContain(
-      `lifecycle-env automation=true\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+      `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+    );
+  });
+
+  it("gives posting and finalize the model-policy fallback note prepare output", () => {
+    const m = machine();
+    const note = "The code review model `x` is not allowed.";
+    expect(m.run("before", { STUB_FALLBACK_NOTE: note }).status).toBe(0);
+    const run = m.run("after", { STUB_POST_ERROR: "422 Unprocessable" });
+    expect(run.calls).toContain(`automation=true note=[${note}] `);
+    expect(run.calls).toContain(
+      `lifecycle-note [${note}]\nlifecycle phase=finalize`,
     );
   });
 

@@ -441,6 +441,7 @@ function reviewSummaryBody(
   ]
     .filter(Boolean)
     .join("\n");
+  const notice = input.notice ? `> [!NOTE]\n> ${input.notice}` : "";
   if (input.state === "in_progress")
     return [
       markers,
@@ -455,6 +456,7 @@ function reviewSummaryBody(
     return [
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
       input.error ? details("Error details", fenced(input.error)) : "",
       previousReview(input),
       compactionNotice,
@@ -466,6 +468,7 @@ function reviewSummaryBody(
     return [
       markers,
       `> [!IMPORTANT]\n> **Review skipped:** ${prose(input.skipReason ?? "No review was needed.")}\n>\n> Comment \`@droid review --full\` to request a full review.${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
       previousReview(input),
       compactionNotice,
     ]
@@ -493,6 +496,7 @@ function reviewSummaryBody(
     input.blocked
       ? "> [!CAUTION]\n> The Droid Review check is blocking this change at the configured severity threshold."
       : "",
+    notice,
     findings.length
       ? input.summary?.body
         ? prose(input.summary.body)

@@ -25,6 +25,7 @@ import {
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
 import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import type { ReviewRenderInput } from "../../src/core/review/render/types";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -1896,6 +1897,44 @@ describe("review lifecycle production boundaries", () => {
       `[View job](${url})`,
     ]);
   });
+  const FALLBACK_NOTE =
+    "The code review model `x` is not allowed by your organization's model policy.";
+  it.each<[string, ReviewRenderInput]>([
+    ["clean", { state: "clean" }],
+    ["findings", { state: "findings", findings: [finding()] }],
+    ["failed", { state: "failed", error: "droid exec exited with status 1" }],
+    [
+      "skipped",
+      { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+    ],
+  ])(
+    "shows MODEL_FALLBACK_NOTE in the finished %s summary",
+    async (_state, input) => {
+      process.env.MODEL_FALLBACK_NOTE = FALLBACK_NOTE;
+      const f = fixture([]);
+      const prepared = await f.prepare();
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { ...input },
+      });
+      expect(f.body()).toContain(`> [!NOTE]\n> ${FALLBACK_NOTE}`);
+    },
+  );
+  it.each([
+    [FALLBACK_NOTE, `> [!NOTE]\n> ${FALLBACK_NOTE}`],
+    ["", "Looks good to merge"],
+  ])(
+    "posts the review summary with MODEL_FALLBACK_NOTE=[%s]",
+    async (note, expected) => {
+      process.env.MODEL_FALLBACK_NOTE = note;
+      const f = fixture([]);
+      await f.prepare();
+      await f.post([]);
+      expect(f.body()).toContain(expected);
+      expect(f.body().includes("model policy")).toBe(!!note);
+    },
+  );
   it("explains a failed run in the existing summary instead of a confused reaction", async () => {
     const f = fixture();
     await f.prepare();

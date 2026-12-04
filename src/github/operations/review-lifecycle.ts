@@ -1078,6 +1078,7 @@ export async function finishReviewLifecycle(options: {
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
+    notice: process.env.MODEL_FALLBACK_NOTE?.trim() || undefined,
     ...(failed
       ? {
           state: "failed",

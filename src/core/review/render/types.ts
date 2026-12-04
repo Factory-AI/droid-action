@@ -52,6 +52,8 @@ export type ReviewRenderInput = RenderOptions & {
   previousHead?: string;
   error?: string;
   skipReason?: string;
+  /** A trusted run notice, such as the model-policy fallback. */
+  notice?: string;
   unchangedSuggestions?: number;
   reviewState?: ReviewState;
   /** Full repository scan provenance, separate from ordinary review lifecycle. */
