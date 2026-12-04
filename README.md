@@ -552,6 +552,10 @@ Additional checks for this codebase:
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
 
+Add a `REVIEW.md` to a directory, for example `frontend/REVIEW.md`, to give both passes additional guidance for changes in that directory and its descendants. A root `REVIEW.md` applies to the whole repository. Global skill guidance still applies; changing a guideline file in the pull request does not change the rules for that review.
+
+The action looks for `REVIEW.md` files only in the root and ancestor directories of paths in the review diff. Renames include both paths, and deletions include the old path. Discovery is limited to 24 distinct lookups, starting at the root and proceeding from shallower to deeper directories, and 32 KiB of directory guidance per review. The existing global skill is not subject to these limits.
+
 ### Learning guidelines from past reviews
 
 The `review-guidelines` actions write this file for you. On each run, the first job collects the review comments that authors acted on since the last run and turns them into guidelines. A second job opens a pull request with the changes (or updates the open one). Nothing reaches the repository until you merge that pull request.

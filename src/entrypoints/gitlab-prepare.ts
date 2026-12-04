@@ -650,6 +650,7 @@ async function run(): Promise<void> {
       ? await prepareReviewGuidelines({
           ref: targetBranch,
           promptsDir: promptsDir(),
+          diffPath: artifacts.diffPath,
           read: (filePath, ref) => client.getRawFile(projectId, filePath, ref),
         })
       : undefined;
