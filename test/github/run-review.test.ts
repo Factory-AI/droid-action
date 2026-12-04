@@ -882,13 +882,8 @@ describe("github/run-review.sh with @droid fix or a question", () => {
     expect(validate.stdout).toContain("nothing to do");
 
     fs.writeFileSync(output, "It leaks the token.");
-    // A command has no validator pass to wait for, and as in Actions its
-    // publisher gets no session error.
-    const after = m.run("after", {
-      VALIDATE_RESULT: "",
-      SESSION_ERROR_MESSAGE:
-        "The review did not finish within the 60-minute limit.",
-    });
+    // A command has no validator pass to wait for.
+    const after = m.run("after", { VALIDATE_RESULT: "" });
     expect(after.status).toBe(0);
     expect(after.entrypoints).toEqual([
       "src/entrypoints/github-post-command.ts",
@@ -917,6 +912,20 @@ describe("github/run-review.sh with @droid fix or a question", () => {
     const run = m.run("after");
     expect(run.status).toBe(0);
     expect(run.calls).toMatch(/ mode=fix .* success=false output=\S+:\n/);
+  });
+
+  it("tells the publisher a stopped session failed, even with a result", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_RUN: "fix" }).status).toBe(0);
+    fs.writeFileSync(m.commandOutput(), '{"summary":"s","files":[]}');
+    const run = m.run("after", {
+      SESSION_ERROR_MESSAGE:
+        "The review did not finish within the 60-minute limit.",
+    });
+    expect(run.status).toBe(0);
+    expect(run.calls).toMatch(
+      / mode=fix .* success=false output=\S+:\{"summary"/,
+    );
   });
 
   it("fails without touching a check when publishing fails", () => {
