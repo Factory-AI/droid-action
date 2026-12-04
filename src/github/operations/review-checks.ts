@@ -113,9 +113,11 @@ export async function hasOtherReviewCheck(options: {
       per_page: 100,
     });
     return data.check_runs.some((check) => check.id !== options.exceptId);
-  } catch {
+  } catch (error) {
     options.warn(
-      "Droid could not list this commit's checks, so the skipped review left them as they were.",
+      isPermissionError(error)
+        ? "Droid could not list this commit's checks because the workflow token lacks checks: write permission. Add `checks: write` under `permissions:` in your workflow YAML."
+        : "Droid could not list this commit's checks, so the skipped review left them as they were.",
     );
     return true;
   }
@@ -148,28 +150,38 @@ export async function createReviewCheck(options: {
     );
     return undefined;
   }
-  const response = await optionalGitHubOperation(
-    () =>
-      options.octokit.rest.checks.create({
-        owner: options.owner,
-        repo: options.repo,
-        name: reviewCheckName(options.securityOnly),
-        head_sha: options.head,
-        external_id: externalId,
-        status: "queued",
-        ...(options.jobUrl ? { details_url: options.jobUrl } : {}),
-        output: {
-          title: "Queued…",
-          summary: "Droid is waiting to gather PR context.",
-        },
-      }),
-    () =>
+  const name = reviewCheckName(options.securityOnly);
+  try {
+    const response = await options.octokit.rest.checks.create({
+      owner: options.owner,
+      repo: options.repo,
+      name,
+      head_sha: options.head,
+      external_id: externalId,
+      status: "queued",
+      ...(options.jobUrl ? { details_url: options.jobUrl } : {}),
+      output: {
+        title: "Queued…",
+        summary: "Droid is waiting to gather PR context.",
+      },
+    });
+    return response?.data.id;
+  } catch (error) {
+    if (isPermissionError(error)) {
+      const status =
+        error && typeof error === "object" && "status" in error
+          ? ` (HTTP ${error.status})`
+          : "";
+      options.warn(
+        `Droid could not create the "${name}" check run${status} because the workflow token lacks checks: write permission. Add \`checks: write\` under \`permissions:\` in your workflow YAML. The review itself will still run.`,
+      );
+    } else {
       options.warn(
         "Droid could not confirm check creation. It may have succeeded remotely; creation was not retried and no unrelated check will be adopted.",
-      ),
-    1,
-  );
-  return response?.data.id;
+      );
+    }
+    return undefined;
+  }
 }
 
 export async function updateReviewCheck(options: {

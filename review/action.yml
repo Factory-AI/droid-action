@@ -763,7 +763,7 @@ runs:
         # this narrows what a prompt injection can reach; it is not a boundary.
 
     - name: Review lifecycle posted
-      if: steps.prompt.outputs.review_skipped != 'true' && steps.validator.outputs.conclusion == 'success'
+      if: steps.prompt.outputs.review_skipped != 'true' && (steps.validator.outputs.conclusion == 'success' || steps.prepare_validator.outputs.validator_short_circuited == 'true')
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -876,7 +876,7 @@ runs:
 
     - name: Post Review
       id: post_review
-      if: steps.prepare_validator.outputs.validator_should_run != 'false' && steps.prompt.outputs.review_skipped != 'true' && steps.validator.outputs.conclusion == 'success'
+      if: steps.prompt.outputs.review_skipped != 'true' && ((steps.prepare_validator.outputs.validator_should_run != 'false' && steps.validator.outputs.conclusion == 'success') || steps.prepare_validator.outputs.validator_short_circuited == 'true')
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1119,7 +1119,7 @@ runs:
         OUTPUT_FILE: ${{ inputs.output_file }}
         TRIGGER_USERNAME: ${{ github.event.pull_request.user.login || github.event.sender.login || github.triggering_actor || github.actor || '' }}
         PREPARE_SUCCESS: "true"
-        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
+        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.prepare_validator.outputs.validator_short_circuited != 'true') || (steps.prepare_validator.outputs.validator_short_circuited == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
@@ -1241,7 +1241,7 @@ runs:
         GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: finalize
-        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
+        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.prepare_validator.outputs.validator_short_circuited != 'true') || (steps.prepare_validator.outputs.validator_short_circuited == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}

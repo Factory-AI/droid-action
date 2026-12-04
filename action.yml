@@ -1105,7 +1105,7 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
 
     - name: Review lifecycle posted
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.droid_validator.outputs.conclusion == 'success'
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && (steps.droid_validator.outputs.conclusion == 'success' || steps.prepare_validator.outputs.validator_short_circuited == 'true')
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -1218,7 +1218,7 @@ runs:
 
     - name: Post review
       id: post_review
-      if: steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success'
+      if: steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && ((steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success') || steps.prepare_validator.outputs.validator_short_circuited == 'true')
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1467,7 +1467,7 @@ runs:
         GITHUB_EVENT_NAME: ${{ github.event_name }}
         TRIGGER_COMMENT_ID: ${{ github.event.comment.id }}
         IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' }}
-        DROID_SUCCESS: ${{ (steps.prepare.outputs.run_code_review == 'true' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.droid.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid.outputs.conclusion == 'success' && steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success'))) || (steps.prepare.outputs.run_code_review != 'true' && steps.droid.outputs.conclusion == 'success') }}
+        DROID_SUCCESS: ${{ (steps.prepare.outputs.run_code_review == 'true' && steps.droid.outputs.conclusion == 'success' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.prepare_validator.outputs.validator_short_circuited != 'true') || (steps.prepare_validator.outputs.validator_short_circuited == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success'))) || (steps.prepare.outputs.run_code_review != 'true' && steps.droid.outputs.conclusion == 'success') }}
         TRIGGER_USERNAME: ${{ github.event.comment.user.login || github.event.issue.user.login || github.event.pull_request.user.login || github.event.sender.login || github.triggering_actor || github.actor || '' }}
         PREPARE_SUCCESS: ${{ steps.prepare.outcome == 'success' }}
         PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || '' }}
@@ -1482,7 +1482,7 @@ runs:
         AUTOMATIC_SECURITY_REVIEW: ${{ steps.prepare.outputs.run_security_review }}
 
     - name: Review lifecycle finalize
-      if: always() && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.command_mode == '' && github.event_name != 'workflow_run' && steps.prepare.outputs.run_code_review == 'true'
+      if: always() && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.command_mode == '' && github.event_name != 'workflow_run' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.review_skipped != 'true' && (steps.prepare.outputs.run_code_review == 'true' || steps.prepare.outputs.review_head_sha != '')
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -1597,7 +1597,7 @@ runs:
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: finalize
-        DROID_SUCCESS: ${{ steps.droid.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
+        DROID_SUCCESS: ${{ steps.droid.outputs.conclusion == 'success' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.prepare_validator.outputs.validator_short_circuited != 'true') || (steps.prepare_validator.outputs.validator_short_circuited == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.droid.outputs.error_message || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.droid_validator.outputs.error_message || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
