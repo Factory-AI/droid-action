@@ -18,6 +18,10 @@ import {
 } from "../../src/azure-devops/paths";
 import { DROID_TRACKING_PROPERTY } from "../../src/azure-devops/operations/tracking-thread";
 import {
+  reviewPassTagsFromShim,
+  seedActionCheckout,
+} from "../utils/session-tag-helpers";
+import {
   SERVICES_ENV,
   createFakeAdo,
   createPrRepo,
@@ -237,7 +241,11 @@ describe("azure-devops-prepare", () => {
   it("creates the tracking thread, checks out the source commit, and writes artifacts + prompt", async () => {
     git(repo.dir, "checkout", "-q", repo.merge);
     const fake = fakeAdo();
-    const env = envFor();
+    const actionDir = tempDir("ado-action-runtime-");
+    dirs.push(actionDir);
+    const actionSha = seedActionCheckout(actionDir);
+    expect(actionSha).not.toBe(repo.source);
+    const env = envFor({ DROID_ACTION_DIR: actionDir });
     const state = await prepare(deps(env, fake));
 
     const tracking = fake.requests.find((r) => r.method === "POST")!;
@@ -286,6 +294,16 @@ describe("azure-devops-prepare", () => {
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-premium'");
     expect(shim).toContain('"platform":"azure-devops"');
     expect(shim).toContain('"runId":"4521"');
+    const [candidates, validator] = reviewPassTagsFromShim(shim);
+    for (const [tag, pass] of [
+      [candidates, "candidates"],
+      [validator, "validator"],
+    ]) {
+      expect(tag).toMatchObject({
+        name: "code-review",
+        metadata: { actionSha, pass, platform: "azure-devops", runId: "4521" },
+      });
+    }
   });
 
   it("reads the review guidelines from the target branch into both passes", async () => {

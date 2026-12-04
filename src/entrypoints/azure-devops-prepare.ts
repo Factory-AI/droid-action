@@ -59,6 +59,7 @@ import {
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
 import {
+  actionCheckoutSha,
   buildReviewSessionTag,
   type ReviewPass,
 } from "../utils/review-session-tag";
@@ -264,6 +265,10 @@ export async function run(
       `model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
   );
 
+  const actionSha = actionCheckoutSha(
+    env.DROID_ACTION_DIR,
+    env.BUILD_SOURCESDIRECTORY,
+  );
   const sessionTag = (pass: ReviewPass) =>
     JSON.stringify(
       buildReviewSessionTag({
@@ -275,6 +280,7 @@ export async function run(
         securityReview: ctx.inputs.automaticSecurityReview,
         runId: ctx.build.id,
         runAttempt: ctx.build.jobAttempt,
+        actionSha,
       }),
     );
 

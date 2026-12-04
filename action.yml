@@ -310,6 +310,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/src/entrypoints/prepare.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         LD_AUDIT: ""
@@ -890,6 +891,7 @@ runs:
         fi
         /usr/bin/env -i \
           DROID_EXEC_RUN_TYPE="${DROID_EXEC_RUN_TYPE:-}" \
+          DROID_GITHUB_ACTION_REF="${DROID_GITHUB_ACTION_REF:-}" \
           PATH=/usr/bin:/bin \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           RUNNER_TEMP="${RUNNER_TEMP:-}" \
@@ -923,6 +925,7 @@ runs:
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}

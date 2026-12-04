@@ -42,6 +42,7 @@ export BUILD_SOURCESDIRECTORY="${BUILD_SOURCESDIRECTORY:-$PWD}"
 # to read neither file.
 run_entrypoint() {
   (cd "$DROID_ACTION_DIR" &&
+    DROID_ACTION_DIR="$PWD" \
     bun --config=/dev/null --env-file=/dev/null run "$DROID_ACTION_DIR/src/entrypoints/$1")
 }
 

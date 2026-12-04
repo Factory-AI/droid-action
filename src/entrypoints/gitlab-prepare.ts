@@ -43,6 +43,7 @@ import type { GitlabReviewPromptContext } from "../gitlab/prompts/types";
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
 import {
+  actionCheckoutSha,
   buildReviewSessionTag,
   type ReviewPass,
 } from "../utils/review-session-tag";
@@ -660,6 +661,10 @@ async function run(): Promise<void> {
     // folds security findings into these same two passes, so the review type
     // is always "code" here (unlike GitHub, which runs a distinct pass) and the
     // securityReview flag records whether the security-reviewer subagent runs.
+    const actionSha = actionCheckoutSha(
+      process.env.DROID_ACTION_DIR,
+      process.env.CI_PROJECT_DIR,
+    );
     const sessionTagJson = (pass: ReviewPass): string =>
       JSON.stringify(
         buildReviewSessionTag({
@@ -670,6 +675,7 @@ async function run(): Promise<void> {
           pr: mrIid,
           securityReview: securityReviewEnabled,
           runId: context.jobId,
+          actionSha,
         }),
       );
 
