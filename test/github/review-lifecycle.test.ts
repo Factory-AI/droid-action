@@ -1870,6 +1870,32 @@ describe("review lifecycle production boundaries", () => {
         .map((call) => call.input.content),
     ).toEqual(["eyes"]);
   });
+  it.each([
+    [
+      "https://app.factory.ai/sessions/s1",
+      "https://app.factory.ai/sessions/s1",
+    ],
+    ["", `${GITHUB_SERVER_URL}/o/r/actions/runs/123`],
+  ])("links the job at REVIEW_JOB_URL=[%s]", async (jobUrl, url) => {
+    process.env.REVIEW_JOB_URL = jobUrl;
+    const f = fixture([]);
+    await f.prepare();
+    expect(
+      f.calls.find((call) => call.method === "checkCreate")?.input.details_url,
+    ).toBe(url);
+    expect(f.body()).toContain(`[View job](${url})`);
+    // A failed post shows the job link github-post-review renders with.
+    spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+      Object.assign(new Error("Server Error"), { status: 500 }),
+    );
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("failed to post");
+    expect(f.body()).toContain("Droid couldn't finish this review.");
+    expect([...new Set(f.body().match(/\[View job\]\([^)]*\)/g))]).toEqual([
+      `[View job](${url})`,
+    ]);
+  });
   it("explains a failed run in the existing summary instead of a confused reaction", async () => {
     const f = fixture();
     await f.prepare();

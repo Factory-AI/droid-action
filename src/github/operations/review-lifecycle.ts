@@ -5,7 +5,7 @@ import * as core from "@actions/core";
 import { createOctokit, type Octokits } from "../api/client";
 import type { ParsedGitHubContext } from "../context";
 import { DROID_APP_BOT_ID } from "../bot-identity";
-import { GITHUB_SERVER_URL } from "../api/config";
+import { githubJobUrl } from "../api/config";
 import {
   decodeFindingMarker,
   decodeReviewState,
@@ -1060,7 +1060,7 @@ export async function advanceReviewLifecycle(options: {
   await saveReviewLifecycle(run);
 }
 function reviewJobUrl(run: ReviewLifecycleRun): string {
-  return `${GITHUB_SERVER_URL}/${run.owner}/${run.repo}/actions/runs/${run.runId}`;
+  return githubJobUrl(run.owner, run.repo, run.runId);
 }
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;

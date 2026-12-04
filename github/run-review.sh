@@ -28,7 +28,8 @@
 # validate needs FACTORY_API_KEY and runs the droid on its PATH, with
 # FACTORY_ENV=$SESSION_FACTORY_ENV and its settings in $SESSION_FACTORY_DIR.
 # after posts a review only with VALIDATE_RESULT=succeeded, which says
-# validate exited 0.
+# validate exited 0. Set REVIEW_JOB_URL in before and after to the page for
+# this run, which the check and Droid's comments link to as "View job".
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
