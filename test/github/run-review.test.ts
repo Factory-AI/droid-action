@@ -327,6 +327,7 @@ function machine() {
     stateFile,
     eventFile,
     beforeDir: path.join(stateDir, "before"),
+    beforeErrorFile: path.join(stateDir, "before-error"),
     errorFile: path.join(prompts, "github-review-error"),
     /** Where the session writes a command's result, as before saved it. */
     commandOutput: () =>
@@ -433,6 +434,7 @@ describe("github/run-review.sh before", () => {
     expect(run.status).toBe(78);
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.stateFile)).toBe(false);
+    expect(fs.existsSync(m.beforeErrorFile)).toBe(false);
   });
 
   it("fails on a run it has no steps for", () => {
@@ -443,6 +445,9 @@ describe("github/run-review.sh before", () => {
       "github/run-review.sh does not run ci-steward runs.",
     );
     expect(fs.existsSync(m.stateFile)).toBe(false);
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(
+      "github/run-review.sh does not run ci-steward runs.\n",
+    );
   });
 
   it.each([
@@ -488,6 +493,10 @@ describe("github/run-review.sh before", () => {
     });
     expect(run.status).toBe(1);
     expect(run.calls).not.toContain("lifecycle");
+    // For the caller to report instead.
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(
+      "Actor does not have write permissions\n",
+    );
   });
 
   it.each([

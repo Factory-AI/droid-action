@@ -32,8 +32,10 @@
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
-# which the check reports once before has opened it. Run after even when
-# before failed or was stopped: it closes a check before left open.
+# which the check reports once before has opened it. $RUNNER_TEMP/github-review/
+# before-error then holds the reason, unless before failed setting itself up
+# (checking its variables or installing bun, for example). Run after even
+# when before failed or was stopped: it closes a check before left open.
 #
 # The write token stays in before and after. To keep the session away from it
 # and from what after runs, set SESSION_USER to the user the session and
@@ -77,6 +79,7 @@ STATE_DIR="$RUNNER_TEMP/github-review"
 STATE_FILE="$STATE_DIR/state"
 EVENT_FILE="$STATE_DIR/event.json"
 BEFORE_DIR="$STATE_DIR/before"
+BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
 WORK_DIR=
 REVIEW_OPEN=false
@@ -196,6 +199,7 @@ fail() {
   if [ "$PART" = validate ]; then
     printf '%s\n' "${2:-The validator pass failed.}" >"$ERROR_FILE"
   else
+    if [ "$PART" = before ]; then printf '%s\n' "$2" >"$BEFORE_ERROR_FILE"; fi
     export "$1=$2"
   fi
   exit 1
