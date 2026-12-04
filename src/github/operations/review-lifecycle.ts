@@ -32,6 +32,7 @@ import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
+  adoptReviewCheck,
   createReviewCheck,
   hasOtherReviewCheck,
   optionalGitHubOperation,
@@ -841,8 +842,14 @@ async function createEyes(
             }),
     lifecycleWarning(run),
   );
-  // 200 means the token user already had this shared reaction, not a new run-owned award.
-  if (response?.status === 201)
+  // 200 means the token user already had this shared reaction. In Actions that
+  // is not a new run-owned award; in hosted runs (FACTORY_AUTOMATION=true)
+  // the webhook ack may have placed it before droid-action started, so adopt
+  // it so finishReviewLifecycle cleans it up instead of leaving it orphaned.
+  if (
+    response?.status === 201 ||
+    (response?.status === 200 && process.env.FACTORY_AUTOMATION === "true")
+  )
     run.reaction = { id: response.data.id, kind, targetId: target };
 }
 export async function prepareReviewLifecycle(options: {
@@ -924,33 +931,47 @@ export async function prepareReviewLifecycle(options: {
       "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
   const jobUrl = reviewJobUrl(run);
-  // A skipped run completes its check as neutral. On a head that already has
-  // a Droid Review check, that check would become the latest and hide the
-  // other one's result from branch protection, so the run creates none there.
-  const leaveChecksAlone =
-    !!run.skipReason &&
-    config.review_check_run &&
-    (await hasOtherReviewCheck({
-      octokit: checkClient(options.octokit),
-      owner,
-      repo,
-      head: run.head,
-      securityOnly: run.securityOnly,
-      warn,
-    }));
-  if (!leaveChecksAlone)
-    run.checkId = await createReviewCheck({
-      octokit: checkClient(options.octokit),
-      owner,
-      repo,
-      head: run.head,
-      runId: run.runId,
-      runAttempt: run.runAttempt || "1",
-      securityOnly: run.securityOnly,
-      enabled: config.review_check_run,
-      jobUrl,
-      warn,
-    });
+  const adoptedCheckId = await adoptReviewCheck({
+    octokit: checkClient(options.octokit),
+    owner,
+    repo,
+    head: run.head,
+    runId: run.runId,
+    runAttempt: run.runAttempt || "1",
+    securityOnly: run.securityOnly,
+  });
+  if (adoptedCheckId !== undefined) {
+    run.checkId = adoptedCheckId;
+  } else {
+    // A skipped run completes its check as neutral. On a head that already has
+    // a Droid Review check, that check would become the latest and hide the
+    // other one's result from branch protection, so the run creates none there.
+    const leaveChecksAlone =
+      !!run.skipReason &&
+      config.review_check_run &&
+      (await hasOtherReviewCheck({
+        octokit: checkClient(options.octokit),
+        owner,
+        repo,
+        head: run.head,
+        securityOnly: run.securityOnly,
+        warn,
+      }));
+    if (!leaveChecksAlone)
+      run.checkId = await createReviewCheck({
+        octokit: checkClient(options.octokit),
+        owner,
+        repo,
+        head: run.head,
+        runId: run.runId,
+        runAttempt: run.runAttempt || "1",
+        securityOnly: run.securityOnly,
+        enabled: config.review_check_run,
+        adopt: false,
+        jobUrl,
+        warn,
+      });
+  }
   await createEyes(
     options.octokit,
     options.context,
