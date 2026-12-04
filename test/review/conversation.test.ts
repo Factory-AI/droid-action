@@ -171,6 +171,133 @@ describe("command execution isolation and replies", () => {
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
   });
+  const kept = "| Comments | Only @droid tag replies |";
+  const described = (
+    eventName: "pull_request" | "issues",
+    eventAction: string,
+    changes?: object,
+    body = `${kept}\n\nEdited summary`,
+  ) => {
+    const entity = context();
+    entity.eventName = eventName;
+    entity.eventAction = eventAction;
+    entity.isPR = eventName === "pull_request";
+    entity.payload = {
+      [eventName === "pull_request" ? "pull_request" : "issue"]: { body },
+      ...(changes ? { changes } : {}),
+    } as any;
+    return entity;
+  };
+  test.each([
+    [
+      "a body edit",
+      "pull_request",
+      "edited",
+      { body: { from: kept } },
+      undefined,
+    ],
+    [
+      "a title edit",
+      "pull_request",
+      "edited",
+      { title: { from: "Old" } },
+      undefined,
+    ],
+    ["a push", "pull_request", "synchronize", undefined, undefined],
+    [
+      "an issue body edit",
+      "issues",
+      "edited",
+      { body: { from: kept } },
+      undefined,
+    ],
+    [
+      "a spacing-only edit",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid help" } },
+      "@droid  help",
+    ],
+    [
+      "removing another command",
+      "pull_request",
+      "edited",
+      { body: { from: `${kept}\n\n@droid review` } },
+      undefined,
+    ],
+    [
+      "an edit around prose that cannot fix",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid fix" } },
+      "@droid fix\n\nEdited summary",
+    ],
+  ] as const)(
+    "a description mention kept through %s gets no repeat help or review",
+    async (_name, eventName, eventAction, changes, body) => {
+      const result = await prepareTagExecution({
+        context: described(eventName, eventAction, changes, body),
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(result.skipped).toBe(true);
+      expect(issueComments).toHaveLength(0);
+      expect(reviewSpy).not.toHaveBeenCalled();
+      expect(output("run_code_review")).toBe("false");
+    },
+  );
+  test.each([
+    ["an opened PR", "pull_request", "opened", undefined, undefined],
+    [
+      "an edit adding it",
+      "pull_request",
+      "edited",
+      { body: { from: "Summary" } },
+      undefined,
+    ],
+    [
+      "an edit changing it",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid help" } },
+      undefined,
+    ],
+    ["an opened issue", "issues", "opened", undefined, undefined],
+    [
+      "an edit turning a bare mention into a command",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid" } },
+      "@droid frobnicate",
+    ],
+    [
+      "an edit replacing an unknown command",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid frobnicate" } },
+      "@droid typo",
+    ],
+    [
+      "an edit adding a second unknown command",
+      "pull_request",
+      "edited",
+      { body: { from: kept } },
+      `${kept}\n\n@droid frobnicate`,
+    ],
+  ] as const)(
+    "a description mention new in %s gets one help reply",
+    async (_name, eventName, eventAction, changes, body) => {
+      const result = await prepareTagExecution({
+        context: described(eventName, eventAction, changes, body),
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(result.skipped).toBe(true);
+      expect(issueComments).toHaveLength(1);
+      expect(issueComments[0].body).toContain("### Droid commands");
+      expect(reviewSpy).not.toHaveBeenCalled();
+    },
+  );
   /** Prepares a Factory run's command, returning what after hands its publisher. */
   async function factoryCommand(body: string) {
     const automation = context();

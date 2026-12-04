@@ -22,6 +22,7 @@ import {
 import { redactCredentials } from "../../utils/redact-credentials";
 import { retryWithBackoff } from "../../utils/retry";
 import { replyToPullRequestComment } from "../../github/operations/comments/reply";
+import { isNewBodyCommand } from "../../github/utils/review-intent";
 import {
   fetchPRBranchData,
   fetchRepoDefaultBranch,
@@ -174,6 +175,10 @@ export async function prepareConversationCommand(options: {
 }): Promise<PrepareResult> {
   const { context, octokit, command } = options;
   if (["help", "unknown"].includes(command.command) || !context.isPR) {
+    if (!isNewBodyCommand(context, command)) {
+      console.log("The description's @droid mention is unchanged; no reply");
+      return completed("body_command_unchanged");
+    }
     await replyToCommand(octokit, context, renderCommandHelp(context));
     return completed("command_help");
   }
