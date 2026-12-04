@@ -444,6 +444,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 | `review_badges`             | `image`                                        | Colored severity labels; use `text` or `emoji` when remote images are blocked.       |
 | `review_reactions`          | `true`                                         | Running/clean/failure lifecycle reactions, never feedback reactions.                 |
 | `review_check_run`          | `true`                                         | GitHub check run; GitLab commit status.                                              |
+| `review_check_name`         | `Droid Review`                                 | GitHub check name, also for security-only runs; each has its own summary comment.    |
 | `fail_on_severity`          | `""`                                           | Fail only when an open finding meets `P0`, `P1`, or `P2` or a higher priority.       |
 | `review_incremental`        | `true`                                         | Review only new changes after a successful review; full-review commands override it. |
 | `review_auto_resolve`       | `true`                                         | Resolve only validator-confirmed fixed threads.                                      |

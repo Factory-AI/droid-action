@@ -4,6 +4,7 @@ import type {
   ReviewSeverity,
 } from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
+import { reviewCheckNameFromEnvironment } from "../../core/review/config";
 
 export type ReviewCheckConclusion = "success" | "neutral" | "failure";
 export type ReviewCheckPolicy = {
@@ -85,8 +86,12 @@ export async function optionalGitHubOperation<T>(
   }
 }
 
+/** A configured name is used as given, for security-only runs too. */
 export function reviewCheckName(securityOnly?: boolean): string {
-  return securityOnly ? "Droid Security Review" : "Droid Review";
+  return (
+    reviewCheckNameFromEnvironment() ??
+    (securityOnly ? "Droid Security Review" : "Droid Review")
+  );
 }
 
 /**
@@ -202,7 +207,7 @@ export async function updateReviewCheck(options: {
           : {}),
         output: {
           title: options.title,
-          summary: options.summary || "Droid Review",
+          summary: options.summary || reviewCheckName(),
           ...(options.text ? { text: options.text } : {}),
         },
       }),

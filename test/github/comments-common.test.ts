@@ -12,6 +12,11 @@ import {
   readPrCommentRunType,
 } from "../../src/github/operations/comments/common";
 import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import {
+  decodeReviewState,
+  encodeReviewState,
+  summaryMarker,
+} from "../../src/core/review/markers";
 import { DroidRunType } from "../../src/run-type";
 
 describe("comments common helpers", () => {
@@ -230,5 +235,21 @@ describe("comments common helpers", () => {
     ).toBe(
       "Finding\n\n<!-- factory-pr-inline-comment: run-type=droid-review -->",
     );
+  });
+
+  it("keeps a named summary's marker and state when the model updates progress", () => {
+    const marker = summaryMarker("Droid Review (ab12cd34)");
+    const state = {
+      head: "a".repeat(40),
+      findings: [{ id: "f-1", sev: "P1" as const, state: "open" as const }],
+    };
+    const body = prepareDroidTrackingCommentBody(
+      "Droid is working…",
+      `${marker}\n${encodeReviewState(state)}\n\nOld progress`,
+      DroidRunType.Review,
+    );
+    expect(body.startsWith(`${marker}\n\n`)).toBe(true);
+    expect(decodeReviewState(body)).toEqual(state);
+    expect(body).not.toContain("Old progress");
   });
 });

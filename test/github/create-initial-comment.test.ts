@@ -21,6 +21,7 @@ import {
   COMBINED_REVIEW_COMMENT_RUN_TYPE,
   createPrCommentMarker,
 } from "../../src/github/operations/comments/common";
+import { SUMMARY_MARKER, summaryMarker } from "../../src/core/review/markers";
 
 describe("createInitialComment", () => {
   const originalGitHubOutput = process.env.GITHUB_OUTPUT;
@@ -34,6 +35,7 @@ describe("createInitialComment", () => {
 
   afterEach(() => {
     mock.restore();
+    delete process.env.REVIEW_CHECK_NAME;
     rmSync(tempDir, { recursive: true, force: true });
     if (originalGitHubOutput === undefined) {
       delete process.env.GITHUB_OUTPUT;
@@ -218,5 +220,77 @@ describe("createInitialComment", () => {
         ),
       }),
     );
+  });
+
+  describe("with review check names", () => {
+    const NAME = "Droid Review (ab12cd34)";
+    const runType = createPrCommentMarker("issue-comment", DroidRunType.Review);
+    function github(comments: Array<{ id: number; body: string }>) {
+      const updateComment = mock(async (input: { comment_id: number }) => ({
+        data: { id: input.comment_id },
+      }));
+      const createComment = mock(async (_input: { body: string }) => ({
+        data: { id: 99 },
+      }));
+      const octokit = {
+        rest: {
+          issues: {
+            listComments: async () => ({
+              data: comments.map((comment) => ({
+                ...comment,
+                user: { id: 138933559 },
+              })),
+            }),
+            updateComment,
+            createComment,
+          },
+        },
+      };
+      return { octokit: octokit as any, updateComment, createComment };
+    }
+    const review = (octokit: any) =>
+      createInitialComment(
+        octokit,
+        createMockContext({ eventName: "pull_request", isPR: true }),
+        "default",
+        DroidRunType.Review,
+      );
+
+    it("creates its own summary beside legacy and other-named ones, then reuses it", async () => {
+      process.env.REVIEW_CHECK_NAME = NAME;
+      const others = [
+        { id: 1, body: `${SUMMARY_MARKER}\n\nLegacy\n\n${runType}` },
+        {
+          id: 2,
+          body: `${summaryMarker("Droid Review (ffff0000)")}\n\nOther\n\n${runType}`,
+        },
+        { id: 3, body: `Droid is working…\n\n${runType}` },
+      ];
+      const first = github(others);
+      await review(first.octokit);
+      expect(first.updateComment).not.toHaveBeenCalled();
+      const created = first.createComment.mock.calls[0]![0].body;
+      expect(created).toContain(summaryMarker(NAME));
+
+      const second = github([...others, { id: 4, body: created }]);
+      await review(second.octokit);
+      expect(second.createComment).not.toHaveBeenCalled();
+      expect(second.updateComment).toHaveBeenCalledTimes(1);
+      expect(second.updateComment.mock.calls[0]![0]).toMatchObject({
+        comment_id: 4,
+        body: expect.stringContaining(summaryMarker(NAME)),
+      });
+    });
+
+    it("leaves a named summary alone without a name and adopts the legacy one", async () => {
+      const { octokit, updateComment, createComment } = github([
+        { id: 1, body: `${summaryMarker(NAME)}\n\nNamed\n\n${runType}` },
+        { id: 2, body: `${SUMMARY_MARKER}\n\nLegacy\n\n${runType}` },
+      ]);
+      await review(octokit);
+      expect(createComment).not.toHaveBeenCalled();
+      expect(updateComment).toHaveBeenCalledTimes(1);
+      expect(updateComment.mock.calls[0]![0]).toMatchObject({ comment_id: 2 });
+    });
   });
 });

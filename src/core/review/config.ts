@@ -297,6 +297,17 @@ export function reviewConfigFromEnvironment(
   return resolveReviewUxConfig({ inputs: reviewInputsFromEnvironment(env) });
 }
 
+/**
+ * The check name the caller gave this review. Automations reviewing the same
+ * repository each pass their own, so they keep separate checks and summary
+ * comments instead of taking over each other's.
+ */
+export function reviewCheckNameFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return env.REVIEW_CHECK_NAME?.trim() || undefined;
+}
+
 export function reviewConfigEnvironment(
   config: ReviewUxConfig,
 ): Record<string, string> {

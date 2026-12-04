@@ -12,8 +12,9 @@ import {
   encodeReviewState,
   findReviewSummaryRange,
   hasSummaryMarker,
-  SUMMARY_MARKER,
   hasReviewSessionMarker,
+  reviewSummaryDelimiters,
+  summaryMarker,
   stripReviewSessionMarkers,
   type ReviewState,
 } from "../../core/review/markers";
@@ -37,9 +38,13 @@ import {
   optionalGitHubOperation,
   reviewCheckConclusion,
   reviewCheckExternalId,
+  reviewCheckName,
   updateReviewCheck,
 } from "./review-checks";
-import { reviewConfigFromEnvironment } from "../../core/review/config";
+import {
+  reviewCheckNameFromEnvironment,
+  reviewConfigFromEnvironment,
+} from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -287,14 +292,19 @@ export async function loadBoundReviewLifecycle(
       (check.data.head_sha !== target.head ||
         !expectedCheckExternalId ||
         check.data.external_id !== expectedCheckExternalId ||
-        !["Droid Review", "Droid Security Review"].includes(check.data.name))
+        ![reviewCheckName(false), reviewCheckName(true)].includes(
+          check.data.name,
+        ))
     )
       throw new Error(
         "The prepared check run does not belong to this reviewed commit.",
       );
     if (check) {
       run.checkId = checkId;
-      run.securityOnly = check.data.name === "Droid Security Review";
+      // A configured name is the same for both kinds of run, so only the
+      // default names tell a security-only check apart.
+      if (reviewCheckName(false) !== reviewCheckName(true))
+        run.securityOnly = check.data.name === reviewCheckName(true);
       run.completed = check.data.status === "completed";
     }
   }
@@ -784,7 +794,7 @@ export async function setReviewPaused(options: {
   };
   state.paused = options.paused;
   if (!options.paused) state.autoRunCount = 0;
-  const body = replaceState(comment?.body || SUMMARY_MARKER, state);
+  const body = replaceState(comment?.body || summaryMarker(), state);
   if (comment)
     await options.octokit.rest.issues.updateComment({
       owner: options.owner,
@@ -1312,15 +1322,15 @@ export function stateFindings(state: ReviewState): ReviewFinding[] {
   });
 }
 
-const DESCRIPTION_START = "<!-- droid-review-summary:start -->";
-const DESCRIPTION_END = "<!-- droid-review-summary:end -->";
-/** Only exact top-level marker pairs own description text. */
+/** Only exact top-level marker pairs own description text, one pair per check name. */
 export function replaceReviewDescription(
   body: string,
   summary: string,
+  checkName = reviewCheckNameFromEnvironment(),
 ): string {
-  const range = findReviewSummaryRange(body, "github");
-  const block = `${DESCRIPTION_START}\n<a id="droid-review-summary"></a>\n\n${summary}\n${DESCRIPTION_END}`;
+  const range = findReviewSummaryRange(body, "github", checkName);
+  const { start, end } = reviewSummaryDelimiters("github", checkName);
+  const block = `${start}\n<a id="droid-review-summary"></a>\n\n${summary}\n${end}`;
   if (!range)
     return `${body}${body && !body.endsWith("\n\n") ? (body.endsWith("\n") ? "\n" : "\n\n") : ""}${block}`;
   return body.slice(0, range.start) + block + body.slice(range.end);
