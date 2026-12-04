@@ -73,6 +73,7 @@ case "$*" in
         out review_config_json '{"review_depth":"shallow"}'
         out review_model openai-latest-fast
         out review_reasoning_effort default
+        [ -z "\${STUB_FALLBACK_NOTE:-}" ] || out model_fallback_note "$STUB_FALLBACK_NOTE"
         printf 'REVIEW_DEPTH<<EOF\\nshallow\\nEOF\\n' >> "$GITHUB_ENV"
         if [ "$run" = skipped-review ]; then
           out run_code_review false
@@ -113,6 +114,9 @@ case "$*" in
     if [ -n "\${STUB_KILL_BEFORE:-}" ]; then kill -9 "$PPID"; exit 0; fi
     ;;
   *github-review-lifecycle.ts)
+    echo "lifecycle-env automation=\${FACTORY_AUTOMATION-unset}" >> "$STUB_LOG"
+    echo "lifecycle-note [\${MODEL_FALLBACK_NOTE-unset}]" >> "$STUB_LOG"
+    [ -z "\${DROID_ERROR_MESSAGE:-}" ] || echo "lifecycle-droid-error [$DROID_ERROR_MESSAGE]" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -126,16 +130,18 @@ case "$*" in
     fi
     out validator_should_run true
     out validator_short_circuited false
+    [ -z "\${STUB_VALIDATOR_PROMPT_NOTE:-}" ] || out model_fallback_note "$STUB_VALIDATOR_PROMPT_NOTE"
     out droid_args '--enabled-tools "Read"'
     out mcp_tools '{"mcpServers":{}}'
     ;;
   *base-action/src/index.ts)
     printf '%s\\n' "$received_env" > "__STUB_DIR__/validator.env"
+    [ -z "\${STUB_VALIDATOR_NOTE:-}" ] || out model_fallback_note "$STUB_VALIDATOR_NOTE"
     if [ -n "\${STUB_VALIDATOR_ERROR:-}" ]; then out error_message "$STUB_VALIDATOR_ERROR"; exit 1; fi
     echo approved > "$(dirname "$INPUT_PROMPT_FILE")/review_validated.json"
     ;;
   *github-post-review.ts)
-    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
+    echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID automation=\${FACTORY_AUTOMATION-unset} note=[\${MODEL_FALLBACK_NOTE-unset}] bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
     if [ -n "\${STUB_POST_ERROR:-}" ]; then out error_message "$STUB_POST_ERROR"; exit 1; fi
     ;;
   *github-post-command.ts)
@@ -178,7 +184,7 @@ PY
 `;
 
 const DROID_STUB = `#!/usr/bin/env bash
-echo "droid $*" >> "__STUB_DIR__/calls.log"
+echo "droid FACTORY_ENV=\${FACTORY_ENV-unset} $*" >> "__STUB_DIR__/calls.log"
 `;
 
 // Any user can read env(1)'s arguments in /proc/<pid>/cmdline.
@@ -236,6 +242,7 @@ function machine() {
   fs.mkdirSync(runnerTemp);
   const home = path.join(root, "home");
   const sessionHome = path.join(root, "session-home");
+  const factoryDir = path.join(sessionHome, "factory-config");
   const tmp = path.join(root, "tmp");
   fs.mkdirSync(tmp);
   const log = path.join(root, "calls.log");
@@ -277,6 +284,8 @@ function machine() {
           GITHUB_TOKEN: part === "validate" ? READ_TOKEN : WRITE_TOKEN,
           GITHUB_RUN_ID: "run-1",
           GITHUB_ACTOR: "octocat",
+          SESSION_FACTORY_DIR: factoryDir,
+          SESSION_FACTORY_ENV: "session-env",
           FACTORY_API_KEY: "fk-123",
           // What a caller passes after when validate exited 0.
           VALIDATE_RESULT: "succeeded",
@@ -323,12 +332,14 @@ function machine() {
     runnerTemp,
     home,
     sessionHome,
+    factoryDir,
     tmp,
     prompts,
     stateDir,
     stateFile,
     eventFile,
     beforeDir: path.join(stateDir, "before"),
+    beforeErrorFile: path.join(stateDir, "before-error"),
     errorFile: path.join(prompts, "github-review-error"),
     /** Where the session writes a command's result, as before saved it. */
     commandOutput: () =>
@@ -362,9 +373,7 @@ describe("github/run-review.sh before", () => {
       `prepare actor=octocat event=pull_request:${JSON.stringify(EVENTS.pull_request)} automation=true auto=[unset] security=[unset] config=[] override=${WRITE_TOKEN} cwd=${m.checkout} prior=${path.join(m.prompts, "review_prior_findings.json")} prior_diff=${path.join(m.stateDir, "review_prior_diff.json")}`,
     );
     // The token reaches prepare through its environment, not env(1)'s arguments.
-    expect(run.calls).toContain(
-      "env REVIEW_CONFIG_JSON= FACTORY_AUTOMATION=true TMPDIR=",
-    );
+    expect(run.calls).toContain("env REVIEW_CONFIG_JSON= TMPDIR=");
     for (const call of run.calls
       .split("\n")
       .filter((l) => l.startsWith("env ")))
@@ -378,7 +387,7 @@ describe("github/run-review.sh before", () => {
     expect(fs.readdirSync(m.tmp)).toEqual([]);
     const readable = [
       ...filesUnder(m.runnerTemp),
-      ...filesUnder(m.home),
+      ...filesUnder(m.factoryDir),
       ...filesUnder(path.join(m.checkout, ".git")),
     ];
     expect(readable).toContain(m.stateFile);
@@ -389,7 +398,7 @@ describe("github/run-review.sh before", () => {
     expect(state).toContain('REVIEW_CONFIG_JSON={"review_depth":"shallow"}\n');
     expect(state).toContain("REVIEW_DEPTH=shallow\n");
     expect(
-      fs.existsSync(path.join(m.home, ".factory/droids/security-reviewer.md")),
+      fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
     ).toBe(true);
   });
 
@@ -437,6 +446,7 @@ describe("github/run-review.sh before", () => {
     expect(run.status).toBe(78);
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.stateFile)).toBe(false);
+    expect(fs.existsSync(m.beforeErrorFile)).toBe(false);
   });
 
   it("fails on a run it has no steps for", () => {
@@ -447,6 +457,9 @@ describe("github/run-review.sh before", () => {
       "github/run-review.sh does not run ci-steward runs.",
     );
     expect(fs.existsSync(m.stateFile)).toBe(false);
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(
+      "github/run-review.sh does not run ci-steward runs.\n",
+    );
   });
 
   it.each([
@@ -460,7 +473,7 @@ describe("github/run-review.sh before", () => {
     const run = m.run("before", env);
     expect(run.status).toBe(1);
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
+      `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
     );
     expect(fs.existsSync(m.stateFile)).toBe(false);
   });
@@ -471,7 +484,7 @@ describe("github/run-review.sh before", () => {
     const run = m.run("before");
     expect(run.status).toBe(1);
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=Could not copy the review droids into ${os.userInfo().username}'s ~/.factory/droids.`,
+      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=Could not copy the review droids into ${m.factoryDir}/droids.`,
     );
   });
 
@@ -492,6 +505,10 @@ describe("github/run-review.sh before", () => {
     });
     expect(run.status).toBe(1);
     expect(run.calls).not.toContain("lifecycle");
+    // For the caller to report instead.
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(
+      "Actor does not have write permissions\n",
+    );
   });
 
   it.each([
@@ -500,6 +517,8 @@ describe("github/run-review.sh before", () => {
     "GITHUB_ACTOR",
     "GITHUB_EVENT_NAME",
     "GITHUB_EVENT_PATH",
+    "SESSION_FACTORY_DIR",
+    "SESSION_FACTORY_ENV",
   ])("fails before doing anything without %s", (name) => {
     const m = machine();
     const run = m.run("before", { [name]: "" });
@@ -524,6 +543,36 @@ describe("github/run-review.sh validate", () => {
     expect(fs.readFileSync(m.errorFile, "utf8")).toBe(
       "FACTORY_API_KEY is required for the validator pass.\n",
     );
+  });
+
+  it.each(["SESSION_FACTORY_DIR", "SESSION_FACTORY_ENV"])(
+    "runs nothing without %s and leaves after the reason",
+    (name) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const run = m.run("validate", { [name]: "" });
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
+      expect(fs.readFileSync(m.errorFile, "utf8")).toBe(
+        `${name} is required for the validator pass.\n`,
+      );
+    },
+  );
+
+  it("skips the validator after a failed review session", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(m.errorFile, "stale error\n");
+    const run = m.run("validate", {
+      SESSION_ERROR_MESSAGE:
+        "The review did not finish within the 60-minute limit.",
+    });
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.stdout).toContain(
+      "The review session failed; skipping the validator pass.",
+    );
+    expect(fs.existsSync(m.errorFile)).toBe(false);
   });
 
   it("clears an earlier attempt's error when it succeeds", () => {
@@ -561,6 +610,8 @@ describe("github/run-review.sh validate", () => {
       RUNNER_TEMP: m.runnerTemp,
       FACTORY_API_KEY: "fk-123",
       DROID_EXEC_RUN_TYPE: "droid-review",
+      FACTORY_ENV: "session-env",
+      SESSION_FACTORY_DIR: m.factoryDir,
       FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
       INPUT_MAX_TURNS: "40",
       INPUT_PROMPT_FILE: path.join(m.prompts, "droid-prompt.txt"),
@@ -620,7 +671,7 @@ describe("github/run-review.sh after", () => {
     );
     expect(run.calls).toContain(`lifecycle phase=posted check=11 head=${HEAD}`);
     expect(run.calls).toContain(
-      `post token=${WRITE_TOKEN} effort=[default] check=11`,
+      `post token=${WRITE_TOKEN} effort=[default] check=11 automation=true`,
     );
     expect(run.calls).toContain("validated=approved");
     // The prior diff prepare kept, in before's own directory.
@@ -669,13 +720,113 @@ describe("github/run-review.sh after", () => {
     },
   );
 
+  it.each(["succeeded", "failed"])(
+    "closes the check with the session's error before validate's result [%s]",
+    (result) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const error =
+        "The review session exceeded the maximum of 100 turns and was stopped.";
+      const run = m.run("after", {
+        SESSION_ERROR_MESSAGE: error,
+        VALIDATE_RESULT: result,
+        VALIDATE_ERROR_MESSAGE: "The validate script did not finish.",
+      });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(error);
+      expect(run.calls).toContain(
+        `lifecycle-droid-error [${error}]\nlifecycle phase=finalize check=11 head=${HEAD} success=false error= pr=7`,
+      );
+      expect(run.calls).not.toContain("github-post-review.ts");
+    },
+  );
+
+  it.each([
+    [
+      false,
+      "The validate script did not finish within the run's 60-minute limit.",
+    ],
+    [true, "turn cap reached"],
+  ])(
+    "reports VALIDATE_ERROR_MESSAGE only without validate's own error (error file: %p)",
+    (errorFile, error) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      if (errorFile)
+        expect(
+          m.run("validate", { STUB_VALIDATOR_ERROR: "turn cap reached" })
+            .status,
+        ).toBe(1);
+      const run = m.run("after", {
+        VALIDATE_RESULT: "failed",
+        VALIDATE_ERROR_MESSAGE:
+          "The validate script did not finish within the run's 60-minute limit.",
+      });
+      expect(run.status).toBe(1);
+      expect(run.calls).toContain(
+        `lifecycle phase=finalize check=11 head=${HEAD} success=false error=${error} pr=7`,
+      );
+    },
+  );
+
   it("closes the check when posting fails", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
     const run = m.run("after", { STUB_POST_ERROR: "422 Unprocessable" });
     expect(run.status).toBe(1);
+    // FACTORY_AUTOMATION makes the failed check a failure, not neutral.
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+      `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+    );
+  });
+
+  // action.yml's order: prepare's note, the validator prompt's, the validator's.
+  it.each([
+    [{}, { STUB_VALIDATOR_NOTE: "validator note" }, "validator note"],
+    [
+      {},
+      {
+        STUB_VALIDATOR_PROMPT_NOTE: "prompt note",
+        STUB_VALIDATOR_NOTE: "validator note",
+      },
+      "prompt note",
+    ],
+    [
+      { STUB_FALLBACK_NOTE: "prepare note" },
+      { STUB_VALIDATOR_PROMPT_NOTE: "prompt note" },
+      "prepare note",
+    ],
+  ])(
+    "posts with validate's fallback note after prepare's (%p, %p)",
+    (beforeEnv, validateEnv, note) => {
+      const m = machine();
+      expect(m.run("before", beforeEnv).status).toBe(0);
+      expect(m.run("validate", validateEnv).status).toBe(0);
+      expect(m.run("after").calls).toContain(`automation=true note=[${note}] `);
+    },
+  );
+
+  it("finalizes with the note of a validator that failed", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const validate = m.run("validate", {
+      STUB_VALIDATOR_NOTE: "validator note",
+      STUB_VALIDATOR_ERROR: "turn cap reached",
+    });
+    expect(validate.status).toBe(1);
+    const run = m.run("after", { VALIDATE_RESULT: "failed" });
+    expect(run.calls).toContain(
+      "lifecycle-note [validator note]\nlifecycle phase=finalize",
+    );
+  });
+
+  it("finalizes a failed post with the fallback note prepare output", () => {
+    const m = machine();
+    const note = "The code review model `x` is not allowed.";
+    expect(m.run("before", { STUB_FALLBACK_NOTE: note }).status).toBe(0);
+    const run = m.run("after", { STUB_POST_ERROR: "422 Unprocessable" });
+    expect(run.calls).toContain(
+      `lifecycle-note [${note}]\nlifecycle phase=finalize`,
     );
   });
 
@@ -769,7 +920,7 @@ describe("github/run-review.sh with @droid fix or a question", () => {
   it("installs a full scan's plugin and hands its commits to the publisher", () => {
     const m = machine();
     expect(m.run("before", { STUB_RUN: "security-full" }).calls).toContain(
-      "droid plugin install security-engineer@factory-plugins --scope user\n",
+      "droid FACTORY_ENV=session-env plugin install security-engineer@factory-plugins --scope user\n",
     );
     fs.writeFileSync(path.join(m.prompts, "security_report.bundle"), "commits");
     expect(m.run("after").calls).toContain("bundle commits\n");
@@ -781,6 +932,20 @@ describe("github/run-review.sh with @droid fix or a question", () => {
     const run = m.run("after");
     expect(run.status).toBe(0);
     expect(run.calls).toMatch(/ mode=fix .* success=false output=\S+:\n/);
+  });
+
+  it("tells the publisher a stopped session failed, even with a result", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_RUN: "fix" }).status).toBe(0);
+    fs.writeFileSync(m.commandOutput(), '{"summary":"s","files":[]}');
+    const run = m.run("after", {
+      SESSION_ERROR_MESSAGE:
+        "The review did not finish within the 60-minute limit.",
+    });
+    expect(run.status).toBe(0);
+    expect(run.calls).toMatch(
+      / mode=fix .* success=false output=\S+:\{"summary"/,
+    );
   });
 
   it("fails without touching a check when publishing fails", () => {
@@ -807,12 +972,10 @@ describe.skipIf(process.platform !== "linux")(
       expect(before.calls).toContain(
         `chown -R reviewer: -- ${m.prompts} ${m.checkout}\n`,
       );
-      // The droids are copied as the session user, into its HOME.
+      // The droids are copied as the session user, into SESSION_FACTORY_DIR.
       expect(before.calls).toContain("runuser reviewer token=unset sh -c");
       expect(
-        fs.existsSync(
-          path.join(m.sessionHome, ".factory/droids/security-reviewer.md"),
-        ),
+        fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
       ).toBe(true);
       expect(fs.existsSync(path.join(m.home, ".factory"))).toBe(false);
 

@@ -20,16 +20,30 @@
 # GITHUB_TOKEN: in before, with checks and pull requests write and contents
 # read; in after, also contents write, to publish a command's result; in
 # validate, read-only, as its droid exec can read this environment. before
+# and validate also need SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, the
+# Factory config directory and FACTORY_ENV of the session's droid. before
 # also needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_ACTOR as GitHub
-# Actions sets them, and takes action.yml's inputs as the environment variables
-# its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate needs
-# FACTORY_API_KEY and runs the droid on its PATH. after posts a review only
-# with VALIDATE_RESULT=succeeded, which says validate exited 0.
+# Actions sets them. It takes action.yml's inputs as the environment
+# variables its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...).
+# validate needs FACTORY_API_KEY and runs the droid on its PATH, with
+# FACTORY_ENV=$SESSION_FACTORY_ENV and its settings in $SESSION_FACTORY_DIR.
+# after posts a review only with VALIDATE_RESULT=succeeded, which says
+# validate exited 0. When a review's session failed, the caller sets
+# SESSION_ERROR_MESSAGE, why it failed, in validate and after: validate then
+# skips the validator, and after closes the review with that reason. For a
+# command, after tells the publisher the session failed, as in Actions, and
+# the publisher replies so without publishing the session's result. When
+# validate failed without writing its own error (it was killed, or never
+# started), the caller sets VALIDATE_ERROR_MESSAGE, why, in after. Set
+# REVIEW_JOB_URL in before and after to the page for this run, which the
+# check and Droid's comments link to as "View job".
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
-# which the check reports once before has opened it. Run after even when
-# before failed or was stopped: it closes a check before left open.
+# which the check reports once before has opened it. $RUNNER_TEMP/github-review/
+# before-error then holds the reason, unless before failed setting itself up
+# (checking its variables or installing bun, for example). Run after even
+# when before failed or was stopped: it closes a check before left open.
 #
 # The write token stays in before and after. To keep the session away from it
 # and from what after runs, set SESSION_USER to the user the session and
@@ -37,11 +51,12 @@
 # droid-action and RUNNER_TEMP in directories only root can change (sticky
 # ones aside) that SESSION_USER can read. before hands the clone and the
 # session's files over to SESSION_USER after its git work. As SESSION_USER, it
-# copies the review droids into ~/.factory/droids for a review, and installs
-# the security-engineer plugin for a full security scan. after runs no git in
-# the clone and reads what the session wrote as SESSION_USER. Root runs only
-# droid-action, bun from its HOME (installed from bun's release after checking
-# its SHA-256 when missing), and the git, gh, curl and unzip on its PATH.
+# copies the review droids into $SESSION_FACTORY_DIR/droids for a review, and
+# installs the security-engineer plugin with FACTORY_ENV=$SESSION_FACTORY_ENV
+# for a full security scan. after runs no git in the clone and reads what the
+# session wrote as SESSION_USER. Root runs only droid-action, bun from its HOME
+# (installed from bun's release after checking its SHA-256 when missing), and
+# the git, gh, curl and unzip on its PATH.
 set -uo pipefail
 
 PART="${1:-}"
@@ -58,7 +73,9 @@ esac
 if [ "$PART" = before ]; then
   : "${GITHUB_EVENT_NAME:?must be the name of the GitHub event}" \
     "${GITHUB_EVENT_PATH:?must be a file holding the event payload}" \
-    "${GITHUB_ACTOR:?must be the login that sent the event}"
+    "${GITHUB_ACTOR:?must be the login that sent the event}" \
+    "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
+    "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
 fi
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
@@ -70,11 +87,16 @@ STATE_DIR="$RUNNER_TEMP/github-review"
 STATE_FILE="$STATE_DIR/state"
 EVENT_FILE="$STATE_DIR/event.json"
 BEFORE_DIR="$STATE_DIR/before"
+BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
+# The validator pass's model-policy fallback note, which validate writes as
+# the session user.
+VALIDATE_NOTE_FILE="$PROMPTS_DIR/github-review-model-fallback-note"
 WORK_DIR=
 REVIEW_OPEN=false
 
 export REPO_OWNER="${GITHUB_REPOSITORY%%/*}" REPO_NAME="${GITHUB_REPOSITORY#*/}"
+export FACTORY_AUTOMATION=true
 export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
 export REVIEW_VALIDATED_PATH="$PROMPTS_DIR/review_validated.json"
 export REVIEW_PRIOR_FINDINGS_PATH="$PROMPTS_DIR/review_prior_findings.json"
@@ -94,6 +116,7 @@ REVIEW_REACTION_ID=review_reaction_id REVIEW_REACTION_TARGET=review_reaction_tar
 REVIEW_REACTION_KIND=review_reaction_kind REVIEW_AUTOMATIC=review_automatic
 REVIEW_SECURITY_ONLY=review_security_only REVIEW_CONFIG_JSON=review_config_json
 REVIEW_MODEL=review_model REASONING_EFFORT=review_reasoning_effort
+MODEL_FALLBACK_NOTE=model_fallback_note
 COMMAND_MODE=command_mode COMMAND_OUTPUT_PATH=command_output_path
 COMMAND_EXPECTED_HEAD=command_expected_head COMMAND_FIX_MODE=command_fix_mode
 COMMAND_PR_NUMBER=command_pr_number COMMAND_ACTOR=command_actor
@@ -188,6 +211,7 @@ fail() {
   if [ "$PART" = validate ]; then
     printf '%s\n' "${2:-The validator pass failed.}" >"$ERROR_FILE"
   else
+    if [ "$PART" = before ]; then printf '%s\n' "$2" >"$BEFORE_ERROR_FILE"; fi
     export "$1=$2"
   fi
   exit 1
@@ -218,8 +242,7 @@ before() {
   # cannot track a PR branch outside the fetch refspec.
   git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' || exit 1
 
-  OVERRIDE_GITHUB_TOKEN="$GITHUB_TOKEN" run_entrypoint prepare src/entrypoints/prepare.ts \
-    REVIEW_CONFIG_JSON= FACTORY_AUTOMATION=true
+  OVERRIDE_GITHUB_TOKEN="$GITHUB_TOKEN" run_entrypoint prepare src/entrypoints/prepare.ts REVIEW_CONFIG_JSON=
   local status=$?
   save_state "$WORK_DIR" "$WORK_DIR/state"
   load_state "$WORK_DIR/state"
@@ -241,15 +264,16 @@ before() {
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
     run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
     copy_review_droids ||
-      fail PREPARE_ERROR "Could not copy the review droids into $SESSION_USER's ~/.factory/droids."
+      fail PREPARE_ERROR "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
     cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
       fail PREPARE_ERROR "Could not keep a copy of the PR diff for posting."
   else
     fail PREPARE_ERROR "github/run-review.sh does not run $DROID_EXEC_RUN_TYPE runs."
   fi
   if [ "$(value "$WORK_DIR/prepare" install_security_skills)" = true ]; then
-    # Root's PATH leaves out /usr/local/bin, where computers keep droid.
-    as_session_user env PATH="$PATH:/usr/local/bin" sh -c 'droid plugin marketplace add https://github.com/Factory-AI/factory-plugins 2>/dev/null
+    # Root's PATH leaves out /usr/local/bin, where computers keep droid, and
+    # FACTORY_ENV picks the directory droid installs the plugin into.
+    as_session_user env PATH="$PATH:/usr/local/bin" FACTORY_ENV="$SESSION_FACTORY_ENV" sh -c 'droid plugin marketplace add https://github.com/Factory-AI/factory-plugins 2>/dev/null
       droid plugin install security-engineer@factory-plugins --scope user' >/dev/null ||
       echo "warning: could not install the security-engineer plugin" >&2
   fi
@@ -266,15 +290,23 @@ before() {
 validate() {
   # after then finds this run's outcome only: no earlier error, and no
   # results the validator did not write.
-  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH"
+  rm -f "$ERROR_FILE" "$VALIDATE_NOTE_FILE" "$REVIEW_VALIDATED_PATH"
   use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "$COMMAND_MODE" ]; then
     echo "@droid $COMMAND_MODE has no validator pass; nothing to do."
     exit 0
   fi
-  [ -n "${FACTORY_API_KEY:-}" ] ||
-    fail DROID_VALIDATOR_ERROR_MESSAGE "FACTORY_API_KEY is required for the validator pass."
+  # As action.yml skips its validator step after a failed session step.
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ]; then
+    echo "The review session failed; skipping the validator pass."
+    exit 0
+  fi
+  local name
+  for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
+    [ -n "${!name:-}" ] ||
+      fail DROID_VALIDATOR_ERROR_MESSAGE "$name is required for the validator pass."
+  done
   install_bun "$WORK_DIR" || fail DROID_VALIDATOR_ERROR_MESSAGE "Could not install bun."
 
   # As in action.yml, the validator gets no effort for the "default" label.
@@ -290,9 +322,12 @@ validate() {
     fail DROID_VALIDATOR_ERROR_MESSAGE "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi
   # An allowlisted environment, as in action.yml's validator step, so no
-  # GitHub credential reaches the validator.
+  # GitHub credential reaches the validator. Its droid runs in the session
+  # droid's environment and keeps its settings in the session droid's
+  # directory (base-action reads SESSION_FACTORY_DIR for them).
   local -a validator_env=(-i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP"
     FACTORY_API_KEY="$FACTORY_API_KEY" DROID_EXEC_RUN_TYPE="$DROID_EXEC_RUN_TYPE"
+    FACTORY_ENV="$SESSION_FACTORY_ENV" SESSION_FACTORY_DIR="$SESSION_FACTORY_DIR"
     FACTORY_DROID_AUTO_UPDATE_ENABLED=false
     INPUT_MAX_TURNS=40 INPUT_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
     INPUT_DROID_ARGS="$(value "$WORK_DIR/validator-prompt" droid_args)"
@@ -300,7 +335,13 @@ validate() {
   if [ -n "${FACTORY_API_BASE_URL:-}" ]; then
     validator_env+=(FACTORY_API_BASE_URL="$FACTORY_API_BASE_URL")
   fi
-  run_entrypoint validator base-action/src/index.ts "${validator_env[@]}" ||
+  run_entrypoint validator base-action/src/index.ts "${validator_env[@]}"
+  local status=$? note
+  # action.yml's order: the validator prompt's note, then the validator's.
+  note="$(value "$WORK_DIR/validator-prompt" model_fallback_note)"
+  [ -n "$note" ] || note="$(value "$WORK_DIR/validator" model_fallback_note)"
+  if [ -n "$note" ]; then printf '%s\n' "$note" >"$VALIDATE_NOTE_FILE"; fi
+  [ "$status" -eq 0 ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "$(value "$WORK_DIR/validator" error_message)"
 }
 
@@ -317,6 +358,7 @@ after() {
     # Without a result, the publisher replies that the session did not
     # finish. It refuses a result over 4 MiB, as a cut copy always is.
     local success=true
+    if [ -n "${SESSION_ERROR_MESSAGE:-}" ]; then success=false; fi
     read_session_file "$COMMAND_OUTPUT_PATH" "$SESSION_FILE_MAX_BYTES" >"$WORK_DIR/command_output" 2>/dev/null ||
       { rm -f "$WORK_DIR/command_output"; success=false; }
     # A full scan's commits, beside the result, where the publisher looks.
@@ -325,6 +367,10 @@ after() {
     run_entrypoint post src/entrypoints/github-post-command.ts \
       COMMAND_OUTPUT_PATH="$WORK_DIR/command_output" DROID_SUCCESS="$success"
     return
+  fi
+  # After prepare's note, as action.yml orders them.
+  if [ -z "$MODEL_FALLBACK_NOTE" ]; then
+    MODEL_FALLBACK_NOTE="$(read_session_file "$VALIDATE_NOTE_FILE" 2000 2>/dev/null | head -n 1)"
   fi
   local name
   for name in review_candidates.json review_validated.json; do
@@ -335,12 +381,14 @@ after() {
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
     REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" \
     REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
+  # action.yml's finalize reports a failed session step as DROID_ERROR_MESSAGE.
+  [ -z "${SESSION_ERROR_MESSAGE:-}" ] || fail DROID_ERROR_MESSAGE "$SESSION_ERROR_MESSAGE"
   [ -n "${VALIDATE_RESULT:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "VALIDATE_RESULT is required to post the review."
   if [ "$VALIDATE_RESULT" != succeeded ]; then
     local error
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
-    fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-The validator pass failed.}"
+    fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted

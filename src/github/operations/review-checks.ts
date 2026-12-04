@@ -17,7 +17,10 @@ export function reviewCheckConclusion(
   policy: ReviewCheckPolicy = {},
   failed = false,
 ): ReviewCheckConclusion {
-  if (failed) return "neutral";
+  // In Actions the failed job shows the failure beside a neutral check;
+  // github/run-review.sh has no such job, so the check has to show it.
+  if (failed)
+    return process.env.FACTORY_AUTOMATION === "true" ? "failure" : "neutral";
   const rank: Record<ReviewSeverity, number> = { P0: 0, P1: 1, P2: 2 };
   const threshold = policy.failOnSeverity?.toUpperCase();
   const open = findings.filter(
@@ -191,6 +194,7 @@ export async function updateReviewCheck(options: {
   title: string;
   summary: string;
   text?: string;
+  jobUrl?: string;
   warn: (message: string) => void;
 }): Promise<void> {
   if (!options.checkId) return;
@@ -201,6 +205,7 @@ export async function updateReviewCheck(options: {
         repo: options.repo,
         check_run_id: options.checkId!,
         status: options.status,
+        ...(options.jobUrl ? { details_url: options.jobUrl } : {}),
         ...(options.status === "completed"
           ? {
               conclusion: options.conclusion ?? "neutral",

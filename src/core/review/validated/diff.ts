@@ -123,6 +123,90 @@ function decodeGitQuotedPath(value: string): string {
   return Buffer.from(bytes).toString("utf8");
 }
 
+function decodeReviewPath(value: string): string | undefined {
+  if (value.startsWith('"')) {
+    const quoted = /^"((?:\\[abfnrtv"\\]|\\[0-7]{3}|[^"\\])*)"$/.exec(value);
+    return quoted?.[1] === undefined
+      ? undefined
+      : decodeGitQuotedPath(quoted[1]);
+  }
+  return /["\t\r]/.test(value) ? undefined : value;
+}
+
+function reviewPathPair(
+  oldName: string,
+  newName: string,
+): [string, string] | undefined {
+  const oldPath = decodeReviewPath(oldName);
+  const newPath = decodeReviewPath(newName);
+  return oldPath?.startsWith("a/") && newPath?.startsWith("b/")
+    ? [oldPath.slice(2), newPath.slice(2)]
+    : undefined;
+}
+
+/** File paths for guideline discovery, without the heuristic line-anchor fallback. */
+export function reviewPathsFromDiff(diff: string): string[] {
+  const paths: string[] = [];
+  for (const block of diff.split(/^diff --git /m).slice(1)) {
+    const [header = "", ...lines] = block.split("\n@@", 1)[0]!.split("\n");
+    const metadata = new Map<string, string>();
+    for (const line of lines) {
+      const match =
+        /^(rename from|rename to|copy from|copy to|---|\+\+\+) (.*)$/.exec(
+          line.replace(/\r$/, ""),
+        );
+      if (match?.[1] !== undefined && match[2] !== undefined) {
+        metadata.set(match[1], match[2]);
+      }
+    }
+    // Rename and copy metadata is repository-relative: a/ and b/ here
+    // are real directory names, not the side prefixes in patch headers.
+    if (
+      metadata.has("rename from") ||
+      metadata.has("rename to") ||
+      metadata.has("copy from") ||
+      metadata.has("copy to")
+    ) {
+      for (const key of ["rename from", "rename to", "copy from", "copy to"]) {
+        const value = metadata.get(key);
+        const path = value === undefined ? undefined : decodeReviewPath(value);
+        if (path !== undefined) paths.push(path);
+      }
+      continue;
+    }
+    if (metadata.has("---") || metadata.has("+++")) {
+      for (const [key, prefix] of [
+        ["---", "a/"],
+        ["+++", "b/"],
+      ] as const) {
+        const value = metadata.get(key)?.split("\t", 1)[0];
+        const path = value === undefined ? undefined : decodeReviewPath(value);
+        if (path?.startsWith(prefix)) paths.push(path.slice(2));
+      }
+      continue;
+    }
+    // Binary/mode-only diffs may have only the combined header. Accept it
+    // only when the old/new boundary is unique; spaces can be literal names.
+    let pair: [string, string] | undefined;
+    const combined = header.replace(/\r$/, "");
+    for (const match of combined.matchAll(/ (?="?b\/)/g)) {
+      const split = match.index;
+      const candidate = reviewPathPair(
+        combined.slice(0, split),
+        combined.slice(split + 1),
+      );
+      if (!candidate) continue;
+      if (pair) {
+        pair = undefined;
+        break;
+      }
+      pair = candidate;
+    }
+    if (pair) paths.push(...pair);
+  }
+  return paths;
+}
+
 export function normalizePatchPath(raw: string): string | null {
   let value = raw.replace(/\r$/, "");
 

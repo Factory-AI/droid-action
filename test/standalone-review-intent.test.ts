@@ -12,6 +12,7 @@ import * as contextModule from "../src/github/context";
 import * as client from "../src/github/api/client";
 import * as pr from "../src/github/data/pr-fetcher";
 import * as checkout from "../src/github/data/pr-checkout";
+import * as guidelines from "../src/github/data/review-guidelines";
 import * as artifacts from "../src/github/data/review-artifacts";
 import * as prompt from "../src/create-prompt";
 import * as candidates from "../src/create-prompt/templates/review-candidates-prompt";
@@ -67,7 +68,11 @@ beforeEach(() => {
     diffPath: "/tmp/diff",
     commentsPath: "/tmp/comments",
     descriptionPath: "/tmp/description",
+    selectedPaths: { paths: ["frontend/index.ts"], hasChanges: true },
   });
+  spyOn(guidelines, "fetchAndStoreReviewGuidelines").mockResolvedValue(
+    undefined,
+  );
   prepareSpy = spyOn(lifecycle, "prepareReviewLifecycle").mockImplementation(
     async (options) => ({
       commentId: 55,
@@ -94,6 +99,29 @@ afterEach(() => {
     if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
 });
+it("supplies standalone code review with the selected target-branch guidelines", async () => {
+  const guidance = {
+    source: "frontend rule",
+    body: "Scoped rule",
+    path: "/tmp/guidelines",
+  };
+  const fetch = spyOn(
+    guidelines,
+    "fetchAndStoreReviewGuidelines",
+  ).mockResolvedValue(guidance);
+  await run();
+  expect(fetch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      baseRef: "main",
+      diffPath: "/tmp/diff",
+      selectedPaths: { paths: ["frontend/index.ts"], hasChanges: true },
+    }),
+  );
+  expect(promptSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ reviewGuidelines: guidance }),
+  );
+});
+
 function bodyRequest(body: string, automatic: boolean, eventAction = "opened") {
   context = createMockContext({
     eventName: "pull_request",

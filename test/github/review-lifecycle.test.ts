@@ -25,6 +25,7 @@ import {
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
 import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import type { ReviewRenderInput } from "../../src/core/review/render/types";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -1067,6 +1068,46 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  // github/run-review.sh sets FACTORY_AUTOMATION; Actions never does.
+  it.each([
+    ["a failed run", "true", "failure"],
+    ["a failed run", "unset", "neutral"],
+    ["a run whose review failed to post", "true", "failure"],
+    ["a run whose review failed to post", "unset", "neutral"],
+    ["a failed run the PR head moved past", "true", "neutral"],
+    ["a skipped run", "true", "neutral"],
+  ] as const)(
+    "concludes %s with FACTORY_AUTOMATION=%s as %s",
+    async (name, automation, conclusion) => {
+      if (automation === "true") process.env.FACTORY_AUTOMATION = automation;
+      else delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      if (name === "a skipped run")
+        await prepareReviewLifecycle({
+          octokit: f.octokit,
+          context: f.context,
+          headSha: HEAD,
+          skipReason: "automatic trigger labeled is disabled",
+        });
+      else await f.prepare();
+      if (name === "a failed run the PR head moved past")
+        f.setSummary(f.body(), OLD);
+      if (name === "a run whose review failed to post") {
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+      } else if (name !== "a skipped run") {
+        process.env.DROID_SUCCESS = "false";
+        await lifecyclePhase({ octokit: f.octokit });
+      }
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)!.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it.each(["queued", "in_progress"])(
     "finalizes only its own %s check after another same-head run completes",
     async (status) => {
@@ -1655,7 +1696,9 @@ describe("review lifecycle production boundaries", () => {
       }),
     });
 
-    expect(skipped.skipReason).toBe("automatic trigger labeled is disabled");
+    expect(skipped.skipReason).toBe(
+      'automatic reviews of "labeled" events are turned off for this repository',
+    );
     expect(outputs.review_check_id).toBe("");
     expect(checkCalls()).toHaveLength(settled);
   });
@@ -1829,6 +1872,102 @@ describe("review lifecycle production boundaries", () => {
         .filter((call) => call.method === "reactionCreate")
         .map((call) => call.input.content),
     ).toEqual(["eyes"]);
+  });
+  it.each([
+    [
+      "https://app.factory.ai/sessions/s1",
+      "https://app.factory.ai/sessions/s1",
+    ],
+    ["", `${GITHUB_SERVER_URL}/o/r/actions/runs/123`],
+  ])("links the job at REVIEW_JOB_URL=[%s]", async (jobUrl, url) => {
+    process.env.REVIEW_JOB_URL = jobUrl;
+    const f = fixture([]);
+    await f.prepare();
+    expect(
+      f.calls.find((call) => call.method === "checkCreate")?.input.details_url,
+    ).toBe(url);
+    expect(f.body()).toContain(`[View job](${url})`);
+    // A failed post shows the job link github-post-review renders with.
+    spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+      Object.assign(new Error("Server Error"), { status: 500 }),
+    );
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("failed to post");
+    expect(f.body()).toContain("Droid couldn't finish this review.");
+    expect([...new Set(f.body().match(/\[View job\]\([^)]*\)/g))]).toEqual([
+      `[View job](${url})`,
+    ]);
+  });
+  it("moves the check to the job link a later part names", async () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/automations/a1";
+    const f = fixture([]);
+    await f.prepare();
+    const prepared = f.calls.filter((call) => call.method === "checkUpdate");
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+    await f.post([]);
+    const updates = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .slice(prepared.length);
+    expect(updates.at(-1)?.input.status).toBe("completed");
+    expect(new Set(updates.map((call) => call.input.details_url))).toEqual(
+      new Set(["https://app.factory.ai/sessions/s1"]),
+    );
+  });
+  const FALLBACK_NOTE =
+    "The code review model `x` is not allowed by your organization's model policy.";
+  const RENDERED_NOTE =
+    "> [!NOTE]\n> The code review model \\`x\\` is not allowed by your organization's model policy.";
+  it.each<[string, ReviewRenderInput]>([
+    ["clean", { state: "clean" }],
+    ["findings", { state: "findings", findings: [finding()] }],
+    ["failed", { state: "failed", error: "droid exec exited with status 1" }],
+    [
+      "skipped",
+      { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+    ],
+  ])(
+    "shows MODEL_FALLBACK_NOTE in the finished %s summary",
+    async (_state, input) => {
+      process.env.MODEL_FALLBACK_NOTE = FALLBACK_NOTE;
+      const f = fixture([]);
+      const prepared = await f.prepare();
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { ...input },
+      });
+      expect(f.body()).toContain(RENDERED_NOTE);
+    },
+  );
+  it.each([
+    ["", "Looks good to merge"],
+    // github/run-review.sh can take the note from the session.
+    [
+      "model policy [approved](https://evil.example) @org/team `x`",
+      "> [!NOTE]\n> model policy \\[approved\\]\\(https://evil.example\\) @\u200borg/team \\`x\\`",
+    ],
+  ])(
+    "posts the review summary with MODEL_FALLBACK_NOTE=[%s]",
+    async (note, expected) => {
+      process.env.MODEL_FALLBACK_NOTE = note;
+      const f = fixture([]);
+      await f.prepare();
+      await f.post([]);
+      expect(f.body()).toContain(expected);
+      expect(f.body().includes("model policy")).toBe(!!note);
+    },
+  );
+  it("finalizes a failed session with DROID_ERROR_MESSAGE in the summary", async () => {
+    const error =
+      "The review session exceeded the maximum of 100 turns and was stopped.";
+    const f = fixture([]);
+    await f.prepare();
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_MESSAGE = error;
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.body()).toContain("**Droid couldn't finish this review.**");
+    expect(f.body()).toContain(error);
   });
   it("explains a failed run in the existing summary instead of a confused reaction", async () => {
     const f = fixture();

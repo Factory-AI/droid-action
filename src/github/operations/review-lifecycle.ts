@@ -5,7 +5,7 @@ import * as core from "@actions/core";
 import { createOctokit, type Octokits } from "../api/client";
 import type { ParsedGitHubContext } from "../context";
 import { DROID_APP_BOT_ID } from "../bot-identity";
-import { GITHUB_SERVER_URL } from "../api/config";
+import { githubJobUrl } from "../api/config";
 import {
   decodeFindingMarker,
   decodeReviewState,
@@ -444,12 +444,18 @@ function checkClient(octokit: Octokits): Octokits {
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
     : octokit;
 }
-type CommentAuthor = { id?: number; login?: string } | null | undefined;
+type CommentAuthor =
+  | { id?: number; login?: string; type?: string }
+  | null
+  | undefined;
 function trustedAuthor(author: CommentAuthor, viewer?: string): boolean {
+  const login = process.env.DROID_BOT_LOGIN || viewer;
   return (
     author?.id === DROID_APP_BOT_ID ||
     (!!author?.login &&
-      author.login === (process.env.DROID_BOT_LOGIN || viewer))
+      (author.login === login ||
+        // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
+        (author.type === "Bot" && `${author.login}[bot]` === login)))
   );
 }
 export async function viewerLogin(
@@ -595,7 +601,11 @@ export async function listDroidThreads(options: {
         databaseId: number;
         body: string;
         url: string;
-        author: { login: string; databaseId?: number } | null;
+        author: {
+          __typename?: string;
+          login: string;
+          databaseId?: number;
+        } | null;
       }>;
     };
   };
@@ -615,7 +625,7 @@ export async function listDroidThreads(options: {
       `query DroidReviewThreads($owner:String!,$repo:String!,$number:Int!,$cursor:String) {
         repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
           reviewThreads(first:100,after:$cursor) { nodes { id isResolved path line diffSide startLine comments(first:100) {
-            nodes { databaseId body url author { login ... on User { databaseId } ... on Bot { databaseId } } }
+            nodes { databaseId body url author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }
             pageInfo { hasNextPage endCursor }
           } } pageInfo { hasNextPage endCursor } }
         } }
@@ -634,7 +644,11 @@ export async function listDroidThreads(options: {
         !root ||
         !trustedAuthor(
           root.author
-            ? { id: root.author.databaseId, login: root.author.login }
+            ? {
+                id: root.author.databaseId,
+                login: root.author.login,
+                type: root.author.__typename,
+              }
             : null,
           viewer,
         )
@@ -1095,12 +1109,15 @@ export async function advanceReviewLifecycle(options: {
     checkId: run.checkId,
     status: "in_progress",
     ...output,
+    // A hosted run's before opens the check before its session exists, so
+    // the link REVIEW_JOB_URL names can change between parts.
+    jobUrl: reviewJobUrl(run),
     warn: lifecycleWarning(run),
   });
   await saveReviewLifecycle(run);
 }
 function reviewJobUrl(run: ReviewLifecycleRun): string {
-  return `${GITHUB_SERVER_URL}/${run.owner}/${run.repo}/actions/runs/${run.runId}`;
+  return githubJobUrl(run.owner, run.repo, run.runId);
 }
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1118,6 +1135,7 @@ export async function finishReviewLifecycle(options: {
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
+    notice: process.env.MODEL_FALLBACK_NOTE?.trim() || undefined,
     ...(failed
       ? {
           state: "failed",
@@ -1246,6 +1264,7 @@ export async function finishReviewLifecycle(options: {
     status: "completed",
     conclusion,
     ...output,
+    jobUrl: reviewJobUrl(run),
     warn,
   });
   if (config.review_reactions && run.reaction) {

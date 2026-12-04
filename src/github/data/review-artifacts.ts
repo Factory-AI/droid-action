@@ -25,6 +25,7 @@ import { redactCredentials } from "../../utils/redact-credentials";
 import {
   normalizePatchPath,
   pathsFromDiffHeader,
+  reviewPathsFromDiff,
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
 
@@ -49,6 +50,7 @@ export async function computeAndStoreDiff(
     prNumber?: number;
     headRevision?: string | null;
     incrementalBaseSha?: string;
+    onDiff?: (diff: string) => void;
     onRangeSelected?: (base: string, incremental: boolean) => void;
   },
 ): Promise<string> {
@@ -156,6 +158,7 @@ export async function computeAndStoreDiff(
   }
 
   const diffPath = `${promptsDir}/pr.diff`;
+  options?.onDiff?.(diff);
   await writeFile(diffPath, redactCredentials(diff));
   console.log(`Stored PR diff (${diff.length} bytes) at ${diffPath}`);
   return diffPath;
@@ -304,7 +307,12 @@ export async function computeReviewArtifacts(opts: {
   githubToken?: string;
   headRevision?: string | null;
   incrementalBaseSha?: string;
-}): Promise<ReviewArtifacts> {
+}): Promise<
+  ReviewArtifacts & {
+    selectedPaths: { paths: string[]; hasChanges: boolean };
+  }
+> {
+  let originalDiff: string | undefined;
   let actualBase = "";
   let incrementalUsed = false;
   const [diffPath, commentsPath, descriptionPath] = await Promise.all([
@@ -313,6 +321,9 @@ export async function computeReviewArtifacts(opts: {
       prNumber: opts.prNumber,
       headRevision: opts.headRevision,
       incrementalBaseSha: opts.incrementalBaseSha,
+      onDiff: (diff) => {
+        originalDiff = diff;
+      },
       onRangeSelected: (base, incremental) => {
         actualBase = base;
         incrementalUsed = incremental;
@@ -332,12 +343,17 @@ export async function computeReviewArtifacts(opts: {
   try {
     rawDiff = await readFile(diffPath, "utf8");
   } catch {
-    return { diffPath, commentsPath, descriptionPath };
+    return {
+      diffPath,
+      commentsPath,
+      descriptionPath,
+      selectedPaths: { paths: [], hasChanges: false },
+    };
   }
   const config = reviewConfigFromEnvironment();
   const skipped: Array<{ path: string; reason: string }> = [];
   const reviewed: string[] = [];
-  const filtered = rawDiff
+  const filtered = (originalDiff ?? rawDiff)
     .split(/(?=^diff --git )/m)
     .filter((block) => {
       const headers = block.split("\n@@", 1)[0]!;
@@ -350,16 +366,16 @@ export async function computeReviewArtifacts(opts: {
       if (!filePath) return true;
       if (shouldIgnoreReviewPath(filePath, config)) {
         skipped.push({
-          path: filePath,
+          path: redactCredentials(filePath),
           reason: "ignored by review_ignore_paths",
         });
         return false;
       }
-      reviewed.push(filePath);
+      reviewed.push(redactCredentials(filePath));
       return true;
     })
     .join("");
-  await writeFile(diffPath, filtered);
+  await writeFile(diffPath, redactCredentials(filtered));
   await writeFile(
     `${opts.tempDir}/droid-prompts/review_files.json`,
     JSON.stringify({ reviewed, skipped }),
@@ -454,5 +470,13 @@ export async function computeReviewArtifacts(opts: {
       });
     }
   }
-  return { diffPath, commentsPath, descriptionPath };
+  return {
+    diffPath,
+    commentsPath,
+    descriptionPath,
+    selectedPaths: {
+      paths: reviewPathsFromDiff(filtered),
+      hasChanges: Boolean(filtered.trim()),
+    },
+  };
 }

@@ -929,23 +929,28 @@ describe("Bitbucket Cloud review steps", () => {
       guidelines:
         "---\nname: review-guidelines\n---\n# Web rules\n- Flag swallowed errors.\n",
     });
+    f.override = (req) =>
+      req.path === `${CLOUD_REPO}/src/main/src/REVIEW.md`
+        ? new Response("Use a scoped src rule.")
+        : undefined;
 
     const state = await prepare(deps);
 
     const read = reqs(f, "GET", "/src/main/");
-    expect(read.map((r) => r.path)).toEqual([
+    expect(read.map((r) => r.path).sort()).toEqual([
       `${CLOUD_REPO}/src/main/.factory/skills/review-guidelines/SKILL.md`,
+      `${CLOUD_REPO}/src/main/REVIEW.md`,
+      `${CLOUD_REPO}/src/main/src/REVIEW.md`,
     ]);
     const stored = path.join(tmp, "review_guidelines.md");
     expect(state.reviewGuidelines).toEqual({
-      source: ".factory/skills/review-guidelines/SKILL.md@main",
+      source: "repository review guidelines@main",
       path: stored,
     });
-    expect(await fs.readFile(stored, "utf8")).toBe(
-      "# Web rules\n- Flag swallowed errors.",
-    );
-    const block =
-      '<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n# Web rules\n- Flag swallowed errors.\n</review-guidelines>';
+    const body = await fs.readFile(stored, "utf8");
+    expect(body).toContain("# Web rules\n- Flag swallowed errors.");
+    expect(body).toContain('### Scope: `"src/"`\n\nUse a scoped src rule.');
+    const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
     expect(await fs.readFile(state.promptPath!, "utf8")).toContain(block);
 
     await fs.writeFile(
@@ -963,7 +968,7 @@ describe("Bitbucket Cloud review steps", () => {
 
     const state = await prepare(deps);
 
-    expect(reqs(f, "GET", "/src/main/")).toHaveLength(1);
+    expect(reqs(f, "GET", "/src/main/")).toHaveLength(3);
     expect(state.reviewGuidelines).toBeNull();
     expect(await fs.readFile(state.promptPath!, "utf8")).not.toContain(
       "<review-guidelines",
@@ -978,8 +983,10 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
     const state = await prepare(deps);
 
     const read = reqs(f, "GET", "/raw/");
-    expect(read.map((r) => r.path)).toEqual([
+    expect(read.map((r) => r.path).sort()).toEqual([
       `${DC_REPO}/raw/.factory/skills/review-guidelines/SKILL.md?at=refs%2Fheads%2Fmain`,
+      `${DC_REPO}/raw/REVIEW.md?at=refs%2Fheads%2Fmain`,
+      `${DC_REPO}/raw/src/REVIEW.md?at=refs%2Fheads%2Fmain`,
     ]);
     expect(state.reviewGuidelines).toEqual({
       source: ".factory/skills/review-guidelines/SKILL.md@main",
