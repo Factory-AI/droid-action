@@ -85,7 +85,7 @@ permissions:
 
 The default surface is one sticky comment with a verdict and linked findings, colored image severity labels, collapsed safe agent prompts, and a clean-review message, without a Review details dropdown. Lifecycle reactions are eyes and hooray, never thumbs feedback; a failed run is explained in the summary comment instead of a reaction. With `review_summary: off`, lifecycle reactions are skipped when no current owned summary session can establish safe run ownership. Reviews are incremental by default; the validator confirms fixes before automatic thread resolution. Generated/lock files are excluded from review.
 
-See the [effective-default table and base configuration example](../README.md#review-ux-inputs). Configuration precedence is built-in defaults, immutable base-branch `.factory/review.yaml`, then explicit nonempty workflow inputs. Explicit `false` and `0` override the file. An empty config-enabled input inherits; `off` clears a priority gate and `[]` clears a list. Labels are not a supported trigger; `label_trigger` is retained only as an unsupported legacy input.
+See the [effective-default table and base configuration example](../README.md#review-ux-inputs). Configuration precedence is built-in defaults, Factory-supplied `REVIEW_DEFAULTS` (JSON with the review.yaml keys), immutable base-branch `.factory/review.yaml`, then explicit nonempty workflow inputs. Explicit `false` and `0` override the file. An empty config-enabled input inherits; `off` clears a priority gate and `[]` clears a list. Labels are not a supported trigger; `label_trigger` is retained only as an unsupported legacy input.
 
 ## Complete GitHub action input reference
 
