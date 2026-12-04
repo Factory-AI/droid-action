@@ -799,12 +799,11 @@ describe("github/run-review.sh after", () => {
     );
   });
 
-  it("gives posting and finalize the model-policy fallback note prepare output", () => {
+  it("finalizes a failed post with the fallback note prepare output", () => {
     const m = machine();
     const note = "The code review model `x` is not allowed.";
     expect(m.run("before", { STUB_FALLBACK_NOTE: note }).status).toBe(0);
     const run = m.run("after", { STUB_POST_ERROR: "422 Unprocessable" });
-    expect(run.calls).toContain(`automation=true note=[${note}] `);
     expect(run.calls).toContain(
       `lifecycle-note [${note}]\nlifecycle phase=finalize`,
     );

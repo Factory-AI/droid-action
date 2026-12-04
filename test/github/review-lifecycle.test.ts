@@ -1902,7 +1902,7 @@ describe("review lifecycle production boundaries", () => {
   const FALLBACK_NOTE =
     "The code review model `x` is not allowed by your organization's model policy.";
   const RENDERED_NOTE =
-    "> [!NOTE]\n> The code review model <code>x</code> is not allowed by your organization's model policy.";
+    "> [!NOTE]\n> The code review model \\`x\\` is not allowed by your organization's model policy.";
   it.each<[string, ReviewRenderInput]>([
     ["clean", { state: "clean" }],
     ["findings", { state: "findings", findings: [finding()] }],
@@ -1926,12 +1926,11 @@ describe("review lifecycle production boundaries", () => {
     },
   );
   it.each([
-    [FALLBACK_NOTE, RENDERED_NOTE],
     ["", "Looks good to merge"],
     // github/run-review.sh can take the note from the session.
     [
       "model policy [approved](https://evil.example) @org/team `x`",
-      "> [!NOTE]\n> model policy \\[approved\\]\\(https://evil.example\\) @\u200borg/team <code>x</code>",
+      "> [!NOTE]\n> model policy \\[approved\\]\\(https://evil.example\\) @\u200borg/team \\`x\\`",
     ],
   ])(
     "posts the review summary with MODEL_FALLBACK_NOTE=[%s]",

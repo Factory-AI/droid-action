@@ -52,7 +52,7 @@ export type ReviewRenderInput = RenderOptions & {
   previousHead?: string;
   error?: string;
   skipReason?: string;
-  /** A trusted run notice, such as the model-policy fallback. */
+  /** A run notice, such as the model-policy fallback. */
   notice?: string;
   unchangedSuggestions?: number;
   reviewState?: ReviewState;

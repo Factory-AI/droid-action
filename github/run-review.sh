@@ -34,9 +34,9 @@
 # command, after tells the publisher the session failed, as in Actions, and
 # the publisher replies so without publishing the session's result. When
 # validate failed without writing its own error (it was killed, or never
-# started), the caller sets VALIDATE_ERROR_MESSAGE, why, in after. Set REVIEW_JOB_URL in before and
-# after to the page for this run, which the check and Droid's comments link
-# to as "View job".
+# started), the caller sets VALIDATE_ERROR_MESSAGE, why, in after. Set
+# REVIEW_JOB_URL in before and after to the page for this run, which the
+# check and Droid's comments link to as "View job".
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,

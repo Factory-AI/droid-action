@@ -13,7 +13,6 @@ import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
   details,
   duration,
-  escapeMarkdown,
   fenced,
   inlineCode,
   link,
@@ -442,16 +441,7 @@ function reviewSummaryBody(
   ]
     .filter(Boolean)
     .join("\n");
-  // On github/run-review.sh the validator's note comes from the session, so
-  // only its `code` spans keep their formatting.
-  const notice = input.notice
-    ? `> [!NOTE]\n> ${input.notice
-        .split("`")
-        .map((part, i) =>
-          i % 2 ? inlineCode(part) : escapeMarkdown(part.replace(/\s+/g, " ")),
-        )
-        .join("")}`
-    : "";
+  const notice = input.notice ? `> [!NOTE]\n> ${prose(input.notice)}` : "";
   if (input.state === "in_progress")
     return [
       markers,
