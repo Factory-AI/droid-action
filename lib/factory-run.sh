@@ -54,11 +54,11 @@ read_session_file() {
 }
 
 # The droids review prompts can ask for, such as the security-reviewer
-# subagent, copied into the HOME sh sees as the session user.
+# subagent, copied as the session user into $SESSION_FACTORY_DIR/droids.
 copy_review_droids() {
   # shellcheck disable=SC2016
-  as_session_user sh -c 'mkdir -p "$HOME/.factory/droids" && cp -r "$1/." "$HOME/.factory/droids/"' \
-    sh "$DROID_ACTION_DIR/.factory/droids"
+  as_session_user sh -c 'mkdir -p "$1" && cp -r "$2/." "$1/"' \
+    sh "$SESSION_FACTORY_DIR/droids" "$DROID_ACTION_DIR/.factory/droids"
 }
 
 # Installs bun from its GitHub release, downloading into the directory $1,

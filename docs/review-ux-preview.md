@@ -543,6 +543,8 @@ Review failed
 
 ✅ Posted review (2s)
 
+The review timed out before it could finish.
+
 |          | P0  | P1  | P2  | Security |
 | -------- | :-: | :-: | :-: | :------: |
 | **Open** |  0  |  2  |  0  |    1     |
