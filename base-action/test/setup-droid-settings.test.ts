@@ -39,7 +39,10 @@ describe("setupDroidSettings", () => {
     expect((await stat(settingsPath)).mode & 0o777).toBe(0o600);
   });
 
-  test("writes in ~/.factory when given no directory", async () => {
+  test.each([
+    ["no directory", "undefined"],
+    ["an empty directory", '""'],
+  ])("writes in ~/.factory when given %s", async (_case, factoryDir) => {
     // Bun reads HOME once, at startup, so the default is seen in a new process.
     const module = join(import.meta.dir, "../src/setup-droid-settings");
     const result = Bun.spawnSync({
@@ -47,7 +50,7 @@ describe("setupDroidSettings", () => {
         process.execPath,
         "-e",
         `const { setupDroidSettings } = await import(${JSON.stringify(module)});
-        await setupDroidSettings('{"model":"m"}');`,
+        await setupDroidSettings('{"model":"m"}', ${factoryDir});`,
       ],
       env: { ...process.env, HOME: testHomeDir },
     });

@@ -4,13 +4,14 @@ import { readFile, writeFile } from "fs/promises";
 
 /**
  * Merges the settings input into droid/settings.json in factoryDir, the
- * Factory config directory of the droid that runs next.
+ * Factory config directory of the droid that runs next, or in ~/.factory when
+ * factoryDir is unset or empty, as a workflow's unset value is.
  */
 export async function setupDroidSettings(
   settingsInput?: string,
-  factoryDir = `${homedir()}/.factory`,
+  factoryDir?: string,
 ) {
-  const settingsDir = `${factoryDir}/droid`;
+  const settingsDir = `${factoryDir || `${homedir()}/.factory`}/droid`;
   const settingsPath = `${settingsDir}/settings.json`;
   console.log(`Setting up Droid settings at: ${settingsPath}`);
 
