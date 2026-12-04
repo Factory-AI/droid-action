@@ -617,15 +617,17 @@ function checkRunOutput(input: CheckRunInput): {
         `${{ pending: "○", running: "◉", completed: "✅", failed: "⚠️" }[step.status]} ${prose(step.name)}${step.durationSeconds !== undefined ? ` (${duration(step.durationSeconds)})` : ""}`,
     )
     .join("\n\n");
+  const failure =
+    input.state === "failed"
+      ? friendlyReviewError(input.error ?? "", input.platform).message
+      : "";
   return {
     title: redactSecrets(title.replace(/\s+/g, " ")).slice(0, 255),
     summary:
-      steps ||
-      (input.state === "failed"
-        ? friendlyReviewError(input.error ?? "", input.platform).message
-        : input.state === "skipped"
-          ? prose(input.skipReason ?? "Review skipped.")
-          : transparency(input, findings)),
+      [steps, failure].filter(Boolean).join("\n\n") ||
+      (input.state === "skipped"
+        ? prose(input.skipReason ?? "Review skipped.")
+        : transparency(input, findings)),
     text: [
       renderCountsTable(findings),
       input.summaryUrl ? link("Review summary", input.summaryUrl) : "",
