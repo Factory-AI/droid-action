@@ -93,6 +93,9 @@ spec:
     review_badges:
       description: "image, emoji, or text. Effective default: image."
       default: ""
+    review_labels:
+      description: "Experimental. priority (P0/P1/P2) or blocking (Blocking/Non-blocking). Effective default: priority."
+      default: ""
     review_reactions:
       description: "eyes / tada (clean) lifecycle awards; a failed run is explained in the review note instead. Default: true."
       default: ""
@@ -235,6 +238,7 @@ droid-review:
     REVIEW_SUMMARY: "$[[ inputs.review_summary ]]"
     REVIEW_SUMMARY_SECTIONS: "$[[ inputs.review_summary_sections ]]"
     REVIEW_BADGES: "$[[ inputs.review_badges ]]"
+    REVIEW_LABELS: "$[[ inputs.review_labels ]]"
     REVIEW_REACTIONS: "$[[ inputs.review_reactions ]]"
     REVIEW_CHECK_RUN: "$[[ inputs.review_check_run ]]"
     FAIL_ON_SEVERITY: "$[[ inputs.fail_on_severity ]]"

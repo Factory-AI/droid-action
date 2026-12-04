@@ -93,6 +93,8 @@ export type ReviewPromptSettings = {
   securitySeverityThreshold: ReviewUxConfig["security_severity_threshold"];
   securityBlockOnCritical: ReviewUxConfig["security_block_on_critical"];
   securityBlockOnHigh: ReviewUxConfig["security_block_on_high"];
+  /** Present only when the non-default labels are on, so default prompts are unchanged. */
+  labels?: "blocking";
 };
 
 /** Model-owned settings; callers may explicitly omit runtime-only policy. */
@@ -104,6 +106,7 @@ export type ModelReviewPromptSettings = Pick<
   | "ignorePaths"
   | "severityThreshold"
   | "securitySeverityThreshold"
+  | "labels"
 >;
 
 export interface ReviewPromptContext {

@@ -7,9 +7,12 @@ import type {
 } from "../validated/types";
 
 export type BadgeMode = "image" | "emoji" | "text";
+export type LabelMode = "priority" | "blocking";
 export type RenderOptions = {
   platform?: "github" | "gitlab";
   badges?: BadgeMode;
+  /** "blocking" shows P0/P1 as Blocking and P2 as Non-blocking. */
+  labels?: LabelMode;
   includeCategories?: boolean;
   includeAgentPrompts?: boolean;
   head?: string;

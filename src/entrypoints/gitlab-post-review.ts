@@ -699,6 +699,7 @@ async function run(): Promise<void> {
     base: mr.diff_refs.base_sha,
     repositoryUrl: mr.web_url.split("/-/merge_requests/")[0],
     badges: config.review_badges,
+    labels: config.review_labels,
     includeAgentPrompts: config.include_agent_prompts,
     includeCategories: config.review_category_chips,
   };

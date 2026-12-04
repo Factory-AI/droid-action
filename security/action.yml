@@ -79,6 +79,10 @@ inputs:
     description: "Severity badges: image (effective default), emoji, or text. Empty inherits base config."
     required: false
     default: ""
+  review_labels:
+    description: "Experimental finding labels: priority (effective default, P0/P1/P2) or blocking (Blocking/Non-blocking). Empty inherits base config."
+    required: false
+    default: ""
   review_reactions:
     description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
@@ -249,6 +253,7 @@ runs:
         REVIEW_SUMMARY: ${{ inputs.review_summary }}
         REVIEW_SUMMARY_SECTIONS: ${{ inputs.review_summary_sections }}
         REVIEW_BADGES: ${{ inputs.review_badges }}
+        REVIEW_LABELS: ${{ inputs.review_labels }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}

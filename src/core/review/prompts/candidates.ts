@@ -15,6 +15,7 @@
  */
 
 import { buildRepoGuidelinesSection } from "./guidelines";
+import { buildLabelsSection } from "./labels";
 import type { ReviewPromptContext } from "./types";
 import { fenced, redactSecrets } from "../render/helpers";
 
@@ -40,6 +41,8 @@ export function generateCandidatesPrompt(ctx: ReviewPromptContext): string {
     repoGuidelines,
     "candidates",
   );
+
+  const labelsSection = buildLabelsSection(ctx.reviewSettings, "candidates");
 
   const bodyFieldDescription = includeSuggestions
     ? "  - `body`: One short explanation-only paragraph, without the title or priority tag.\n" +
@@ -79,7 +82,7 @@ After all subagents complete (both code review and security-reviewer), merge the
 Your task: Review ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject} and generate a JSON file with **high-confidence, actionable** review comments that pinpoint genuine issues.
 
 ${skillInstruction}${securitySubagentInstruction}
-${guidelinesSection ? `\n${guidelinesSection}\n` : ""}
+${guidelinesSection ? `\n${guidelinesSection}\n` : ""}${labelsSection ? `\n${labelsSection}\n` : ""}
 <context>
 ${t.repoLabel}: ${repoOrProject}
 ${t.entityNumberLabel}: ${entityNumber}

@@ -36,6 +36,7 @@ describe("trusted base review configuration", () => {
       review_depth: "deep",
       review_summary: "comment",
       review_badges: "image",
+      review_labels: "priority",
       review_reactions: true,
       review_check_run: true,
       fail_on_severity: "",
