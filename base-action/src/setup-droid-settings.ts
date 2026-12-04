@@ -2,12 +2,15 @@ import { $ } from "bun";
 import { homedir } from "os";
 import { readFile, writeFile } from "fs/promises";
 
+/**
+ * Merges the settings input into droid/settings.json in factoryDir, the
+ * Factory config directory of the droid that runs next.
+ */
 export async function setupDroidSettings(
   settingsInput?: string,
-  homeDir?: string,
+  factoryDir = `${homedir()}/.factory`,
 ) {
-  const home = homeDir ?? homedir();
-  const settingsDir = `${home}/.factory/droid`;
+  const settingsDir = `${factoryDir}/droid`;
   const settingsPath = `${settingsDir}/settings.json`;
   console.log(`Setting up Droid settings at: ${settingsPath}`);
 

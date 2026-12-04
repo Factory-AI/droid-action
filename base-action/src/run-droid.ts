@@ -67,9 +67,9 @@ export function buildDroidEnv(
 
 /**
  * Removes MCP servers this run registered. `droid mcp add` stores each
- * server's env, GitHub token included, in ~/.factory/mcp.json, where a later
- * Droid run in the same job (the validator) would otherwise start them again
- * and could read the token.
+ * server's env, GitHub token included, in its config directory's mcp.json,
+ * where a later Droid run in the same job (the validator) would otherwise
+ * start them again and could read the token.
  */
 async function unregisterMcpServers(names: readonly string[]): Promise<void> {
   for (const name of names) {

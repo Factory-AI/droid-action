@@ -20,13 +20,15 @@
 # GITHUB_TOKEN: in before, with checks and pull requests write and contents
 # read; in after, also contents write, to publish a command's result; in
 # validate, read-only, as its droid exec can read this environment. before
+# and validate also need SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, the
+# Factory config directory and FACTORY_ENV of the session's droid. before
 # also needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_ACTOR as GitHub
-# Actions sets them, and SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, the
-# Factory config directory and FACTORY_ENV of the session's droid. It takes
-# action.yml's inputs as the environment variables its prepare step sets
-# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate needs FACTORY_API_KEY and runs
-# the droid on its PATH. after posts a review only with
-# VALIDATE_RESULT=succeeded, which says validate exited 0.
+# Actions sets them. It takes action.yml's inputs as the environment
+# variables its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...).
+# validate needs FACTORY_API_KEY and runs the droid on its PATH, with
+# FACTORY_ENV=$SESSION_FACTORY_ENV and its settings in $SESSION_FACTORY_DIR.
+# after posts a review only with VALIDATE_RESULT=succeeded, which says
+# validate exited 0.
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
@@ -279,8 +281,11 @@ validate() {
     echo "@droid $COMMAND_MODE has no validator pass; nothing to do."
     exit 0
   fi
-  [ -n "${FACTORY_API_KEY:-}" ] ||
-    fail DROID_VALIDATOR_ERROR_MESSAGE "FACTORY_API_KEY is required for the validator pass."
+  local name
+  for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
+    [ -n "${!name:-}" ] ||
+      fail DROID_VALIDATOR_ERROR_MESSAGE "$name is required for the validator pass."
+  done
   install_bun "$WORK_DIR" || fail DROID_VALIDATOR_ERROR_MESSAGE "Could not install bun."
 
   # As in action.yml, the validator gets no effort for the "default" label.
@@ -292,9 +297,12 @@ validate() {
     fail DROID_VALIDATOR_ERROR_MESSAGE "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi
   # An allowlisted environment, as in action.yml's validator step, so no
-  # GitHub credential reaches the validator.
+  # GitHub credential reaches the validator. Its droid runs in the session
+  # droid's environment and keeps its settings in the session droid's
+  # directory (base-action reads SESSION_FACTORY_DIR for them).
   local -a validator_env=(-i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP"
     FACTORY_API_KEY="$FACTORY_API_KEY" DROID_EXEC_RUN_TYPE="$DROID_EXEC_RUN_TYPE"
+    FACTORY_ENV="$SESSION_FACTORY_ENV" SESSION_FACTORY_DIR="$SESSION_FACTORY_DIR"
     FACTORY_DROID_AUTO_UPDATE_ENABLED=false
     INPUT_MAX_TURNS=40 INPUT_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
     INPUT_DROID_ARGS="$(value "$WORK_DIR/validator-prompt" droid_args)"

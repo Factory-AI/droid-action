@@ -525,6 +525,20 @@ describe("github/run-review.sh validate", () => {
     );
   });
 
+  it.each(["SESSION_FACTORY_DIR", "SESSION_FACTORY_ENV"])(
+    "runs nothing without %s and leaves after the reason",
+    (name) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const run = m.run("validate", { [name]: "" });
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
+      expect(fs.readFileSync(m.errorFile, "utf8")).toBe(
+        `${name} is required for the validator pass.\n`,
+      );
+    },
+  );
+
   it("clears an earlier attempt's error when it succeeds", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -560,6 +574,8 @@ describe("github/run-review.sh validate", () => {
       RUNNER_TEMP: m.runnerTemp,
       FACTORY_API_KEY: "fk-123",
       DROID_EXEC_RUN_TYPE: "droid-review",
+      FACTORY_ENV: "session-env",
+      SESSION_FACTORY_DIR: m.factoryDir,
       FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
       INPUT_MAX_TURNS: "40",
       INPUT_PROMPT_FILE: path.join(m.prompts, "droid-prompt.txt"),
