@@ -229,6 +229,7 @@ function machine() {
   fs.mkdirSync(runnerTemp);
   const home = path.join(root, "home");
   const sessionHome = path.join(root, "session-home");
+  const factoryDir = path.join(sessionHome, "factory-config");
   const tmp = path.join(root, "tmp");
   fs.mkdirSync(tmp);
   const log = path.join(root, "calls.log");
@@ -270,6 +271,7 @@ function machine() {
           GITHUB_TOKEN: part === "validate" ? READ_TOKEN : WRITE_TOKEN,
           GITHUB_RUN_ID: "run-1",
           GITHUB_ACTOR: "octocat",
+          SESSION_FACTORY_DIR: factoryDir,
           FACTORY_API_KEY: "fk-123",
           // What a caller passes after when validate exited 0.
           VALIDATE_RESULT: "succeeded",
@@ -316,6 +318,7 @@ function machine() {
     runnerTemp,
     home,
     sessionHome,
+    factoryDir,
     tmp,
     prompts,
     stateDir,
@@ -371,7 +374,7 @@ describe("github/run-review.sh before", () => {
     expect(fs.readdirSync(m.tmp)).toEqual([]);
     const readable = [
       ...filesUnder(m.runnerTemp),
-      ...filesUnder(m.home),
+      ...filesUnder(m.factoryDir),
       ...filesUnder(path.join(m.checkout, ".git")),
     ];
     expect(readable).toContain(m.stateFile);
@@ -382,7 +385,7 @@ describe("github/run-review.sh before", () => {
     expect(state).toContain('REVIEW_CONFIG_JSON={"review_depth":"shallow"}\n');
     expect(state).toContain("REVIEW_DEPTH=shallow\n");
     expect(
-      fs.existsSync(path.join(m.home, ".factory/droids/security-reviewer.md")),
+      fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
     ).toBe(true);
   });
 
@@ -464,18 +467,8 @@ describe("github/run-review.sh before", () => {
     const run = m.run("before");
     expect(run.status).toBe(1);
     expect(run.calls).toContain(
-      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=Could not copy the review droids into ${os.userInfo().username}'s ~/.factory/droids.`,
+      `lifecycle phase=finalize check=11 head=${HEAD} success=false error=Could not copy the review droids into ${m.factoryDir}/droids.`,
     );
-  });
-
-  it("copies the review droids into SESSION_FACTORY_DIR when the caller sets it", () => {
-    const m = machine();
-    const factoryDir = path.join(m.home, ".factory-dev");
-    expect(m.run("before", { SESSION_FACTORY_DIR: factoryDir }).status).toBe(0);
-    expect(
-      fs.existsSync(path.join(factoryDir, "droids/security-reviewer.md")),
-    ).toBe(true);
-    expect(fs.existsSync(path.join(m.home, ".factory"))).toBe(false);
   });
 
   it("names a failed diff copy on the check", () => {
@@ -503,6 +496,7 @@ describe("github/run-review.sh before", () => {
     "GITHUB_ACTOR",
     "GITHUB_EVENT_NAME",
     "GITHUB_EVENT_PATH",
+    "SESSION_FACTORY_DIR",
   ])("fails before doing anything without %s", (name) => {
     const m = machine();
     const run = m.run("before", { [name]: "" });
@@ -796,12 +790,10 @@ describe.skipIf(process.platform !== "linux")(
       expect(before.calls).toContain(
         `chown -R reviewer: -- ${m.prompts} ${m.checkout}\n`,
       );
-      // The droids are copied as the session user, into its HOME.
+      // The droids are copied as the session user, into SESSION_FACTORY_DIR.
       expect(before.calls).toContain("runuser reviewer token=unset sh -c");
       expect(
-        fs.existsSync(
-          path.join(m.sessionHome, ".factory/droids/security-reviewer.md"),
-        ),
+        fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
       ).toBe(true);
       expect(fs.existsSync(path.join(m.home, ".factory"))).toBe(false);
 

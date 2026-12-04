@@ -21,10 +21,11 @@
 # read; in after, also contents write, to publish a command's result; in
 # validate, read-only, as its droid exec can read this environment. before
 # also needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH and GITHUB_ACTOR as GitHub
-# Actions sets them, and takes action.yml's inputs as the environment variables
-# its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate needs
-# FACTORY_API_KEY and runs the droid on its PATH. after posts a review only
-# with VALIDATE_RESULT=succeeded, which says validate exited 0.
+# Actions sets them, and SESSION_FACTORY_DIR, the Factory config directory the
+# session's droid reads. It takes action.yml's inputs as the environment
+# variables its prepare step sets (AUTOMATIC_REVIEW, REVIEW_DEPTH...). validate
+# needs FACTORY_API_KEY and runs the droid on its PATH. after posts a review
+# only with VALIDATE_RESULT=succeeded, which says validate exited 0.
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,
@@ -37,14 +38,12 @@
 # droid-action and RUNNER_TEMP in directories only root can change (sticky
 # ones aside) that SESSION_USER can read. before hands the clone and the
 # session's files over to SESSION_USER after its git work. As SESSION_USER, it
-# copies the review droids into ~/.factory/droids for a review, or into the
-# droids directory of SESSION_FACTORY_DIR when the session's droid keeps its
-# user files elsewhere (a non-production Factory droid uses ~/.factory-dev),
-# and installs the security-engineer plugin for a full security scan. after
-# runs no git in the clone and reads what the session wrote as SESSION_USER.
-# Root runs only droid-action, bun from its HOME (installed from bun's release
-# after checking its SHA-256 when missing), and the git, gh, curl and unzip on
-# its PATH.
+# copies the review droids into $SESSION_FACTORY_DIR/droids for a review, and
+# installs the security-engineer plugin for a full security scan. after runs
+# no git in the clone and reads what the session wrote as SESSION_USER. Root
+# runs only droid-action, bun from its HOME (installed from bun's release after
+# checking its SHA-256 when missing), and the git, gh, curl and unzip on its
+# PATH.
 set -uo pipefail
 
 PART="${1:-}"
@@ -61,7 +60,8 @@ esac
 if [ "$PART" = before ]; then
   : "${GITHUB_EVENT_NAME:?must be the name of the GitHub event}" \
     "${GITHUB_EVENT_PATH:?must be a file holding the event payload}" \
-    "${GITHUB_ACTOR:?must be the login that sent the event}"
+    "${GITHUB_ACTOR:?must be the login that sent the event}" \
+    "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
@@ -243,10 +243,8 @@ before() {
     command_dir="$(dirname -- "$COMMAND_OUTPUT_PATH")"
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
     run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
-    local droids_dir="$SESSION_USER's ~/.factory/droids"
-    if [ -n "${SESSION_FACTORY_DIR:-}" ]; then droids_dir="$SESSION_FACTORY_DIR/droids"; fi
     copy_review_droids ||
-      fail PREPARE_ERROR "Could not copy the review droids into $droids_dir."
+      fail PREPARE_ERROR "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
     cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
       fail PREPARE_ERROR "Could not keep a copy of the PR diff for posting."
   else
