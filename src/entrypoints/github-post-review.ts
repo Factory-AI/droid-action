@@ -675,6 +675,7 @@ export async function run(
     model: process.env.REVIEW_MODEL || "default",
     reasoning: process.env.REASONING_EFFORT || undefined,
     badges: config.review_badges,
+    labels: config.review_labels,
     includeCategories: config.review_category_chips,
     includeAgentPrompts: config.include_agent_prompts,
     showDroppedFindings: config.show_dropped_findings,

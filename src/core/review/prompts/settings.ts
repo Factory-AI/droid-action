@@ -17,5 +17,8 @@ export function reviewPromptSettingsFromEnvironment(
     securitySeverityThreshold: config.security_severity_threshold,
     securityBlockOnCritical: config.security_block_on_critical,
     securityBlockOnHigh: config.security_block_on_high,
+    ...(config.review_labels === "blocking"
+      ? { labels: "blocking" as const }
+      : {}),
   };
 }

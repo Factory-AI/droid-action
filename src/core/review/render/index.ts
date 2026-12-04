@@ -9,7 +9,11 @@ import {
   type SeverityCounts,
 } from "../markers";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
-import type { FindingLocation, ReviewFinding } from "../validated/types";
+import type {
+  FindingLocation,
+  ReviewFinding,
+  ReviewSeverity,
+} from "../validated/types";
 import {
   details,
   duration,
@@ -28,6 +32,7 @@ import {
 import type {
   BadgeMode,
   CheckRunInput,
+  LabelMode,
   RenderOptions,
   ReviewRenderInput,
 } from "./types";
@@ -70,20 +75,34 @@ export function severityCounts(findings: ReviewFinding[]): SeverityCounts {
     { p0: 0, p1: 0, p2: 0, security: 0 },
   );
 }
+const BADGE_STYLES = {
+  P0: ["🔴", "red"],
+  P1: ["🟠", "orange"],
+  P2: ["🟡", "yellow"],
+  Blocking: ["🔴", "red"],
+  "Non-blocking": ["🟡", "yellow"],
+  Security: ["🔒", "blue"],
+} as const;
+type BadgeLabel = keyof typeof BADGE_STYLES;
+function severityLabel(
+  severity: ReviewSeverity,
+  labels: LabelMode = "priority",
+): Exclude<BadgeLabel, "Security"> {
+  if (labels !== "blocking") return severity;
+  return severity === "P2" ? "Non-blocking" : "Blocking";
+}
 export function renderBadge(
-  label: "P0" | "P1" | "P2" | "Security",
+  label: BadgeLabel,
   mode: BadgeMode = "image",
 ): string {
   if (mode === "text") return `\`${label}\``;
-  if (mode === "emoji")
-    return `${{ P0: "🔴", P1: "🟠", P2: "🟡", Security: "🔒" }[label]} ${label}`;
-  const color = { P0: "red", P1: "orange", P2: "yellow", Security: "blue" }[
-    label
-  ];
-  return `<sub><img alt="${label}" src="https://img.shields.io/badge/${label}-${color}" height="18" align="top"></sub>`;
+  const [emoji, color] = BADGE_STYLES[label];
+  if (mode === "emoji") return `${emoji} ${label}`;
+  // shields.io reads a single dash as the label/color separator.
+  return `<sub><img alt="${label}" src="https://img.shields.io/badge/${label.replace("-", "--")}-${color}" height="18" align="top"></sub>`;
 }
 function badges(f: ReviewFinding, options: RenderOptions): string {
-  return `${renderBadge(f.severity, options.badges)}${f.security ? ` ${renderBadge("Security", options.badges)}` : ""}`;
+  return `${renderBadge(severityLabel(f.severity, options.labels), options.badges)}${f.security ? ` ${renderBadge("Security", options.badges)}` : ""}`;
 }
 function plainTitle(f: ReviewFinding): string {
   const value = f.title.replace(/\s+/g, " ").replace(/\.+$/, "").trim();
@@ -151,30 +170,42 @@ function findingRow(
         ));
   return `- ${compact ? "" : `${badges(f, options)} `}${link(title(f), target)}${!compact && f.isNew ? " · New" : ""}${options.includeCategories && f.category ? ` · ${inlineCode(f.category)}` : ""}`;
 }
-export function renderCountsTable(findings: ReviewFinding[]): string {
-  if (!findings.length) return "";
+function labelCounts(
+  findings: ReviewFinding[],
+  labels?: LabelMode,
+): Array<[string, number]> {
   const c = severityCounts(findings);
-  return `| | P0 | P1 | P2 | Security |\n| --- | :-: | :-: | :-: | :------: |\n| **Open** | ${c.p0} | ${c.p1} | ${c.p2} | ${c.security} |`;
+  const counts = new Map<string, number>();
+  for (const [severity, count] of [
+    ["P0", c.p0],
+    ["P1", c.p1],
+    ["P2", c.p2],
+  ] as const) {
+    const label = severityLabel(severity, labels);
+    counts.set(label, (counts.get(label) ?? 0) + count);
+  }
+  return [...counts];
 }
-function compactCounts(findings: ReviewFinding[]): string {
-  const counts = severityCounts(findings);
-  return [
-    ["P0", counts.p0],
-    ["P1", counts.p1],
-    ["P2", counts.p2],
-    ["Security", counts.security],
-  ]
+export function renderCountsTable(
+  findings: ReviewFinding[],
+  labels?: LabelMode,
+): string {
+  if (!findings.length) return "";
+  const counts = labelCounts(findings, labels);
+  return `| | ${counts.map(([label]) => label).join(" | ")} | Security |\n| --- | ${counts.map(() => ":-:").join(" | ")} | :------: |\n| **Open** | ${counts.map(([, count]) => count).join(" | ")} | ${severityCounts(findings).security} |`;
+}
+function compactCounts(findings: ReviewFinding[], labels?: LabelMode): string {
+  const counts: Array<[string, number]> = [
+    ...labelCounts(findings, labels),
+    ["Security", severityCounts(findings).security],
+  ];
+  return counts
     .filter(([, count]) => count)
     .map(([label, count]) => `\`${label}: ${count}\``)
     .join(" · ");
 }
-function countBreakdown(findings: ReviewFinding[]): string {
-  const c = severityCounts(findings);
-  return [
-    ["P0", c.p0],
-    ["P1", c.p1],
-    ["P2", c.p2],
-  ]
+function countBreakdown(findings: ReviewFinding[], labels?: LabelMode): string {
+  return labelCounts(findings, labels)
     .filter(([, count]) => count)
     .map(([name, count]) => `${count} ${name}`)
     .join(", ");
@@ -314,7 +345,7 @@ function inlineCommentBody(
       ? details(
           "Fix with an agent",
           fenced(
-            `${UNTRUSTED_FINDING_PREAMBLE}\n\n${locationLabel(findingLocation(finding))} (${finding.severity})\n${finding.agent_prompt}`,
+            `${UNTRUSTED_FINDING_PREAMBLE}\n\n${locationLabel(findingLocation(finding))} (${severityLabel(finding.severity, options.labels)})\n${finding.agent_prompt}`,
           ),
         )
       : "",
@@ -509,7 +540,7 @@ function reviewSummaryBody(
       ? `🔒 Security review: ${security.length ? `${pluralize(security.length, "finding")}${highestSecurity ? ` (${highestSecurity[0]!.toUpperCase()}${highestSecurity.slice(1)})` : ""}` : "no findings"}.`
       : "",
     selected(input, "findings") && findings.length
-      ? `**${pluralize(findings.length, "open finding")}** · ${compactCounts(findings)}`
+      ? `**${pluralize(findings.length, "open finding")}** · ${compactCounts(findings, input.labels)}`
       : "",
     selected(input, "findings") && inline.length
       ? inline.map((f) => findingRow(f, input, compactRows)).join("\n")
@@ -554,7 +585,7 @@ function reviewSummaryBody(
       ? details(
           "Fix with an agent",
           fenced(
-            `${UNTRUSTED_FINDING_PREAMBLE}\n\n${findings.map((f, i) => `${i + 1}. ${locationLabel(findingLocation(f))} (${f.severity}) ${f.title}\n${f.agent_prompt || f.body}`).join("\n\n")}`,
+            `${UNTRUSTED_FINDING_PREAMBLE}\n\n${findings.map((f, i) => `${i + 1}. ${locationLabel(findingLocation(f))} (${severityLabel(f.severity, input.labels)}) ${f.title}\n${f.agent_prompt || f.body}`).join("\n\n")}`,
           ),
         )
       : "",
@@ -580,7 +611,7 @@ function reviewBody(input: ReviewRenderInput): string {
   );
   return [
     encodeReviewMarker({ head: input.head ?? "unknown" }),
-    `**Droid found ${pluralize(findings.length, "issue")}**${findings.length ? ` (${countBreakdown(findings)})` : ""} in ${sha(input.head)}.${input.summaryUrl ? ` ${link("Summary", input.summaryUrl)}` : ""}`,
+    `**Droid found ${pluralize(findings.length, "issue")}**${findings.length ? ` (${countBreakdown(findings, input.labels)})` : ""} in ${sha(input.head)}.${input.summaryUrl ? ` ${link("Summary", input.summaryUrl)}` : ""}`,
   ].join("\n\n");
 }
 export function renderStaleReviewBody(
@@ -609,7 +640,7 @@ function checkRunOutput(input: CheckRunInput): {
               ? input.skipReason
               : `Review skipped${input.skipReason ? ` (${input.skipReason})` : ""}`
             : findings.length
-              ? `Found ${pluralize(findings.length, "issue")} (${countBreakdown(findings)})`
+              ? `Found ${pluralize(findings.length, "issue")} (${countBreakdown(findings, input.labels)})`
               : "No issues found";
   const steps = input.steps
     ?.map(
@@ -629,7 +660,7 @@ function checkRunOutput(input: CheckRunInput): {
         ? prose(input.skipReason ?? "Review skipped.")
         : transparency(input, findings)),
     text: [
-      renderCountsTable(findings),
+      renderCountsTable(findings, input.labels),
       input.summaryUrl ? link("Review summary", input.summaryUrl) : "",
       encodeSeverityMarker(severityCounts(findings)),
     ]
@@ -671,7 +702,7 @@ function securityReportBody(input: ReviewRenderInput): string {
     "## Droid security review",
     `${pluralize(findings.length, "validated security finding")} from the original scan${source ? ` at ${sha(source)}${provenance?.sourceRevisionTrusted ? " (recorded before patching)" : " (reported revision, not independently bound)"}` : " (original revision not recorded; locations are unbound)"}.`,
     findings.length
-      ? `### Findings index\n\n${findings.map((f, i) => `- ${link(title(f), `#droid-security-${i + 1}`)} · ${f.severity}`).join("\n")}`
+      ? `### Findings index\n\n${findings.map((f, i) => `- ${link(title(f), `#droid-security-${i + 1}`)} · ${severityLabel(f.severity, input.labels)}`).join("\n")}`
       : "",
     ...findings.map(
       (f, i) =>

@@ -16,6 +16,7 @@
  */
 
 import { buildRepoGuidelinesSection } from "./guidelines";
+import { buildLabelsSection } from "./labels";
 import type { ReviewPromptContext, ReviewTerminology } from "./types";
 import { fenced, redactSecrets } from "../render/helpers";
 
@@ -120,13 +121,14 @@ export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
     repoGuidelines,
     "validator",
   );
+  const labelsSection = buildLabelsSection(ctx.reviewSettings, "validator");
 
   return redactSecrets(`You are validating candidate review comments for ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject}.
 
 IMPORTANT: This is Phase 2 (validator) of a two-pass review pipeline.
 
 ${skillInstruction}
-${guidelinesSection ? `\n${guidelinesSection}\n` : ""}
+${guidelinesSection ? `\n${guidelinesSection}\n` : ""}${labelsSection ? `\n${labelsSection}\n` : ""}
 ### Context
 
 * ${t.repoLabel}: ${repoOrProject}

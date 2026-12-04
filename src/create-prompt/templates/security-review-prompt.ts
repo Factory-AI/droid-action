@@ -1,4 +1,6 @@
+import { buildLabelsSection } from "../../core/review/prompts/labels";
 import { forkPrSourceNote } from "../fork-notice";
+import { githubReviewPromptSettingsFromEnvironment } from "../review-settings";
 import type { PreparedContext } from "../types";
 
 export function generateSecurityCandidatesPrompt(
@@ -29,6 +31,10 @@ export function generateSecurityCandidatesPrompt(
     "$RUNNER_TEMP/droid-prompts/review_candidates.json";
 
   const sourceNote = forkPrSourceNote(context.prBranchData, prBaseRef);
+  const labelsSection = buildLabelsSection(
+    githubReviewPromptSettingsFromEnvironment(),
+    "candidates",
+  );
 
   return `You are a senior security engineer performing a security-focused code review.
 
@@ -48,7 +54,7 @@ Precomputed data files:
 - Full PR Diff: \`${diffPath}\`
 - Existing Comments: \`${commentsPath}\`
 </context>
-${sourceNote ? `\n${sourceNote}\n` : ""}
+${sourceNote ? `\n${sourceNote}\n` : ""}${labelsSection ? `\n${labelsSection}\n` : ""}
 <output_spec>
 Write output to \`${reviewCandidatesPath}\` using this exact schema:
 

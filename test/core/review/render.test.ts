@@ -9,7 +9,9 @@ import {
   pluralize,
   redactSecrets,
   relativeTime,
+  renderCheckRun,
   renderInlineComment,
+  renderReviewBody,
   renderReviewSummary,
   renderStepSummary,
   safeDiagram,
@@ -33,6 +35,54 @@ describe("review render templates", () => {
       expect(body).not.toContain("👎");
     });
   }
+  it("shows Blocking and Non-blocking in place of P0/P1/P2 when labels are blocking", () => {
+    const findings = (["P0", "P1", "P2"] as const).map((severity) => ({
+      ...normalizeFinding({
+        title: `Finding ${severity}`,
+        severity,
+        path: "src/a.ts",
+        line: 3,
+        body: "Body.",
+        agent_prompt: "Fix it.",
+      }),
+      isNew: true,
+    }));
+    const input = {
+      state: "findings" as const,
+      findings,
+      head: "a".repeat(40),
+      labels: "blocking" as const,
+    };
+
+    const summary = renderReviewSummary(input);
+    expect(summary).toContain("`Blocking: 2` · `Non-blocking: 1`");
+    expect(summary).toContain("src/a.ts:3 (Non-blocking) Finding P2");
+    expect(summary).not.toMatch(/alt="P[012]"/);
+
+    const inline = renderInlineComment(findings[2]!, input);
+    expect(inline).toContain(
+      '<img alt="Non-blocking" src="https://img.shields.io/badge/Non--blocking-yellow"',
+    );
+    expect(inline).toContain("src/a.ts:3 (Non-blocking)");
+    // Stored severity is unchanged, so thresholds and comment readers keep working.
+    expect(inline).toContain('"sev":"P2"');
+    expect(
+      renderInlineComment(findings[0]!, { ...input, badges: "emoji" }),
+    ).toContain("🔴 Blocking **Finding P0**");
+    expect(
+      renderInlineComment(findings[1]!, { ...input, badges: "text" }),
+    ).toContain("`Blocking` **Finding P1**");
+
+    expect(renderReviewBody(input)).toContain("(2 Blocking, 1 Non-blocking)");
+    const check = renderCheckRun(input);
+    expect(check.title).toBe("Found 3 issues (2 Blocking, 1 Non-blocking)");
+    expect(check.text).toContain(
+      "| | Blocking | Non-blocking | Security |\n| --- | :-: | :-: | :------: |\n| **Open** | 2 | 1 | 0 |",
+    );
+    expect(renderCheckRun({ ...input, labels: undefined }).title).toBe(
+      "Found 3 issues (1 P0, 1 P1, 1 P2)",
+    );
+  });
   it("omits empty sections and counts in a clean review", () => {
     const body = renderReviewSummary({
       state: "clean",

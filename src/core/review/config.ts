@@ -29,6 +29,7 @@ const configSchema = z
       "details",
     ]),
     review_badges: z.enum(["image", "emoji", "text"]).default("image"),
+    review_labels: z.enum(["priority", "blocking"]).default("priority"),
     review_reactions: z.boolean().default(true),
     review_check_run: z.boolean().default(true),
     fail_on_severity: z.enum(["", "P0", "P1", "P2"]).default(""),
@@ -313,6 +314,15 @@ export function reviewConfigEnvironment(
     ),
     REVIEW_CONFIG_JSON: JSON.stringify(config),
   };
+}
+
+/** Settings as written into prompts; the default label mode is left out so default prompts do not change. */
+export function reviewConfigForPrompt<
+  T extends Partial<Pick<ReviewUxConfig, "review_labels">>,
+>(config: T): T | Omit<T, "review_labels"> {
+  if (config.review_labels !== "priority") return config;
+  const { review_labels: _, ...rest } = config;
+  return rest;
 }
 
 export function shouldIgnoreReviewPath(

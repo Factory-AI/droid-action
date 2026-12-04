@@ -1,3 +1,4 @@
+import type { ReviewUxConfig } from "../config";
 import type { ReviewState } from "../markers";
 import type { SecurityReportProvenance } from "../security-report";
 import type {
@@ -7,9 +8,12 @@ import type {
 } from "../validated/types";
 
 export type BadgeMode = "image" | "emoji" | "text";
+export type LabelMode = ReviewUxConfig["review_labels"];
 export type RenderOptions = {
   platform?: "github" | "gitlab";
   badges?: BadgeMode;
+  /** "blocking" shows P0/P1 as Blocking and P2 as Non-blocking. */
+  labels?: LabelMode;
   includeCategories?: boolean;
   includeAgentPrompts?: boolean;
   head?: string;

@@ -11,5 +11,6 @@ export function githubReviewPromptSettingsFromEnvironment(): ModelReviewPromptSe
     ignorePaths: settings.ignorePaths,
     severityThreshold: settings.severityThreshold,
     securitySeverityThreshold: settings.securitySeverityThreshold,
+    ...(settings.labels ? { labels: settings.labels } : {}),
   };
 }
