@@ -440,6 +440,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // a bounded tail of stderr as an error-message fallback.
   const STDERR_TAIL_LIMIT = 1500;
   let stderrTail = "";
+  // The CLI names a rejected --model on the first line of stderr, before a
+  // list of available models that can outgrow the tail.
+  let invalidModelSeen = false;
   // In stream-json mode a fatal agent-loop error (402 usage limit, 403 model
   // policy, provider outage) is reported as
   // `{type:"error",source:"agent_loop",message}` before the process exits
@@ -450,10 +453,12 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // retry loop would otherwise be narrowed to their initial values.
   const getLastResultEvent = (): ResultEvent | null => lastResultEvent;
   const getStderrTail = (): string => stderrTail;
+  const getInvalidModelSeen = (): boolean => invalidModelSeen;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
 
   const runDroidOnce = (): Promise<number> => {
     stderrTail = "";
+    invalidModelSeen = false;
     lastAgentLoopError = null;
     const turns = createTurnCounter();
     let turnLimitHit = false;
@@ -484,6 +489,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       const text = redactCredentials(chunk);
       process.stderr.write(text);
       stderrTail = (stderrTail + text).slice(-STDERR_TAIL_LIMIT);
+      invalidModelSeen ||= isInvalidModelError(text);
     };
     // Redact whole lines so a credential split across two chunks still matches.
     let stderrBuffer = "";
@@ -624,11 +630,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           // review keeps its tier and the user sees no fallback note.
           const currentModel = getModelArg(currentDroidArgs);
           const legacyModel = getLegacyTierAliasModel(currentModel);
-          if (
-            lastExitCode !== 0 &&
-            legacyModel &&
-            isInvalidModelError(getStderrTail())
-          ) {
+          if (lastExitCode !== 0 && legacyModel && getInvalidModelSeen()) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
@@ -661,7 +663,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               isModelPolicyError(resultEvent.result)) ||
             isModelPolicyError(agentLoopError) ||
             isModelPolicyError(getStderrTail());
-          const invalidModel = isInvalidModelError(getStderrTail());
+          const invalidModel = getInvalidModelSeen();
           if (
             !modelArgsStripped &&
             (policyBlocked || invalidModel) &&
