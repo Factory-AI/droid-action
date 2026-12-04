@@ -610,6 +610,45 @@ describe("review UX production boundaries", () => {
     expect(threads[0]?.resolved).toBe(true);
   });
 
+  it("trusts the bot that GitHub's GraphQL API names without [bot], and not a user of that name", async () => {
+    const graphqlLogin = BOT.replace(/\[bot\]$/, "");
+    const root = (nodeId: string, databaseId: number, __typename: string) => {
+      const node = thread();
+      return {
+        ...node,
+        id: nodeId,
+        comments: {
+          nodes: node.comments.nodes.map((comment) => ({
+            ...comment,
+            databaseId,
+            author: { __typename, login: graphqlLogin, databaseId: 77 },
+          })),
+        },
+      };
+    };
+    const api = boundary(() =>
+      Response.json({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [root("bot", 31, "Bot"), root("user", 32, "User")],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      }),
+    );
+    const threads = await listDroidThreads({
+      octokit: api.octokit,
+      owner: "base",
+      repo: "repo",
+      prNumber: 7,
+    });
+    expect(threads.map((found) => found.commentId)).toEqual([31]);
+  });
+
   it("warns once across forbidden metadata writes and still removes running eyes", async () => {
     const api = reviewBoundary({ forbidden: true });
     const run = lifecycle();
