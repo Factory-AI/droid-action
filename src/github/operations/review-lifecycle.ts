@@ -1069,6 +1069,9 @@ export async function advanceReviewLifecycle(options: {
     checkId: run.checkId,
     status: "in_progress",
     ...output,
+    // A hosted run's before opens the check before its session exists, so
+    // the link REVIEW_JOB_URL names can change between parts.
+    jobUrl: reviewJobUrl(run),
     warn: lifecycleWarning(run),
   });
   await saveReviewLifecycle(run);
@@ -1221,6 +1224,7 @@ export async function finishReviewLifecycle(options: {
     status: "completed",
     conclusion,
     ...output,
+    jobUrl: reviewJobUrl(run),
     warn,
   });
   if (config.review_reactions && run.reaction && !run.superseded) {

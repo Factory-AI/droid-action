@@ -182,6 +182,7 @@ export async function updateReviewCheck(options: {
   title: string;
   summary: string;
   text?: string;
+  jobUrl?: string;
   warn: (message: string) => void;
 }): Promise<void> {
   if (!options.checkId) return;
@@ -192,6 +193,7 @@ export async function updateReviewCheck(options: {
         repo: options.repo,
         check_run_id: options.checkId!,
         status: options.status,
+        ...(options.jobUrl ? { details_url: options.jobUrl } : {}),
         ...(options.status === "completed"
           ? {
               conclusion: options.conclusion ?? "neutral",

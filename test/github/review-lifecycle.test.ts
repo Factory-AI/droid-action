@@ -1899,6 +1899,21 @@ describe("review lifecycle production boundaries", () => {
       `[View job](${url})`,
     ]);
   });
+  it("moves the check to the job link a later part names", async () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/automations/a1";
+    const f = fixture([]);
+    await f.prepare();
+    const prepared = f.calls.filter((call) => call.method === "checkUpdate");
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+    await f.post([]);
+    const updates = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .slice(prepared.length);
+    expect(updates.at(-1)?.input.status).toBe("completed");
+    expect(new Set(updates.map((call) => call.input.details_url))).toEqual(
+      new Set(["https://app.factory.ai/sessions/s1"]),
+    );
+  });
   const FALLBACK_NOTE =
     "The code review model `x` is not allowed by your organization's model policy.";
   const RENDERED_NOTE =
