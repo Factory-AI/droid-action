@@ -26,12 +26,17 @@ async function exchangeForAppToken(
 ): Promise<string> {
   // Without a body the endpoint mints a token with every permission the app
   // holds. An endpoint that predates narrowing ignores the body the same way.
+  // The Factory API key lets the endpoint check that the key's organization
+  // owns this repository's installation; an endpoint that predates the check
+  // ignores the header.
+  const factoryApiKey = process.env.FACTORY_API_KEY;
   const response = await fetch(
     "https://app.factory.ai/api/github/token-exchange",
     {
       method: "POST",
       headers: {
         Authorization: `Bearer ${oidcToken}`,
+        ...(factoryApiKey && { "x-factory-api-key": factoryApiKey }),
         ...(permissions && { "Content-Type": "application/json" }),
       },
       ...(permissions && { body: JSON.stringify({ permissions }) }),
