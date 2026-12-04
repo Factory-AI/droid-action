@@ -918,7 +918,6 @@ runs:
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_HEAD_SHA="${REVIEW_HEAD_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
-          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_RUNTIME_SHA256="${REVIEW_RUNTIME_SHA256:-}" \
           REVIEW_RUNTIME_PATH="${REVIEW_RUNTIME_PATH:-}" \
           REVIEW_PUBLISHER_SHA256="${REVIEW_PUBLISHER_SHA256:-}" \
@@ -951,7 +950,6 @@ runs:
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
-        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         REVIEW_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         REVIEW_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         REVIEW_PUBLISHER_SHA256: ${{ steps.prepare.outputs.review_validator_publisher_sha256 }}
@@ -1041,7 +1039,6 @@ runs:
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_HEAD_SHA="${REVIEW_HEAD_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
-          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_RUNTIME_SHA256="${REVIEW_RUNTIME_SHA256:-}" \
           REVIEW_RUNTIME_PATH="${REVIEW_RUNTIME_PATH:-}" \
           REVIEW_PUBLISHER_SHA256="${REVIEW_PUBLISHER_SHA256:-}" \
@@ -1083,7 +1080,6 @@ runs:
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
-        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         REVIEW_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         REVIEW_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         REVIEW_PUBLISHER_SHA256: ${{ steps.prepare.outputs.review_runner_publisher_sha256 }}

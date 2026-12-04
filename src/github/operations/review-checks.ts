@@ -86,7 +86,6 @@ export async function optionalGitHubOperation<T>(
   }
 }
 
-/** A configured name is used as given, for security-only runs too. */
 export function reviewCheckName(securityOnly?: boolean): string {
   return (
     reviewCheckNameFromEnvironment() ??
@@ -207,7 +206,7 @@ export async function updateReviewCheck(options: {
           : {}),
         output: {
           title: options.title,
-          summary: options.summary || reviewCheckName(),
+          summary: options.summary || "Droid Review",
           ...(options.text ? { text: options.text } : {}),
         },
       }),

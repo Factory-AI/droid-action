@@ -240,33 +240,23 @@ function readJson(body: string, name: string): Record<string, unknown> | null {
 }
 
 /** Check names of the summary markers in `body`; null is the unnamed marker. */
-function summaryMarkerNames(body: string): Array<string | null> {
-  return topLevelComments(body).flatMap((comment) => {
-    const match = SUMMARY_MARKER_PATTERN.exec(comment);
-    if (!match) return [];
-    if (!match[1]) return [null];
-    try {
-      return [decodeURIComponent(match[1])];
-    } catch {
-      // A hand-edited, undecodable name belongs to no check.
-      return [];
-    }
-  });
-}
-
 /** Whether `body` is the summary of exactly this check: named or not, never another. */
 export function hasSummaryMarker(
   body: string,
   checkName = reviewCheckNameFromEnvironment(),
 ): boolean {
-  return summaryMarkerNames(body).includes(checkName ?? null);
+  const name = checkName ? encodeURIComponent(checkName) : undefined;
+  return topLevelComments(body).some((comment) => {
+    const match = SUMMARY_MARKER_PATTERN.exec(comment);
+    return match !== null && match[1] === name;
+  });
 }
 
 /** The summary marker `body` carries, whichever check it names. */
 export function summaryMarkerIn(body: string): string | undefined {
-  const [name] = summaryMarkerNames(body);
-  if (name === undefined) return undefined;
-  return name === null ? SUMMARY_MARKER : summaryMarker(name);
+  return topLevelComments(body).find((comment) =>
+    SUMMARY_MARKER_PATTERN.test(comment),
+  );
 }
 export function encodeReviewState(state: ReviewState): string {
   return jsonMarker("droid-review-state:v1", {
