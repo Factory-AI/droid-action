@@ -9,6 +9,7 @@ import {
 
 const originalFetch = globalThis.fetch;
 const originalApiKey = process.env.FACTORY_API_KEY;
+const originalApiBaseUrl = process.env.FACTORY_API_BASE_URL;
 
 function mockFetch(handler: () => Promise<Response> | Response) {
   globalThis.fetch = Object.assign(async () => handler(), {
@@ -32,6 +33,11 @@ afterEach(() => {
     delete process.env.FACTORY_API_KEY;
   } else {
     process.env.FACTORY_API_KEY = originalApiKey;
+  }
+  if (originalApiBaseUrl === undefined) {
+    delete process.env.FACTORY_API_BASE_URL;
+  } else {
+    process.env.FACTORY_API_BASE_URL = originalApiBaseUrl;
   }
 });
 
@@ -259,6 +265,59 @@ describe("fetchModelPolicy", () => {
   });
 });
 
+describe("fetchModelPolicy Factory API host", () => {
+  function recordingFetch() {
+    const urls: string[] = [];
+    globalThis.fetch = Object.assign(
+      async (input: string | URL | Request) => {
+        urls.push(String(input));
+        return managedSettingsResponse({ allowAllFactoryModels: true });
+      },
+      { preconnect: () => {} },
+    ) as unknown as typeof fetch;
+    return urls;
+  }
+
+  it("uses the default Factory host when FACTORY_API_BASE_URL is unset", async () => {
+    delete process.env.FACTORY_API_BASE_URL;
+    const urls = recordingFetch();
+
+    expect(await fetchModelPolicy("fk-test")).not.toBeNull();
+    expect(urls).toEqual([
+      "https://app.factory.ai/api/organization/managed-settings",
+    ]);
+  });
+
+  it("uses a Factory host from FACTORY_API_BASE_URL", async () => {
+    process.env.FACTORY_API_BASE_URL = "https://test.api.factory.ai/";
+    const urls = recordingFetch();
+
+    expect(await fetchModelPolicy("fk-test")).not.toBeNull();
+    expect(urls).toEqual([
+      "https://test.api.factory.ai/api/organization/managed-settings",
+    ]);
+  });
+
+  it.each(["https://evil.example", "https://factory.ai.evil.com"])(
+    "sends nothing to %s and proceeds without a policy",
+    async (url) => {
+      process.env.FACTORY_API_BASE_URL = url;
+      const urls = recordingFetch();
+      const warnings: string[] = [];
+      const originalWarn = console.warn;
+      console.warn = (message: string) => warnings.push(message);
+      try {
+        expect(await fetchModelPolicy("fk-test")).toBeNull();
+      } finally {
+        console.warn = originalWarn;
+      }
+      expect(urls).toEqual([]);
+      expect(warnings.join("\n")).toContain(
+        `Refusing to send the Factory API key to ${url}`,
+      );
+    },
+  );
+});
 describe("applyModelPolicyFallback", () => {
   const options = { flowLabel: "code review", modelInputName: "review_model" };
 

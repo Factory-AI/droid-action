@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { isAbsolute, join, resolve } from "path";
+import { assertFactoryApiHosts } from "./utils/factory-api-url";
 
 export type CommandProfile = {
   cwd: string;
@@ -18,6 +19,8 @@ export type CommandProfile = {
 export async function createCommandProfile(
   mode: "fix" | "question",
 ): Promise<CommandProfile> {
+  // GitLab commands build a profile without going through validate-env.
+  assertFactoryApiHosts(process.env);
   const root = await mkdtemp(join(tmpdir(), "droid-command-profile-"));
   const cleanup = () => rm(root, { recursive: true, force: true });
   try {
