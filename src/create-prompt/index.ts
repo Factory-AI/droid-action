@@ -82,7 +82,7 @@ export function prepareContext(
   reviewArtifacts?: ReviewArtifacts,
 ): PreparedContext {
   const repository = context.repository.full_name;
-  const triggerPhrase = context.inputs.triggerPhrase || "@droid";
+  const triggerPhrase = context.inputs.triggerPhrase || "/droid";
 
   const commonFields: CommonFields = {
     repository,

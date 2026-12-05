@@ -117,7 +117,7 @@ type ParsedMention = { command: ParsedCommand; fallback: boolean };
 function parseMentions(text: string): ParsedMention[] {
   if (!text) return [];
   const visible = withoutMarkdownCode(text);
-  const mentions = [...visible.matchAll(/(?<![\w@/])@droid(?![\w-])/gi)];
+  const mentions = [...visible.matchAll(/(?<![\w@/])[@/]droid(?![\w-])/gi)];
   return mentions.map((mention): ParsedMention => {
     const start = mention.index!;
     const mentionEnd = start + mention[0].length;

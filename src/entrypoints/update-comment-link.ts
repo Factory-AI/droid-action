@@ -64,7 +64,7 @@ export async function run() {
                 process.env.DROID_VALIDATOR_ERROR_MESSAGE ||
                 process.env.DROID_ERROR_MESSAGE ||
                 process.env.PREPARE_ERROR ||
-                "The review failed. Check the job log and retry with @droid review."
+                "The review failed. Check the job log and retry with /droid review."
               : lifecycle.renderInput
                 ? undefined
                 : "The review stopped before validated results were posted.",

@@ -17,7 +17,7 @@ What you get, matching the GitLab and GitHub integrations:
 - Draft pull requests are skipped unless `REVIEW_DRAFTS=true`. A skipped draft gets no `droid-review` build status.
 - An optional `droid-review` commit build status for merge enforcement (`BUILD_STATUS=true`).
 
-`@droid` mentions in PR comments are not supported on Bitbucket.
+`/droid` mentions in PR comments are not supported on Bitbucket.
 
 ## How it runs
 

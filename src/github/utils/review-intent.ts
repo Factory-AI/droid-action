@@ -9,7 +9,7 @@ import {
 
 /** The command the parser keyed on, without separators or later description prose. */
 function commandKey(command: ParsedCommand): string {
-  const named = command.raw.replace(/^@droid/i, "");
+  const named = command.raw.replace(/^[@/]droid/i, "");
   const words =
     command.command === "unknown" && !named.trim()
       ? /^[^\s,:;.!?]*/.exec(command.text ?? "")![0]
@@ -26,7 +26,7 @@ function commandKey(command: ParsedCommand): string {
 }
 
 /**
- * A description keeps its @droid mentions across pushes and edits, so a body
+ * A description keeps its /droid mentions across pushes and edits, so a body
  * command is new only when this event opened the entity or edited it in.
  */
 export function isNewBodyCommand(

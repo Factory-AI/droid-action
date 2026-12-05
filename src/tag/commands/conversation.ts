@@ -38,17 +38,17 @@ export function renderCommandHelp(context: ParsedGitHubContext): string {
 
 | Command | What it does |
 | --- | --- |
-| \`@droid\` or \`@droid review\` | Review new changes (full on the first run) |
-| \`@droid review --full\` | Re-review the full PR |
-| \`@droid review <focus text>\` | Focus on a particular concern |
-| \`@droid security\` or \`@droid review security\` | Review security |
-| \`@droid security --full\` | Full repository security report |
-| \`@droid fix\` | Fix this finding in its thread, or all open findings at PR level |
-| \`@droid <question>\` in a Droid finding thread | Answer in that thread, without a new review |
-| \`@droid resolve\` | Resolve all Droid finding threads |
-| \`@droid pause\` / \`@droid resume\` | Pause / resume automatic reviews |
-| \`@droid fill\` | Update only Droid's generated description block |
-| \`@droid help\` | Show this table and current configuration |
+| \`/droid\` or \`/droid review\` | Review new changes (full on the first run) |
+| \`/droid review --full\` | Re-review the full PR |
+| \`/droid review <focus text>\` | Focus on a particular concern |
+| \`/droid security\` or \`/droid review security\` | Review security |
+| \`/droid security --full\` | Full repository security report |
+| \`/droid fix\` | Fix this finding in its thread, or all open findings at PR level |
+| \`/droid <question>\` in a Droid finding thread | Answer in that thread, without a new review |
+| \`/droid resolve\` | Resolve all Droid finding threads |
+| \`/droid pause\` / \`/droid resume\` | Pause / resume automatic reviews |
+| \`/droid fill\` | Update only Droid's generated description block |
+| \`/droid help\` | Show this table and current configuration |
 
 <sub>Depth: ${config.review_depth} · Incremental: ${config.review_incremental} · Auto-resolve: ${config.review_auto_resolve} · Auto-run limit: ${config.review_max_auto_runs || "unlimited"} · Fix mode: ${config.fix_mode}</sub>`;
 }
@@ -176,7 +176,7 @@ export async function prepareConversationCommand(options: {
   const { context, octokit, command } = options;
   if (["help", "unknown"].includes(command.command) || !context.isPR) {
     if (!isNewBodyCommand(context, command)) {
-      console.log("The description's @droid mention is unchanged; no reply");
+      console.log("The description's /droid mention is unchanged; no reply");
       return completed("body_command_unchanged");
     }
     await replyToCommand(octokit, context, renderCommandHelp(context));
@@ -193,7 +193,7 @@ export async function prepareConversationCommand(options: {
       octokit,
       context,
       command.command === "pause"
-        ? "Automatic reviews are paused for this PR. Comment `@droid resume` to restart them. Manual reviews still work."
+        ? "Automatic reviews are paused for this PR. Comment `/droid resume` to restart them. Manual reviews still work."
         : "Automatic reviews are enabled again for this PR.",
     );
     return completed("review_control");
@@ -218,7 +218,7 @@ export async function prepareConversationCommand(options: {
       octokit,
       context,
       fix
-        ? "No open Droid findings were found for this request. Run `@droid review` first."
+        ? "No open Droid findings were found for this request. Run `/droid review` first."
         : renderCommandHelp(context),
     );
     return completed("no_droid_thread");
@@ -236,7 +236,7 @@ export async function prepareConversationCommand(options: {
     await replyToCommand(
       octokit,
       context,
-      "`@droid fix` is disabled by `fix_mode: off`. Use the finding's AI-agent prompt to apply a fix manually.",
+      "`/droid fix` is disabled by `fix_mode: off`. Use the finding's AI-agent prompt to apply a fix manually.",
     );
     return completed("fix_disabled");
   }

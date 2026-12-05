@@ -46,7 +46,7 @@ export function chooseFixTarget(input: {
   fork: boolean;
 }): "commit" | "pr" {
   if (input.mode === "off")
-    throw new Error("@droid fix is disabled by fix_mode: off");
+    throw new Error("/droid fix is disabled by fix_mode: off");
   if (!input.writable)
     throw new Error(
       input.fork

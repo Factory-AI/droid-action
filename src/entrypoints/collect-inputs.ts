@@ -3,7 +3,7 @@ import { REVIEW_CONFIG_KEYS } from "../core/review/config";
 
 export function collectActionInputsPresence(): void {
   const inputDefaults: Record<string, string> = {
-    trigger_phrase: "@droid",
+    trigger_phrase: "/droid",
     assignee_trigger: "",
     label_trigger: "",
     base_branch: "",

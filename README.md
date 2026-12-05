@@ -2,11 +2,11 @@
 
 This GitHub Action powers the Factory **Droid** app. It watches your pull requests for supported commands and runs a full Droid Exec session to help you ship faster:
 
-- `@droid fill` — turns a bare pull request into a polished description that matches your template or our opinionated fallback.
-- `@droid review` — performs an automated code review, surfaces potential bugs, and leaves inline comments directly on the diff.
-- `@droid security` — performs an automated security review using STRIDE methodology, identifying vulnerabilities and suggesting fixes.
-- `@droid security --full` — performs a full repository security scan and creates a PR with the report.
-- `@droid fix` — verifies open findings and publishes focused fixes to an authorized PR branch, or opens a stacked PR.
+- `/droid fill` — turns a bare pull request into a polished description that matches your template or our opinionated fallback.
+- `/droid review` — performs an automated code review, surfaces potential bugs, and leaves inline comments directly on the diff.
+- `/droid security` — performs an automated security review using STRIDE methodology, identifying vulnerabilities and suggesting fixes.
+- `/droid security --full` — performs a full repository security scan and creates a PR with the report.
+- `/droid fix` — verifies open findings and publishes focused fixes to an authorized PR branch, or opens a stacked PR.
 
 Everything runs inside GitHub Actions using your Factory API key, so the bot never leaves your repository and operates with the permissions you grant.
 
@@ -61,9 +61,9 @@ Two further limits follow from the same reasoning:
   `eslint` are recognized as `tests`, `types` and `lint`; an unrecognized name
   stays out of scope, and the reason is printed in the job log.
 
-## What Happens When You Tag `@droid`
+## What Happens When You Tag `/droid`
 
-1. **Trigger detection** – The action scans issue comments, PR descriptions, and review comments for `@droid` commands.
+1. **Trigger detection** – The action scans issue comments, PR descriptions, and review comments for `/droid` commands.
 2. **Context gathering** – Droid collects the PR metadata, existing comments, changed files, and any PR description template in your repository.
 3. **Prompt generation** – We compose a precise prompt instructing Droid what to do and which GitHub MCP tools it may use.
 4. **Execution** – The action runs `droid exec` with full repository context. MCP tools are pre-registered so Droid can call the GitHub APIs safely.
@@ -162,7 +162,7 @@ If you prefer to wire things up by hand:
 
 ### Setup
 
-`droid.yml` (responds to explicit `@droid` mentions):
+`droid.yml` (responds to explicit `/droid` mentions):
 
 ```yaml
 name: Droid Tag
@@ -182,14 +182,14 @@ on:
 jobs:
   droid:
     if: |
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@droid')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@droid')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@droid')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@droid') || contains(github.event.issue.title, '@droid'))) ||
-      (github.event_name == 'pull_request' && (contains(github.event.pull_request.body, '@droid') || contains(github.event.pull_request.title, '@droid')))
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/droid')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '/droid')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '/droid')) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '/droid') || contains(github.event.issue.title, '/droid'))) ||
+      (github.event_name == 'pull_request' && (contains(github.event.pull_request.body, '/droid') || contains(github.event.pull_request.title, '/droid')))
     runs-on: ubuntu-latest
     permissions:
-      contents: write # needed for @droid fix; use read with fix_mode: off
+      contents: write # needed for /droid fix; use read with fix_mode: off
       pull-requests: write
       issues: write
       id-token: write
@@ -208,7 +208,7 @@ jobs:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
 ```
 
-Once committed, tagging `@droid fill`, `@droid review`, or `@droid security` on an open PR will trigger the bot automatically.
+Once committed, tagging `/droid fill`, `/droid review`, or `/droid security` on an open PR will trigger the bot automatically.
 
 `droid-review.yml` (automatic reviews on PRs):
 
@@ -253,7 +253,7 @@ jobs:
 Set `automatic_review: true` to run code reviews automatically on non-draft PRs. Set `automatic_security_review: true` to additionally run a STRIDE-based security review concurrently on every non-draft PR.
 The example allows reviews triggered by `factory-droid[bot]`. `allowed_bots` checks the event actor, not the PR author, so PRs opened by other bots can also be reviewed when a human triggers the workflow.
 
-On GitHub, omitting `automatic_security_review` (or leaving it empty) follows `automatic_review`. Existing workflows with `automatic_review: true` therefore also run security review unless they explicitly set `automatic_security_review: false`. New GitHub setup tooling writes your choice explicitly. Workflows that omit both inputs remain mention-driven, and explicit `@droid security` commands remain available.
+On GitHub, omitting `automatic_security_review` (or leaving it empty) follows `automatic_review`. Existing workflows with `automatic_review: true` therefore also run security review unless they explicitly set `automatic_security_review: false`. New GitHub setup tooling writes your choice explicitly. Workflows that omit both inputs remain mention-driven, and explicit `/droid security` commands remain available.
 
 Both examples set `persist-credentials: false` so the workflow's `GITHUB_TOKEN` is not left in `.git/config`, where any command Droid runs could read it. The action authenticates its own git commands through `gh`.
 
@@ -263,36 +263,36 @@ Pull requests from forks are reviewed without checking out their code. The actio
 
 | Command                                       | Behavior                                                                                         |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `@droid help`                                 | Show commands and effective review settings.                                                     |
-| `@droid review`                               | Review changes since the last successful review, full review on first use.                       |
-| `@droid review --full`                        | Review the full diff, bypassing identical-diff skips.                                            |
-| `@droid review <focus text>`                  | Focus on the requested behavior or area.                                                         |
-| `@droid security`, `@droid review security`   | Run a security-focused review.                                                                   |
-| `@droid security --full`                      | Run a full repository security audit and create a report PR/MR.                                  |
-| `@droid fix`                                  | In a Droid finding thread, fix that finding; at PR level, fix open inline Droid finding threads. |
-| `@droid resolve`                              | Resolve open Droid threads as dismissed, without claiming the code was fixed.                    |
-| `@droid pause`, `@droid resume`               | Pause automatic reviews; resume resets the automatic-run budget.                                 |
-| `@droid fill`                                 | Replace only Droid's marked description block, preserving author text.                           |
-| `@droid <question>` in a Droid finding thread | Answer in that thread, without starting a review.                                                |
+| `/droid help`                                 | Show commands and effective review settings.                                                     |
+| `/droid review`                               | Review changes since the last successful review, full review on first use.                       |
+| `/droid review --full`                        | Review the full diff, bypassing identical-diff skips.                                            |
+| `/droid review <focus text>`                  | Focus on the requested behavior or area.                                                         |
+| `/droid security`, `/droid review security`   | Run a security-focused review.                                                                   |
+| `/droid security --full`                      | Run a full repository security audit and create a report PR/MR.                                  |
+| `/droid fix`                                  | In a Droid finding thread, fix that finding; at PR level, fix open inline Droid finding threads. |
+| `/droid resolve`                              | Resolve open Droid threads as dismissed, without claiming the code was fixed.                    |
+| `/droid pause`, `/droid resume`               | Pause automatic reviews; resume resets the automatic-run budget.                                 |
+| `/droid fill`                                 | Replace only Droid's marked description block, preserving author text.                           |
+| `/droid <question>` in a Droid finding thread | Answer in that thread, without starting a review.                                                |
 
 Unknown top-level commands show help. Mentions inside fenced or inline code do not trigger commands.
 GitLab commands require an [authenticated note-to-pipeline bridge](docs/gitlab-setup.md#commands-and-the-pipeline-bridge); ordinary MR pipelines do not react to new notes.
 
-PR-level `@droid fix` selects open inline Droid finding threads, not summary-only or outside-diff findings without a thread. For those findings, use the finding's safe agent prompt to verify and fix it separately.
+PR-level `/droid fix` selects open inline Droid finding threads, not summary-only or outside-diff findings without a thread. For those findings, use the finding's safe agent prompt to verify and fix it separately.
 
-### `@droid fill`
+### `/droid fill`
 
 - Place the command in the PR description or in a top-level comment.
 - Droid searches for common PR template locations (`.github/pull_request_template.md`, etc.). When a template exists, it fills the sections; otherwise it writes a structured summary (overview, changes, testing, rollout).
 - Generated content is wrapped in `droid-fill:start` / `droid-fill:end` markers. Re-running replaces that block only, with a commit provenance line; author text outside it stays untouched.
 
-### `@droid review`
+### `/droid review`
 
-- Mention `@droid review` in a PR comment.
+- Mention `/droid review` in a PR comment.
 - Droid inspects the diff, prioritizes potential bugs or high-impact issues, and leaves inline comments directly on the changed lines.
 - One sticky summary comment holds the verdict, linked findings, resolved findings, and outside-diff findings, without a Review details dropdown.
 
-### `@droid fix`
+### `/droid fix`
 
 The default `fix_mode: commit` verifies open findings and commits a focused fix when the actor and token can write to the source branch. Protected branches and writable forks use an authorized stacked PR/MR. `fix_mode: pr` always uses a stacked change; `off` disables publishing. Forks without source-repository write permission receive an explicit refusal.
 
@@ -313,14 +313,14 @@ Review output is rendered by TypeScript from the two-pass validator's structured
 
 See [rendered fixture examples](docs/review-ux-preview.md), [all inputs and permissions](docs/setup.md), and [GitLab differences](docs/gitlab-setup.md#platform-differences).
 
-### `@droid security`
+### `/droid security`
 
-- Mention `@droid security` in a PR comment to trigger an on-demand security review of the PR diff.
+- Mention `/droid security` in a PR comment to trigger an on-demand security review of the PR diff.
 - Droid runs a security-focused review using STRIDE methodology (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) along with OWASP Top 10 and OWASP LLM Top 10 checks.
 - Each finding includes a severity level, CWE reference (where applicable), an explanation, and a suggested fix posted as inline review comments.
 - Set `automatic_security_review: true` in your auto-review workflow to run the security pass on every non-draft PR alongside the standard code review (the two run concurrently).
 
-### `@droid security --full`
+### `/droid security --full`
 
 - Performs a full repository security scan instead of just PR changes — useful for scheduled audits or onboarding a new repo.
 - Creates a new branch and opens a PR containing a security report at `.factory/security/reports/security-report-{date}.md` plus auto-generated patches where Droid is confident in the fix.
@@ -428,7 +428,7 @@ To leave comments and reviews on your PRs, Droid needs a GitHub token. Droid nev
 
 | Input                         | Default | Purpose                                                                                              |
 | ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                              |
+| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `/droid review`.                              |
 | `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below. |
 | `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                           |
 | `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                     |
@@ -530,7 +530,7 @@ We recommend using one of these presets rather than choosing a model yourself. I
 
 | Input                         | Default                    | Purpose                                                                                                           |
 | ----------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `automatic_security_review`   | Follows `automatic_review` | Automatically run security review on PRs without requiring `@droid security`. Set `false` to opt out.             |
+| `automatic_security_review`   | Follows `automatic_review` | Automatically run security review on PRs without requiring `/droid security`. Set `false` to opt out.             |
 | `security_severity_threshold` | `medium`                   | Minimum severity to report (`critical`, `high`, `medium`, `low`). Findings below this threshold are filtered out. |
 | `security_block_on_critical`  | `true`                     | Fail the check/status for critical security findings; never request changes.                                      |
 | `security_block_on_high`      | `false`                    | Fail the check/status for high or critical security findings; never request changes.                              |
@@ -617,7 +617,7 @@ The step that writes guidelines reads untrusted comment text. It runs with file 
 
 PR security reviews use the `security-review` skill built into the Droid CLI. No plugin is installed, so reviews always run the skill version that ships with the CLI.
 
-Full-repository security scans (`@droid security --full` and scheduled scans) also install the `security-engineer` plugin from the public `Factory-AI/factory-plugins` repository, because these skills are not built into the CLI:
+Full-repository security scans (`/droid security --full` and scheduled scans) also install the `security-engineer` plugin from the public `Factory-AI/factory-plugins` repository, because these skills are not built into the CLI:
 
 - **threat-model-generation** – Generates STRIDE-based threat models for repositories
 - **commit-security-scan** – Scans code changes for security vulnerabilities
@@ -664,5 +664,5 @@ Exact model IDs are also accepted, but they never upgrade on their own, so revie
 
 - Check the workflow run linked from the Droid tracking comment for execution logs.
 - Verify that the workflow file and repository allow the GitHub App to run (branch protections can block bots).
-- Automatic security reviews are deduplicated per PR to reduce duplicate scans; use `@droid security` explicitly if you need to re-run.
+- Automatic security reviews are deduplicated per PR to reduce duplicate scans; use `/droid security` explicitly if you need to re-run.
 - Need more detail? Start with the [Setup Guide](./docs/setup.md) or [FAQ](./docs/faq.md).
