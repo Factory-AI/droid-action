@@ -289,7 +289,7 @@ runs:
         OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token }}
         AUTOMATIC_REVIEW: ${{ inputs.automatic_review }}
         AUTOMATIC_SECURITY_REVIEW: ${{ inputs.automatic_security_review }}
-        TRIGGER_PHRASE: "@droid"
+        TRIGGER_PHRASE: "/droid"
         ALLOWED_BOTS: ""
         ALLOWED_NON_WRITE_USERS: ""
         USE_STICKY_COMMENT: "false"

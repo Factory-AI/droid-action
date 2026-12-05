@@ -4,7 +4,7 @@ Droid reviews Azure Repos pull requests from an Azure Pipelines job. It
 delivers the same review as the GitLab component: a two-pass review
 (candidate generation, then validation), inline PR threads on the changed
 lines, a sticky tracking comment with status and telemetry, optional
-security review, and a `deep` / `shallow` depth preset. `@droid`
+security review, and a `deep` / `shallow` depth preset. `/droid`
 mentions are not supported on Azure DevOps.
 
 Supported:

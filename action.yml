@@ -1,5 +1,5 @@
 name: "Droid by Factory"
-description: "Flexible GitHub automation with Droid: PR reviews, @droid mentions, or custom automation, auto-detected from the event."
+description: "Flexible GitHub automation with Droid: PR reviews, /droid commands, or custom automation, auto-detected from the event."
 branding:
   icon: "at-sign"
   color: "orange"
@@ -10,9 +10,9 @@ inputs:
   trigger_phrase:
     description: "The trigger phrase to look for in comments or issue body"
     required: false
-    default: "@droid"
+    default: "/droid"
   assignee_trigger:
-    description: "The assignee username that triggers the action (e.g. @droid)"
+    description: "The assignee username that triggers the action (e.g. my-review-bot)"
     required: false
   label_trigger:
     description: "Unsupported legacy input. Label-triggered execution is disabled; use automatic_review or explicit mentions."

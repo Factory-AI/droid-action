@@ -283,17 +283,17 @@ not trusted. Mentions inside code do not trigger commands.
 
 | Command                                     | Result                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `@droid help`                               | Commands and effective settings.                                                                                   |
-| `@droid review`                             | Incremental review, full on the first run.                                                                         |
-| `@droid review --full`                      | Full MR review, bypassing identical-diff skips.                                                                    |
-| `@droid review <focus text>`                | Focused review.                                                                                                    |
-| `@droid security`, `@droid review security` | Security-only MR review.                                                                                           |
-| `@droid security --full`                    | Two-pass full-repository security audit and a stacked report MR with a findings index and verification checklists. |
-| `@droid fix`                                | Fix the finding in the current Droid discussion, or all open findings at MR level.                                 |
-| `@droid resolve`                            | Resolve Droid discussions as dismissed, without claiming a code fix.                                               |
-| `@droid pause`, `@droid resume`             | Pause automatic reviews; resume resets the automatic-run budget.                                                   |
-| `@droid fill`                               | Replace only the `droid-fill:start` / `droid-fill:end` block and preserve author text.                             |
-| `@droid <question>` in a Droid discussion   | Reply in that discussion, not a full review.                                                                       |
+| `/droid help`                               | Commands and effective settings.                                                                                   |
+| `/droid review`                             | Incremental review, full on the first run.                                                                         |
+| `/droid review --full`                      | Full MR review, bypassing identical-diff skips.                                                                    |
+| `/droid review <focus text>`                | Focused review.                                                                                                    |
+| `/droid security`, `/droid review security` | Security-only MR review.                                                                                           |
+| `/droid security --full`                    | Two-pass full-repository security audit and a stacked report MR with a findings index and verification checklists. |
+| `/droid fix`                                | Fix the finding in the current Droid discussion, or all open findings at MR level.                                 |
+| `/droid resolve`                            | Resolve Droid discussions as dismissed, without claiming a code fix.                                               |
+| `/droid pause`, `/droid resume`             | Pause automatic reviews; resume resets the automatic-run budget.                                                   |
+| `/droid fill`                               | Replace only the `droid-fill:start` / `droid-fill:end` block and preserve author text.                             |
+| `/droid <question>` in a Droid discussion   | Reply in that discussion, not a full review.                                                                       |
 
 Unknown top-level commands show help. `fix_mode: commit` publishes to an
 authorized non-default source branch. Protected branches and `fix_mode: pr`
@@ -423,9 +423,9 @@ work around this by exposing target-project variables to untrusted forks.
 - Commands need the explicit bridge/manual route above. The bundled bridge
   supports same-project MRs only and refuses forks safely. Full-security
   audit creates a report-only stacked MR; fixes remain an explicit
-  `@droid fix` action rather than silently applying security patches.
+  `/droid fix` action rather than silently applying security patches.
 - Droid never uses MR approval APIs or changes approval rules. Feedback
-  reactions, learnings, `@droid remember`, and an undocumented Open in Droid
+  reactions, learnings, `/droid remember`, and an undocumented Open in Droid
   URL scheme are not part of this release.
 
 ## Rendered examples and validation

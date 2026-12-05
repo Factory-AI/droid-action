@@ -17,12 +17,17 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     inputs: { triggerPhrase },
   } = context;
 
-  // Check for specific @droid commands (fill, review)
+  // Check for specific /droid commands (fill, review)
   const command = extractCommandFromContext(context);
   if (command) {
     console.log(
-      `Detected @droid ${command.command} command, triggering action`,
+      `Detected /droid ${command.command} command, triggering action`,
     );
+    if (command.raw.startsWith("@")) {
+      console.warn(
+        "Deprecated: the '@' + 'droid' trigger notifies an unrelated GitHub user account. Use '/droid' instead.",
+      );
+    }
     return true;
   }
 

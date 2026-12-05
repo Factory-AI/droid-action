@@ -23,9 +23,9 @@ import {
   type PrValidationRunType,
 } from "../run-type";
 
-const PLACEHOLDER_REGEX = /@droid\s+fill(?:\s+description)?/gi;
+const PLACEHOLDER_REGEX = /[@/]droid\s+fill(?:\s+description)?/gi;
 const PLACEHOLDER_LINE_REGEX =
-  /^[^\S\r\n]*@droid\s+fill(?:\s+description)?[^\S\r\n]*\r?\n?/gim;
+  /^[^\S\r\n]*[@/]droid\s+fill(?:\s+description)?[^\S\r\n]*\r?\n?/gim;
 
 export type UpdateMode = "replace" | "merge" | "generated" | "security-report";
 

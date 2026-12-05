@@ -389,7 +389,7 @@ async function run(): Promise<void> {
     !config.automatic_review && automatic
       ? "automatic review is disabled"
       : mr.draft && automatic && !config.review_drafts
-        ? "draft MR. Comment @droid review to run anyway."
+        ? "draft MR. Comment /droid review to run anyway."
         : plan.skipReason;
   const eventAction = previous?.head ? "synchronize" : "opened";
   if (!skipReason)
