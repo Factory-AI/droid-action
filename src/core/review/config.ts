@@ -298,6 +298,26 @@ export function reviewConfigFromEnvironment(
   return resolveReviewUxConfig({ inputs: reviewInputsFromEnvironment(env) });
 }
 
+export const DEFAULT_REVIEW_CHECK_NAME = "Droid Review";
+export const DEFAULT_SECURITY_REVIEW_CHECK_NAME = "Droid Security Review";
+
+/**
+ * A default name counts as unset, so a run that passes it keeps the PR's
+ * existing unnamed summary comment and its review state.
+ */
+export function reviewCheckNameFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const name = env.REVIEW_CHECK_NAME?.trim();
+  if (
+    !name ||
+    name === DEFAULT_REVIEW_CHECK_NAME ||
+    name === DEFAULT_SECURITY_REVIEW_CHECK_NAME
+  )
+    return undefined;
+  return name;
+}
+
 export function reviewConfigEnvironment(
   config: ReviewUxConfig,
 ): Record<string, string> {

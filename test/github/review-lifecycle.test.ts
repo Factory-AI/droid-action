@@ -1015,7 +1015,7 @@ describe("review lifecycle production boundaries", () => {
     f.calls.length = 0;
     await expect(
       f.post([], undefined, { runId: "123", runAttempt: "3" }),
-    ).rejects.toThrow("does not belong");
+    ).rejects.toThrow("belongs to workflow run 123:2, not to 123:3");
     expect(f.calls.filter((c) => c.method === "checkUpdate")).toEqual([]);
   });
   it("trusted check identity uses known ambient attempt when the optional identity omits it", async () => {
@@ -1155,7 +1155,7 @@ describe("review lifecycle production boundaries", () => {
     } as any);
     f.calls.length = 0;
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      "belongs to workflow run 456:1, not to 123:1",
     );
     expect(f.calls.some((call) => call.method === "checkUpdate")).toBe(false);
   });
@@ -1732,7 +1732,8 @@ describe("review lifecycle production boundaries", () => {
       octokit: f.octokit,
       context: f.context,
       headSha: HEAD,
-      skipReason: "automatic trigger labeled is disabled",
+      skipReason:
+        'automatic reviews of "labeled" events are turned off for this repository',
     });
     expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
   });
@@ -2119,7 +2120,7 @@ describe("review lifecycle production boundaries", () => {
       },
     } as any);
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      `is on commit ${OLD}, not on the reviewed commit`,
     );
   });
 });

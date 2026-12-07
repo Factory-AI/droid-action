@@ -3,8 +3,7 @@ import { sanitizeContent } from "../../utils/sanitizer";
 import {
   decodeReviewState,
   encodeReviewState,
-  hasSummaryMarker,
-  SUMMARY_MARKER,
+  summaryMarkerIn,
 } from "../../../core/review/markers";
 import {
   DroidRunType,
@@ -125,7 +124,9 @@ export function prepareDroidTrackingCommentBody(
     runType,
   );
   let body = prepareDroidCommentBody(content, mergedRunType, kind);
-  if (hasSummaryMarker(currentBody)) {
+  // The stored marker, not this run's, so an update never moves a summary to another check.
+  const marker = summaryMarkerIn(currentBody);
+  if (marker) {
     // Model updates may change visible progress, never incremental memory or active-run identity.
     const state = decodeReviewState(currentBody);
     const active = currentBody
@@ -135,7 +136,7 @@ export function prepareDroidTrackingCommentBody(
           line,
         ),
       );
-    body = [SUMMARY_MARKER, state ? encodeReviewState(state) : "", active, body]
+    body = [marker, state ? encodeReviewState(state) : "", active, body]
       .filter(Boolean)
       .join("\n\n");
   }

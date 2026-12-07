@@ -83,6 +83,23 @@ describe("review render templates", () => {
       "Found 3 issues (1 P0, 1 P1, 1 P2)",
     );
   });
+  it("names the configured check in the blocking banner", () => {
+    const saved = process.env.REVIEW_CHECK_NAME;
+    process.env.REVIEW_CHECK_NAME = "Droid Review (ab12cd34)";
+    try {
+      const body = renderReviewSummary({
+        state: "findings",
+        findings: parseValidatedReview(raw).findings,
+        blocked: true,
+      });
+      expect(body).toContain(
+        "> The Droid Review \\(ab12cd34\\) check is blocking this change",
+      );
+    } finally {
+      if (saved === undefined) delete process.env.REVIEW_CHECK_NAME;
+      else process.env.REVIEW_CHECK_NAME = saved;
+    }
+  });
   it("omits empty sections and counts in a clean review", () => {
     const body = renderReviewSummary({
       state: "clean",

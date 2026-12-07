@@ -75,6 +75,10 @@ inputs:
     description: "Create the Droid Review check run with the caller token. Effective default true; missing checks write warns once."
     required: false
     default: ""
+  review_check_name:
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
+    required: false
+    default: ""
   fail_on_severity:
     description: "Fail the check at or above P0, P1, or P2. Effective default empty (no priority gate); off explicitly disables a base-config gate."
     required: false
@@ -243,6 +247,7 @@ runs:
         REVIEW_LABELS: ${{ inputs.review_labels }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
         REVIEW_INCREMENTAL: ${{ inputs.review_incremental }}
         REVIEW_AUTO_RESOLVE: ${{ inputs.review_auto_resolve }}
@@ -344,6 +349,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -379,6 +385,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -481,6 +488,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -516,6 +524,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -821,6 +830,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -856,6 +866,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -933,6 +944,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -976,6 +988,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1052,6 +1065,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1096,6 +1110,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1185,6 +1200,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1224,6 +1240,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
