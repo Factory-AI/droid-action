@@ -37,7 +37,9 @@
 # killed, or never started), the caller sets VALIDATE_ERROR_MESSAGE (and
 # optionally VALIDATE_ERROR_CODE), why, in after. Set
 # REVIEW_JOB_URL in before and after to the page for this run, which the
-# check and Droid's comments link to as "View job".
+# check and Droid's comments link to as "View job". To give the check a name
+# of its own, with its own summary comment, set REVIEW_CHECK_NAME, the same in
+# before and after.
 #
 # before exits 78 when prepare skipped or finished the event: skip the session
 # then; validate and after do nothing. Any other non-zero exit is a failure,

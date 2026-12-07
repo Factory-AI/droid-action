@@ -12,8 +12,9 @@ import {
   encodeReviewState,
   findReviewSummaryRange,
   hasSummaryMarker,
-  SUMMARY_MARKER,
   hasReviewSessionMarker,
+  reviewSummaryDelimiters,
+  summaryMarker,
   stripReviewSessionMarkers,
   type ReviewState,
 } from "../../core/review/markers";
@@ -40,9 +41,13 @@ import {
   optionalGitHubOperation,
   reviewCheckConclusion,
   reviewCheckExternalId,
+  reviewCheckName,
   updateReviewCheck,
 } from "./review-checks";
-import { reviewConfigFromEnvironment } from "../../core/review/config";
+import {
+  reviewCheckNameFromEnvironment,
+  reviewConfigFromEnvironment,
+} from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -239,16 +244,19 @@ export async function loadBoundReviewLifecycle(
       warn,
     );
     const viewer = await viewerLogin(octokit);
-    if (
-      comment &&
-      (!trustedAuthor(comment.data.user, viewer) ||
-        !hasSummaryMarker(comment.data.body || "") ||
-        !comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
-    )
-      throw new Error(
-        "The prepared summary is not an owned review comment on this PR.",
-      );
     if (comment) {
+      if (!trustedAuthor(comment.data.user, viewer))
+        throw new Error(
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+        );
+      if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
+        throw new Error(
+          `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
+        );
+      if (!hasSummaryMarker(comment.data.body || ""))
+        throw new Error(
+          `The prepared summary comment ${commentId} has no summary marker for the ${reviewCheckName(run.securityOnly)} check; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.commentId = commentId;
       run.state = decodeReviewState(comment.data.body || "") ?? {
         head: "",
@@ -285,19 +293,31 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    if (
-      check &&
-      (check.data.head_sha !== target.head ||
-        !expectedCheckExternalId ||
-        check.data.external_id !== expectedCheckExternalId ||
-        !["Droid Review", "Droid Security Review"].includes(check.data.name))
-    )
-      throw new Error(
-        "The prepared check run does not belong to this reviewed commit.",
-      );
     if (check) {
+      if (check.data.head_sha !== target.head)
+        throw new Error(
+          `The prepared check run ${checkId} is on commit ${check.data.head_sha}, not on the reviewed commit ${target.head}.`,
+        );
+      if (!expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} cannot be bound to this workflow run because the run ID is unknown.`,
+        );
+      if (check.data.external_id !== expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} belongs to workflow run ${check.data.external_id}, not to ${expectedCheckExternalId}.`,
+        );
+      const expectedNames = [
+        ...new Set([reviewCheckName(false), reviewCheckName(true)]),
+      ];
+      if (!expectedNames.includes(check.data.name))
+        throw new Error(
+          `The prepared check run ${checkId} is named ${check.data.name}, not ${expectedNames.join(" or ")}; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.checkId = checkId;
-      run.securityOnly = check.data.name === "Droid Security Review";
+      // A configured name is the same for both kinds of run, so only the
+      // default names tell a security-only check apart.
+      if (reviewCheckName(false) !== reviewCheckName(true))
+        run.securityOnly = check.data.name === reviewCheckName(true);
       run.completed = check.data.status === "completed";
     }
   }
@@ -787,7 +807,7 @@ export async function setReviewPaused(options: {
   };
   state.paused = options.paused;
   if (!options.paused) state.autoRunCount = 0;
-  const body = replaceState(comment?.body || SUMMARY_MARKER, state);
+  const body = replaceState(comment?.body || summaryMarker(), state);
   if (comment)
     await options.octokit.rest.issues.updateComment({
       owner: options.owner,
@@ -1360,15 +1380,15 @@ export function stateFindings(state: ReviewState): ReviewFinding[] {
   });
 }
 
-const DESCRIPTION_START = "<!-- droid-review-summary:start -->";
-const DESCRIPTION_END = "<!-- droid-review-summary:end -->";
-/** Only exact top-level marker pairs own description text. */
+/** Only exact top-level marker pairs own description text, one pair per check name. */
 export function replaceReviewDescription(
   body: string,
   summary: string,
+  checkName = reviewCheckNameFromEnvironment(),
 ): string {
-  const range = findReviewSummaryRange(body, "github");
-  const block = `${DESCRIPTION_START}\n<a id="droid-review-summary"></a>\n\n${summary}\n${DESCRIPTION_END}`;
+  const range = findReviewSummaryRange(body, "github", checkName);
+  const { start, end } = reviewSummaryDelimiters("github", checkName);
+  const block = `${start}\n<a id="droid-review-summary"></a>\n\n${summary}\n${end}`;
   if (!range)
     return `${body}${body && !body.endsWith("\n\n") ? (body.endsWith("\n") ? "\n" : "\n\n") : ""}${block}`;
   return body.slice(0, range.start) + block + body.slice(range.end);
