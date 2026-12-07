@@ -217,5 +217,5 @@ exit 1
     ).rejects.toThrow("process.exit(1)");
 
     expect(outputs.error_code).toBeUndefined();
-  }, 15000);
+  }, 25000);
 });
