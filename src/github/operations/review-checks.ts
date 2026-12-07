@@ -1,4 +1,9 @@
 import type { Octokits } from "../api/client";
+import {
+  parseReviewErrorCode,
+  ReviewOutputBudgetError,
+  type ReviewErrorCode,
+} from "../../core/review/render";
 import type {
   ReviewFinding,
   ReviewSeverity,
@@ -52,7 +57,7 @@ export function isPermissionError(error: unknown): boolean {
 
 // GitHub returns 403 (not just 429) for primary and secondary rate limits:
 // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
-function isRateLimitError(error: object): boolean {
+export function isRateLimitError(error: object): boolean {
   const { message, response } = error as {
     message?: unknown;
     response?: { headers?: Record<string, unknown> };
@@ -62,6 +67,34 @@ function isRateLimitError(error: object): boolean {
     response?.headers?.["retry-after"] !== undefined ||
     /rate limit/i.test(String(message))
   );
+}
+
+/**
+ * Classifies non-CLI action errors (GitHub API status errors, budget errors,
+ * or explicitly tagged errors) into a structured {@link ReviewErrorCode}.
+ */
+export function classifyActionErrorCode(
+  error: unknown,
+): ReviewErrorCode | undefined {
+  if (error instanceof ReviewOutputBudgetError) {
+    return error.errorCode;
+  }
+  if (error && typeof error === "object" && "errorCode" in error) {
+    const explicit = parseReviewErrorCode(
+      (error as { errorCode?: unknown }).errorCode,
+    );
+    if (explicit) return explicit;
+  }
+  if (error && typeof error === "object" && "status" in error) {
+    const status = (error as { status?: unknown }).status;
+    if (status === 429 || (status === 403 && isRateLimitError(error))) {
+      return "rate_limit";
+    }
+    if (status === 401 || status === 403) {
+      return "permission_denied";
+    }
+  }
+  return undefined;
 }
 
 /** A shared per-run callback deduplicates warnings across checks, reactions, and threads. */

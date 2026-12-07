@@ -11,6 +11,7 @@
  */
 const USAGE_LIMIT_COPY_PATTERNS = [
   /reached your [^\n"]*usage limit/i,
+  /usage limit (?:was )?reached/i,
   /credit limit reached/i,
   /extra usage balance is empty/i,
   /model budget is exhausted/i,

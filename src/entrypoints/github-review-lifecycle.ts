@@ -4,6 +4,7 @@ import {
   advanceReviewLifecycle,
   finishReviewLifecycle,
   loadBoundReviewLifecycle,
+  selectStepError,
   type ReviewSessionIdentity,
 } from "../github/operations/review-lifecycle";
 import { redactCredentials } from "../utils/redact-credentials";
@@ -29,21 +30,19 @@ export async function run(
   if (!lifecycle || lifecycle.completed) return;
   const phase = process.env.REVIEW_PHASE || "finalize";
   if (phase === "finalize") {
-    const error =
-      process.env.DROID_POST_ERROR_MESSAGE ||
-      process.env.DROID_VALIDATOR_ERROR_MESSAGE ||
-      process.env.DROID_ERROR_MESSAGE ||
-      process.env.PREPARE_ERROR;
+    const stepError = selectStepError(process.env);
     await finishReviewLifecycle({
       octokit,
       run: lifecycle,
       error:
         process.env.DROID_SUCCESS === "false"
-          ? error ||
+          ? stepError.message ||
             "The review did not complete. Check the job log and comment @droid review to retry."
           : !lifecycle.renderInput
             ? "The review stopped before validated results were posted."
             : undefined,
+      errorCode:
+        process.env.DROID_SUCCESS === "false" ? stepError.code : undefined,
     });
     return;
   }

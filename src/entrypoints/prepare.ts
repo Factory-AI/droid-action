@@ -14,6 +14,7 @@ import { parseGitHubContext, isEntityContext } from "../github/context";
 import { shouldTriggerTag } from "../tag";
 import { prepare } from "../prepare";
 import { collectActionInputsPresence } from "./collect-inputs";
+import { classifyActionErrorCode } from "../github/operations/review-checks";
 import { initializeReviewConfig } from "../prepare/review-config";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
 
@@ -49,8 +50,9 @@ async function run() {
         githubTokenProvided,
       );
       if (!hasWritePermissions) {
-        throw new Error(
-          "Actor does not have write permissions to the repository",
+        throw Object.assign(
+          new Error("Actor does not have write permissions to the repository"),
+          { errorCode: "permission_denied" as const },
         );
       }
     }
@@ -85,8 +87,12 @@ async function run() {
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorCode = classifyActionErrorCode(error);
     core.setFailed(`Prepare step failed with error: ${errorMessage}`);
-    // Also output the clean error message for the action to capture
+    // Also output the clean error message and code for the action to capture
+    if (errorCode) {
+      core.setOutput("prepare_error_code", errorCode);
+    }
     core.setOutput("prepare_error", errorMessage);
     process.exit(1);
   }

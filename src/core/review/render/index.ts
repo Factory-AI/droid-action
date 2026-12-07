@@ -8,6 +8,7 @@ import {
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
+import { isUsageLimitError } from "../../../../base-action/src/utils/usage-limit-error";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -29,12 +30,15 @@ import type {
   BadgeMode,
   CheckRunInput,
   RenderOptions,
+  ReviewErrorCode,
   ReviewRenderInput,
 } from "./types";
+export { REVIEW_ERROR_CODES, parseReviewErrorCode } from "./types";
 export type {
   BadgeMode,
   CheckRunInput,
   RenderOptions,
+  ReviewErrorCode,
   ReviewRenderInput,
 } from "./types";
 export * from "./helpers";
@@ -330,67 +334,144 @@ function inlineCommentBody(
     .filter(Boolean)
     .join("\n\n");
 }
-export function friendlyReviewError(
+/**
+ * Legacy prose-sniffing fallback for older CLIs and callers that did not emit
+ * a structured `errorCode`. Keep isolated here so new failure categories add
+ * structured codes instead of growing regex heuristics.
+ */
+function classifyLegacyReviewErrorCode(
   error: string,
-  platform: RenderOptions["platform"] = "github",
-): {
-  message: string;
-  retry: string;
-} {
+): ReviewErrorCode | undefined {
   const value = error.toLowerCase();
   if (
     /401|unauthori[sz]ed|invalid.*api.?key|factory_api_key|api.?key.*missing/.test(
       value,
     )
   )
-    return {
-      message: "The Factory API key is missing or expired.",
-      retry:
-        "Update the FACTORY_API_KEY secret, then comment `@droid review` to retry.",
-    };
-  if (/429|rate.?limit|quota|credit/.test(value))
-    return {
-      message: "A rate limit or usage quota stopped this review.",
-      retry:
-        "Check your quota or wait for the limit to reset, then comment `@droid review` to retry.",
-    };
+    return "auth_error";
+  if (
+    isUsageLimitError(error) ||
+    /429|rate.?limit|usage.?limit|quota|credit/.test(value)
+  )
+    return "rate_limit";
   if (/fork|secrets.*unavailable/.test(value))
-    return {
-      message: "This fork does not have the credentials needed for a review.",
-      retry:
-        "Ask a maintainer to run the review using the documented fork workflow.",
-    };
+    return "fork_secrets_unavailable";
   if (/403|permission|forbidden|resource not accessible/.test(value))
-    return {
-      message: "Droid does not have permission to finish this review.",
-      retry:
-        "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
-    };
-  if (/too large|context.*limit|token.*limit/.test(value))
-    return {
-      message: "This change is too large to review in one run.",
-      retry: `Split the change into smaller ${platform === "gitlab" ? "MRs" : "PRs"}, then comment \`@droid review\` to retry.`,
-    };
+    return "permission_denied";
+  if (/too large|context.*limit|token.?limit/.test(value))
+    return "context_too_large";
   if (
     /diff.*(?:unavailable|missing)|not found|force.?push|bad revision/.test(
       value,
     )
   )
-    return {
-      message:
-        "The reviewed diff is no longer available, possibly after a force-push.",
-      retry:
-        "Wait for the latest push to finish, then comment `@droid review` to retry.",
-    };
-  if (/timeout|timed out|deadline/.test(value))
-    return {
-      message: "The review timed out before it could finish.",
-      retry: `Comment \`@droid review\` to retry. Split a large ${platform === "gitlab" ? "MR" : "PR"} if this happens again.`,
-    };
-  return {
-    message: "An unexpected error stopped the review.",
-    retry: "Check the job details, then comment `@droid review` to retry.",
-  };
+    return "diff_unavailable";
+  if (/timeout|timed out|deadline/.test(value)) return "timeout";
+  return undefined;
+}
+
+export function friendlyReviewError(
+  error: string,
+  platform: RenderOptions["platform"] = "github",
+  errorCode?: ReviewErrorCode,
+): {
+  message: string;
+  retry: string;
+} {
+  const resolved = errorCode ?? classifyLegacyReviewErrorCode(error);
+  const unit = platform === "gitlab" ? "MR" : "PR";
+  switch (resolved) {
+    case "auth_error":
+      return {
+        message: "The Factory API key is missing or expired.",
+        retry:
+          "Update the FACTORY_API_KEY secret, then comment `@droid review` to retry.",
+      };
+    case "usage_limit":
+    case "rate_limit":
+      return {
+        message: "A rate limit or usage quota stopped this review.",
+        retry:
+          "Check your quota or wait for the limit to reset, then comment `@droid review` to retry.",
+      };
+    case "fork_secrets_unavailable":
+      return {
+        message: "This fork does not have the credentials needed for a review.",
+        retry:
+          "Ask a maintainer to run the review using the documented fork workflow.",
+      };
+    case "permission_denied":
+      return {
+        message: "Droid does not have permission to finish this review.",
+        retry:
+          "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
+      };
+    case "model_policy_blocked":
+      return {
+        message:
+          "The selected model is not allowed by your organization's model policy.",
+        retry:
+          "Remove the model override or choose an organization-approved model, then comment `@droid review` to retry.",
+      };
+    case "reasoning_effort_policy_blocked":
+      return {
+        message:
+          "The selected reasoning effort level is not allowed by your organization's policy.",
+        retry:
+          "Choose an allowed reasoning effort level or contact your organization admin, then comment `@droid review` to retry.",
+      };
+    case "invalid_model":
+      return {
+        message: "The selected model is not a recognized model id.",
+        retry:
+          "Remove the model override or set a supported model id, then comment `@droid review` to retry.",
+      };
+    case "context_too_large":
+    case "output_too_large":
+      return {
+        message: "This change is too large to review in one run.",
+        retry: `Split the change into smaller ${unit}s, then comment \`@droid review\` to retry.`,
+      };
+    case "diff_unavailable":
+      return {
+        message:
+          "The reviewed diff is no longer available, possibly after a force-push.",
+        retry:
+          "Wait for the latest push to finish, then comment `@droid review` to retry.",
+      };
+    case "timeout":
+      return {
+        message: "The review timed out before it could finish.",
+        retry: `Comment \`@droid review\` to retry. Split a large ${unit} if this happens again.`,
+      };
+    case "max_turns_exceeded":
+      return {
+        message:
+          "The review reached the maximum turn limit before it could finish.",
+        retry: `Comment \`@droid review\` to retry. Split a large ${unit} if this happens again.`,
+      };
+    case "overloaded":
+    case "network_error":
+      return {
+        message: "A temporary service or network error stopped this review.",
+        retry: "Wait a moment, then comment `@droid review` to retry.",
+      };
+    case "invalid_request":
+    case "aborted":
+    case undefined:
+      return {
+        message: "An unexpected error stopped the review.",
+        retry: "Check the job details, then comment `@droid review` to retry.",
+      };
+    default: {
+      const _exhaustive: never = resolved;
+      void _exhaustive;
+      return {
+        message: "An unexpected error stopped the review.",
+        retry: "Check the job details, then comment `@droid review` to retry.",
+      };
+    }
+  }
 }
 function previousReview(input: ReviewRenderInput): string {
   let previous = stripSummaryMarkers(input.previousBody ?? "");
@@ -452,7 +533,11 @@ function reviewSummaryBody(
       .filter(Boolean)
       .join("\n\n");
   if (input.state === "failed") {
-    const error = friendlyReviewError(input.error ?? "", input.platform);
+    const error = friendlyReviewError(
+      input.error ?? "",
+      input.platform,
+      input.errorCode,
+    );
     return [
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
@@ -619,7 +704,8 @@ function checkRunOutput(input: CheckRunInput): {
     .join("\n\n");
   const failure =
     input.state === "failed"
-      ? friendlyReviewError(input.error ?? "", input.platform).message
+      ? friendlyReviewError(input.error ?? "", input.platform, input.errorCode)
+          .message
       : "";
   return {
     title: redactSecrets(title.replace(/\s+/g, " ")).slice(0, 255),

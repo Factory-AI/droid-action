@@ -1,6 +1,11 @@
 import { GITHUB_SERVER_URL } from "../api/config";
 import type { ReviewPostOutcome } from "../../core/review/tracking/types";
-import { details, fenced, friendlyReviewError } from "../../core/review/render";
+import {
+  details,
+  fenced,
+  friendlyReviewError,
+  type ReviewErrorCode,
+} from "../../core/review/render";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
   prepareDroidTrackingCommentBody,
@@ -25,6 +30,7 @@ export type CommentUpdateInput = {
   branchName?: string;
   triggerUsername?: string;
   errorDetails?: string;
+  errorCode?: ReviewErrorCode;
   notice?: string;
   securityReviewRan?: boolean;
   review?: ReviewPostOutcome | null;
@@ -116,6 +122,7 @@ export function updateCommentBody(input: CommentUpdateInput): string {
     actionFailed,
     branchName,
     errorDetails,
+    errorCode,
     notice,
     securityReviewRan,
     review,
@@ -241,11 +248,17 @@ export function updateCommentBody(input: CommentUpdateInput): string {
 
   // Add error details if available
   if (actionFailed && errorDetails) {
-    const friendly = friendlyReviewError(errorDetails);
+    const friendly = friendlyReviewError(errorDetails, "github", errorCode);
     newBody += `\n\n> [!WARNING]\n> ${friendly.message}\n>\n> ${friendly.retry}\n\n${details("Error details", fenced(redactCredentials(errorDetails)))}`;
-    if (MODEL_POLICY_ERROR_PATTERN.test(errorDetails)) {
+    if (
+      errorCode === "model_policy_blocked" ||
+      (!errorCode && MODEL_POLICY_ERROR_PATTERN.test(errorDetails))
+    ) {
       newBody += `\n\n${MODEL_POLICY_HINT}`;
-    } else if (INVALID_MODEL_ERROR_PATTERN.test(errorDetails)) {
+    } else if (
+      errorCode === "invalid_model" ||
+      (!errorCode && INVALID_MODEL_ERROR_PATTERN.test(errorDetails))
+    ) {
       newBody += `\n\n${INVALID_MODEL_HINT}`;
     }
   }

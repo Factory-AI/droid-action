@@ -37,6 +37,7 @@ import {
   replaceReviewDescription,
   saveReviewLifecycle,
   savePreparedPriorDiff,
+  selectStepError,
   fetchImmutableReviewDiff,
 } from "../../src/github/operations/review-lifecycle";
 import {
@@ -44,7 +45,11 @@ import {
   resolveReviewUxConfig,
   reviewConfigFromEnvironment,
 } from "../../src/core/review/config";
-import { reviewCheckConclusion } from "../../src/github/operations/review-checks";
+import {
+  classifyActionErrorCode,
+  reviewCheckConclusion,
+} from "../../src/github/operations/review-checks";
+import { ReviewOutputBudgetError } from "../../src/core/review/render/budget";
 import { run as postReview } from "../../src/entrypoints/github-post-review";
 import { run as lifecyclePhase } from "../../src/entrypoints/github-review-lifecycle";
 import {
@@ -2288,5 +2293,92 @@ describe("incremental and check policy invariants", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("pairs step error message and error code from the same winning step", () => {
+    // Post step failed without an error code while droid step had a usage_limit code:
+    // never mix post's message with droid's code.
+    expect(
+      selectStepError({
+        DROID_POST_ERROR_MESSAGE: "Failed to create review",
+        DROID_ERROR_MESSAGE: "Usage limit reached",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: "Failed to create review",
+      code: undefined,
+    });
+
+    // When the winning step has both, keep them paired.
+    expect(
+      selectStepError({
+        DROID_POST_ERROR_MESSAGE: "Output exceeded budget",
+        DROID_POST_ERROR_CODE: "output_too_large",
+        DROID_ERROR_MESSAGE: "Usage limit reached",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: "Output exceeded budget",
+      code: "output_too_large",
+    });
+
+    // A step with only an error_code still wins over lower-priority steps.
+    expect(
+      selectStepError({
+        DROID_VALIDATOR_ERROR_CODE: "timeout",
+        DROID_ERROR_MESSAGE: "Earlier failure",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: undefined,
+      code: "timeout",
+    });
+
+    // includePrepare: false ignores prepare; unknown codes degrade to undefined.
+    expect(
+      selectStepError(
+        {
+          PREPARE_ERROR: "Write permission required",
+          PREPARE_ERROR_CODE: "permission_denied",
+          DROID_ERROR_MESSAGE: "Earlier failure",
+          DROID_ERROR_CODE: "future_unknown_code",
+        },
+        { includePrepare: false },
+      ),
+    ).toEqual({
+      message: "Earlier failure",
+      code: undefined,
+    });
+  });
+
+  it("classifies action-side errors into structured ReviewErrorCode values", () => {
+    expect(classifyActionErrorCode(new ReviewOutputBudgetError())).toBe(
+      "output_too_large",
+    );
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Too many requests"), { status: 429 }),
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("API rate limit exceeded"), { status: 403 }),
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Resource not accessible by integration"), {
+          status: 403,
+        }),
+      ),
+    ).toBe("permission_denied");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Missing token"), { errorCode: "auth_error" }),
+      ),
+    ).toBe("auth_error");
+    expect(
+      classifyActionErrorCode(new Error("Unexpected crash")),
+    ).toBeUndefined();
   });
 });

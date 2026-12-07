@@ -1,5 +1,9 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
-import type { RenderOptions, ReviewRenderInput } from "./types";
+import type {
+  RenderOptions,
+  ReviewErrorCode,
+  ReviewRenderInput,
+} from "./types";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;
@@ -10,6 +14,8 @@ const SUGGESTION_NOTICE =
   "The suggested replacement was omitted because it exceeds the output limit. No partial suggestion was posted; verify and apply the complete fix in the source.";
 
 export class ReviewOutputBudgetError extends Error {
+  readonly errorCode: ReviewErrorCode = "output_too_large";
+
   constructor() {
     super(
       "The review's essential finding identities and state exceed the output limit. Split the change into smaller reviews; no truncated state was published.",

@@ -89,6 +89,7 @@ EVENT_FILE="$STATE_DIR/event.json"
 BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 ERROR_FILE="$PROMPTS_DIR/github-review-error"
+ERROR_CODE_FILE="$PROMPTS_DIR/github-review-error-code"
 # The validator pass's model-policy fallback note, which validate writes as
 # the session user.
 VALIDATE_NOTE_FILE="$PROMPTS_DIR/github-review-model-fallback-note"
@@ -207,12 +208,15 @@ run_entrypoint() {
 }
 
 fail() {
-  [ -z "$2" ] || echo "$2" >&2
+  local var="$1" msg="$2" code="${3:-}"
+  [ -z "$msg" ] || echo "$msg" >&2
   if [ "$PART" = validate ]; then
-    printf '%s\n' "${2:-The validator pass failed.}" >"$ERROR_FILE"
+    printf '%s\n' "${msg:-The validator pass failed.}" >"$ERROR_FILE"
+    if [ -n "$code" ]; then printf '%s\n' "$code" >"$ERROR_CODE_FILE"; fi
   else
-    if [ "$PART" = before ]; then printf '%s\n' "$2" >"$BEFORE_ERROR_FILE"; fi
-    export "$1=$2"
+    if [ "$PART" = before ]; then printf '%s\n' "$msg" >"$BEFORE_ERROR_FILE"; fi
+    export "$var=$msg"
+    if [ -n "$code" ]; then export "${var%_MESSAGE}_CODE=$code"; fi
   fi
   exit 1
 }
@@ -250,7 +254,8 @@ before() {
   if [ "$status" -ne 0 ]; then
     local error
     error="$(value "$WORK_DIR/prepare" prepare_error)"
-    fail PREPARE_ERROR "${error:-Preparing the run failed with exit status $status.}"
+    fail PREPARE_ERROR "${error:-Preparing the run failed with exit status $status.}" \
+      "$(value "$WORK_DIR/prepare" prepare_error_code)"
   fi
   if [ "$(value "$WORK_DIR/prepare" contains_trigger)" != true ] ||
     [ "$(value "$WORK_DIR/prepare" steward_skipped)" = true ]; then
@@ -290,7 +295,7 @@ before() {
 validate() {
   # after then finds this run's outcome only: no earlier error, and no
   # results the validator did not write.
-  rm -f "$ERROR_FILE" "$VALIDATE_NOTE_FILE" "$REVIEW_VALIDATED_PATH"
+  rm -f "$ERROR_FILE" "$ERROR_CODE_FILE" "$VALIDATE_NOTE_FILE" "$REVIEW_VALIDATED_PATH"
   use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "$COMMAND_MODE" ]; then
@@ -338,7 +343,9 @@ validate() {
   [ -n "$note" ] || note="$(value "$WORK_DIR/validator" model_fallback_note)"
   if [ -n "$note" ]; then printf '%s\n' "$note" >"$VALIDATE_NOTE_FILE"; fi
   [ "$status" -eq 0 ] ||
-    fail DROID_VALIDATOR_ERROR_MESSAGE "$(value "$WORK_DIR/validator" error_message)"
+    fail DROID_VALIDATOR_ERROR_MESSAGE \
+      "$(value "$WORK_DIR/validator" error_message)" \
+      "$(value "$WORK_DIR/validator" error_code)"
 }
 
 after() {
@@ -378,18 +385,24 @@ after() {
     REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" \
     REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
   # action.yml's finalize reports a failed session step as DROID_ERROR_MESSAGE.
-  [ -z "${SESSION_ERROR_MESSAGE:-}" ] || fail DROID_ERROR_MESSAGE "$SESSION_ERROR_MESSAGE"
+  [ -z "${SESSION_ERROR_MESSAGE:-}" ] ||
+    fail DROID_ERROR_MESSAGE "$SESSION_ERROR_MESSAGE" "${SESSION_ERROR_CODE:-}"
   [ -n "${VALIDATE_RESULT:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "VALIDATE_RESULT is required to post the review."
   if [ "$VALIDATE_RESULT" != succeeded ]; then
-    local error
+    local error error_code
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
-    fail DROID_VALIDATOR_ERROR_MESSAGE "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
+    error_code="$(read_session_file "$ERROR_CODE_FILE" 200 2>/dev/null | head -n 1)"
+    fail DROID_VALIDATOR_ERROR_MESSAGE \
+      "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}" \
+      "$error_code"
   fi
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted
   run_entrypoint post src/entrypoints/github-post-review.ts ||
-    fail DROID_POST_ERROR_MESSAGE "$(value "$WORK_DIR/post" error_message)"
+    fail DROID_POST_ERROR_MESSAGE \
+      "$(value "$WORK_DIR/post" error_message)" \
+      "$(value "$WORK_DIR/post" error_code)"
 }
 
 "$PART"
