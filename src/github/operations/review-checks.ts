@@ -57,7 +57,7 @@ export function isPermissionError(error: unknown): boolean {
 
 // GitHub returns 403 (not just 429) for primary and secondary rate limits:
 // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
-export function isRateLimitError(error: object): boolean {
+function isRateLimitError(error: object): boolean {
   const { message, response } = error as {
     message?: unknown;
     response?: { headers?: Record<string, unknown> };

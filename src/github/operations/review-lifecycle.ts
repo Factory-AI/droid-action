@@ -26,9 +26,9 @@ import {
   renderStepSummary,
   ReviewOutputBudgetError,
 } from "../../core/review/render";
+import type { ReviewErrorCode } from "../../core/review/render/error-codes";
 import type {
   CheckRunInput,
-  ReviewErrorCode,
   ReviewRenderInput,
 } from "../../core/review/render/types";
 import type { ReviewFinding } from "../../core/review/validated/types";
@@ -1131,7 +1131,7 @@ export async function finishReviewLifecycle(options: {
 }): Promise<void> {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
   if (!run || run.completed) return;
-  const failed = !!options.error;
+  const failed = Boolean(options.error || options.errorCode);
   const prior = options.input ?? run.renderInput ?? { state: "failed" };
   let input: ReviewRenderInput = {
     ...prior,
@@ -1144,7 +1144,7 @@ export async function finishReviewLifecycle(options: {
       ? {
           state: "failed",
           error: options.error,
-          ...(options.errorCode ? { errorCode: options.errorCode } : {}),
+          errorCode: options.errorCode,
           jobUrl: prior.jobUrl ?? (run.runId ? reviewJobUrl(run) : undefined),
         }
       : {}),

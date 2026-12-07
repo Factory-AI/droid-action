@@ -773,5 +773,19 @@ describe("updateCommentBody", () => {
       );
       expect(permissionResult).not.toContain("`review_model`");
     });
+
+    it("renders friendly warning and hint for code-only failures without errorDetails", () => {
+      const result = updateCommentBody({
+        ...baseInput,
+        currentBody: "Droid is working…",
+        actionFailed: true,
+        errorCode: "model_policy_blocked",
+      });
+      expect(result).toContain(
+        "not allowed by your organization's model policy",
+      );
+      expect(result).toContain("`review_model`");
+      expect(result).not.toContain("Error details");
+    });
   });
 });

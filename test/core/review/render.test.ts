@@ -15,7 +15,6 @@ import {
   renderInlineComment,
   renderReviewSummary,
   renderStepSummary,
-  REVIEW_ERROR_CODES,
   safeDiagram,
   safeUrl,
   shortSha,
@@ -23,6 +22,7 @@ import {
   wrapPath,
   type ReviewErrorCode,
 } from "../../../src/core/review/render";
+import { REVIEW_ERROR_CODES } from "../../../src/core/review/render/error-codes";
 
 const raw = readFileSync(
   new URL("../../fixtures/review-ux/validated.json", import.meta.url),

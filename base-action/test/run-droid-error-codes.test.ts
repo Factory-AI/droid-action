@@ -5,18 +5,14 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { runDroid } from "../src/run-droid";
 import {
-  CLI_ERROR_CODES,
   DROID_ERROR_CODES,
   parseDroidErrorCode,
 } from "../src/utils/error-codes";
-import {
-  MissingApiKeyError,
-  validateEnvironmentVariables,
-} from "../src/validate-env";
+import { validateEnvironmentVariables } from "../src/validate-env";
 
 describe("parseDroidErrorCode", () => {
   test("accepts every documented wire code and trims whitespace", () => {
-    for (const code of [...CLI_ERROR_CODES, ...DROID_ERROR_CODES]) {
+    for (const code of DROID_ERROR_CODES) {
       expect(parseDroidErrorCode(code)).toBe(code);
       expect(parseDroidErrorCode(`  ${code}\n`)).toBe(code);
     }
@@ -45,8 +41,8 @@ describe("MissingApiKeyError", () => {
       } catch (err) {
         caught = err;
       }
-      expect(caught).toBeInstanceOf(MissingApiKeyError);
-      expect((caught as MissingApiKeyError).errorCode).toBe("auth_error");
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as { errorCode?: unknown }).errorCode).toBe("auth_error");
     } finally {
       if (prevKey !== undefined) process.env.FACTORY_API_KEY = prevKey;
       if (prevByok !== undefined) process.env.DROID_BYOK_ACTIVE = prevByok;
@@ -198,5 +194,28 @@ exec sleep 30
 
     expect(outputs.conclusion).toBe("failure");
     expect(outputs.error_code).toBe("max_turns_exceeded");
+  }, 15000);
+
+  test("clears an earlier transient error_code after a non-error result", async () => {
+    const script = `#!/usr/bin/env bash
+echo '{"type":"error","source":"agent_loop","message":"Temporary limit","error_code":"rate_limit"}'
+echo '{"type":"result","is_error":false,"result":"recovered"}'
+exit 1
+`;
+    await writeFile(fakeDroid, script);
+    await chmod(fakeDroid, 0o755);
+
+    exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`process.exit(${code})`);
+    }) as never);
+
+    await expect(
+      runDroid(promptPath, {
+        pathToDroidExecutable: fakeDroid,
+        showFullOutput: "false",
+      }),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(outputs.error_code).toBeUndefined();
   }, 15000);
 });

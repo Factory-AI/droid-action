@@ -1,6 +1,6 @@
 import type { DroidErrorCode } from "./utils/error-codes";
 
-export class MissingApiKeyError extends Error {
+class MissingApiKeyError extends Error {
   readonly errorCode: DroidErrorCode = "auth_error";
 
   constructor() {

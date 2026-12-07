@@ -1,9 +1,6 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
-import type {
-  RenderOptions,
-  ReviewErrorCode,
-  ReviewRenderInput,
-} from "./types";
+import type { ReviewErrorCode } from "./error-codes";
+import type { RenderOptions, ReviewRenderInput } from "./types";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;

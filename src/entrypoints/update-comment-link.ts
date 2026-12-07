@@ -158,9 +158,9 @@ export async function run() {
       process.env.PREPARE_ERROR_CODE,
     );
 
-    if (!prepareSuccess && prepareError) {
+    if (!prepareSuccess && (prepareError || prepareErrorCode)) {
       actionFailed = true;
-      errorDetails = prepareError;
+      errorDetails = prepareError || undefined;
       errorCode = prepareErrorCode;
     } else {
       const droidStepError = selectStepError(process.env, {

@@ -443,7 +443,6 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   type ResultEvent = {
     is_error?: boolean;
     result?: string;
-    error_code?: DroidErrorCode;
   };
   let lastResultEvent: ResultEvent | null = null;
   // Fast client-side failures (e.g. an invalid --model value) print to
@@ -563,11 +562,25 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             is_error: parsed.is_error === true,
             result:
               typeof parsed.result === "string" ? parsed.result : undefined,
-            error_code: parsedCode,
           };
-          if (parsed.is_error === true && parsedCode) {
-            lastErrorCode = parsedCode;
+          if (parsed.is_error === true) {
+            if (parsedCode) {
+              lastErrorCode = parsedCode;
+            }
+          } else {
+            lastErrorCode = undefined;
+            lastAgentLoopError = null;
+            lastCliError = null;
           }
+        }
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          parsed.type === "completion"
+        ) {
+          lastErrorCode = undefined;
+          lastAgentLoopError = null;
+          lastCliError = null;
         }
         if (
           typeof parsed === "object" &&

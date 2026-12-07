@@ -29,12 +29,13 @@
 # FACTORY_ENV=$SESSION_FACTORY_ENV and its settings in $SESSION_FACTORY_DIR.
 # after posts a review only with VALIDATE_RESULT=succeeded, which says
 # validate exited 0. When a review's session failed, the caller sets
-# SESSION_ERROR_MESSAGE, why it failed, in validate and after: validate then
-# skips the validator, and after closes the review with that reason. For a
-# command, after tells the publisher the session failed, as in Actions, and
-# the publisher replies so without publishing the session's result. When
-# validate failed without writing its own error (it was killed, or never
-# started), the caller sets VALIDATE_ERROR_MESSAGE, why, in after. Set
+# SESSION_ERROR_MESSAGE (and optionally SESSION_ERROR_CODE), why it failed, in
+# validate and after: validate then skips the validator, and after closes the
+# review with that reason. For a command, after tells the publisher the session
+# failed, as in Actions, and the publisher replies so without publishing the
+# session's result. When validate failed without writing its own error (it was
+# killed, or never started), the caller sets VALIDATE_ERROR_MESSAGE (and
+# optionally VALIDATE_ERROR_CODE), why, in after. Set
 # REVIEW_JOB_URL in before and after to the page for this run, which the
 # check and Droid's comments link to as "View job".
 #
@@ -303,7 +304,7 @@ validate() {
     exit 0
   fi
   # As action.yml skips its validator step after a failed session step.
-  if [ -n "${SESSION_ERROR_MESSAGE:-}" ]; then
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
     exit 0
   fi
@@ -361,7 +362,7 @@ after() {
     # Without a result, the publisher replies that the session did not
     # finish. It refuses a result over 4 MiB, as a cut copy always is.
     local success=true
-    if [ -n "${SESSION_ERROR_MESSAGE:-}" ]; then success=false; fi
+    if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then success=false; fi
     read_session_file "$COMMAND_OUTPUT_PATH" "$SESSION_FILE_MAX_BYTES" >"$WORK_DIR/command_output" 2>/dev/null ||
       { rm -f "$WORK_DIR/command_output"; success=false; }
     # A full scan's commits, beside the result, where the publisher looks.
@@ -385,17 +386,23 @@ after() {
     REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" \
     REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
   # action.yml's finalize reports a failed session step as DROID_ERROR_MESSAGE.
-  [ -z "${SESSION_ERROR_MESSAGE:-}" ] ||
-    fail DROID_ERROR_MESSAGE "$SESSION_ERROR_MESSAGE" "${SESSION_ERROR_CODE:-}"
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    fail DROID_ERROR_MESSAGE \
+      "${SESSION_ERROR_MESSAGE:-The review session failed.}" \
+      "${SESSION_ERROR_CODE:-}"
+  fi
   [ -n "${VALIDATE_RESULT:-}" ] ||
     fail DROID_VALIDATOR_ERROR_MESSAGE "VALIDATE_RESULT is required to post the review."
   if [ "$VALIDATE_RESULT" != succeeded ]; then
     local error error_code
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
-    error_code="$(read_session_file "$ERROR_CODE_FILE" 200 2>/dev/null | head -n 1)"
-    fail DROID_VALIDATOR_ERROR_MESSAGE \
-      "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}" \
-      "$error_code"
+    if [ -n "$error" ]; then
+      error_code="$(read_session_file "$ERROR_CODE_FILE" 200 2>/dev/null | head -n 1)"
+    else
+      error="${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}"
+      error_code="${VALIDATE_ERROR_CODE:-}"
+    fi
+    fail DROID_VALIDATOR_ERROR_MESSAGE "$error" "$error_code"
   fi
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
   run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted

@@ -26,19 +26,18 @@ import {
   stripSummaryMarkers,
   tablePath,
 } from "./helpers";
+import type { ReviewErrorCode } from "./error-codes";
 import type {
   BadgeMode,
   CheckRunInput,
   RenderOptions,
-  ReviewErrorCode,
   ReviewRenderInput,
 } from "./types";
-export { REVIEW_ERROR_CODES, parseReviewErrorCode } from "./types";
+export { parseReviewErrorCode, type ReviewErrorCode } from "./error-codes";
 export type {
   BadgeMode,
   CheckRunInput,
   RenderOptions,
-  ReviewErrorCode,
   ReviewRenderInput,
 } from "./types";
 export * from "./helpers";

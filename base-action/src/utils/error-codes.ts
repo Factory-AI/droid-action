@@ -3,7 +3,7 @@
  * `error` events and json `result` summaries) plus `base-action` codes.
  * Append-only: never rename or remove a value.
  */
-export const CLI_ERROR_CODES = [
+const CLI_ERROR_CODES = [
   "auth_error",
   "usage_limit",
   "rate_limit",

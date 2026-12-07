@@ -247,17 +247,28 @@ export function updateCommentBody(input: CommentUpdateInput): string {
   let newBody = `${header}${links}`;
 
   // Add error details if available
-  if (actionFailed && errorDetails) {
-    const friendly = friendlyReviewError(errorDetails, "github", errorCode);
-    newBody += `\n\n> [!WARNING]\n> ${friendly.message}\n>\n> ${friendly.retry}\n\n${details("Error details", fenced(redactCredentials(errorDetails)))}`;
+  if (actionFailed && (errorDetails || errorCode)) {
+    const friendly = friendlyReviewError(
+      errorDetails ?? "",
+      "github",
+      errorCode,
+    );
+    newBody += `\n\n> [!WARNING]\n> ${friendly.message}\n>\n> ${friendly.retry}`;
+    if (errorDetails) {
+      newBody += `\n\n${details("Error details", fenced(redactCredentials(errorDetails)))}`;
+    }
     if (
       errorCode === "model_policy_blocked" ||
-      (!errorCode && MODEL_POLICY_ERROR_PATTERN.test(errorDetails))
+      (!errorCode &&
+        errorDetails &&
+        MODEL_POLICY_ERROR_PATTERN.test(errorDetails))
     ) {
       newBody += `\n\n${MODEL_POLICY_HINT}`;
     } else if (
       errorCode === "invalid_model" ||
-      (!errorCode && INVALID_MODEL_ERROR_PATTERN.test(errorDetails))
+      (!errorCode &&
+        errorDetails &&
+        INVALID_MODEL_ERROR_PATTERN.test(errorDetails))
     ) {
       newBody += `\n\n${INVALID_MODEL_HINT}`;
     }

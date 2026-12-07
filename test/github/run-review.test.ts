@@ -817,6 +817,41 @@ describe("github/run-review.sh after", () => {
     expect(postAfter.calls).toContain(
       "lifecycle-error-code [output_too_large]",
     );
+
+    const m5 = machine();
+    expect(m5.run("before").status).toBe(0);
+    const valFallback = m5.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_MESSAGE: "Validator timed out",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(valFallback.status).toBe(1);
+    expect(valFallback.calls).toContain("lifecycle-error-code [timeout]");
+
+    // Do not apply caller fallback VALIDATE_ERROR_CODE when validate wrote its own error without a code.
+    const m5b = machine();
+    expect(m5b.run("before").status).toBe(0);
+    expect(
+      m5b.run("validate", { STUB_VALIDATOR_ERROR: "uncoded validator error" })
+        .status,
+    ).toBe(1);
+    const valNoLeak = m5b.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_MESSAGE: "Validator timed out",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(valNoLeak.status).toBe(1);
+    expect(valNoLeak.calls).not.toContain("lifecycle-error-code [timeout]");
+
+    const m6 = machine();
+    expect(m6.run("before").status).toBe(0);
+    const codeOnlySession = m6.run("after", {
+      SESSION_ERROR_CODE: "usage_limit",
+    });
+    expect(codeOnlySession.status).toBe(1);
+    expect(codeOnlySession.calls).toContain(
+      "lifecycle-error-code [usage_limit]",
+    );
   });
 
   // action.yml's order: prepare's note, the validator prompt's, the validator's.
