@@ -157,17 +157,20 @@ export async function adoptReviewCheck(options: {
   const externalId = reviewCheckExternalId(options.runId, options.runAttempt);
   if (!externalId) return undefined;
   try {
+    const checkName = reviewCheckName(options.securityOnly);
     const { data } = await options.octokit.rest.checks.listForRef({
       owner: options.owner,
       repo: options.repo,
       ref: options.head,
-      check_name: reviewCheckName(options.securityOnly),
+      check_name: checkName,
       filter: "all",
       per_page: 100,
     });
     const existing = data.check_runs.find(
       (check) =>
-        check.external_id === externalId && check.status !== "completed",
+        check.name === checkName &&
+        check.external_id === externalId &&
+        check.status !== "completed",
     );
     return existing?.id;
   } catch {

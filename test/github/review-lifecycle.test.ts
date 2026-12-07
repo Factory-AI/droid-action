@@ -1230,6 +1230,49 @@ describe("review lifecycle production boundaries", () => {
       status: "in_progress",
     });
   });
+  it("adopts a pre-created queued check under a configured REVIEW_CHECK_NAME", async () => {
+    process.env.FACTORY_AUTOMATION = "true";
+    process.env.REVIEW_CHECK_NAME = "Droid Review (ab12cd34)";
+    const f = fixture([]);
+    const listForRef = spyOn(
+      f.octokit.rest.checks,
+      "listForRef",
+    ).mockResolvedValue({
+      data: {
+        check_runs: [
+          {
+            id: 96,
+            name: "Droid Review",
+            head_sha: HEAD,
+            external_id: "123:1",
+            status: "queued",
+          },
+          {
+            id: 99,
+            name: "Droid Review (ab12cd34)",
+            head_sha: HEAD,
+            external_id: "123:1",
+            status: "queued",
+          },
+        ],
+      },
+    } as any);
+    const prepared = await f.prepare();
+    expect(listForRef).toHaveBeenCalledWith(
+      expect.objectContaining({
+        check_name: "Droid Review (ab12cd34)",
+        ref: HEAD,
+      }),
+    );
+    expect(prepared.run.checkId).toBe(99);
+    expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
+    expect(
+      f.calls.find((call) => call.method === "checkUpdate")!.input,
+    ).toMatchObject({
+      check_run_id: 99,
+      status: "in_progress",
+    });
+  });
   it("does not adopt completed or unrelated checks in hosted runs", async () => {
     process.env.FACTORY_AUTOMATION = "true";
     const f = fixture([]);
