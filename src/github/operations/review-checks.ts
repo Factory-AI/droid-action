@@ -4,6 +4,11 @@ import type {
   ReviewSeverity,
 } from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  DEFAULT_SECURITY_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../../core/review/config";
 
 export type ReviewCheckConclusion = "success" | "neutral" | "failure";
 export type ReviewCheckPolicy = {
@@ -86,7 +91,12 @@ export async function optionalGitHubOperation<T>(
 }
 
 export function reviewCheckName(securityOnly?: boolean): string {
-  return securityOnly ? "Droid Security Review" : "Droid Review";
+  return (
+    reviewCheckNameFromEnvironment() ??
+    (securityOnly
+      ? DEFAULT_SECURITY_REVIEW_CHECK_NAME
+      : DEFAULT_REVIEW_CHECK_NAME)
+  );
 }
 
 /**

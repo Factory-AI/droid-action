@@ -426,12 +426,13 @@ To leave comments and reviews on your PRs, Droid needs a GitHub token. Droid nev
 
 ### Review Configuration
 
-| Input                         | Default | Purpose                                                                                              |
-| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                              |
-| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below. |
-| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                           |
-| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                     |
+| Input                         | Default | Purpose                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                                                                                                                                                                                             |
+| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below.                                                                                                                                                                |
+| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                                                                                                                                                                                          |
+| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                                                                                                                                                                                    |
+| `review_check_name`           | `""`    | GitHub check name, also for security-only runs. Empty, `Droid Review` or `Droid Security Review` keeps the defaults (`Droid Review`, or `Droid Security Review` for security-only runs); each other name keeps its own summary comment. GitHub workflow input only. |
 
 ### Review UX Inputs
 

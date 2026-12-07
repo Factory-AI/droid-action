@@ -1,13 +1,17 @@
 import {
-  SUMMARY_MARKER,
   encodeFindingMarker,
   encodeReviewMarker,
   encodeReviewState,
   encodeSeverityMarker,
   findTopLevelCommentRange,
+  summaryMarker,
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -436,7 +440,7 @@ function reviewSummaryBody(
   compactionNotice = "",
 ): string {
   const markers = [
-    SUMMARY_MARKER,
+    summaryMarker(),
     input.reviewState ? encodeReviewState(input.reviewState) : "",
   ]
     .filter(Boolean)
@@ -494,7 +498,7 @@ function reviewSummaryBody(
       ? `### ${input.blocked ? "🔴 Blocking issues found" : findings.length ? "🟡 Changes recommended" : "🟢 Looks good to merge"}`
       : "",
     input.blocked
-      ? "> [!CAUTION]\n> The Droid Review check is blocking this change at the configured severity threshold."
+      ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? DEFAULT_REVIEW_CHECK_NAME)} check is blocking this change at the configured severity threshold.`
       : "",
     notice,
     findings.length
@@ -701,7 +705,7 @@ export function renderReviewStateNote(state?: ReviewState): string {
     { state: "clean", reviewState: state },
     (input) =>
       [
-        SUMMARY_MARKER,
+        summaryMarker(),
         input.reviewState ? encodeReviewState(input.reviewState) : "",
       ]
         .filter(Boolean)
