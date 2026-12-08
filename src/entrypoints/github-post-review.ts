@@ -81,10 +81,12 @@ import {
   type ReviewSessionIdentity,
 } from "../github/operations/review-lifecycle";
 import {
+  classifyActionErrorCode,
   isPermissionError,
   optionalGitHubOperation,
   reviewCheckConclusion,
 } from "../github/operations/review-checks";
+import type { ReviewErrorCode } from "../core/review/render";
 import { redactCredentials } from "../utils/redact-credentials";
 import { GITHUB_SERVER_URL, githubJobUrl } from "../github/api/config";
 import {
@@ -112,6 +114,7 @@ export type GitHubPostReviewResult = {
   posted: number;
   fallbackPosted: number;
   failures: ReviewPostFailure[];
+  errorCode?: ReviewErrorCode;
   findings?: ReviewFinding[];
 };
 
@@ -361,6 +364,9 @@ export async function postGitHubReview(options: {
       ...finding,
       outside_diff: true,
     }));
+    if (comments.length > 0) {
+      result.errorCode = classifyActionErrorCode(error);
+    }
     result.failures = comments.map((comment) => ({
       path: comment.path,
       line: validatedAnchorLine(comment),
@@ -825,6 +831,7 @@ export async function run(
           securityBlockOnHigh: config.security_block_on_high,
         }) === "failure",
       error: posted.failures[0]?.error,
+      errorCode: posted.errorCode,
       previousBody: lifecycle.previousBody,
       previousHead,
     };
@@ -897,6 +904,7 @@ export async function run(
       run: lifecycle,
       input,
       error: posted.failures[0]?.error,
+      errorCode: posted.errorCode,
     });
   }
   console.log(
@@ -910,10 +918,13 @@ export async function run(
     results.posted === 0 &&
     results.fallbackPosted === 0
   ) {
-    throw new Error(
+    const allFailedError = new Error(
       `github-post-review: all ${parsed.approved.length} approved comments failed to post. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
+    throw posted.errorCode
+      ? Object.assign(allFailedError, { errorCode: posted.errorCode })
+      : allFailedError;
   }
 
   core.setOutput("conclusion", "success");
@@ -968,8 +979,12 @@ async function markPreviousReviewsStale(
 if (import.meta.main) {
   run().catch((error) => {
     const message = errorMessage(error);
+    const errorCode = classifyActionErrorCode(error);
     console.error("github-post-review failed:", message);
     core.setOutput("conclusion", "failure");
+    if (errorCode) {
+      core.setOutput("error_code", errorCode);
+    }
     core.setOutput("error_message", message);
     process.exit(1);
   });

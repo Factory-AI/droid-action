@@ -6,9 +6,12 @@ import { normalizeFinding } from "../../../src/core/review/validated/finding";
 import {
   escapeMarkdown,
   fenced,
+  friendlyReviewError,
+  parseReviewErrorCode,
   pluralize,
   redactSecrets,
   relativeTime,
+  renderCheckRun,
   renderInlineComment,
   renderReviewSummary,
   renderStepSummary,
@@ -17,7 +20,9 @@ import {
   shortSha,
   validateRenderedMarkdown,
   wrapPath,
+  type ReviewErrorCode,
 } from "../../../src/core/review/render";
+import { REVIEW_ERROR_CODES } from "../../../src/core/review/render/error-codes";
 
 const raw = readFileSync(
   new URL("../../fixtures/review-ux/validated.json", import.meta.url),
@@ -423,5 +428,134 @@ describe("shared rendering helpers", () => {
     expect(validateRenderedMarkdown("</details>")).toContain(
       "Unmatched closing details tag",
     );
+  });
+  it("classifies usage-limit errors as quota errors rather than oversized changes", () => {
+    const billingError =
+      "Droid could not run because a usage limit was reached: Token usage limit reached for this billing period.";
+    for (const error of [
+      billingError,
+      "402 Insufficient Balance",
+      "You've reached your 5-hour standard usage limit (resets in 1h 0min).",
+    ]) {
+      expect(friendlyReviewError(error).message).toBe(
+        "A rate limit or usage quota stopped this review.",
+      );
+    }
+    const summary = renderReviewSummary({
+      state: "failed",
+      head: "abcdef0",
+      error: billingError,
+    });
+    expect(summary).toContain(
+      "A rate limit or usage quota stopped this review.",
+    );
+    expect(summary).not.toContain("too large");
+    expect(summary).not.toContain("smaller PRs");
+    expect(
+      renderCheckRun({
+        state: "failed",
+        phase: "completed",
+        head: "abcdef0",
+        error: billingError,
+      }).summary,
+    ).toBe("A rate limit or usage quota stopped this review.");
+    expect(friendlyReviewError("Request exceeds token limit").message).toBe(
+      "This change is too large to review in one run.",
+    );
+    expect(
+      friendlyReviewError("Prompt token count exceeds the limit").message,
+    ).toBe("This change is too large to review in one run.");
+  });
+
+  it("dispatches friendlyReviewError by structured errorCode regardless of misleading prose", () => {
+    // Prose looks like context_too_large, but structured code says usage_limit.
+    expect(
+      friendlyReviewError(
+        "Request exceeds token limit",
+        "github",
+        "usage_limit",
+      ).message,
+    ).toBe("A rate limit or usage quota stopped this review.");
+
+    // Prose looks like 402 usage_limit, but structured code says context_too_large.
+    expect(
+      friendlyReviewError(
+        "402 billing mention in diff",
+        "github",
+        "context_too_large",
+      ).message,
+    ).toBe("This change is too large to review in one run.");
+
+    expect(
+      friendlyReviewError("generic failure", "github", "output_too_large")
+        .message,
+    ).toBe("This change is too large to review in one run.");
+
+    expect(
+      friendlyReviewError("generic failure", "github", "model_policy_blocked")
+        .message,
+    ).toBe(
+      "The selected model is not allowed by your organization's model policy.",
+    );
+
+    expect(
+      friendlyReviewError(
+        "generic failure",
+        "github",
+        "reasoning_effort_policy_blocked",
+      ).message,
+    ).toBe(
+      "The selected reasoning effort level is not allowed by your organization's policy.",
+    );
+
+    expect(
+      friendlyReviewError("generic failure", "github", "invalid_model").message,
+    ).toBe("The selected model is not a recognized model id.");
+
+    expect(
+      friendlyReviewError("generic failure", "github", "max_turns_exceeded")
+        .message,
+    ).toBe("The review reached the maximum turn limit before it could finish.");
+
+    expect(
+      friendlyReviewError("generic failure", "gitlab", "diff_unavailable")
+        .message,
+    ).toBe(
+      "The reviewed diff is no longer available, possibly after a force-push.",
+    );
+    expect(
+      friendlyReviewError("generic failure", "gitlab", "context_too_large")
+        .retry,
+    ).toContain("smaller MRs");
+
+    // Render entry points forward errorCode into friendlyReviewError.
+    const summary = renderReviewSummary({
+      state: "failed",
+      head: "abcdef0",
+      error: "Request exceeds token limit",
+      errorCode: "usage_limit",
+    });
+    expect(summary).toContain(
+      "A rate limit or usage quota stopped this review.",
+    );
+    expect(summary).not.toContain("too large");
+
+    expect(
+      renderCheckRun({
+        state: "failed",
+        phase: "completed",
+        head: "abcdef0",
+        error: "Request exceeds token limit",
+        errorCode: "usage_limit",
+      }).summary,
+    ).toBe("A rate limit or usage quota stopped this review.");
+  });
+
+  it("parses all known ReviewErrorCode values and rejects unknown future codes", () => {
+    for (const code of REVIEW_ERROR_CODES) {
+      expect(parseReviewErrorCode(code)).toBe(code as ReviewErrorCode);
+    }
+    expect(parseReviewErrorCode("brand_new_future_code")).toBeUndefined();
+    expect(parseReviewErrorCode("")).toBeUndefined();
   });
 });

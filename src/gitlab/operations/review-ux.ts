@@ -130,6 +130,7 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       state: "failed",
       head: input.head,
       jobUrl: input.jobUrl,
+      errorCode: error.errorCode,
       error:
         "The review output is too large to post safely. Reduce the review scope or summary sections, then retry.",
       ...(input.reviewState

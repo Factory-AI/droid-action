@@ -14,6 +14,7 @@ import {
   replaceModelArg,
   stripModelArgs,
 } from "./utils/model-policy-error";
+import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 import {
   describeUsageLimitError,
   isUsageLimitError,
@@ -136,6 +137,7 @@ function sanitizeJsonOutput(
         type: "result",
         subtype: jsonObj.subtype,
         is_error: jsonObj.is_error,
+        ...(jsonObj.error_code ? { error_code: jsonObj.error_code } : {}),
         duration_ms: jsonObj.duration_ms,
         num_turns: jsonObj.num_turns,
         total_cost_usd: jsonObj.total_cost_usd,
@@ -173,6 +175,7 @@ export class IsolatedDroidError extends Error {
   constructor(
     message: string,
     readonly exitCode: number,
+    readonly errorCode?: DroidErrorCode,
   ) {
     super(message);
     this.name = "IsolatedDroidError";
@@ -234,6 +237,8 @@ export function createTurnCounter() {
 }
 
 export class MaxTurnsExceededError extends Error {
+  readonly errorCode: DroidErrorCode = "max_turns_exceeded";
+
   constructor(public readonly maxTurns: number) {
     super(
       `Droid Exec exceeded the maximum of ${maxTurns} turns and was stopped. ` +
@@ -249,6 +254,8 @@ export class MaxTurnsExceededError extends Error {
  * seconds cannot succeed; each retry only opens another failed session.
  */
 export class UsageLimitError extends Error {
+  readonly errorCode: DroidErrorCode = "usage_limit";
+
   constructor(detail: string) {
     super(
       `Droid could not run because a usage limit was reached: ${redactCredentials(detail)}`,
@@ -433,7 +440,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let currentDroidArgs = config.droidArgs;
   const requestedModel = getModelArg(config.droidArgs);
   let modelArgsStripped = false;
-  type ResultEvent = { is_error?: boolean; result?: string };
+  type ResultEvent = {
+    is_error?: boolean;
+    result?: string;
+  };
   let lastResultEvent: ResultEvent | null = null;
   // Fast client-side failures (e.g. an invalid --model value) print to
   // stderr and exit before any stream-json result event is emitted, so keep
@@ -445,9 +455,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let invalidModelSeen = false;
   // In stream-json mode a fatal agent-loop error (402 usage limit, 403 model
   // policy, provider outage) is reported as
-  // `{type:"error",source:"agent_loop",message}` before the process exits
-  // non-zero; there is no result event carrying it.
+  // `{type:"error",source:"agent_loop",message,error_code?}` before the
+  // process exits non-zero; there is no result event carrying it.
   let lastAgentLoopError: string | null = null;
+  let lastCliError: string | null = null;
+  let lastErrorCode: DroidErrorCode | undefined;
   // Indirection defeats TS control-flow narrowing: the variables are only
   // assigned inside stream handler closures, so direct reads after the
   // retry loop would otherwise be narrowed to their initial values.
@@ -455,11 +467,16 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getStderrTail = (): string => stderrTail;
   const getInvalidModelSeen = (): boolean => invalidModelSeen;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
+  const getLastCliError = (): string | null => lastCliError;
+  const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
 
   const runDroidOnce = (): Promise<number> => {
+    lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
     lastAgentLoopError = null;
+    lastCliError = null;
+    lastErrorCode = undefined;
     const turns = createTurnCounter();
     let turnLimitHit = false;
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
@@ -540,21 +557,53 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           parsed !== null &&
           parsed.type === "result"
         ) {
+          const parsedCode = parseDroidErrorCode(parsed.error_code);
           lastResultEvent = {
             is_error: parsed.is_error === true,
             result:
               typeof parsed.result === "string" ? parsed.result : undefined,
           };
+          if (parsed.is_error === true) {
+            if (parsedCode) {
+              lastErrorCode = parsedCode;
+            }
+          } else {
+            lastErrorCode = undefined;
+            lastAgentLoopError = null;
+            lastCliError = null;
+          }
         }
         if (
           typeof parsed === "object" &&
           parsed !== null &&
-          parsed.type === "error" &&
-          parsed.source === "agent_loop" &&
-          typeof parsed.message === "string" &&
-          parsed.message.trim()
+          parsed.type === "completion"
         ) {
-          lastAgentLoopError = parsed.message;
+          lastErrorCode = undefined;
+          lastAgentLoopError = null;
+          lastCliError = null;
+        }
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          parsed.type === "error"
+        ) {
+          const parsedCode = parseDroidErrorCode(parsed.error_code);
+          if (parsedCode) {
+            lastErrorCode = parsedCode;
+          }
+          if (
+            parsed.source === "agent_loop" &&
+            typeof parsed.message === "string" &&
+            parsed.message.trim()
+          ) {
+            lastAgentLoopError = parsed.message;
+          } else if (
+            parsed.source === "cli" &&
+            typeof parsed.message === "string" &&
+            parsed.message.trim()
+          ) {
+            lastCliError = parsed.message;
+          }
         }
         if (
           maxTurns !== null &&
@@ -630,7 +679,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           // review keeps its tier and the user sees no fallback note.
           const currentModel = getModelArg(currentDroidArgs);
           const legacyModel = getLegacyTierAliasModel(currentModel);
-          if (lastExitCode !== 0 && legacyModel && getInvalidModelSeen()) {
+          const tierErrorCode = getLastErrorCode();
+          const tierInvalidModel =
+            tierErrorCode === "invalid_model" || getInvalidModelSeen();
+          if (lastExitCode !== 0 && legacyModel && tierInvalidModel) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
@@ -646,10 +698,19 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         }
         if (lastExitCode !== 0) {
           console.log(`Droid Exec exited with code ${lastExitCode}`);
+          const errorCode = getLastErrorCode();
           const agentLoopError = getLastAgentLoopError();
-          if (isUsageLimitError(agentLoopError)) {
+          const resultEvent = getLastResultEvent();
+          const usageLimited =
+            errorCode === "usage_limit" || isUsageLimitError(agentLoopError);
+          if (usageLimited) {
+            const detailSource =
+              agentLoopError ||
+              (resultEvent?.is_error ? resultEvent.result : undefined) ||
+              getLastCliError() ||
+              getStderrTail();
             usageLimitError = new UsageLimitError(
-              describeUsageLimitError(agentLoopError!),
+              describeUsageLimitError(detailSource),
             );
             throw usageLimitError;
           }
@@ -657,13 +718,14 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           // (blocked by the org's model policy, or not a recognized model
           // id), retry without --model so droid exec falls back to the
           // organization's default model.
-          const resultEvent = getLastResultEvent();
           const policyBlocked =
+            errorCode === "model_policy_blocked" ||
             (resultEvent?.is_error === true &&
               isModelPolicyError(resultEvent.result)) ||
             isModelPolicyError(agentLoopError) ||
             isModelPolicyError(getStderrTail());
-          const invalidModel = getInvalidModelSeen();
+          const invalidModel =
+            errorCode === "invalid_model" || getInvalidModelSeen();
           if (
             !modelArgsStripped &&
             (policyBlocked || invalidModel) &&
@@ -716,7 +778,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       );
     }
     const finalResultEvent = getLastResultEvent();
-    const finalAgentLoopError = getLastAgentLoopError()?.trim();
+    const finalStreamError =
+      getLastAgentLoopError()?.trim() || getLastCliError()?.trim();
     let finalStderrTail = getStderrTail().trim();
     if (isInvalidModelError(finalStderrTail)) {
       finalStderrTail = condenseInvalidModelError(finalStderrTail);
@@ -727,8 +790,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         ? limitError.message
         : finalResultEvent?.is_error && finalResultEvent.result?.trim()
           ? finalResultEvent.result.trim()
-          : finalAgentLoopError
-            ? finalAgentLoopError
+          : finalStreamError
+            ? finalStreamError
             : finalStderrTail
               ? `Droid Exec exited with code ${lastExitCode}:\n${finalStderrTail}`
               : `Droid Exec exited with code ${lastExitCode}`;
@@ -738,11 +801,16 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       redactedErrorMessage.length > 2000
         ? `${redactedErrorMessage.slice(0, 2000)}…`
         : redactedErrorMessage;
+    const finalErrorCode: DroidErrorCode | undefined =
+      capError?.errorCode ?? limitError?.errorCode ?? getLastErrorCode();
     console.error(`Droid Exec failed: ${errorMessage}`);
+    if (finalErrorCode) {
+      core.setOutput("error_code", finalErrorCode);
+    }
     core.setOutput("error_message", errorMessage);
     core.setOutput("conclusion", "failure");
     if (options.isolatedProfile)
-      throw new IsolatedDroidError(errorMessage, lastExitCode);
+      throw new IsolatedDroidError(errorMessage, lastExitCode, finalErrorCode);
     process.exit(lastExitCode);
   }
 }

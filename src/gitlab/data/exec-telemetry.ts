@@ -12,6 +12,10 @@
  */
 
 import * as fs from "fs/promises";
+import {
+  parseDroidErrorCode,
+  type DroidErrorCode,
+} from "../../../base-action/src/utils/error-codes";
 
 export type PassTelemetry = {
   sessionId: string | null;
@@ -21,6 +25,7 @@ export type PassTelemetry = {
   outputTokens: number | null;
   cacheReadInputTokens: number | null;
   costUsd: number | null;
+  errorCode: DroidErrorCode | null;
 };
 
 export type ExecTelemetry = {
@@ -29,6 +34,7 @@ export type ExecTelemetry = {
   totalCostUsd: number | null;
   totalDurationMs: number | null;
   totalNumTurns: number | null;
+  errorCode: DroidErrorCode | null;
 };
 
 const EMPTY_PASS: PassTelemetry = {
@@ -39,6 +45,7 @@ const EMPTY_PASS: PassTelemetry = {
   outputTokens: null,
   cacheReadInputTokens: null,
   costUsd: null,
+  errorCode: null,
 };
 
 function readNumber(value: unknown): number | null {
@@ -57,6 +64,9 @@ function readString(value: unknown): string | null {
 
 export function extractPassTelemetry(lines: string[]): PassTelemetry | null {
   let result: PassTelemetry | null = null;
+  let resultIsError = false;
+  let errorCode: DroidErrorCode | null = null;
+  let fallbackSessionId: string | null = null;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]?.trim();
@@ -67,9 +77,27 @@ export function extractPassTelemetry(lines: string[]): PassTelemetry | null {
     } catch {
       continue;
     }
+    if (fallbackSessionId === null) {
+      fallbackSessionId =
+        readString(event.session_id) ?? readString(event.sessionId);
+    }
+    if (event.type === "error") {
+      if (errorCode === null) {
+        errorCode = parseDroidErrorCode(event.error_code) ?? null;
+      }
+      if (resultIsError && errorCode !== null) {
+        break;
+      }
+      continue;
+    }
+    if (result !== null) continue;
     if (event.type !== "completion" && event.type !== "result") continue;
 
     const usage = (event.usage as Record<string, unknown> | undefined) ?? {};
+    resultIsError = event.type === "result" && event.is_error === true;
+    const terminalErrorCode = resultIsError
+      ? (parseDroidErrorCode(event.error_code) ?? errorCode)
+      : null;
     result = {
       sessionId: readString(event.session_id) ?? readString(event.sessionId),
       numTurns: readNumber(event.numTurns) ?? readNumber(event.num_turns),
@@ -82,11 +110,21 @@ export function extractPassTelemetry(lines: string[]): PassTelemetry | null {
         readNumber(usage.cache_read_input_tokens) ??
         readNumber(usage.cacheReadInputTokens),
       costUsd: readNumber(event.cost_usd) ?? readNumber(event.costUsd),
+      errorCode: terminalErrorCode,
     };
-    break;
+    if (!resultIsError || terminalErrorCode !== null) {
+      break;
+    }
   }
 
-  return result;
+  if (result) {
+    return resultIsError && result.errorCode === null && errorCode !== null
+      ? { ...result, errorCode }
+      : result;
+  }
+  return errorCode !== null
+    ? { ...EMPTY_PASS, sessionId: fallbackSessionId, errorCode }
+    : null;
 }
 
 export async function parseTelemetryFile(
@@ -129,6 +167,7 @@ export async function collectExecTelemetry(opts: {
       pass1?.numTurns ?? null,
       pass2?.numTurns ?? null,
     ),
+    errorCode: pass2 ? pass2.errorCode : (pass1?.errorCode ?? null),
   };
 }
 
