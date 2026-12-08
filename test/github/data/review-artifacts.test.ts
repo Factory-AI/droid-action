@@ -208,12 +208,9 @@ it("returns original selected paths without exposing them in prompt artifacts", 
   process.env.GITHUB_TOKEN = directory;
   process.env.REVIEW_LIFECYCLE_PATH = join(tempDir, "review_lifecycle.json");
   const original = `diff --git a/src/${directory}/x.ts b/src/${directory}/x.ts\n`;
-  const exec = spyOn(childProcess, "execSync").mockImplementation(((
-    command: string,
-  ) => {
-    if (command.includes(" diff ")) return original;
-    return "false\n";
-  }) as typeof childProcess.execSync);
+  const exec = mockCommands((command) =>
+    command.includes(" diff ") ? original : "false\n",
+  );
   try {
     const result = await computeReviewArtifacts({
       baseRef: "main",
