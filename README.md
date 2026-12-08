@@ -464,7 +464,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 
 ### Base-branch repository configuration
 
-Precedence is built-in defaults, then Factory-supplied defaults in the `REVIEW_DEFAULTS` environment variable (JSON with the same keys and rules as `.factory/review.yaml`), then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
+Precedence is built-in defaults, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
 
 ```yaml
 # .factory/review.yaml, merged to the base branch
