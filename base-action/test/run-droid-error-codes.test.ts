@@ -223,7 +223,9 @@ exit 1
     const policyScript = `#!/usr/bin/env bash
 echo "$*" >> "$DROID_FAKE_INVOCATIONS"
 if [[ "$*" == *"--model"* ]]; then
-  echo '{"type":"error","source":"agent_loop","error_code":"permission_denied","message":"403 This model is not available due to your organization'\''s security settings.","timestamp":1}'
+  cat <<'JSON'
+{"type":"error","source":"agent_loop","error_code":"permission_denied","message":"403 This model is not available due to your organization's security settings.","timestamp":1}
+JSON
   exit 1
 fi
 echo '{"type":"completion","finalText":"Review complete","numTurns":1,"durationMs":10,"session_id":"s"}'
