@@ -364,7 +364,9 @@ export async function postGitHubReview(options: {
       ...finding,
       outside_diff: true,
     }));
-    result.errorCode = classifyActionErrorCode(error);
+    if (comments.length > 0) {
+      result.errorCode = classifyActionErrorCode(error);
+    }
     result.failures = comments.map((comment) => ({
       path: comment.path,
       line: validatedAnchorLine(comment),

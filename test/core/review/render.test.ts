@@ -462,6 +462,9 @@ describe("shared rendering helpers", () => {
     expect(friendlyReviewError("Request exceeds token limit").message).toBe(
       "This change is too large to review in one run.",
     );
+    expect(
+      friendlyReviewError("Prompt token count exceeds the limit").message,
+    ).toBe("This change is too large to review in one run.");
   });
 
   it("dispatches friendlyReviewError by structured errorCode regardless of misleading prose", () => {

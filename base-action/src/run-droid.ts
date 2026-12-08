@@ -681,8 +681,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const legacyModel = getLegacyTierAliasModel(currentModel);
           const tierErrorCode = getLastErrorCode();
           const tierInvalidModel =
-            tierErrorCode === "invalid_model" ||
-            (!tierErrorCode && getInvalidModelSeen());
+            tierErrorCode === "invalid_model" || getInvalidModelSeen();
           if (lastExitCode !== 0 && legacyModel && tierInvalidModel) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
@@ -703,8 +702,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const agentLoopError = getLastAgentLoopError();
           const resultEvent = getLastResultEvent();
           const usageLimited =
-            errorCode === "usage_limit" ||
-            (!errorCode && isUsageLimitError(agentLoopError));
+            errorCode === "usage_limit" || isUsageLimitError(agentLoopError);
           if (usageLimited) {
             const detailSource =
               agentLoopError ||
@@ -722,14 +720,12 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           // organization's default model.
           const policyBlocked =
             errorCode === "model_policy_blocked" ||
-            (!errorCode &&
-              ((resultEvent?.is_error === true &&
-                isModelPolicyError(resultEvent.result)) ||
-                isModelPolicyError(agentLoopError) ||
-                isModelPolicyError(getStderrTail())));
+            (resultEvent?.is_error === true &&
+              isModelPolicyError(resultEvent.result)) ||
+            isModelPolicyError(agentLoopError) ||
+            isModelPolicyError(getStderrTail());
           const invalidModel =
-            errorCode === "invalid_model" ||
-            (!errorCode && getInvalidModelSeen());
+            errorCode === "invalid_model" || getInvalidModelSeen();
           if (
             !modelArgsStripped &&
             (policyBlocked || invalidModel) &&

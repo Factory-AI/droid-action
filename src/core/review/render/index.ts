@@ -361,7 +361,7 @@ function classifyLegacyReviewErrorCode(
     return "fork_secrets_unavailable";
   if (/403|permission|forbidden|resource not accessible/.test(value))
     return "permission_denied";
-  if (/too large|context.*limit|token.?limit/.test(value))
+  if (/too large|context.*limit|token.*limit/.test(value))
     return "context_too_large";
   if (
     /diff.*(?:unavailable|missing)|not found|force.?push|bad revision/.test(

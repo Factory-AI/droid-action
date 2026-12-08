@@ -743,9 +743,11 @@ describe("updateCommentBody", () => {
         errorDetails: "Blocked by workspace rule",
         errorCode: "model_policy_blocked",
       });
-      expect(policyResult).toContain(
-        "not allowed by your organization's model policy",
-      );
+      expect(
+        policyResult.split(
+          "The selected model is not allowed by your organization's model policy.",
+        ),
+      ).toHaveLength(2);
       expect(policyResult).toContain("`review_model`");
 
       const invalidModelResult = updateCommentBody({
@@ -755,9 +757,11 @@ describe("updateCommentBody", () => {
         errorDetails: "Unknown failure text",
         errorCode: "invalid_model",
       });
-      expect(invalidModelResult).toContain(
-        "The selected model is not a recognized model id.",
-      );
+      expect(
+        invalidModelResult.split(
+          "The selected model is not a recognized model id.",
+        ),
+      ).toHaveLength(2);
       expect(invalidModelResult).toContain("Remove the `review_model` input");
 
       // Structured permission_denied should not trigger model policy hint even if prose mentions model policy.

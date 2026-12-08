@@ -218,4 +218,59 @@ exit 1
 
     expect(outputs.error_code).toBeUndefined();
   }, 25000);
+
+  test("keeps model-policy fallback and usage-limit short-circuit active when tagged with a different error_code", async () => {
+    const policyScript = `#!/usr/bin/env bash
+echo "$*" >> "$DROID_FAKE_INVOCATIONS"
+if [[ "$*" == *"--model"* ]]; then
+  echo '{"type":"error","source":"agent_loop","error_code":"permission_denied","message":"403 This model is not available due to your organization'\''s security settings.","timestamp":1}'
+  exit 1
+fi
+echo '{"type":"completion","finalText":"Review complete","numTurns":1,"durationMs":10,"session_id":"s"}'
+exit 0
+`;
+    await writeFile(fakeDroid, policyScript);
+    await chmod(fakeDroid, 0o755);
+
+    await runDroid(promptPath, {
+      pathToDroidExecutable: fakeDroid,
+      droidArgs: "--model gpt-5.2",
+      showFullOutput: "false",
+    });
+
+    expect(outputs.conclusion).toBe("success");
+    const lines = (await readFile(invocationsPath, "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).not.toContain("--model");
+
+    // Usage limit prose tagged as rate_limit still short-circuits retries immediately.
+    await writeFile(invocationsPath, "");
+    outputs = {};
+    const limitScript = `#!/usr/bin/env bash
+echo run >> "$DROID_FAKE_INVOCATIONS"
+echo '{"type":"error","source":"agent_loop","error_code":"rate_limit","message":"Token usage limit reached for this billing period.","timestamp":1}'
+exit 1
+`;
+    await writeFile(fakeDroid, limitScript);
+    await chmod(fakeDroid, 0o755);
+
+    exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      throw new Error(`process.exit(${code})`);
+    }) as never);
+
+    const started = Date.now();
+    await expect(
+      runDroid(promptPath, {
+        pathToDroidExecutable: fakeDroid,
+        showFullOutput: "false",
+      }),
+    ).rejects.toThrow("process.exit(1)");
+
+    expect(outputs.error_code).toBe("usage_limit");
+    const limitRuns = (await readFile(invocationsPath, "utf8"))
+      .trim()
+      .split("\n");
+    expect(limitRuns).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(4000);
+  }, 15000);
 });

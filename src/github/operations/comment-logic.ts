@@ -46,20 +46,26 @@ const INVALID_MODEL_ERROR_PATTERN = /Invalid model:/i;
 const MODEL_OVERRIDES_DOCS_URL =
   "https://github.com/Factory-AI/droid-action#advanced-model-overrides";
 
-const MODEL_POLICY_HINT =
-  "> [!TIP]\n" +
-  "> The selected model is not allowed by your organization's model policy. " +
+const MODEL_POLICY_FIX =
   "Remove the `review_model` input (or `security_model` / `fill_model`) to " +
   "use the recommended default, or set it to a " +
   `[model tier alias](${MODEL_OVERRIDES_DOCS_URL}) approved by your ` +
   "organization.";
 
+const MODEL_POLICY_HINT =
+  "> [!TIP]\n" +
+  "> The selected model is not allowed by your organization's model policy. " +
+  MODEL_POLICY_FIX;
+
+const INVALID_MODEL_FIX =
+  "Remove the `review_model` input (or `security_model` / `fill_model`) to " +
+  "use the recommended default, or set it to a " +
+  `[model tier alias](${MODEL_OVERRIDES_DOCS_URL}).`;
+
 const INVALID_MODEL_HINT =
   "> [!TIP]\n" +
-  "> The selected model is not a recognized model id. Remove the " +
-  "`review_model` input (or `security_model` / `fill_model`) to use the " +
-  "recommended default, or set it to a " +
-  `[model tier alias](${MODEL_OVERRIDES_DOCS_URL}).`;
+  "> The selected model is not a recognized model id. " +
+  INVALID_MODEL_FIX;
 
 export const SECURITY_REVIEW_BADGE =
   "![Security Review](https://img.shields.io/badge/security%20review-ran-blue)";
@@ -257,18 +263,20 @@ export function updateCommentBody(input: CommentUpdateInput): string {
     if (errorDetails) {
       newBody += `\n\n${details("Error details", fenced(redactCredentials(errorDetails)))}`;
     }
-    if (
-      errorCode === "model_policy_blocked" ||
-      (!errorCode &&
-        errorDetails &&
-        MODEL_POLICY_ERROR_PATTERN.test(errorDetails))
+    if (errorCode === "model_policy_blocked") {
+      newBody += `\n\n> [!TIP]\n> ${MODEL_POLICY_FIX}`;
+    } else if (
+      !errorCode &&
+      errorDetails &&
+      MODEL_POLICY_ERROR_PATTERN.test(errorDetails)
     ) {
       newBody += `\n\n${MODEL_POLICY_HINT}`;
+    } else if (errorCode === "invalid_model") {
+      newBody += `\n\n> [!TIP]\n> ${INVALID_MODEL_FIX}`;
     } else if (
-      errorCode === "invalid_model" ||
-      (!errorCode &&
-        errorDetails &&
-        INVALID_MODEL_ERROR_PATTERN.test(errorDetails))
+      !errorCode &&
+      errorDetails &&
+      INVALID_MODEL_ERROR_PATTERN.test(errorDetails)
     ) {
       newBody += `\n\n${INVALID_MODEL_HINT}`;
     }
