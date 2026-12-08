@@ -11,6 +11,23 @@ import {
 import { details, fenced, prose } from "../../core/review/render";
 
 const retryOptions = { initialDelayMs: 1000, maxDelayMs: 4000 };
+const CONTENTS_WRITE_REQUIRED =
+  "The token cannot write to this repository. Grant `contents: write` in the workflow's `permissions`, or pass a `github_token` that has it.";
+
+/**
+ * GitHub reports every repository permission as false for installation and
+ * workflow tokens, whatever they were granted, so an all-false answer says
+ * nothing about write access. A user token always has at least pull on a
+ * repository it can read.
+ */
+function tokenWriteAccess(
+  permissions: Record<string, boolean | undefined> | undefined,
+): "granted" | "unknown" | "denied" {
+  if (permissions?.push === true) return "granted";
+  if (!permissions || Object.values(permissions).every((flag) => flag !== true))
+    return "unknown";
+  return "denied";
+}
 export type FixBinding = {
   owner: string;
   repo: string;
@@ -91,9 +108,10 @@ export async function inspectFixDestination(
       retryOptions,
     )
   ).data;
+  const access = tokenWriteAccess(destination.permissions);
   const target = chooseFixTarget({
     mode: binding.mode,
-    writable: destination.permissions?.push === true,
+    writable: fork ? access === "granted" : access !== "denied",
     protected: branch.protected,
     headBranch: pr.head.ref,
     defaultBranch: destination.default_branch,
@@ -262,15 +280,13 @@ export async function publishReviewFix(
     let sha: string | null = null;
     if (file.content !== null) {
       sha = (
-        await retryWithBackoff(
-          () =>
-            octokit.rest.git.createBlob({
-              owner,
-              repo,
-              content: file.content!,
-              encoding: "utf-8",
-            }),
-          retryOptions,
+        await firstWrite(() =>
+          octokit.rest.git.createBlob({
+            owner,
+            repo,
+            content: file.content!,
+            encoding: "utf-8",
+          }),
         )
       ).data.sha;
     }
@@ -280,29 +296,25 @@ export async function publishReviewFix(
   if (!entries.length)
     throw new Error("No changes were proposed for the selected findings");
   const newTree = (
-    await retryWithBackoff(
-      () =>
-        octokit.rest.git.createTree({
-          owner,
-          repo,
-          base_tree: commit.tree.sha,
-          tree: entries,
-        }),
-      retryOptions,
+    await firstWrite(() =>
+      octokit.rest.git.createTree({
+        owner,
+        repo,
+        base_tree: commit.tree.sha,
+        tree: entries,
+      }),
     )
   ).data;
   const fixedCommit = (
-    await retryWithBackoff(
-      () =>
-        octokit.rest.git.createCommit({
-          owner,
-          repo,
-          tree: newTree.sha,
-          parents: [binding.expectedHead],
-          message:
-            "fix(review): address Droid findings\n\nCo-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>",
-        }),
-      retryOptions,
+    await firstWrite(() =>
+      octokit.rest.git.createCommit({
+        owner,
+        repo,
+        tree: newTree.sha,
+        parents: [binding.expectedHead],
+        message:
+          "fix(review): address Droid findings\n\nCo-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>",
+      }),
     )
   ).data;
   // No shell push, force update, default-branch write, or model-selected destination.
@@ -393,6 +405,27 @@ function isPermissionFailure(error: unknown): boolean {
     "status" in error &&
     Number(error.status) === 403
   );
+}
+/** Rate limits are also 403s; only GitHub's refusal of the token's grant is matched. */
+function isTokenPermissionRefusal(error: unknown): boolean {
+  return (
+    isPermissionFailure(error) &&
+    error instanceof Error &&
+    error.message.includes("Resource not accessible by")
+  );
+}
+/** The first writes are where a token whose access was unknown up front is refused. */
+async function firstWrite<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await retryWithBackoff(operation, {
+      ...retryOptions,
+      shouldRetry: (error) => !isTokenPermissionRefusal(error),
+    });
+  } catch (error) {
+    if (isTokenPermissionRefusal(error))
+      throw new Error(CONTENTS_WRITE_REQUIRED, { cause: error });
+    throw error;
+  }
 }
 function diffPreview(
   path: string,
