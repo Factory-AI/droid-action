@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as core from "@actions/core";
 import { z } from "zod";
 import { retryWithBackoff, type RetryOptions } from "../../utils/retry";
@@ -182,7 +183,9 @@ function namesUnknownVariant(
 /**
  * Asks Factory what to do with this pull request. A run Factory does not
  * trust to ask is a skip, not a failure: the same workflow file runs on
- * branches where that is expected.
+ * branches where that is expected. Every attempt of one call names the same
+ * `invocationId`, so a retry whose first answer was lost is served that
+ * answer's lease again, where another job of the same workflow run is not.
  */
 export async function beginRisk(
   request: RiskBeginRequest,
@@ -193,7 +196,7 @@ export async function beginRisk(
     body = await post(
       RISK_BEGIN_PATH,
       "begin",
-      request,
+      { ...request, invocationId: randomUUID() },
       BEGIN_TIMEOUT_MS,
       options,
     );
