@@ -11,7 +11,7 @@ import {
   isPullRequestReviewCommentEvent,
   isEntityContext,
 } from "../github/context";
-import { GITHUB_SERVER_URL } from "../github/api/config";
+import { githubJobUrl } from "../github/api/config";
 
 import { updateDroidComment } from "../github/operations/comments/update-droid-comment";
 import { fetchDroidComment } from "../github/operations/comments/fetch-droid-comment";
@@ -72,8 +72,7 @@ export async function run() {
       return;
     }
 
-    const serverUrl = GITHUB_SERVER_URL;
-    const jobUrl = `${serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+    const jobUrl = githubJobUrl(owner, repo, process.env.GITHUB_RUN_ID);
 
     let comment;
     let isPRReviewComment = false;

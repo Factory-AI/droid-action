@@ -19,7 +19,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DROID_ACTION_DIR="${DROID_ACTION_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 TMP_ROOT="${AGENT_TEMPDIRECTORY:-${TMPDIR:-/tmp}}"
-BUN_VERSION="${DROID_BUN_VERSION:-1.2.11}"
+BUN_VERSION="${DROID_BUN_VERSION:-1.4.5}"
 
 export DROID_PROMPT_FILE="${DROID_PROMPT_FILE:-$TMP_ROOT/droid-prompts/droid-prompt.txt}"
 PROMPTS_DIR="$(dirname "$DROID_PROMPT_FILE")"
@@ -42,6 +42,7 @@ export BUILD_SOURCESDIRECTORY="${BUILD_SOURCESDIRECTORY:-$PWD}"
 # to read neither file.
 run_entrypoint() {
   (cd "$DROID_ACTION_DIR" &&
+    DROID_ACTION_DIR="$PWD" \
     bun --config=/dev/null --env-file=/dev/null run "$DROID_ACTION_DIR/src/entrypoints/$1")
 }
 

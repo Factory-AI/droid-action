@@ -72,6 +72,7 @@ import {
   lifecycleWarning,
   listDroidThreads,
   loadBoundReviewLifecycle,
+  readPreparedPriorDiff,
   resolveDroidThread,
   reopenDroidThread,
   saveReviewLifecycle,
@@ -85,7 +86,7 @@ import {
   reviewCheckConclusion,
 } from "../github/operations/review-checks";
 import { redactCredentials } from "../utils/redact-credentials";
-import { GITHUB_SERVER_URL } from "../github/api/config";
+import { GITHUB_SERVER_URL, githubJobUrl } from "../github/api/config";
 import {
   reviewConfigFromEnvironment,
   shouldIgnoreReviewPath,
@@ -540,7 +541,11 @@ export async function run(
     diff = authoritativeDiff ?? "";
     const priorDiff =
       lifecycle.state.head && /^[a-f0-9]{7,64}$/i.test(lifecycle.state.head)
-        ? await optionalGitHubOperation(
+        ? ((await readPreparedPriorDiff({
+            base: lifecycle.state.head,
+            head: lifecycle.head,
+          })) ??
+          (await optionalGitHubOperation(
             () =>
               fetchImmutableReviewDiff(octokit, {
                 owner: lifecycle.owner,
@@ -550,7 +555,7 @@ export async function run(
                 direct: true,
               }),
             lifecycleWarning(lifecycle),
-          )
+          )))
         : undefined;
     const eligibleFixedIds =
       priorDiff === undefined
@@ -661,7 +666,11 @@ export async function run(
           : lifecycle?.commentId
             ? `${GITHUB_SERVER_URL}/${context.repository.owner}/${context.repository.repo}/pull/${context.entityNumber}#issuecomment-${lifecycle.commentId}`
             : undefined,
-    jobUrl: `${GITHUB_SERVER_URL}/${context.repository.owner}/${context.repository.repo}/actions/runs/${context.runId}`,
+    jobUrl: githubJobUrl(
+      context.repository.owner,
+      context.repository.repo,
+      context.runId,
+    ),
     depth: config.review_depth,
     model: process.env.REVIEW_MODEL || "default",
     reasoning: process.env.REASONING_EFFORT || undefined,
