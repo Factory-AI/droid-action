@@ -122,9 +122,7 @@ describe.each(variants)(
 
     it("gives the judge step the minted read token and never a token of the caller's", () => {
       const env = step("assess").env ?? {};
-      expect(env.GH_TOKEN).toBe(
-        `\${{ steps.${p}token.outputs.github_token || (steps.${p}token.outputs.use_workflow_token == 'true' && github.token) || '' }}`,
-      );
+      expect(env.GH_TOKEN).toBe(`\${{ steps.${p}token.outputs.github_token }}`);
       expect(env.GITHUB_TOKEN).toBeUndefined();
       for (const value of Object.values(env)) {
         expect(value).not.toContain("secrets.");
@@ -273,7 +271,6 @@ describe("risk assessment inside the full action", () => {
     RISK_ASSESSMENT: "${{ inputs.risk_assessment }}",
     RUN_MODE: "${{ inputs.run }}",
     RISK_PR_NUMBER: "${{ inputs.risk_pr_number }}",
-    RISK_DRY_RUN: "${{ inputs.risk_dry_run }}",
   };
 
   it("runs only when prepare's run plan asks for an assessment", () => {

@@ -441,14 +441,17 @@ describe("prepare's run plan", () => {
     expect(jobFailed()).toBe(false);
   });
 
-  it("needs no OIDC token for a dry run", async () => {
+  // The judge runs pull request code, so it only ever gets a minted
+  // read-only token, which needs OIDC.
+  it("skips a dry run too when the job cannot mint an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
     process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     process.env.RISK_DRY_RUN = "true";
     context = pullRequest("opened");
     await run();
-    expect(outputs.run_risk).toBe("true");
-    expect(events.some((event) => event.includes("id-token"))).toBe(false);
+    expect(outputs.run_risk).toBe("false");
+    expect(events.some((event) => event.includes("id-token"))).toBe(true);
+    expect(jobFailed()).toBe(false);
   });
 
   it.each([
@@ -478,12 +481,9 @@ describe("prepare's run plan", () => {
     expect(events).not.toContain("write");
   });
 
-  // The risk steps mint the judge's token themselves, and a dry run is
-  // documented to work without id-token: write.
-  it("mints no token for a dispatch's risk request, so a dry run needs no OIDC token", async () => {
-    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  // The risk steps mint the judge's token themselves.
+  it("mints no review token for a dispatch's risk request", async () => {
     process.env.RISK_PR_NUMBER = "31";
-    process.env.RISK_DRY_RUN = "true";
     const setup = spyOn(token, "setupGitHubToken").mockRejectedValue(
       new Error("Could not fetch an OIDC token"),
     );

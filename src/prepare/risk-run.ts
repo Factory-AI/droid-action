@@ -108,18 +108,15 @@ export type PublishedRunPlan = RunPlan & {
 
 /**
  * Writes the plan as step outputs and returns the plan the risk steps will
- * follow. Without an OIDC token, begin would refuse after the review has
- * finished, so the assessment is skipped here with a warning; the review and
- * the job are unaffected.
+ * follow. Without an OIDC token no read-only token can be minted for the
+ * judge, dry run or not, so the assessment is skipped here with a warning;
+ * the review and the job are unaffected.
  */
 export function publishRunPlan(
   plan: RunPlan,
   env: NodeJS.ProcessEnv = process.env,
 ): PublishedRunPlan {
-  const idTokenMissing =
-    plan.risk &&
-    !env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim() &&
-    !parseFlag(env.RISK_DRY_RUN);
+  const idTokenMissing = plan.risk && !env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
   if (idTokenMissing)
     core.warning(
       'Add "id-token: write" under the job\'s permissions so Factory can verify this run. The review is not affected.',

@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   dry_run:
-    description: "Set to 'true' to tell Factory this is a dry run. A dry run can also run without the id-token: write permission."
+    description: "Set to 'true' to tell Factory this is a dry run. A dry run needs the id-token: write permission too: the judge only runs with a read-only token minted for it."
     required: false
     default: "false"
   manual:
@@ -128,8 +128,8 @@ runs:
 
     # The judge session's GitHub credential: read-only, so `gh` can read the
     # pull request, its checks and its linked issues, and nothing can be
-    # written with it. A dry run without OIDC cannot mint it and reads with
-    # the workflow token instead.
+    # written with it. The job's workflow token is never used in its place:
+    # it may write, and the judge runs pull request code.
     - name: Mint judge read token
       id: token
       if: steps.begin.outputs.action == 'judge'
@@ -138,12 +138,6 @@ runs:
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        dry_run=$(printf '%s' "$RISK_DRY_RUN" | tr '[:upper:]' '[:lower:]')
-        if [ "$dry_run" = "true" ] && [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-          echo "::notice::Dry run without id-token: write; the judge reads GitHub with the workflow token."
-          echo "use_workflow_token=true" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
         bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/get-token.ts
       env:
         LD_AUDIT: ""
@@ -161,7 +155,6 @@ runs:
         # Nor may the job's environment send the minted token to a file: the
         # judge and the revoke step read it from this step's output.
         GITHUB_TOKEN_FILE: ""
-        RISK_DRY_RUN: ${{ inputs.dry_run }}
 
     # The judge runs pull request code. This step therefore drops the OIDC
     # request credentials (which could mint a token that writes) before
@@ -186,7 +179,7 @@ runs:
         ENV: ""
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
-        GH_TOKEN: ${{ steps.token.outputs.github_token || (steps.token.outputs.use_workflow_token == 'true' && github.token) || '' }}
+        GH_TOKEN: ${{ steps.token.outputs.github_token }}
         RISK_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
         RISK_JUDGE_API_BASE_URL: ${{ inputs.judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json

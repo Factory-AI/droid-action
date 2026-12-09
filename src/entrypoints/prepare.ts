@@ -59,7 +59,7 @@ export async function run() {
     if (plannedRun.riskManual && !isEntityContext(context)) {
       // A dispatch's risk request reviews nothing, has no actor to check and
       // no comment to answer, and the risk steps mint their own token. So
-      // none is minted here, and a dry run needs no id-token: write.
+      // none is minted here.
       publishRunPlan(plannedRun);
       runPlanPublished = true;
       core.setOutput("contains_trigger", "false");
