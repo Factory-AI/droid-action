@@ -11,7 +11,9 @@ afterAll(() => {
 });
 
 // Stands in for bun: records the command line and the environment it got.
+// An inline program (-e) runs in the real bun and is not recorded.
 const BUN_STUB = `#!/usr/bin/env bash
+case " $* " in *" -e "*) exec "${process.execPath}" "$@" ;; esac
 printf '%s\\n' "$*" >> "__DIR__/bun.args"
 env > "__DIR__/bun.env"
 `;
@@ -25,7 +27,11 @@ function setup(plan = true) {
   const runnerTemp = path.join(dir, "runner-temp");
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(runnerTemp, "pr-risk"), { recursive: true });
-  if (plan) fs.writeFileSync(path.join(runnerTemp, "pr-risk/plan.json"), "{}");
+  if (plan)
+    fs.writeFileSync(
+      path.join(runnerTemp, "pr-risk/plan.json"),
+      '{"repo":"acme/widgets"}',
+    );
   fs.writeFileSync(path.join(bin, "bun"), BUN_STUB.replaceAll("__DIR__", dir), {
     mode: 0o755,
   });
@@ -44,7 +50,6 @@ function setup(plan = true) {
 }
 
 const JUDGE_ENV = {
-  GITHUB_REPOSITORY: "acme/widgets",
   GH_TOKEN: "ghs_read_token",
   FACTORY_API_KEY: "fk-run",
 };
@@ -105,18 +110,76 @@ describe("github/run-risk.sh", () => {
     });
   });
 
-  it("judge leaves an empty repository that names the remote and holds no token", () => {
+  it("judge leaves an empty repository that names the plan's remote and holds no token", () => {
     const { run, runnerTemp } = setup();
     expect(run("prepare").status).toBe(0);
-    expect(run("judge", JUDGE_ENV).status).toBe(0);
+    // The plan decides, whatever repository the caller's environment names.
+    const result = run("judge", {
+      ...JUDGE_ENV,
+      GITHUB_REPOSITORY: "fork/widgets",
+    });
+    expect(result.status).toBe(0);
     const checkout = path.join(runnerTemp, "pr-risk-judge/checkout");
     const config = fs.readFileSync(path.join(checkout, ".git/config"), "utf8");
     expect(config).toContain("url = https://github.com/acme/widgets.git");
+    expect(config).not.toContain("fork/widgets");
     expect(config).not.toContain("ghs_read_token");
     expect(config).not.toContain("extraheader");
   });
 
-  it.each(["GITHUB_REPOSITORY", "GH_TOKEN", "FACTORY_API_KEY"])(
+  it("judge puts no credential on a command line", () => {
+    const { run, read, dir } = setup();
+    // Records every env(1) the script starts, then runs it.
+    fs.writeFileSync(
+      path.join(dir, "bin/env"),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >> "${dir}/env.args"\nexec /usr/bin/env "$@"\n`,
+      { mode: 0o755 },
+    );
+    expect(run("prepare").status).toBe(0);
+    expect(run("judge", JUDGE_ENV).status).toBe(0);
+    const commandLines =
+      read("bun.args") +
+      (fs.existsSync(path.join(dir, "env.args")) ? read("env.args") : "");
+    expect(commandLines).toContain("risk-assess.ts");
+    expect(commandLines).not.toContain("ghs_read_token");
+    expect(commandLines).not.toContain("fk-run");
+  });
+
+  it("judge sets up its own repository when the caller's git points elsewhere", () => {
+    const { run, runnerTemp, dir } = setup();
+    const other = path.join(dir, "other");
+    spawnSync("git", ["init", "-q", other]);
+    expect(run("prepare").status).toBe(0);
+    const result = run("judge", {
+      ...JUDGE_ENV,
+      GIT_DIR: path.join(other, ".git"),
+    });
+    expect(result.status).toBe(0);
+    expect(
+      fs.readFileSync(path.join(other, ".git/config"), "utf8"),
+    ).not.toContain("acme/widgets");
+    expect(
+      fs.readFileSync(
+        path.join(runnerTemp, "pr-risk-judge/checkout/.git/config"),
+        "utf8",
+      ),
+    ).toContain("url = https://github.com/acme/widgets.git");
+  });
+
+  it.each(['{"repo":"acme"}', '{"repo":"acme/widgets --upload-pack=x"}', "{}"])(
+    "judge starts nothing for a plan that names no repository: %s",
+    (plan) => {
+      const { run, read, runnerTemp } = setup();
+      fs.writeFileSync(path.join(runnerTemp, "pr-risk/plan.json"), plan);
+      expect(run("prepare").status).toBe(0);
+      const result = run("judge", JUDGE_ENV);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("names no repository");
+      expect(read("bun.args")).toBe("install --frozen-lockfile\n");
+    },
+  );
+
+  it.each(["GH_TOKEN", "FACTORY_API_KEY"])(
     "judge starts nothing without %s",
     (name) => {
       const { run, read } = setup();

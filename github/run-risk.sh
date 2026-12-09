@@ -18,12 +18,12 @@
 # then stays root's, readable by SESSION_USER's group, and SESSION_USER owns
 # only $RUNNER_TEMP/pr-risk-judge.
 #
-# judge needs GITHUB_REPOSITORY (owner/repo), GH_TOKEN (a token that reads the
-# repository, its pull requests, issues, checks and statuses, and nothing
-# else: the judge session is given it) and FACTORY_API_KEY, and runs the droid
-# on its PATH. RISK_JUDGE_API_BASE_URL points the judge session at another
-# Factory API host. It fetches the commits it judges into an empty repository
-# of its own, so no checkout is needed, and exits 0 whenever it wrote a result.
+# judge needs GH_TOKEN (a token that reads the plan's repository, its pull
+# requests, issues, checks and statuses, and nothing else: the judge session
+# is given it) and FACTORY_API_KEY, and runs the droid on its PATH.
+# RISK_JUDGE_API_BASE_URL points the judge session at another Factory API
+# host. It fetches the commits it judges into an empty repository of its own,
+# so no checkout is needed, and exits 0 whenever it wrote a result.
 set -uo pipefail
 
 PART="${1:-}"
@@ -48,7 +48,9 @@ prepare() {
     exit 1
   }
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+    # The plan too, with every directory above it: a plan SESSION_USER could
+    # replace would be the judge's to choose.
+    check_owned "$DROID_ACTION_DIR" && check_owned "$PLAN_DIR/plan.json" || exit 1
     # The plan holds the judge Factory served: SESSION_USER reads it, and
     # nobody else on the machine does.
     chgrp -R -- "$(id -gn "$SESSION_USER")" "$PLAN_DIR" &&
@@ -60,26 +62,45 @@ prepare() {
   if [ "$SPLIT_USERS" = true ]; then
     chown "$SESSION_USER:" "$JUDGE_DIR" || exit 1
   fi
+  as_session_user test -w "$JUDGE_DIR" -a -r "$PLAN_DIR/plan.json" \
+    -a -r "$DROID_ACTION_DIR/src/entrypoints/risk-assess.ts" || {
+    echo "$SESSION_USER cannot reach $JUDGE_DIR, the plan or droid-action." >&2
+    exit 1
+  }
 }
 
 judge() {
-  : "${GITHUB_REPOSITORY:?must be owner/repo}" "${GH_TOKEN:?is required}" \
-    "${FACTORY_API_KEY:?is required}"
+  : "${GH_TOKEN:?is required}" "${FACTORY_API_KEY:?is required}"
+  # An allow-list, as in risk/action.yml: the judge session is handed only
+  # what risk-assess.ts picks from it. Dropped here, ahead of git, which
+  # GIT_DIR and its like would point elsewhere, and not through env(1), whose
+  # command line would show both credentials to every user in /proc.
+  local name repo
+  while read -r _ _ name; do unset -f "$name"; done < <(declare -Fx)
+  for name in $(compgen -e); do
+    case "$name" in
+      PATH | HOME | GH_TOKEN | FACTORY_API_KEY | RISK_JUDGE_API_BASE_URL) ;;
+      *) unset "$name" ;;
+    esac
+  done
   install_bun "$JUDGE_DIR" || exit 1
+  export TMPDIR="$JUDGE_DIR" GITHUB_WORKSPACE="$JUDGE_DIR/checkout" \
+    RISK_PLAN_PATH="$PLAN_DIR/plan.json" RISK_RESULT_PATH="$JUDGE_DIR/result.json"
+  # The plan names the repository it is for: fetching any other would judge
+  # one repository's commits as this one's.
+  # shellcheck disable=SC2016
+  repo="$(bun --config=/dev/null --env-file=/dev/null -e \
+    'const { repo } = JSON.parse(require("fs").readFileSync(process.env.RISK_PLAN_PATH, "utf8")); process.stdout.write(typeof repo === "string" ? repo : "")')"
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+    echo "The plan at $RISK_PLAN_PATH names no repository." >&2
+    exit 1
+  }
   # Empty: risk-assess.ts fetches the exact base and head with GH_TOKEN, which
   # therefore never enters the repository's configuration.
-  git init -q "$JUDGE_DIR/checkout" &&
-    git -C "$JUDGE_DIR/checkout" remote add origin \
-      "https://github.com/$GITHUB_REPOSITORY.git" || exit 1
+  git init -q "$GITHUB_WORKSPACE" &&
+    git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/$repo.git" || exit 1
   cd "$JUDGE_DIR" || exit 1
-  # An allow-list, as in risk/action.yml: the judge session is handed only
-  # what risk-assess.ts picks from it.
-  exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="$JUDGE_DIR" \
-    GH_TOKEN="$GH_TOKEN" FACTORY_API_KEY="$FACTORY_API_KEY" \
-    RISK_JUDGE_API_BASE_URL="${RISK_JUDGE_API_BASE_URL:-}" \
-    GITHUB_WORKSPACE="$JUDGE_DIR/checkout" \
-    RISK_PLAN_PATH="$PLAN_DIR/plan.json" RISK_RESULT_PATH="$JUDGE_DIR/result.json" \
-    "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/risk-assess.ts"
+  exec "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/risk-assess.ts"
 }
 
 "$PART"
