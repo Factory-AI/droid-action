@@ -158,13 +158,13 @@ it("shares only current-account comments across passes and checks raw tracking o
   expect(fs.readFileSync(state.commentsPath!, "utf8")).toBe(artifact);
   const identityRequests = () =>
     fake.requests.filter((r) => r.url.endsWith("/_apis/connectionData"));
-  expect(identityRequests()).toHaveLength(2);
+  expect(identityRequests()).toHaveLength(1);
 
   // The final write cannot reuse prepare's identity, even on the same job.
   finalizing = true;
   const beforeFinal = fake.requests.length;
   await updateTracking({ env, fetch: fake.fetch });
-  expect(identityRequests()).toHaveLength(3);
+  expect(identityRequests()).toHaveLength(2);
   expect(
     fake.requests.slice(beforeFinal).filter((r) => r.method === "PATCH"),
   ).toEqual([]);
@@ -180,6 +180,7 @@ it("shares only current-account comments across passes and checks raw tracking o
   expect(identityRequests().at(-1)?.headers.Authorization).toBe(
     patAuthorization,
   );
+  expect(identityRequests()).toHaveLength(3);
 
   identityUnavailable = true;
   const noIdentity = await prepare(inputs);
@@ -187,7 +188,8 @@ it("shares only current-account comments across passes and checks raw tracking o
     [],
   );
   expect(noIdentity.shouldRunReview).toBe(true);
-  expect(identityRequests()).toHaveLength(6);
+  expect(noIdentity.trackingThreadId).toBe(10);
+  expect(identityRequests()).toHaveLength(4);
 
   identityUnavailable = false;
   for (const invalid of [secondary, "not-an-identity"]) {
@@ -210,5 +212,5 @@ it("shares only current-account comments across passes and checks raw tracking o
     ]);
     expect(trackingWrites(beforeUpdate)).toEqual([["PATCH", "9/comments/1"]]);
   }
-  expect(identityRequests()).toHaveLength(12);
+  expect(identityRequests()).toHaveLength(8);
 });

@@ -9,11 +9,12 @@
 
 import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
-import {
-  normalizeAzureIdentityId,
-  type AdoIteration,
-  type AdoPullRequest,
-  type AdoThread,
+import { normalizeAzureIdentityId } from "../identity";
+import type {
+  AdoComment,
+  AdoIteration,
+  AdoPullRequest,
+  AdoThread,
 } from "../types";
 import { diffCommits, ensureCommit, mergeBase, type GitRunner } from "../git";
 
@@ -38,15 +39,17 @@ export function flattenThreads(
 ): ExistingComment[] {
   const ownerId = normalizeAzureIdentityId(postingAccountId);
   if (!ownerId) return [];
+  const isOwnComment = (comment: AdoComment) =>
+    !comment.isDeleted &&
+    comment.commentType !== "system" &&
+    normalizeAzureIdentityId(comment.author?.id) === ownerId;
   const out: ExistingComment[] = [];
   for (const thread of threads) {
     if (thread.isDeleted) continue;
     const comments = (thread.comments ?? [])
       .filter(
         (c) =>
-          !c.isDeleted &&
-          c.commentType !== "system" &&
-          normalizeAzureIdentityId(c.author?.id) === ownerId &&
+          isOwnComment(c) &&
           typeof c.content === "string" &&
           c.content.length > 0,
       )
@@ -62,10 +65,8 @@ export function flattenThreads(
     const root = thread.comments?.[0];
     const ownsRoot =
       root &&
-      !root.isDeleted &&
-      root.commentType !== "system" &&
-      (root.parentCommentId === undefined || root.parentCommentId === 0) &&
-      normalizeAzureIdentityId(root.author?.id) === ownerId;
+      isOwnComment(root) &&
+      (root.parentCommentId === undefined || root.parentCommentId === 0);
     const ctx = ownsRoot ? thread.threadContext : null;
     const right = ctx?.rightFileEnd ?? ctx?.rightFileStart;
     const left = ctx?.leftFileEnd ?? ctx?.leftFileStart;

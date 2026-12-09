@@ -30,10 +30,9 @@ import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   buildTrackingCommentBody,
-  resolveTrackingOwner,
+  resolvePrepareIdentities,
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
-import { normalizeAzureIdentityId } from "../azure-devops/types";
 import {
   resolveDiffRange,
   selectIteration,
@@ -202,7 +201,8 @@ export async function run(
   if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
 
   const threads = await client.listThreads(pullRequestId);
-  const trackingOwnerId = await resolveTrackingOwner(client);
+  const { trackingOwnerId, postingAccountId } =
+    await resolvePrepareIdentities(client);
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
@@ -246,17 +246,11 @@ export async function run(
   );
 
   const outDir = promptsDir(env);
-  // Strict model proof cannot alter tracking. Use the same client and only
-  // accept an ID that also agrees with the prepare-time identity lookup.
-  const trackingId = normalizeAzureIdentityId(trackingOwnerId);
-  const verifiedId = trackingId
-    ? await client.getVerifiedPostingAccountId().catch(() => null)
-    : null;
   const artifacts = await writeAzureDevopsReviewArtifacts({
     git,
     pr,
     threads,
-    postingAccountId: verifiedId === trackingId ? verifiedId : null,
+    postingAccountId,
     range,
     outDir,
   });

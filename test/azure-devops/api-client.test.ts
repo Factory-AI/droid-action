@@ -296,7 +296,10 @@ describe("AzureDevopsClient credential handling", () => {
         authorizedUser: { id },
       }),
     );
-    expect(await client(fake).getVerifiedPostingAccountId()).toBe(id);
+    expect(await client(fake).getPostingIdentities()).toEqual({
+      trackingOwnerId: id.toUpperCase(),
+      postingAccountId: id,
+    });
     expect(fake.requests[0]!.url).toBe(`${SERVICES}_apis/connectionData`);
     expect(fake.requests[0]!.headers.Authorization).toBe(
       "Bearer job-token-value-1234",
@@ -313,7 +316,10 @@ describe("AzureDevopsClient credential handling", () => {
       collectionUri: SERVER,
       auth: { kind: "pat", token: "example-server-pat" },
     });
-    expect(await pat.getVerifiedPostingAccountId()).toBe(id);
+    expect(await pat.getPostingIdentities()).toEqual({
+      trackingOwnerId: id,
+      postingAccountId: id,
+    });
     expect(fake.requests[0]!.url).toBe(`${SERVER}/_apis/connectionData`);
     expect(fake.requests[0]!.headers.Authorization).toBe(
       `Basic ${Buffer.from(":example-server-pat").toString("base64")}`,
@@ -345,7 +351,9 @@ describe("AzureDevopsClient credential handling", () => {
   ])("rejects a %s posting identity", async (_label, payload) => {
     const fake = createFakeAdo();
     fake.on("GET", "/_apis/connectionData", () => json(payload));
-    expect(await client(fake).getVerifiedPostingAccountId()).toBeNull();
+    expect(
+      (await client(fake).getPostingIdentities()).postingAccountId,
+    ).toBeNull();
   });
 
   it("refuses to follow redirects, which would carry the Authorization header", async () => {
