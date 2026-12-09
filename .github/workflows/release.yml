@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag to create, e.g. v15"
+        required: true
+        type: string
+      ref:
+        description: "Branch or commit SHA to release"
+        required: true
+        default: main
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - name: Validate inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          GIT_NAME: ${{ vars.RELEASE_GIT_NAME }}
+          GIT_EMAIL: ${{ vars.RELEASE_GIT_EMAIL }}
+          HAS_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY != '' }}
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
+        run: |
+          missing=0
+          if [[ ! "$VERSION" =~ ^v[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::version must look like v15 or v15.1.0, got '$VERSION'"
+            missing=1
+          fi
+          for name in GIT_NAME GIT_EMAIL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::variable RELEASE_$name is not set on the release environment"
+              missing=1
+            fi
+          done
+          for name in SIGNING_KEY DEPLOY_KEY; do
+            flag="HAS_$name"
+            if [[ "${!flag}" != "true" ]]; then
+              echo "::error::secret RELEASE_$name is not set on the release environment"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      # The signers file and verify script come from the default branch, so the
+      # commit being released cannot change what counts as a valid signature.
+      # The deploy key is the only actor allowed to create v* tags.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - name: Resolve commit
+        id: target
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::tag $VERSION already exists; tags are immutable, pick a new version"
+            exit 1
+          fi
+          sha="$(git rev-parse -q --verify "origin/$REF^{commit}" || git rev-parse -q --verify "$REF^{commit}")" || {
+            echo "::error::'$REF' is not a branch or commit in this repository"
+            exit 1
+          }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Releasing $VERSION at $sha ($(git log -1 --format=%s "$sha"))"
+
+      - name: Create signed tag
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ steps.target.outputs.sha }}
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GIT_NAME: ${{ vars.RELEASE_GIT_NAME }}
+          GIT_EMAIL: ${{ vars.RELEASE_GIT_EMAIL }}
+        run: |
+          key_file="$RUNNER_TEMP/release-signing-key"
+          trap 'rm -f "$key_file"' EXIT
+          install -m 600 /dev/null "$key_file"
+          printf '%s\n' "$SIGNING_KEY" > "$key_file"
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
+          git config gpg.format ssh
+          git config user.signingkey "$key_file"
+          git tag -s "$VERSION" -m "$VERSION" "$SHA"
+
+      - name: Verify signed tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/verify-release-tag.sh "$VERSION" .github/release-signers
+
+      - name: Push tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: git push origin "refs/tags/$VERSION"
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "$VERSION" --verify-tag --draft --generate-notes --title "$VERSION"
+          echo "Draft release created. Edit the notes and publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
