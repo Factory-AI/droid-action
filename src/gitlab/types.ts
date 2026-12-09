@@ -5,6 +5,7 @@ export type GitlabUser = {
 };
 
 export type GitlabMember = {
+  id?: number;
   access_level: number;
   expires_at?: string | null;
   state?: string;

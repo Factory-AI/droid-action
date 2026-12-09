@@ -125,6 +125,7 @@ function setup(
     thread?: boolean;
     actorRole?: number;
     actorState?: string;
+    actorExpiresAt?: string;
     botRole?: number;
     protected?: boolean;
     defaultBranch?: string;
@@ -162,7 +163,14 @@ function setup(
     id: "discussion-1",
     individual_note: false,
     notes: [
-      { ...root, resolvable: true, resolved: options.humanResolved ?? false },
+      {
+        ...root,
+        resolvable: true,
+        resolved: options.humanResolved ?? false,
+        resolved_by: options.humanResolved
+          ? { id: 6, username: "reporter", name: "Reporter resolver metadata" }
+          : null,
+      },
       ...(options.thread ? [reporterNote, trigger, inlineNote] : []),
     ],
   };
@@ -183,10 +191,12 @@ function setup(
     if (/\/members\/all\/5$/.test(url.pathname))
       return json({
         access_level: options.actorRole ?? 40,
+        id: 5,
         state: options.actorState ?? "active",
+        expires_at: options.actorExpiresAt,
       });
     if (/\/members\/all\/6$/.test(url.pathname))
-      return json({ access_level: 20, state: "active" });
+      return json({ id: 6, access_level: 20, state: "active" });
     if (/\/members\/all\/1$/.test(url.pathname))
       return json({ access_level: options.botRole ?? 40 });
     if (/\/projects\/42$/.test(url.pathname))
@@ -694,7 +704,11 @@ describe("GitLab review UX v2", () => {
 });
 
 describe("GitLab command bridge", () => {
-  it.each([{ actorRole: 20 }, { actorRole: 30, actorState: "blocked" }])(
+  it.each([
+    { actorRole: 20 },
+    { actorRole: 30, actorState: "blocked" },
+    { actorRole: 30, actorExpiresAt: "2000-01-01" },
+  ])(
     "refuses an unauthorized trigger before execution (%j)",
     async (options) => {
       const t = setup({ command: "@droid fix", ...options });
@@ -751,6 +765,7 @@ describe("GitLab command bridge", () => {
     const t = setup({
       command: "@droid why does this lose retries?",
       thread: true,
+      humanResolved: true,
     });
     const execute = mock<CommandExecution>(
       async () => "The connection has no retry callback.",
@@ -770,6 +785,8 @@ describe("GitLab command bridge", () => {
     expect(prompt).toContain(root.body.split("\n")[0]!);
     expect(prompt).toContain("Developer inline context");
     expect(prompt).not.toContain("Reporter-only context");
+    expect(prompt).not.toContain("Reporter resolver metadata");
+    expect(prompt).not.toContain('"resolved_by"');
     expect(
       t.requests
         .filter((r) => r.path.includes("/members/all/"))

@@ -18,7 +18,7 @@ import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
 import type { GitlabClient } from "../api/client";
 import type { GitlabMr, GitlabMrChanges, GitlabNote } from "../types";
-import { GitlabNoteTrust } from "./note-trust";
+import { gitlabNoteForModel, GitlabNoteTrust } from "./note-trust";
 
 export type GitlabReviewArtifactPaths = ReviewArtifactPaths;
 
@@ -98,7 +98,7 @@ export async function computeReviewArtifacts(
     outDir,
     {
       diff: buildDiffContent(changes),
-      comments: notes,
+      comments: notes.map(gitlabNoteForModel),
       description: buildDescriptionContent(mr),
     },
     {

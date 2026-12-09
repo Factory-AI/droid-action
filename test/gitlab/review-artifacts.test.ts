@@ -194,20 +194,26 @@ describe("computeReviewArtifacts", () => {
       [7, { ...active(30), state: "deactivated" }],
       [8, { ...active(30), membership_state: "awaiting" }],
       [12, { access_level: 40 }],
+      // The selected direct row can be expired while the inherited role still grants access.
       [13, { ...active(30), expires_at: "2000-01-01" }],
+      [14, { ...active(20), expires_at: null }],
+      [15, { ...active(30), id: 999 }],
     ]);
     const getMember = mock<GitlabClient["getMember"]>(async (_, id) => {
       if (id === 9) throw new GitlabApiError(403, "Forbidden", null);
       if (id === 10) throw new Error("transport failure");
       const member = members.get(id);
       if (!member) throw new GitlabApiError(404, "Not found", null);
-      return member;
+      return { id, ...member };
     });
+    const resolver = {
+      resolved_by: { id: 5, name: "Reporter resolver metadata" },
+    };
     const notes = [
       note(1, 5, { system: true }),
       note(2, 2, { system: true }),
       note(3, 9),
-      note(4, 1, { type: "DiffNote" }),
+      { ...note(4, 1, { type: "DiffNote" }), ...resolver },
       note(5, 11, { author: forgedBot }),
       note(6, 6),
       note(7, 7),
@@ -220,6 +226,8 @@ describe("computeReviewArtifacts", () => {
       note(14, 12),
       note(15, 13),
       note(16, 0),
+      note(17, 14),
+      note(18, 15),
     ];
     const client = fakeClient({ notes, getMember });
     const result = await computeReviewArtifacts({
@@ -229,13 +237,18 @@ describe("computeReviewArtifacts", () => {
       outDir: tmp,
     });
 
-    const expected = notes.filter(({ id }) => [2, 4, 9, 12, 13].includes(id));
-    expect(JSON.parse(await fs.readFile(result.commentsPath, "utf8"))).toEqual(
-      expected,
+    const comments = await fs.readFile(result.commentsPath, "utf8");
+    expect(JSON.parse(comments).map(({ id }: GitlabNote) => id)).toEqual([
+      2, 4, 9, 12, 13, 15,
+    ]);
+    expect(comments).not.toContain("Reporter resolver metadata");
+    expect(comments).not.toContain("username");
+    const expected = notes.filter(({ id }) =>
+      [2, 4, 9, 12, 13, 15].includes(id),
     );
     expect(result.notes).toEqual(expected);
     expect(getMember.mock.calls.map(([project, id]) => [project, id])).toEqual(
-      [5, 2, 9, 11, 6, 7, 8, 3, 10, 4, 12, 13].map((id) => ["42", id]),
+      [5, 2, 9, 11, 6, 7, 8, 3, 10, 4, 12, 13, 14, 15].map((id) => ["42", id]),
     );
   });
 
@@ -253,7 +266,7 @@ describe("computeReviewArtifacts", () => {
       if (id === 3) started();
       await pending;
       if (id === 3) throw new Error("transport failure");
-      return { state: "active", access_level: 30 };
+      return { id, state: "active", access_level: 30 };
     });
     const client = fakeClient({ getCurrentUser, getMember });
     const trust = new GitlabNoteTrust(client, "42");

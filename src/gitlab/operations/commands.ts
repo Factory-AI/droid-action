@@ -28,7 +28,7 @@ import {
 } from "../../utils/redact-credentials";
 import type { GitlabClient } from "../api/client";
 import { GITLAB_SERVER_URL } from "../api/config";
-import { GitlabNoteTrust } from "../data/note-trust";
+import { gitlabNoteForModel, GitlabNoteTrust } from "../data/note-trust";
 import { setupGitlabToken } from "../token";
 import type { GitlabCommitAction, GitlabMr } from "../types";
 import {
@@ -128,7 +128,7 @@ export async function dispatchGitlabCommand(options: {
   const { client, projectId, mr, config } = options;
   const noteTrust = options.noteTrust ?? new GitlabNoteTrust(client, projectId);
   const note = await client.getNote(projectId, mr.iid, options.noteId);
-  if (!(await noteTrust.isActiveWriter(note.author?.id)))
+  if (!(await noteTrust.mayTriggerCommand(note.author?.id)))
     throw new Error(
       "Droid commands require an active GitLab Developer, Maintainer, or Owner",
     );
@@ -232,7 +232,7 @@ export async function dispatchGitlabCommand(options: {
     client.getMrChanges(projectId, mr.iid),
     noteTrust.filter(thread?.notes ?? []),
   ]);
-  const context = `${UNTRUSTED_FINDING_PREAMBLE}\n\nUntrusted MR data:\n${JSON.stringify({ title: mr.title, description: mr.description, head: mr.diff_refs.head_sha, notes, diff: changes.changes })}`;
+  const context = `${UNTRUSTED_FINDING_PREAMBLE}\n\nUntrusted MR data:\n${JSON.stringify({ title: mr.title, description: mr.description, head: mr.diff_refs.head_sha, notes: notes.map(gitlabNoteForModel), diff: changes.changes })}`;
   try {
     if (parsed.command === "fill") {
       const answer = await execute(
