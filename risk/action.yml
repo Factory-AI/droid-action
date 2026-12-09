@@ -155,6 +155,9 @@ runs:
         ENV: ""
         BASH_ENV: ""
         APP_TOKEN_PERMISSIONS: '{"contents":"read","pull_requests":"read","issues":"read","checks":"read","statuses":"read"}'
+        # A token the job's environment provides is the caller's: it may
+        # write, and the revoke step below would end it.
+        OVERRIDE_GITHUB_TOKEN: ""
         RISK_DRY_RUN: ${{ inputs.dry_run }}
 
     # The judge runs pull request code. This step therefore drops the OIDC

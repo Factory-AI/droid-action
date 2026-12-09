@@ -10,6 +10,7 @@ import * as reviewConfig from "../../src/prepare/review-config";
 import * as tag from "../../src/tag";
 import * as preparation from "../../src/prepare";
 import * as collect from "../../src/entrypoints/collect-inputs";
+import * as retry from "../../src/utils/retry";
 import { run } from "../../src/entrypoints/prepare";
 import {
   automaticReviewSkipReason,
@@ -32,6 +33,10 @@ const ENV_KEYS = [
   "OVERRIDE_GITHUB_TOKEN",
 ] as const;
 
+// Read before any spy replaces them, for the tests that need the real ones.
+const realSetupGitHubToken = token.setupGitHubToken;
+const realShouldTriggerTag = tag.shouldTriggerTag;
+
 const COMMENT_ID = 4242;
 const pullRequest = (action: string, draft = false) =>
   createMockContext({
@@ -46,15 +51,15 @@ const pullRequest = (action: string, draft = false) =>
       pull_request: { number: 7, draft, body: "" },
     } as any,
   });
-const prComment = (body: string) =>
+const prComment = (body: string, action = "created") =>
   createMockContext({
     eventName: "issue_comment",
-    eventAction: "created",
+    eventAction: action,
     isPR: true,
     entityNumber: 7,
     inputs: {},
     payload: {
-      action: "created",
+      action,
       issue: { number: 7, pull_request: { url: "https://example.test" } },
       comment: { id: COMMENT_ID, body, created_at: "2026-01-01T00:00:00Z" },
     } as any,
@@ -292,6 +297,21 @@ describe("prepare's run plan", () => {
     expect(reactions).toHaveLength(0);
   });
 
+  it("assesses nothing, and answers nothing, for a deleted @droid risk comment", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    context = prComment("@droid risk", "deleted");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "off",
+      run_risk: "false",
+      risk_manual: "false",
+      contains_trigger: "false",
+    });
+    expect(reactions).toHaveLength(0);
+    expect(comments).toHaveLength(0);
+    expect(events).not.toContain("tag");
+  });
+
   it("assesses nothing for a comment from a bot that is not allowed", async () => {
     spies.push(
       spyOn(actor, "checkHumanActor").mockImplementation(async () => {
@@ -325,6 +345,23 @@ describe("prepare's run plan", () => {
       "automatic reviews of new pushes are turned off for this repository",
     );
     expect(skip(isManualReviewRequest(prepared))).toBeNull();
+  });
+
+  it("reviews a push with run: both where automatic_review is off", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    process.env.RUN_MODE = "both";
+    spies.push(
+      spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
+    );
+    context = pullRequest("synchronize");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "manual",
+      run_risk: "true",
+      contains_trigger: "true",
+    });
+    expect(preparedContext?.inputs.automaticReview).toBe(false);
+    expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
   });
 
   it("keeps run: auto's review subject to the allowlist", async () => {
@@ -427,6 +464,29 @@ describe("prepare's run plan", () => {
     expect(events).not.toContain("write");
   });
 
+  // The risk steps mint the judge's token themselves, and a dry run is
+  // documented to work without id-token: write.
+  it("mints no token for a dispatch's risk request, so a dry run needs no OIDC token", async () => {
+    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    process.env.RISK_PR_NUMBER = "31";
+    process.env.RISK_DRY_RUN = "true";
+    const setup = spyOn(token, "setupGitHubToken").mockRejectedValue(
+      new Error("Could not fetch an OIDC token"),
+    );
+    spies.push(setup);
+    context = createMockAutomationContext();
+    await run();
+    expect(setup).not.toHaveBeenCalled();
+    expect(outputs).toMatchObject({
+      run_review: "off",
+      run_risk: "true",
+      risk_manual: "true",
+      contains_trigger: "false",
+    });
+    expect(outputs.github_token).toBeUndefined();
+    expect(jobFailed()).toBe(false);
+  });
+
   it("reads the deprecated risk_assessment as automatic_risk_assessment, with a warning", async () => {
     process.env.RISK_ASSESSMENT = "true";
     context = pullRequest("opened");
@@ -438,7 +498,8 @@ describe("prepare's run plan", () => {
     expect(riskFrozen()).toBe(true);
   });
 
-  it("fails prepare on an unknown run value", async () => {
+  it("fails prepare on an unknown run value, where run is read", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     process.env.RUN_MODE = "sometimes";
     context = pullRequest("opened");
     await run();
@@ -448,6 +509,31 @@ describe("prepare's run plan", () => {
     );
     expect(outputs.run_risk).toBeUndefined();
   });
+
+  it.each([
+    [
+      "a pull request",
+      () => pullRequest("opened"),
+      { run_review: "auto", run_risk: "false", contains_trigger: "true" },
+    ],
+    [
+      "a dispatch with risk_pr_number",
+      () => {
+        process.env.RISK_PR_NUMBER = "31";
+        return createMockAutomationContext();
+      },
+      { run_review: "off", run_risk: "true", risk_manual: "true" },
+    ],
+  ])(
+    "ignores an unknown run value without automatic_risk_assessment, for %s",
+    async (_name, build, expected) => {
+      process.env.RUN_MODE = "sometimes";
+      context = build();
+      await run();
+      expect(jobFailed()).toBe(false);
+      expect(outputs).toMatchObject(expected);
+    },
+  );
 
   describe("when the token exchange skips the action for a changed workflow file", () => {
     // The real setup exits the process after the callback; throwing here
@@ -481,6 +567,45 @@ describe("prepare's run plan", () => {
       context = pullRequest("opened");
       await run();
       expect(skipWarnings()).toHaveLength(0);
+    });
+  });
+
+  describe("when the review's token cannot be minted", () => {
+    // The real setup, which fails the step and exits unless asked to throw.
+    // The process ends at the first exit, so only what precedes it happened.
+    const failTokenSetup = () =>
+      spies.push(
+        spyOn(token, "setupGitHubToken").mockImplementation(
+          realSetupGitHubToken,
+        ),
+        spyOn(core, "getIDToken").mockRejectedValue(new Error("no OIDC")),
+        spyOn(retry, "retryWithBackoff").mockImplementation(
+          <T>(operation: () => Promise<T>) => operation(),
+        ),
+        spyOn(console, "error").mockImplementation(() => {}),
+      );
+    const beforeExit = () => events.slice(0, events.indexOf("exit"));
+
+    it("still asks Factory, as a failed run", async () => {
+      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+      failTokenSetup();
+      context = pullRequest("synchronize");
+      await run();
+      expect(beforeExit()).toContain("output:run_risk");
+      expect(outputs).toMatchObject({ run_risk: "true", risk_manual: "false" });
+      expect(outputs.prepare_error).toContain("Failed to setup GitHub token");
+    });
+
+    it("fails a review-only install the way it always has", async () => {
+      failTokenSetup();
+      context = pullRequest("synchronize");
+      await run();
+      const failures = beforeExit().filter((event) =>
+        event.startsWith("failed:"),
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatch(/^failed:Failed to setup GitHub token: /);
+      expect(beforeExit()).not.toContain("output:prepare_error");
     });
   });
 

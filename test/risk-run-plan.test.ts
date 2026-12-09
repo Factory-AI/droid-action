@@ -134,6 +134,17 @@ describe("resolveRunPlan with automatic_risk_assessment and run: auto", () => {
       prComment("@droid risk", { eventName: "pull_request_review_comment" }),
       REVIEW_ONLY,
     ],
+    // A deleted comment asks for no assessment; the review's rules still read it.
+    [
+      "a deleted @droid risk on a PR",
+      prComment("@droid risk", { eventAction: "deleted" }),
+      { review: "off", risk: false, riskManual: false },
+    ],
+    [
+      "a deleted @droid review on a PR",
+      prComment("@droid review", { eventAction: "deleted" }),
+      REVIEW_ONLY,
+    ],
     ["workflow_dispatch with a PR number", dispatch("42"), MANUAL_RISK],
     ["workflow_dispatch without a PR number", dispatch(""), REVIEW_ONLY],
     ["workflow_dispatch with a blank PR number", dispatch("  "), REVIEW_ONLY],
@@ -247,6 +258,12 @@ describe("resolveRunPlan with automatic_risk_assessment and an explicit run", ()
     ],
     [
       "both",
+      "a deleted @droid review",
+      prComment("@droid review", { eventAction: "deleted" }),
+      { review: "manual", risk: false, riskManual: false },
+    ],
+    [
+      "both",
       "@droid review in a review thread",
       prComment("@droid review", { eventName: "pull_request_review_comment" }),
       { review: "manual", risk: false, riskManual: false },
@@ -292,6 +309,15 @@ describe("manual requests", () => {
     "%s with run: %s and automatic_risk_assessment %p is a manual risk-only run",
     (_name, run, automaticRisk, event) => {
       expect(plan(automaticRisk, run, event)).toMatchObject(MANUAL_RISK);
+    },
+  );
+
+  it.each([...RUN_MODES])(
+    "a deleted @droid risk comment with run: %s is no request, and nothing reviews or answers it",
+    (run) => {
+      expect(
+        plan(true, run, prComment("@droid risk", { eventAction: "deleted" })),
+      ).toMatchObject({ review: "off", risk: false, riskManual: false });
     },
   );
 
@@ -343,6 +369,7 @@ for (const eventName of [
     "closed",
     "edited",
     "created",
+    "deleted",
   ])
     for (const isPR of [true, false])
       for (const isDraft of [true, false])
@@ -377,6 +404,7 @@ describe("properties over every input combination", () => {
             (event.eventName === "workflow_dispatch" && !!event.riskPrNumber) ||
             (automaticRisk &&
               event.eventName === "issue_comment" &&
+              event.eventAction !== "deleted" &&
               event.isPR &&
               event.command?.command === "risk");
           const result = plan(automaticRisk, run, event);

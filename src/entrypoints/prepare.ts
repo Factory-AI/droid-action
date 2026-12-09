@@ -55,15 +55,29 @@ export async function run() {
       await freezeReviewRuntime(RISK_RUNTIME_KINDS);
     }
 
+    const plannedRun = planRun(context, riskInputs);
+    if (plannedRun.riskManual && !isEntityContext(context)) {
+      // A dispatch's risk request reviews nothing, has no actor to check and
+      // no comment to answer, and the risk steps mint their own token. So
+      // none is minted here, and a dry run needs no id-token: write.
+      publishRunPlan(plannedRun);
+      runPlanPublished = true;
+      core.setOutput("contains_trigger", "false");
+      console.log("This run does not review, skipping the review steps");
+      return;
+    }
+
     // Only the full action narrows its token. The prepare sub-action hands the
     // token to the caller's later steps, which may push or merge with it.
-    const plannedRun = planRun(context, riskInputs);
     const githubToken = await setupGitHubToken(
       process.env.SCOPE_APP_TOKEN === "true"
         ? appTokenPermissionsFor(context)
         : undefined,
       {
         onWorkflowValidationSkip: () => warnRiskSkippedForWorkflow(plannedRun),
+        // With risk assessment on, the catch below publishes the run plan
+        // before it fails the step.
+        throwOnFailure: riskInputs.automaticRisk,
       },
     );
     core.setOutput("github_token", githubToken);

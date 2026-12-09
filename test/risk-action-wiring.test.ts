@@ -89,6 +89,19 @@ describe.each(variants)(
       });
     });
 
+    // A token the job's environment provides is the caller's. Taken as the
+    // judge's, it would reach pull request code and then be revoked.
+    it("mints the judge's token itself, whatever token the job's environment provides", () => {
+      const token = step("token");
+      if (p) {
+        // The full action starts its script from an empty environment.
+        expect(token.run).toContain("/usr/bin/env -i \\\n");
+        expect(token.run).not.toContain("OVERRIDE_GITHUB_TOKEN");
+      } else {
+        expect(token.env?.OVERRIDE_GITHUB_TOKEN).toBe("");
+      }
+    });
+
     it("drops the credentials that could mint a broader token before the judge starts", () => {
       const assess = step("assess");
       if (!p) expect(assess.run).toContain("src/entrypoints/risk-assess.ts");

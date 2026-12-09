@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { IssueCommentEvent } from "@octokit/webhooks-types";
+import type {
+  IssueCommentEvent,
+  PullRequestEvent,
+} from "@octokit/webhooks-types";
 import { shouldTriggerTag } from "../../src/tag";
 import { createMockContext } from "../mockContext";
 
@@ -64,5 +67,34 @@ describe("shouldTriggerTag", () => {
     });
 
     expect(shouldTriggerTag(contextWithAutomaticSecurityReview)).toBe(true);
+  });
+
+  test("returns true for a pull request event its run plan reviews as a manual request", () => {
+    const pushed = (manualReview: boolean) =>
+      createMockContext({
+        eventName: "pull_request",
+        eventAction: "synchronize",
+        isPR: true,
+        inputs: { manualReview },
+        payload: {
+          pull_request: { body: "", title: "Rotate sessions" },
+        } as PullRequestEvent,
+      });
+
+    expect(shouldTriggerTag(pushed(true))).toBe(true);
+    expect(shouldTriggerTag(pushed(false))).toBe(false);
+  });
+
+  test("still needs a trigger in a comment on a pull request reviewed as a manual request", () => {
+    const comment = createMockContext({
+      eventName: "issue_comment",
+      isPR: true,
+      inputs: { manualReview: true },
+      payload: {
+        comment: { body: "Thanks, this looks right" },
+      } as IssueCommentEvent,
+    });
+
+    expect(shouldTriggerTag(comment)).toBe(false);
   });
 });
