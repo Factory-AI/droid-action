@@ -2,8 +2,28 @@ import { record } from "../validated/finding";
 import { normalizeFinding } from "../validated/finding";
 import type { ReviewFinding, ReviewSeverity } from "../validated/types";
 import { redactSecrets } from "../render/helpers";
+import { reviewCheckNameFromEnvironment } from "../config";
 
 export const SUMMARY_MARKER = "<!-- droid-review-summary:v1 -->";
+const SUMMARY_MARKER_PATTERN =
+  /^<!--\s*droid-review-summary:v1(?:\s+name=(\S+))?\s*-->$/;
+
+/** Percent-encoding leaves no whitespace or `>`, so a name cannot end the comment. */
+function nameAttribute(checkName: string | undefined): string {
+  return checkName ? ` name=${encodeURIComponent(checkName)}` : "";
+}
+
+/**
+ * A named check's summary carries its name, so each check keeps its own
+ * comment and review state. Without a name the marker is the legacy one.
+ */
+export function summaryMarker(
+  checkName = reviewCheckNameFromEnvironment(),
+): string {
+  return checkName
+    ? `<!-- droid-review-summary:v1${nameAttribute(checkName)} -->`
+    : SUMMARY_MARKER;
+}
 export type ReviewStateFinding = {
   id: string;
   sev: ReviewSeverity;
@@ -183,14 +203,22 @@ export function findTopLevelCommentRange(
 export function findReviewSummaryRange(
   body: string,
   platform: "github" | "gitlab",
+  checkName?: string,
 ): { start: number; end: number } | null {
+  const { start, end } = reviewSummaryDelimiters(platform, checkName);
+  return findTopLevelCommentRange(body, start, end);
+}
+
+export function reviewSummaryDelimiters(
+  platform: "github" | "gitlab",
+  checkName?: string,
+): { start: string; end: string } {
   const name =
     platform === "github" ? "droid-review-summary" : "droid-review-description";
-  return findTopLevelCommentRange(
-    body,
-    `<!-- ${name}:start -->`,
-    `<!-- ${name}:end -->`,
-  );
+  return {
+    start: `<!-- ${name}:start${nameAttribute(checkName)} -->`,
+    end: `<!-- ${name}:end${nameAttribute(checkName)} -->`,
+  };
 }
 
 function readJson(body: string, name: string): Record<string, unknown> | null {
@@ -211,9 +239,22 @@ function readJson(body: string, name: string): Record<string, unknown> | null {
   return null;
 }
 
-export function hasSummaryMarker(body: string): boolean {
-  return topLevelComments(body).some((comment) =>
-    /^<!--\s*droid-review-summary:v1\s*-->$/.test(comment),
+/** Whether `body` is the summary of exactly this check: named or not, never another. */
+export function hasSummaryMarker(
+  body: string,
+  checkName = reviewCheckNameFromEnvironment(),
+): boolean {
+  const name = checkName ? encodeURIComponent(checkName) : undefined;
+  return topLevelComments(body).some((comment) => {
+    const match = SUMMARY_MARKER_PATTERN.exec(comment);
+    return match !== null && match[1] === name;
+  });
+}
+
+/** The summary marker `body` carries, whichever check it names. */
+export function summaryMarkerIn(body: string): string | undefined {
+  return topLevelComments(body).find((comment) =>
+    SUMMARY_MARKER_PATTERN.test(comment),
   );
 }
 export function encodeReviewState(state: ReviewState): string {

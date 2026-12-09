@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { RiskError } from "./types";
+import { RiskError } from "../../core/risk/types";
 
 export type RiskStep = "begin" | "settle";
 
@@ -41,6 +41,21 @@ const PASSED_HOST_VARIABLES = [
   "FACTORY_API_BASE_URL",
   "FACTORY_API_BASE_URL_EU",
 ] as const;
+
+/**
+ * Throws unless this run's own install of the Droid CLI succeeded. Without
+ * it, the `droid` on PATH may be one an earlier session of the job could
+ * have replaced. Callers that do not run the install leave the outcome unset.
+ */
+export function assertDroidInstalled(env: NodeJS.ProcessEnv): void {
+  const install = env.RISK_DROID_INSTALL_OUTCOME;
+  if (install !== undefined && install !== "success") {
+    throw new RiskError(
+      "droid_cli_unavailable",
+      "The Droid CLI could not be installed",
+    );
+  }
+}
 
 /**
  * Runs `droid risk <step>`, which sends the request with the API key to the

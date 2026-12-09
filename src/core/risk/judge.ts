@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { writePrRiskSettings, writePrRiskSkill } from "./evidence";
+import { pickEnv } from "../../utils/env";
+import { writePrRiskSettings, writePrRiskSkill } from "./evidence/workspace";
 import { renderPrRiskSkill } from "./snapshot";
 import {
   RISK_JUDGE_SKILL_NAME,
@@ -79,15 +80,13 @@ export function buildJudgeEnvironment(
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return {
-    ...(source.PATH ? { PATH: source.PATH } : {}),
-    ...(source.HOME ? { HOME: source.HOME } : {}),
-    ...(source.TMPDIR ? { TMPDIR: source.TMPDIR } : {}),
-    ...(source.XDG_CONFIG_HOME
-      ? { XDG_CONFIG_HOME: source.XDG_CONFIG_HOME }
-      : {}),
-    ...(source.FACTORY_API_KEY
-      ? { FACTORY_API_KEY: source.FACTORY_API_KEY }
-      : {}),
+    ...pickEnv(source, [
+      "PATH",
+      "HOME",
+      "TMPDIR",
+      "XDG_CONFIG_HOME",
+      "FACTORY_API_KEY",
+    ]),
     ...(input.githubToken ? { GH_TOKEN: input.githubToken } : {}),
     GH_REPO: input.repo,
     ...(input.apiBaseUrl ? { FACTORY_API_BASE_URL: input.apiBaseUrl } : {}),

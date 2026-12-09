@@ -22,7 +22,9 @@ async function run() {
     if (!profile) {
       await setupDroidSettings(
         process.env.INPUT_SETTINGS,
-        undefined, // homeDir
+        // github/run-review.sh's validate names the directory of the droid
+        // it runs.
+        process.env.SESSION_FACTORY_DIR,
       );
     }
 

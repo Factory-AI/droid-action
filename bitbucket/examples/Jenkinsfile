@@ -19,7 +19,7 @@
 pipeline {
   agent {
     docker {
-      image 'oven/bun:1.2.11'
+      image 'oven/bun:1.4.5'
       args '-u root'
     }
   }

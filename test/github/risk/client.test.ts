@@ -6,20 +6,23 @@ import {
   getRiskOidcToken,
   settleRisk,
   type RiskClientOptions,
-} from "../../../src/core/risk/client";
+} from "../../../src/github/risk/client";
 import type {
   RiskCall,
   RiskCallOutput,
   RiskStep,
-} from "../../../src/core/risk/droid-risk";
+} from "../../../src/github/risk/droid-risk";
 import type {
   RiskBeginRequest,
   RiskBeginResponse,
   RiskSettleRequest,
 } from "../../../src/core/risk/types";
-import { judge, planFor } from "./fixtures";
+import { judge, planFor } from "../../core/risk/fixtures";
 
 type Call = { step: RiskStep; request: unknown; oidcToken?: string };
+
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Stands in for `droid risk`, answering each call in turn. */
 function stubCall(answers: RiskCallOutput[]): {
@@ -96,10 +99,30 @@ describe("beginRisk", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual({
       step: "begin",
-      request: beginRequest,
+      request: { ...beginRequest, invocationId: expect.stringMatching(UUID) },
       oidcToken: "oidc-jwt",
     });
     expect(answer).toEqual(judgeAnswer);
+  });
+
+  it("names one invocation on every attempt of a call, and a new one for the next call", async () => {
+    const { calls, call } = stubCall([
+      json(503, null),
+      { error: "request_failed" },
+      json(200, judgeAnswer),
+      json(200, judgeAnswer),
+    ]);
+
+    await beginRisk(beginRequest, clientOptions(call));
+    await beginRisk(beginRequest, clientOptions(call));
+
+    const invocations = calls.map(
+      (found) => (found.request as { invocationId?: unknown }).invocationId,
+    );
+    expect(invocations[0]).toMatch(UUID);
+    expect(invocations.slice(0, 3)).toEqual(Array(3).fill(invocations[0]));
+    expect(invocations[3]).toMatch(UUID);
+    expect(invocations[3]).not.toBe(invocations[0]);
   });
 
   it("sends no OIDC token when the run has none to offer", async () => {

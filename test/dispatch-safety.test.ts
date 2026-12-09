@@ -13,6 +13,7 @@ import * as client from "../src/github/api/client";
 import * as pr from "../src/github/data/pr-fetcher";
 import * as checkout from "../src/github/data/pr-checkout";
 import * as artifacts from "../src/github/data/review-artifacts";
+import * as guidelines from "../src/github/data/review-guidelines";
 import * as prompt from "../src/create-prompt";
 import * as mcp from "../src/mcp/install-mcp-server";
 import * as lifecycle from "../src/github/operations/review-lifecycle";
@@ -84,7 +85,11 @@ beforeEach(() => {
     diffPath: "/tmp/diff",
     commentsPath: "/tmp/comments",
     descriptionPath: "/tmp/description",
+    selectedPaths: { paths: [], hasChanges: false },
   });
+  spyOn(guidelines, "fetchAndStoreReviewGuidelines").mockResolvedValue(
+    undefined,
+  );
   lifecycleSpy = spyOn(lifecycle, "prepareReviewLifecycle").mockImplementation(
     async (options) => ({
       commentId: 55,

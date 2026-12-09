@@ -5,15 +5,16 @@ import * as core from "@actions/core";
 import { createOctokit, type Octokits } from "../api/client";
 import type { ParsedGitHubContext } from "../context";
 import { DROID_APP_BOT_ID } from "../bot-identity";
-import { GITHUB_SERVER_URL } from "../api/config";
+import { githubJobUrl } from "../api/config";
 import {
   decodeFindingMarker,
   decodeReviewState,
   encodeReviewState,
   findReviewSummaryRange,
   hasSummaryMarker,
-  SUMMARY_MARKER,
   hasReviewSessionMarker,
+  reviewSummaryDelimiters,
+  summaryMarker,
   stripReviewSessionMarkers,
   type ReviewState,
 } from "../../core/review/markers";
@@ -33,12 +34,17 @@ import { normalizeFinding } from "../../core/review/validated/finding";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
   createReviewCheck,
+  hasOtherReviewCheck,
   optionalGitHubOperation,
   reviewCheckConclusion,
   reviewCheckExternalId,
+  reviewCheckName,
   updateReviewCheck,
 } from "./review-checks";
-import { reviewConfigFromEnvironment } from "../../core/review/config";
+import {
+  reviewCheckNameFromEnvironment,
+  reviewConfigFromEnvironment,
+} from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -235,16 +241,19 @@ export async function loadBoundReviewLifecycle(
       warn,
     );
     const viewer = await viewerLogin(octokit);
-    if (
-      comment &&
-      (!trustedAuthor(comment.data.user, viewer) ||
-        !hasSummaryMarker(comment.data.body || "") ||
-        !comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
-    )
-      throw new Error(
-        "The prepared summary is not an owned review comment on this PR.",
-      );
     if (comment) {
+      if (!trustedAuthor(comment.data.user, viewer))
+        throw new Error(
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+        );
+      if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
+        throw new Error(
+          `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
+        );
+      if (!hasSummaryMarker(comment.data.body || ""))
+        throw new Error(
+          `The prepared summary comment ${commentId} has no summary marker for the ${reviewCheckName(run.securityOnly)} check; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.commentId = commentId;
       run.state = decodeReviewState(comment.data.body || "") ?? {
         head: "",
@@ -281,19 +290,31 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    if (
-      check &&
-      (check.data.head_sha !== target.head ||
-        !expectedCheckExternalId ||
-        check.data.external_id !== expectedCheckExternalId ||
-        !["Droid Review", "Droid Security Review"].includes(check.data.name))
-    )
-      throw new Error(
-        "The prepared check run does not belong to this reviewed commit.",
-      );
     if (check) {
+      if (check.data.head_sha !== target.head)
+        throw new Error(
+          `The prepared check run ${checkId} is on commit ${check.data.head_sha}, not on the reviewed commit ${target.head}.`,
+        );
+      if (!expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} cannot be bound to this workflow run because the run ID is unknown.`,
+        );
+      if (check.data.external_id !== expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} belongs to workflow run ${check.data.external_id}, not to ${expectedCheckExternalId}.`,
+        );
+      const expectedNames = [
+        ...new Set([reviewCheckName(false), reviewCheckName(true)]),
+      ];
+      if (!expectedNames.includes(check.data.name))
+        throw new Error(
+          `The prepared check run ${checkId} is named ${check.data.name}, not ${expectedNames.join(" or ")}; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.checkId = checkId;
-      run.securityOnly = check.data.name === "Droid Security Review";
+      // A configured name is the same for both kinds of run, so only the
+      // default names tell a security-only check apart.
+      if (reviewCheckName(false) !== reviewCheckName(true))
+        run.securityOnly = check.data.name === reviewCheckName(true);
       run.completed = check.data.status === "completed";
     }
   }
@@ -394,6 +415,39 @@ export async function fetchImmutableReviewDiff(
     throw new Error("GitHub did not return an immutable review diff.");
   return diff;
 }
+/**
+ * Keeps the previous reviewed head's diff to this head, as preparation
+ * computed it, for a posting step that runs no git: GitHub compares three-dot,
+ * which cannot stand for the previous tree after a rebase. Only when
+ * REVIEW_PRIOR_DIFF_PATH names a file the review session cannot write, as
+ * posting trusts it for fixed eligibility.
+ */
+export async function savePreparedPriorDiff(
+  range: { base: string; head: string },
+  diff: string,
+): Promise<void> {
+  const file = process.env.REVIEW_PRIOR_DIFF_PATH;
+  if (file) await fs.writeFile(file, JSON.stringify({ ...range, diff }));
+}
+/** The diff savePreparedPriorDiff kept for exactly this range, if any. */
+export async function readPreparedPriorDiff(range: {
+  base: string;
+  head: string;
+}): Promise<string | undefined> {
+  const file = process.env.REVIEW_PRIOR_DIFF_PATH;
+  if (!file) return undefined;
+  let saved: { base?: unknown; head?: unknown; diff?: unknown } | null;
+  try {
+    saved = JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  return saved?.base === range.base &&
+    saved.head === range.head &&
+    typeof saved.diff === "string"
+    ? saved.diff
+    : undefined;
+}
 export function lifecycleWarning(
   run: ReviewLifecycleRun,
 ): (message: string) => void {
@@ -409,12 +463,18 @@ function checkClient(octokit: Octokits): Octokits {
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
     : octokit;
 }
-type CommentAuthor = { id?: number; login?: string } | null | undefined;
+type CommentAuthor =
+  | { id?: number; login?: string; type?: string }
+  | null
+  | undefined;
 function trustedAuthor(author: CommentAuthor, viewer?: string): boolean {
+  const login = process.env.DROID_BOT_LOGIN || viewer;
   return (
     author?.id === DROID_APP_BOT_ID ||
     (!!author?.login &&
-      author.login === (process.env.DROID_BOT_LOGIN || viewer))
+      (author.login === login ||
+        // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
+        (author.type === "Bot" && `${author.login}[bot]` === login)))
   );
 }
 export async function viewerLogin(
@@ -535,7 +595,11 @@ export async function listDroidThreads(options: {
         databaseId: number;
         body: string;
         url: string;
-        author: { login: string; databaseId?: number } | null;
+        author: {
+          __typename?: string;
+          login: string;
+          databaseId?: number;
+        } | null;
       }>;
     };
   };
@@ -555,7 +619,7 @@ export async function listDroidThreads(options: {
       `query DroidReviewThreads($owner:String!,$repo:String!,$number:Int!,$cursor:String) {
         repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
           reviewThreads(first:100,after:$cursor) { nodes { id isResolved path line diffSide startLine comments(first:100) {
-            nodes { databaseId body url author { login ... on User { databaseId } ... on Bot { databaseId } } }
+            nodes { databaseId body url author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }
             pageInfo { hasNextPage endCursor }
           } } pageInfo { hasNextPage endCursor } }
         } }
@@ -574,7 +638,11 @@ export async function listDroidThreads(options: {
         !root ||
         !trustedAuthor(
           root.author
-            ? { id: root.author.databaseId, login: root.author.login }
+            ? {
+                id: root.author.databaseId,
+                login: root.author.login,
+                type: root.author.__typename,
+              }
             : null,
           viewer,
         )
@@ -736,7 +804,7 @@ export async function setReviewPaused(options: {
   };
   state.paused = options.paused;
   if (!options.paused) state.autoRunCount = 0;
-  const body = replaceState(comment?.body || SUMMARY_MARKER, state);
+  const body = replaceState(comment?.body || summaryMarker(), state);
   if (comment)
     await options.octokit.rest.issues.updateComment({
       owner: options.owner,
@@ -890,19 +958,34 @@ export async function prepareReviewLifecycle(options: {
     warn(
       "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
-  const jobUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${options.context.runId}`;
-  run.checkId = await createReviewCheck({
-    octokit: checkClient(options.octokit),
-    owner,
-    repo,
-    head: run.head,
-    runId: run.runId,
-    runAttempt: run.runAttempt || "1",
-    securityOnly: run.securityOnly,
-    enabled: config.review_check_run,
-    jobUrl,
-    warn,
-  });
+  const jobUrl = reviewJobUrl(run);
+  // A skipped run completes its check as neutral. On a head that already has
+  // a Droid Review check, that check would become the latest and hide the
+  // other one's result from branch protection, so the run creates none there.
+  const leaveChecksAlone =
+    !!run.skipReason &&
+    config.review_check_run &&
+    (await hasOtherReviewCheck({
+      octokit: checkClient(options.octokit),
+      owner,
+      repo,
+      head: run.head,
+      securityOnly: run.securityOnly,
+      warn,
+    }));
+  if (!leaveChecksAlone)
+    run.checkId = await createReviewCheck({
+      octokit: checkClient(options.octokit),
+      owner,
+      repo,
+      head: run.head,
+      runId: run.runId,
+      runAttempt: run.runAttempt || "1",
+      securityOnly: run.securityOnly,
+      enabled: config.review_check_run,
+      jobUrl,
+      warn,
+    });
   await createEyes(
     options.octokit,
     options.context,
@@ -923,8 +1006,10 @@ export async function prepareReviewLifecycle(options: {
   };
   const rendered = renderReviewSummary(input);
   const body = `${config.review_summary === "description" ? renderReviewStateNote(state) : rendered}\n\n${sessionMarker(run, "active")}`;
+  // If the lookup failed we can't tell whether a summary already exists, so
+  // creating one could duplicate it.
   const response =
-    config.review_summary === "off"
+    config.review_summary === "off" || (lookupFailed && !run.commentId)
       ? undefined
       : await optionalGitHubOperation<{ data: { id: number } }>(
           () =>
@@ -1019,9 +1104,15 @@ export async function advanceReviewLifecycle(options: {
     checkId: run.checkId,
     status: "in_progress",
     ...output,
+    // A hosted run's before opens the check before its session exists, so
+    // the link REVIEW_JOB_URL names can change between parts.
+    jobUrl: reviewJobUrl(run),
     warn: lifecycleWarning(run),
   });
   await saveReviewLifecycle(run);
+}
+function reviewJobUrl(run: ReviewLifecycleRun): string {
+  return githubJobUrl(run.owner, run.repo, run.runId);
 }
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1032,13 +1123,21 @@ export async function finishReviewLifecycle(options: {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
   if (!run || run.completed) return;
   const failed = !!options.error;
+  const prior = options.input ?? run.renderInput ?? { state: "failed" };
   let input: ReviewRenderInput = {
-    ...(options.input ?? run.renderInput ?? { state: "failed" }),
+    ...prior,
     head: run.head,
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
-    ...(failed ? { state: "failed", error: options.error } : {}),
+    notice: process.env.MODEL_FALLBACK_NOTE?.trim() || undefined,
+    ...(failed
+      ? {
+          state: "failed",
+          error: options.error,
+          jobUrl: prior.jobUrl ?? (run.runId ? reviewJobUrl(run) : undefined),
+        }
+      : {}),
     ...(run.superseded
       ? {
           state: "skipped",
@@ -1111,15 +1210,33 @@ export async function finishReviewLifecycle(options: {
           .reduce((sum, step) => sum + (step.durationSeconds || 0), 0),
     );
   }
-  const conclusion = reviewCheckConclusion(
+  const policy = {
+    failOnSeverity: config.fail_on_severity,
+    securityBlockOnCritical: config.security_block_on_critical,
+    securityBlockOnHigh: config.security_block_on_high,
+  };
+  let conclusion = reviewCheckConclusion(
     input.findings || [],
-    {
-      failOnSeverity: config.fail_on_severity,
-      securityBlockOnCritical: config.security_block_on_critical,
-      securityBlockOnHigh: config.security_block_on_high,
-    },
+    policy,
     failed || input.state === "failed",
   );
+  if (input.state === "skipped")
+    // A check made before the run knew it would skip must not pass the head
+    // over another Droid Review check while the findings it skipped to block.
+    conclusion =
+      run.checkId &&
+      reviewCheckConclusion(stateFindings(run.state), policy) === "failure" &&
+      (await hasOtherReviewCheck({
+        octokit: checkClient(options.octokit),
+        owner: run.owner,
+        repo: run.repo,
+        head: run.head,
+        securityOnly: run.securityOnly,
+        exceptId: run.checkId,
+        warn,
+      }))
+        ? "failure"
+        : "neutral";
   const output = renderCheckRun({
     ...input,
     phase: "completed",
@@ -1140,8 +1257,9 @@ export async function finishReviewLifecycle(options: {
     repo: run.repo,
     checkId: run.checkId,
     status: "completed",
-    conclusion: input.state === "skipped" ? "neutral" : conclusion,
+    conclusion,
     ...output,
+    jobUrl: reviewJobUrl(run),
     warn,
   });
   if (config.review_reactions && run.reaction && !run.superseded) {
@@ -1169,12 +1287,8 @@ export async function finishReviewLifecycle(options: {
               reaction_id: id,
             });
     }, warn);
-    const content =
-      failed || input.state === "failed"
-        ? "confused"
-        : input.state === "clean"
-          ? "hooray"
-          : undefined;
+    // Failures are explained by the summary above, not an ambiguous reaction.
+    const content = input.state === "clean" ? "hooray" : undefined;
     if (content)
       await optionalGitHubOperation(async () => {
         if (!(await ownsReviewSummary(options.octokit, run, true))) return;
@@ -1233,15 +1347,15 @@ export function stateFindings(state: ReviewState): ReviewFinding[] {
   });
 }
 
-const DESCRIPTION_START = "<!-- droid-review-summary:start -->";
-const DESCRIPTION_END = "<!-- droid-review-summary:end -->";
-/** Only exact top-level marker pairs own description text. */
+/** Only exact top-level marker pairs own description text, one pair per check name. */
 export function replaceReviewDescription(
   body: string,
   summary: string,
+  checkName = reviewCheckNameFromEnvironment(),
 ): string {
-  const range = findReviewSummaryRange(body, "github");
-  const block = `${DESCRIPTION_START}\n<a id="droid-review-summary"></a>\n\n${summary}\n${DESCRIPTION_END}`;
+  const range = findReviewSummaryRange(body, "github", checkName);
+  const { start, end } = reviewSummaryDelimiters("github", checkName);
+  const block = `${start}\n<a id="droid-review-summary"></a>\n\n${summary}\n${end}`;
   if (!range)
     return `${body}${body && !body.endsWith("\n\n") ? (body.endsWith("\n") ? "\n" : "\n\n") : ""}${block}`;
   return body.slice(0, range.start) + block + body.slice(range.end);

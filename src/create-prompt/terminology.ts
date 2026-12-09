@@ -24,6 +24,10 @@ export const GITHUB_TERMINOLOGY: ReviewTerminology = {
     "related changed line instead.",
   mutationToolForbiddance:
     "(inline comments, submit review, delete/minimize/reply/resolve, etc.)",
+  priorFindingsFormatInstructions:
+    "If `changedFindingIndexes` is present (including an empty array), read its ordered zero-based indexes into `openFindings`, not IDs. Read each full referenced row, preserving repeated IDs. Otherwise read full `changedFindings` rows (legacy).",
+  changedFindingsReference:
+    "`changedFindingIndexes` when present (including an empty array; ordered zero-based indexes into `openFindings`, not IDs; do not expand by ID; read each full referenced row), otherwise full `changedFindings` rows (legacy)",
   trackingCommentName: "tracking comment",
   // No security-badge instruction on GitHub today; left undefined intentionally.
 };

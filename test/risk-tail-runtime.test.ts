@@ -202,6 +202,7 @@ describe("risk action tail steps", () => {
         // The stand-in CLI sends where the real one would be pointed.
         FACTORY_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
         RISK_DROID_BIN: droidBinary,
+        RISK_DROID_INSTALL_OUTCOME: "success",
         HOME: dir,
         RISK_PLAN_PATH: planPath,
         RISK_RESULT_PATH: resultPath,
@@ -251,7 +252,7 @@ describe("risk action tail steps", () => {
     });
   });
 
-  it("fails the step when Factory could not be given a verdict", async () => {
+  it("warns and passes when Factory reports the assessment unavailable", async () => {
     answer = () =>
       Response.json({ status: "published", outcome: "unavailable" });
     const { env } = await settleEnv(settleBindings);
@@ -259,7 +260,10 @@ describe("risk action tail steps", () => {
 
     const result = await runStep(settleStep(), env);
 
-    expect(result.exit).toBe(1);
+    expect(result.exit).toBe(0);
+    expect(result.stdout).toContain(
+      "::warning title=Risk assessment unavailable::",
+    );
     expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
       result: { status: "failed", reason: "runner_died" },
     });

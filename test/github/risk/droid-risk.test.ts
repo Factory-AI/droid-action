@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { droidRiskCall } from "../../../src/core/risk/droid-risk";
+import {
+  assertDroidInstalled,
+  droidRiskCall,
+} from "../../../src/github/risk/droid-risk";
 
 let dir = "";
 
@@ -165,5 +168,23 @@ head -c 17000000 /dev/zero
         request: {},
       }),
     ).rejects.toMatchObject({ reason: "droid_risk_output_too_large" });
+  });
+});
+
+describe("assertDroidInstalled", () => {
+  it.each(["failure", "skipped", "cancelled", ""])(
+    "refuses to run droid risk when this run's install was %p",
+    (outcome) => {
+      expect(() =>
+        assertDroidInstalled({ RISK_DROID_INSTALL_OUTCOME: outcome }),
+      ).toThrow(expect.objectContaining({ reason: "droid_cli_unavailable" }));
+    },
+  );
+
+  it("lets droid risk run after a successful install, or where no install ran", () => {
+    expect(() =>
+      assertDroidInstalled({ RISK_DROID_INSTALL_OUTCOME: "success" }),
+    ).not.toThrow();
+    expect(() => assertDroidInstalled({})).not.toThrow();
   });
 });
