@@ -23,7 +23,8 @@
 # is given it) and FACTORY_API_KEY, and runs the droid on its PATH.
 # RISK_JUDGE_API_BASE_URL points the judge session at another Factory API
 # host. It fetches the commits it judges into an empty repository of its own,
-# so no checkout is needed, and exits 0 whenever it wrote a result.
+# without file contents git does not read, so no checkout is needed, and exits
+# 0 whenever it wrote a result.
 set -uo pipefail
 
 PART="${1:-}"
@@ -99,6 +100,16 @@ judge() {
   # therefore never enters the repository's configuration.
   git init -q "$GITHUB_WORKSPACE" &&
     git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/$repo.git" || exit 1
+  # A partial clone: commits and trees are fetched, and a file's content only
+  # when git reads it, so a large repository's whole history is not downloaded
+  # before the judge starts. Git asks the helper for a credential when it
+  # fetches such content later, and the helper answers from the GH_TOKEN of
+  # whoever runs git, the judge session included.
+  # shellcheck disable=SC2016
+  git -C "$GITHUB_WORKSPACE" config remote.origin.promisor true &&
+    git -C "$GITHUB_WORKSPACE" config remote.origin.partialclonefilter blob:none &&
+    git -C "$GITHUB_WORKSPACE" config credential.helper \
+      '!f() { test "$1" = get && test -n "$GH_TOKEN" && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f' || exit 1
   cd "$JUDGE_DIR" || exit 1
   exec "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/risk-assess.ts"
 }

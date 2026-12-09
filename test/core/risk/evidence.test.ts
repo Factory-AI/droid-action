@@ -274,6 +274,84 @@ describe("createPrRiskEvidenceWorkspace", () => {
     }
   });
 
+  it("judges from an empty partial clone without downloading file contents the evidence does not read", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "pr-risk-evidence-repo-"));
+    let workspace: PrRiskEvidenceWorkspace | undefined;
+    try {
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      await writeFile(join(checkoutDir, "old.ts"), "export const gone = 0;\n");
+      await writeFile(join(checkoutDir, "app.ts"), "export const v = 0;\n");
+      await commit(checkoutDir, "history");
+      const goneBlob = await git(checkoutDir, "rev-parse", "HEAD:old.ts");
+      await rm(join(checkoutDir, "old.ts"));
+      await writeFile(join(checkoutDir, "kept.ts"), "export const kept = 1;\n");
+      const baseSha = await commit(checkoutDir, "base");
+      await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
+      const headSha = await commit(checkoutDir, "head");
+      await git(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      const originDir = join(repoDir, "origin.git");
+      await git(originDir, "config", "uploadpack.allowFilter", "true");
+      await git(originDir, "config", "uploadpack.allowAnySHA1InWant", "true");
+      // What github/run-risk.sh leaves: no commits, and a remote that file
+      // contents are fetched from only when git reads them.
+      const emptyDir = join(repoDir, "empty");
+      await git(repoDir, "init", "-q", emptyDir);
+      await git(emptyDir, "remote", "add", "origin", `file://${originDir}`);
+      await git(emptyDir, "config", "remote.origin.promisor", "true");
+      await git(
+        emptyDir,
+        "config",
+        "remote.origin.partialclonefilter",
+        "blob:none",
+      );
+
+      ({ evidence: workspace } = await createPrRiskEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        { repoDir: emptyDir, githubToken: "test-token" },
+      ));
+
+      const diff = await readFile(workspace.diffPath, "utf8");
+      expect(diff).toContain("-export const v = 0;");
+      expect(diff).toContain("+export const v = 1;");
+      expect(
+        await readFile(join(workspace.headTreeDir, "kept.ts"), "utf8"),
+      ).toBe("export const kept = 1;\n");
+      // History is whole, so the judge can walk it.
+      expect(
+        await git(workspace.headTreeDir, "log", "--format=%s", headSha),
+      ).toBe("head\nbase\nhistory");
+      const missing = (rev: string) =>
+        execFileAsync(
+          "git",
+          ["rev-list", "--objects", "--missing=print", rev],
+          {
+            cwd: emptyDir,
+            env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: "1" },
+          },
+        ).then(({ stdout }) =>
+          stdout.split("\n").filter((line) => line.startsWith("?")),
+        );
+      // Every file of the head is on disk already, so a second worktree of
+      // it needs no credential; a file only history has was never fetched.
+      expect(await missing(`${headSha}^{tree}`)).toEqual([]);
+      expect(await missing(headSha)).toEqual([`?${goneBlob}`]);
+      // The judge reads such a file through git, which fetches it then.
+      expect(
+        await git(workspace.headTreeDir, "show", `${headSha}~2:old.ts`),
+      ).toBe("export const gone = 0;");
+    } finally {
+      if (workspace) await removePrRiskEvidenceWorkspace(workspace);
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it("lists what the diff changes, with what happened to each file and its line counts", async () => {
     const repoDir = await mkdtemp(join(tmpdir(), "pr-risk-evidence-repo-"));
     let workspace: PrRiskEvidenceWorkspace | undefined;

@@ -6,6 +6,9 @@ import { RiskError } from "../types";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 120_000;
+// For the commands that download: a large repository's history, or every file
+// of a head when the repository is a partial clone.
+export const GIT_DOWNLOAD_TIMEOUT_MS = 600_000;
 const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 export type GitRepo = { cwd: string; githubToken?: string };
@@ -55,7 +58,7 @@ export function gitEnvironment(
 export async function git(
   args: readonly string[],
   repo: GitRepo,
-  options: { raw?: boolean } = {},
+  options: { raw?: boolean; timeoutMs?: number } = {},
 ): Promise<string> {
   try {
     const { stdout } = await execFileAsync(
@@ -65,7 +68,7 @@ export async function git(
         cwd: repo.cwd,
         env: gitEnvironment(repo.githubToken),
         maxBuffer: MAX_GIT_OUTPUT_BYTES,
-        timeout: GIT_TIMEOUT_MS,
+        timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
       },
     );
     return options.raw ? stdout : stdout.trim();
