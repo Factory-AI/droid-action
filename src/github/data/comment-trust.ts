@@ -1,5 +1,7 @@
 import { GITHUB_API_URL } from "../api/config";
 import { DROID_APP_BOT_ID } from "../bot-identity";
+import { retryWithBackoff } from "../../utils/retry";
+import type { ParsedCommand } from "../utils/command-parser";
 import {
   isIssueCommentEvent,
   isPullRequestReviewCommentEvent,
@@ -26,6 +28,33 @@ export function triggerCommentAuthor(context: ParsedGitHubContext) {
   return undefined;
 }
 
+const commentReadRetry = {
+  initialDelayMs: 250,
+  shouldRetry: (error: Error) =>
+    "status" in error &&
+    typeof error.status === "number" &&
+    (error.status === 429 || (error.status >= 500 && error.status < 600)),
+};
+
+export async function trustedReviewFocus(
+  context: ParsedGitHubContext,
+  command: ParsedCommand | null,
+  trust: ReturnType<typeof createCommentTrust>,
+): Promise<string | undefined> {
+  const focus = command?.focus;
+  if (
+    focus &&
+    command?.location === "comment" &&
+    !(await trust(triggerCommentAuthor(context)))
+  ) {
+    console.warn(
+      "Omitting review focus: the comment author's repository write access could not be verified.",
+    );
+    return undefined;
+  }
+  return focus;
+}
+
 /** One instance per target repository and ingestion, never shared across runs. */
 export function createCommentTrust(
   rest: CommentPermissionClient,
@@ -35,11 +64,17 @@ export function createCommentTrust(
   const decisions = new Map<string, Promise<boolean>>();
   async function check(id: number, login: string): Promise<boolean> {
     try {
-      const result = await rest.repos?.getCollaboratorPermissionLevel({
-        owner,
-        repo,
-        username: login,
-      });
+      const repos = rest.repos;
+      if (!repos?.getCollaboratorPermissionLevel) return false;
+      const result = await retryWithBackoff(
+        () =>
+          repos.getCollaboratorPermissionLevel({
+            owner,
+            repo,
+            username: login,
+          }),
+        commentReadRetry,
+      );
       const data = result?.data;
       return (
         data?.user?.id === id &&
@@ -58,7 +93,7 @@ export function createCommentTrust(
       !Number.isSafeInteger(author.id) ||
       author.id <= 0 ||
       typeof author.login !== "string" ||
-      !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(author.login)
+      !/^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(author.login)
     ) {
       return Promise.resolve(false);
     }
@@ -104,7 +139,8 @@ export async function collectCommentPages<T>(
     throw new Error("Invalid GitHub comment page size");
   const result: T[] = [];
   for (let page = 1; ; page++) {
-    const { data } = await list(page);
+    // Retry the same read without restarting pagination or duplicating prior results.
+    const { data } = await retryWithBackoff(() => list(page), commentReadRetry);
     result.push(...data);
     if (data.length < perPage) return result;
   }

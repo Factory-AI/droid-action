@@ -8,7 +8,7 @@ import { isManualReviewRequest } from "../github/utils/review-intent";
 import { prepareFillMode } from "./commands/fill";
 import {
   createCommentTrust,
-  triggerCommentAuthor,
+  trustedReviewFocus,
 } from "../github/data/comment-trust";
 import { prepareReviewMode } from "./commands/review";
 import { prepareSecurityReviewMode } from "./commands/security-review";
@@ -140,15 +140,13 @@ export async function prepareTagExecution({
     context.repository.owner,
     context.repository.repo,
   );
-  if (
-    commandContext?.location === "comment" &&
-    commandContext.focus &&
-    !(await commentTrust(triggerCommentAuthor(context)))
-  ) {
-    console.warn(
-      "Omitting review focus: the comment author's repository write access could not be verified.",
+  if (commandContext?.focus) {
+    const focus = await trustedReviewFocus(
+      context,
+      commandContext,
+      commentTrust,
     );
-    commandContext = { ...commandContext, focus: undefined };
+    commandContext = { ...commandContext, focus };
   }
   const requestedMode =
     commandContext?.command === "security" ||

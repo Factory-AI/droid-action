@@ -8,7 +8,7 @@ import * as core from "@actions/core";
 import { createOctokit } from "../github/api/client";
 import {
   createCommentTrust,
-  triggerCommentAuthor,
+  trustedReviewFocus,
 } from "../github/data/comment-trust";
 import { parseGitHubContext, isEntityContext } from "../github/context";
 import { fetchPRBranchData } from "../github/data/pr-fetcher";
@@ -76,17 +76,7 @@ export async function run() {
       context.repository.owner,
       context.repository.repo,
     );
-    let focus = command?.focus;
-    if (
-      focus &&
-      command?.location === "comment" &&
-      !(await commentTrust(triggerCommentAuthor(context)))
-    ) {
-      core.warning(
-        "Omitting review focus: the comment author's repository write access could not be verified.",
-      );
-      focus = undefined;
-    }
+    const focus = await trustedReviewFocus(context, command, commentTrust);
     const manualReview = isManualReviewRequest(
       context,
       reviewType === "security" ? "security" : "code",
@@ -146,6 +136,7 @@ export async function run() {
       githubToken,
       headRevision,
       incrementalBaseSha: lifecycle.incrementalBaseSha,
+      priorSummary: lifecycle,
       commentTrust,
     });
     if ((await readReviewLifecycle())?.skipReason) {

@@ -18,7 +18,7 @@ async function fixture() {
   const previousTemp = process.env.RUNNER_TEMP;
   process.env.RUNNER_TEMP = directory;
   const head = "a".repeat(40);
-  const requester = { id: 31, login: "maintainer" };
+  const requester = { id: 31, login: "maintainer_octo" };
   let root = 100;
   const replies: Array<{ body: string; comment_id: number }> = [];
   const issueComments: unknown[] = [];

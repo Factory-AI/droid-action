@@ -16,6 +16,7 @@ import {
 import {
   fetchImmutableReviewDiff,
   finishReviewLifecycle,
+  type prepareReviewLifecycle,
   readReviewLifecycle,
   saveReviewLifecycle,
   savePreparedPriorDiff,
@@ -368,6 +369,10 @@ export async function computeReviewArtifacts(opts: {
   headRevision?: string | null;
   incrementalBaseSha?: string;
   commentTrust?: ReturnType<typeof createCommentTrust>;
+  priorSummary?: Pick<
+    Awaited<ReturnType<typeof prepareReviewLifecycle>>,
+    "state" | "priorSummaryAuthor"
+  >;
 }): Promise<
   ReviewArtifacts & {
     selectedPaths: { paths: string[]; hasChanges: boolean };
@@ -376,6 +381,9 @@ export async function computeReviewArtifacts(opts: {
   let originalDiff: string | undefined;
   let actualBase = "";
   let incrementalUsed = false;
+  const commentTrust =
+    opts.commentTrust ??
+    createCommentTrust(opts.octokit.rest, opts.owner, opts.repo);
   const [diffPath, commentsPath, descriptionPath] = await Promise.all([
     computeAndStoreDiff(opts.baseRef, opts.tempDir, {
       githubToken: opts.githubToken,
@@ -396,7 +404,7 @@ export async function computeReviewArtifacts(opts: {
       opts.repo,
       opts.prNumber,
       opts.tempDir,
-      opts.commentTrust,
+      commentTrust,
     ),
     storeDescription(opts.title, opts.body, opts.tempDir),
   ]);
@@ -489,18 +497,32 @@ export async function computeReviewArtifacts(opts: {
     // Never guess by ID if a future selector stops returning ordered references.
     const canIndexChangedFindings =
       changedFindingIndexes.length === changedFindings.length;
+    const priorSummary = opts.priorSummary;
+    const showPriorFindings =
+      priorSummary &&
+      redactCredentials(JSON.stringify(priorSummary.state)) ===
+        JSON.stringify(lifecycle.state) &&
+      (await commentTrust(priorSummary.priorSummaryAuthor));
     await writeFile(
       `${opts.tempDir}/droid-prompts/review_prior_findings.json`,
       redactCredentials(
         JSON.stringify(
           {
             head: lifecycle.head,
-            reviewedHead: lifecycle.state.head,
-            openFindings,
-            ...(canIndexChangedFindings
-              ? { changedFindingIndexes }
-              : { changedFindings }),
-            eligibleFixedIds: lifecycle.eligibleFixedIds,
+            ...(showPriorFindings
+              ? {
+                  reviewedHead: lifecycle.state.head,
+                  openFindings,
+                  ...(canIndexChangedFindings
+                    ? { changedFindingIndexes }
+                    : { changedFindings }),
+                  eligibleFixedIds: lifecycle.eligibleFixedIds,
+                }
+              : {
+                  openFindings: [],
+                  changedFindingIndexes: [],
+                  eligibleFixedIds: [],
+                }),
           },
           null,
           2,

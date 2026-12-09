@@ -14,6 +14,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { computeReviewArtifacts } from "../../../src/github/data/review-artifacts";
 import type { Octokits } from "../../../src/github/api/client";
+import type { ReviewStateFinding } from "../../../src/core/review/markers";
 import type { ReviewFinding } from "../../../src/core/review/validated/types";
 import * as incremental from "../../../src/core/review/incremental";
 import { generateReviewCandidatesPrompt } from "../../../src/create-prompt/templates/review-candidates-prompt";
@@ -36,8 +37,7 @@ const DIFF =
 const RENAME =
   "diff --git a/src/old.ts b/src/new.ts\nsimilarity index 90%\nrename from src/old.ts\nrename to src/new.ts\n--- a/src/old.ts\n+++ b/src/new.ts\n@@ -1,0 +2,1 @@\n+restored\n";
 
-type HistoryRow = {
-  state: "open" | "resolved" | "dismissed";
+type HistoryRow = ReviewStateFinding & {
   finding: ReviewFinding & { future: unknown };
   url: string;
   threadId: string;
@@ -51,6 +51,8 @@ function row(
   const threadId = `thread-${id}`;
   const url = `https://example.invalid/review/${id}`;
   return {
+    id,
+    sev: overrides.severity ?? "P1",
     state,
     url,
     threadId,
@@ -231,7 +233,11 @@ describe("GitHub prior findings model view", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function produce(fixture: Fixture, lifecycle = true) {
+  async function produce(
+    fixture: Fixture,
+    lifecycle = true,
+    priorSummaryAuthor = { id: 138933559, login: "factory-droid[bot]" },
+  ) {
     const state = {
       head: fixture.firstReview ? "" : OLD,
       findings: fixture.rows,
@@ -277,6 +283,7 @@ describe("GitHub prior findings model view", () => {
       title: "Synthetic rereview",
       body: "Retain the complete description.",
       headRevision: HEAD,
+      priorSummary: { state, priorSummaryAuthor },
       incrementalBaseSha:
         fixture.missingPriorDiff || fixture.firstReview ? undefined : OLD,
     });
@@ -287,6 +294,26 @@ describe("GitHub prior findings model view", () => {
     }
     return artifacts;
   }
+
+  it("omits unverified summary findings from the model manifest without rewriting lifecycle state", async () => {
+    const fixture = {
+      ...fixtures.find(({ name }) => name === "one-eligible")!,
+      rows: [
+        row("unverified-marker-id", {
+          title: "unverified-title",
+          body: "unverified-body",
+          also_at: [{ path: "unverified-path", line: 19 }],
+        }),
+      ],
+    };
+    await produce(fixture, true, { id: 75, login: "custom-review[bot]" });
+    expect(JSON.parse(await readFile(priorPath, "utf8"))).toEqual({
+      head: HEAD,
+      openFindings: [],
+      changedFindingIndexes: [],
+      eligibleFixedIds: [],
+    });
+  });
 
   for (const fixture of fixtures) {
     it(`preserves exact evidence and eligible order: ${fixture.name}`, async () => {

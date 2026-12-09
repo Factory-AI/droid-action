@@ -1,8 +1,20 @@
-import { expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import {
+  collectCommentPages,
   createCommentTrust,
   trustedComments,
 } from "../../../src/github/data/comment-trust";
+
+let timeoutSpy: ReturnType<typeof spyOn>;
+beforeEach(() => {
+  timeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+    handler: Parameters<typeof setTimeout>[0],
+  ) => {
+    if (typeof handler === "function") handler();
+    return 0 as unknown as ReturnType<typeof setTimeout>;
+  }) as unknown as typeof setTimeout);
+});
+afterEach(() => timeoutSpy.mockRestore());
 
 it("admits only identity-bound write-or-higher access on the target repository", async () => {
   const responses = new Map([
@@ -12,6 +24,10 @@ it("admits only identity-bound write-or-higher access on the target repository",
       { permission: "maintain", user: { id: 11, login: "maintain" } },
     ],
     ["admin", { permission: "admin", user: { id: 12, login: "admin" } }],
+    [
+      "writer_octo",
+      { permission: "write", user: { id: 20, login: "writer_octo" } },
+    ],
     ["read", { permission: "read", user: { id: 13, login: "read" } }],
     ["triage", { permission: "triage", user: { id: 14, login: "triage" } }],
     [
@@ -36,16 +52,18 @@ it("admits only identity-bound write-or-higher access on the target repository",
     { id: 10, login: "Write" },
     { id: 11, login: "maintain" },
     { id: 12, login: "admin" },
+    { id: 20, login: "Writer_Octo" },
     { id: 13, login: "read" },
     { id: 14, login: "triage" },
     { id: 99, login: "write" },
     { id: 19, login: "factory-droid[bot]" },
     { id: 10, login: "renamed" },
     { id: 10 },
+    { id: 99, login: "writer_octo" },
     null,
   ];
   expect(await trustedComments(rows, (author) => author, trust)).toEqual(
-    rows.slice(0, 3),
+    rows.slice(0, 4),
   );
 });
 
@@ -77,6 +95,68 @@ it.each([403, 404, 503])(
     permission = "read";
     expect(await next(author)).toBe(true);
     expect(await createCommentTrust(rest, "target", "two")(author)).toBe(false);
-    expect(calls).toEqual(["one", "one", "two"]);
+    expect(calls).toEqual(
+      status === 503
+        ? ["one", "one", "one", "one", "two"]
+        : ["one", "one", "two"],
+    );
   },
 );
+
+it("shares one permission retry across callers and accepts an identity-bound recovery", async () => {
+  const author = { id: 20, login: "writer_octo" };
+  let attempts = 0;
+  const trust = createCommentTrust(
+    {
+      repos: {
+        getCollaboratorPermissionLevel: async () => {
+          if (++attempts === 1)
+            throw Object.assign(new Error("unavailable"), { status: 503 });
+          return { data: { permission: "write", user: author } };
+        },
+      },
+    },
+    "target",
+    "base",
+  );
+  expect(await Promise.all([trust(author), trust(author)])).toEqual([
+    true,
+    true,
+  ]);
+  expect(attempts).toBe(2);
+});
+
+it("does not request permissions for route-shaped logins", async () => {
+  const requested: string[] = [];
+  const trust = createCommentTrust(
+    {
+      repos: {
+        getCollaboratorPermissionLevel: async ({ username }) => {
+          requested.push(username);
+          return { data: {} };
+        },
+      },
+    },
+    "target",
+    "base",
+  );
+  for (const login of [
+    "writer/permission",
+    "writer%2fadmin",
+    "writer?role=admin",
+  ])
+    expect(await trust({ id: 20, login })).toBe(false);
+  expect(requested).toEqual([]);
+});
+
+it("retries only the failed comment page and keeps results in order", async () => {
+  const pages: number[] = [];
+  const comments = await collectCommentPages(async (page) => {
+    pages.push(page);
+    if (pages.length === 2)
+      throw Object.assign(new Error("unavailable"), { status: 503 });
+    return { data: page === 1 ? [1, 2] : [3] };
+  }, 2);
+  expect(comments).toEqual([1, 2, 3]);
+  expect(pages).toEqual([1, 2, 2]);
+});

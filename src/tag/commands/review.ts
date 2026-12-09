@@ -123,6 +123,7 @@ export async function prepareReviewMode({
     githubToken,
     headRevision,
     incrementalBaseSha: lifecycle.incrementalBaseSha,
+    priorSummary: lifecycle,
     commentTrust,
   });
 

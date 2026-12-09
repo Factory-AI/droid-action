@@ -79,16 +79,15 @@ export async function replyToCommand(
   });
 }
 
-export async function selectedCommandThreads(
+async function selectedCommandThreads(
   octokit: Octokits,
   context: ParsedGitHubContext,
-  includeCommentAuthors = false,
 ): Promise<DroidReviewThread[]> {
   const threads = await listDroidThreads({
     octokit,
     ...context.repository,
     prNumber: context.entityNumber,
-    includeCommentAuthors,
+    includeCommentAuthors: true,
   });
   if (!isPullRequestReviewCommentEvent(context))
     return threads.filter((thread) => !thread.resolved);
@@ -242,7 +241,7 @@ export async function prepareConversationCommand(options: {
     );
     return completed("unverified_command_author");
   }
-  const threads = await selectedCommandThreads(octokit, context, true);
+  const threads = await selectedCommandThreads(octokit, context);
   const fix = command.command === "fix";
   if (!threads.length || (!fix && !isPullRequestReviewCommentEvent(context))) {
     await replyToCommand(

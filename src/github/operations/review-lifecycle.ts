@@ -900,6 +900,7 @@ export async function prepareReviewLifecycle(options: {
   incrementalBaseSha?: string;
   skipReason?: string;
   run: ReviewLifecycleRun;
+  priorSummaryAuthor?: { id: number; login: string } | null;
 }> {
   // Capture before any awaited operation, never recover identity from the cache.
   const runAttempt = validatedRunAttempt(
@@ -1065,6 +1066,7 @@ export async function prepareReviewLifecycle(options: {
   return {
     commentId: run.commentId,
     state,
+    priorSummaryAuthor: existing?.user,
     incrementalBaseSha: run.incrementalBaseSha,
     skipReason: run.skipReason,
     run,
