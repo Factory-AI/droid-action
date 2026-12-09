@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { removeCheckoutCredentials } from "./evidence/credentials";
 import {
   createPrRiskEvidenceWorkspace,
-  removeCheckoutCredentials,
   removePrRiskEvidenceWorkspace,
-} from "./evidence";
+} from "./evidence/workspace";
 import {
   buildJudgeEnvironment,
   runPrRiskJudge,

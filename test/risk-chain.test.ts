@@ -119,7 +119,10 @@ describe("risk steps, begin to settle", () => {
       port: 0,
       async fetch(request) {
         const path = new URL(request.url).pathname;
-        received.push({ path, body: (await request.json()) as Record<string, unknown> });
+        received.push({
+          path,
+          body: (await request.json()) as Record<string, unknown>,
+        });
         return Response.json(
           path.endsWith("/begin") ? beginAnswer : settleAnswer,
         );

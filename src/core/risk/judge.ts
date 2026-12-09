@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { writePrRiskSettings, writePrRiskSkill } from "./evidence";
+import { writePrRiskSettings, writePrRiskSkill } from "./evidence/workspace";
 import { renderPrRiskSkill } from "./snapshot";
 import {
   RISK_JUDGE_SKILL_NAME,
