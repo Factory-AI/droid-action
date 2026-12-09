@@ -1,6 +1,8 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   SUMMARY_MARKER,
+  summaryMarker,
+  summaryMarkerIn,
   decodeFindingMarker,
   decodeReviewMarker,
   decodeReviewState,
@@ -233,5 +235,42 @@ describe("versioned review markers", () => {
     expect(marker).not.toContain("<img");
     expect(marker).not.toContain("ghp_fixture");
     expect(decodeFindingMarker(marker)?.id).toBe('--><img src="bad">');
+  });
+});
+
+describe("check-named summary markers", () => {
+  const saved = process.env.REVIEW_CHECK_NAME;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.REVIEW_CHECK_NAME;
+    else process.env.REVIEW_CHECK_NAME = saved;
+  });
+  const state: ReviewState = { head: "a".repeat(40), findings: [] };
+
+  it.each([
+    "Droid Review (ab12cd34)",
+    "Droid Security Review (ab12cd34)",
+    "a --> b <!-- c --!> d",
+    "100% done\tnow",
+  ])("round-trips %p and matches only that name", (name) => {
+    delete process.env.REVIEW_CHECK_NAME;
+    const marker = summaryMarker(name);
+    expect(marker).toMatch(/^<!-- droid-review-summary:v1 name=\S+ -->$/);
+    expect(marker.indexOf(">")).toBe(marker.length - 1);
+    const body = `${marker}\n${encodeReviewState(state)}`;
+    expect(hasSummaryMarker(body, name)).toBe(true);
+    expect(summaryMarkerIn(body)).toBe(marker);
+    expect(hasSummaryMarker(body, `${name}x`)).toBe(false);
+    expect(hasSummaryMarker(body, "Droid Review")).toBe(false);
+    expect(hasSummaryMarker(body)).toBe(false);
+    expect(hasSummaryMarker(SUMMARY_MARKER, name)).toBe(false);
+  });
+
+  it("names the marker from REVIEW_CHECK_NAME and treats a blank one as unset", () => {
+    process.env.REVIEW_CHECK_NAME = "Droid Review (ab12cd34)";
+    expect(summaryMarker()).toBe(summaryMarker("Droid Review (ab12cd34)"));
+    expect(hasSummaryMarker(SUMMARY_MARKER)).toBe(false);
+    process.env.REVIEW_CHECK_NAME = "  ";
+    expect(summaryMarker()).toBe(SUMMARY_MARKER);
+    expect(hasSummaryMarker(SUMMARY_MARKER)).toBe(true);
   });
 });

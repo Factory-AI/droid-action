@@ -371,7 +371,7 @@ Deploy it outside the untrusted MR runner, from a trusted action checkout:
    base URL. Optionally set `GITLAB_BRIDGE_PORT` (default `8787`). The service
    binds only to `127.0.0.1`; put an authenticated TLS reverse proxy in front
    of it, restrict request size to 1 MiB, and use normal service supervision.
-4. Start the trusted service with Bun 1.2.11:
+4. Start the trusted service with Bun 1.4.5:
 
    ```bash
    bun --config=/dev/null --env-file=/dev/null run /opt/droid-action/gitlab/note-pipeline-bridge.ts

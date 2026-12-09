@@ -136,7 +136,7 @@ pipelines:
     "**":
       - step:
           name: Droid code review
-          image: oven/bun:1.2.11
+          image: oven/bun:1.4.5
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
             - git clone --depth 1 --branch "${DROID_ACTION_REF:-main}" https://github.com/Factory-AI/droid-action.git /tmp/droid-action
@@ -468,12 +468,13 @@ To leave comments and reviews on your PRs, Droid needs a GitHub token. Droid nev
 
 ### Review Configuration
 
-| Input                         | Default | Purpose                                                                                              |
-| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                              |
-| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below. |
-| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                           |
-| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                     |
+| Input                         | Default | Purpose                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                                                                                                                                                                                             |
+| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below.                                                                                                                                                                |
+| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                                                                                                                                                                                          |
+| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                                                                                                                                                                                    |
+| `review_check_name`           | `""`    | GitHub check name, also for security-only runs. Empty, `Droid Review` or `Droid Security Review` keeps the defaults (`Droid Review`, or `Droid Security Review` for security-only runs); each other name keeps its own summary comment. GitHub workflow input only. |
 
 ### Review UX Inputs
 
@@ -595,6 +596,10 @@ Additional checks for this codebase:
 ```
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
+
+Add a `REVIEW.md` to a directory, for example `frontend/REVIEW.md`, to give both passes additional guidance for changes in that directory and its descendants. A root `REVIEW.md` applies to the whole repository. Global skill guidance still applies; changing a guideline file in the pull request does not change the rules for that review.
+
+The action looks for `REVIEW.md` files only in the root and ancestor directories of paths in the review diff. Renames include both paths, and deletions include the old path. Discovery is limited to 24 distinct lookups, starting at the root and proceeding from shallower to deeper directories, and 32 KiB of directory guidance per review. The existing global skill is not subject to these limits.
 
 ### Learning guidelines from past reviews
 

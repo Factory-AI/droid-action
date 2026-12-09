@@ -17,7 +17,7 @@ import {
 import { updateGeneratedDescription } from "../../core/review/fill";
 import {
   encodeReviewState,
-  SUMMARY_MARKER,
+  summaryMarker,
   type ReviewState,
 } from "../../core/review/markers";
 import { fenced, prose } from "../../core/review/render";
@@ -202,7 +202,7 @@ export async function dispatchGitlabCommand(options: {
       await client.createNote(
         projectId,
         mr.iid,
-        `${SUMMARY_MARKER}\n${encodeReviewState(state)}`,
+        `${summaryMarker()}\n${encodeReviewState(state)}`,
       );
     await respond(
       parsed.command === "pause"

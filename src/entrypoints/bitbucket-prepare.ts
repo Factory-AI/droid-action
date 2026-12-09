@@ -433,6 +433,7 @@ export async function run(
     ? await prepareReviewGuidelines({
         ref: pr.targetBranch,
         promptsDir: promptsDir(),
+        diffPath: artifacts.diffPath,
         read: (filePath, ref) => client.getFileAtRef(filePath, ref),
       })
     : undefined;

@@ -199,7 +199,7 @@ const AGENTS_MD = `# AGENTS.md
 
 Sandbox project used to exercise CI Steward.
 
-- Runtime: Bun 1.2.11, no dependencies to install.
+- Runtime: Bun 1.4.5, no dependencies to install.
 - Run the unit tests with \`bun test\`.
 - Run the auxiliary checks with \`bun run typecheck\` and \`bun run lint\`.
 - Source lives in \`src/\`, tests in \`test/\`, CI helper scripts in \`ci/\`.
@@ -208,7 +208,7 @@ Sandbox project used to exercise CI Steward.
 const bunSetup = `      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.2.11`;
+          bun-version: 1.4.5`;
 
 const CI_WORKFLOW = `name: CI
 
