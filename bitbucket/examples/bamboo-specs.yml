@@ -7,7 +7,7 @@
 #
 # Define FACTORY_API_KEY_SECRET and DROID_BITBUCKET_TOKEN_SECRET as secret
 # plan or global variables; Bamboo masks variables whose names contain
-# "secret". The agent needs bash, git, curl, and bun 1.2.x (or unzip so the
+# "secret". The agent needs bash, git, curl, and bun 1.4.5 (or unzip so the
 # script can install bun).
 ---
 version: 2

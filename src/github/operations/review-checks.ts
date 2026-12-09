@@ -4,6 +4,11 @@ import type {
   ReviewSeverity,
 } from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  DEFAULT_SECURITY_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../../core/review/config";
 
 export type ReviewCheckConclusion = "success" | "neutral" | "failure";
 export type ReviewCheckPolicy = {
@@ -17,7 +22,10 @@ export function reviewCheckConclusion(
   policy: ReviewCheckPolicy = {},
   failed = false,
 ): ReviewCheckConclusion {
-  if (failed) return "neutral";
+  // In Actions the failed job shows the failure beside a neutral check;
+  // github/run-review.sh has no such job, so the check has to show it.
+  if (failed)
+    return process.env.FACTORY_AUTOMATION === "true" ? "failure" : "neutral";
   const rank: Record<ReviewSeverity, number> = { P0: 0, P1: 1, P2: 2 };
   const threshold = policy.failOnSeverity?.toUpperCase();
   const open = findings.filter(
@@ -42,11 +50,22 @@ export function reviewCheckConclusion(
 }
 
 export function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("status" in error)) return false;
+  if (error.status === 401 || error.status === 404) return true;
+  return error.status === 403 && !isRateLimitError(error);
+}
+
+// GitHub returns 403 (not just 429) for primary and secondary rate limits:
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+function isRateLimitError(error: object): boolean {
+  const { message, response } = error as {
+    message?: unknown;
+    response?: { headers?: Record<string, unknown> };
+  };
   return (
-    !!error &&
-    typeof error === "object" &&
-    "status" in error &&
-    (error.status === 401 || error.status === 403 || error.status === 404)
+    response?.headers?.["x-ratelimit-remaining"] === "0" ||
+    response?.headers?.["retry-after"] !== undefined ||
+    /rate limit/i.test(String(message))
   );
 }
 
@@ -68,6 +87,47 @@ export async function optionalGitHubOperation<T>(
       "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
     );
     return undefined;
+  }
+}
+
+export function reviewCheckName(securityOnly?: boolean): string {
+  return (
+    reviewCheckNameFromEnvironment() ??
+    (securityOnly
+      ? DEFAULT_SECURITY_REVIEW_CHECK_NAME
+      : DEFAULT_REVIEW_CHECK_NAME)
+  );
+}
+
+/**
+ * Whether `head` has a check named like this run's other than `exceptId`,
+ * completed or not. Not knowing counts as yes, so a skipped run never hides a
+ * check it could not see.
+ */
+export async function hasOtherReviewCheck(options: {
+  octokit: Octokits;
+  owner: string;
+  repo: string;
+  head: string;
+  securityOnly?: boolean;
+  exceptId?: number;
+  warn: (message: string) => void;
+}): Promise<boolean> {
+  try {
+    const { data } = await options.octokit.rest.checks.listForRef({
+      owner: options.owner,
+      repo: options.repo,
+      ref: options.head,
+      check_name: reviewCheckName(options.securityOnly),
+      filter: "all",
+      per_page: 100,
+    });
+    return data.check_runs.some((check) => check.id !== options.exceptId);
+  } catch {
+    options.warn(
+      "Droid could not list this commit's checks, so the skipped review left them as they were.",
+    );
+    return true;
   }
 }
 
@@ -103,7 +163,7 @@ export async function createReviewCheck(options: {
       options.octokit.rest.checks.create({
         owner: options.owner,
         repo: options.repo,
-        name: options.securityOnly ? "Droid Security Review" : "Droid Review",
+        name: reviewCheckName(options.securityOnly),
         head_sha: options.head,
         external_id: externalId,
         status: "queued",
@@ -132,6 +192,7 @@ export async function updateReviewCheck(options: {
   title: string;
   summary: string;
   text?: string;
+  jobUrl?: string;
   warn: (message: string) => void;
 }): Promise<void> {
   if (!options.checkId) return;
@@ -142,6 +203,7 @@ export async function updateReviewCheck(options: {
         repo: options.repo,
         check_run_id: options.checkId!,
         status: options.status,
+        ...(options.jobUrl ? { details_url: options.jobUrl } : {}),
         ...(options.status === "completed"
           ? {
               conclusion: options.conclusion ?? "neutral",

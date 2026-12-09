@@ -199,11 +199,15 @@ inputs:
     required: false
     default: ""
   review_reactions:
-    description: "Lifecycle reactions: eyes while running, hooray when clean, confused on failure. Effective default true; no thumbs-up/down."
+    description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
     default: ""
   review_check_run:
     description: "Create the Droid Review check run with the caller token. Effective default true; missing checks write warns once."
+    required: false
+    default: ""
+  review_check_name:
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
     required: false
     default: ""
   fail_on_severity:
@@ -303,16 +307,59 @@ inputs:
     description: "Set to 'true' to make the run an explicit request to risk-assess. Defaults to true for workflow_dispatch."
     required: false
     default: ${{ github.event_name == 'workflow_dispatch' }}
-
+  # Risk settings, the risk sub-action's with a risk_ prefix. Factory reads
+  # them from the workflow file, at the commit GitHub's OIDC token names for
+  # this run; no step reads them. An expression in one is refused and the pull
+  # request is not approved.
+  risk_enabled:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). 'false' turns the assessment off for every changed path."
+    required: false
+    default: ""
+  risk_approve_pr:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). 'true' lets Factory approve a pull request the judge rates at or below risk_approve_risk_level; 'false' only comments."
+    required: false
+    default: ""
+  risk_approve_risk_level:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Highest risk level Factory approves: low or medium."
+    required: false
+    default: ""
+  risk_disabled_paths:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Globs, one per line. A pull request touching any of them is not assessed."
+    required: false
+    default: ""
+  risk_shadow_paths:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Globs, one per line. A pull request touching any of them is assessed but never approved."
+    required: false
+    default: ""
+  risk_max_changed_lines:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Most changed lines a pull request may have and still be approved."
+    required: false
+    default: ""
+  risk_max_changed_files:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Most changed files a pull request may have and still be approved."
+    required: false
+    default: ""
+  risk_over_size:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). What Factory does with a pull request over risk_max_changed_lines or risk_max_changed_files."
+    required: false
+    default: ""
+  risk_skip_when_human_approved:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Whether Factory skips assessing a pull request a human has already approved: auto (the default when unset), always or never."
+    required: false
+    default: ""
+  risk_rules:
+    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Path rules in the format of the `rules` key of .factory/review.yaml, for settings the inputs above cannot express."
+    required: false
+    default: ""
 outputs:
   github_token:
     description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
     value: ${{ steps.prepare.outputs.github_token }}
   review_base_sha:
-    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. Pass it to the risk sub-action when that runs as a separate step."
+    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. The risk sub-action no longer needs it: Factory reads risk settings from the risk step's inputs."
     value: ${{ steps.prepare.outputs.review_base_sha }}
   review_has_rules:
-    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. Pass it to the risk sub-action when that runs as a separate step."
+    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The risk sub-action no longer needs it: Factory reads risk settings from the risk step's inputs."
     value: ${{ steps.prepare.outputs.review_has_rules }}
 
   risk_action:
@@ -332,7 +379,7 @@ runs:
       if: inputs.path_to_bun_executable == ''
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # https://github.com/oven-sh/setup-bun/releases/tag/v2.0.2
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Setup Custom Bun Path
       if: inputs.path_to_bun_executable != ''
@@ -359,6 +406,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/src/entrypoints/prepare.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         LD_AUDIT: ""
@@ -425,6 +473,7 @@ runs:
         REVIEW_BADGES: ${{ inputs.review_badges }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
         REVIEW_INCREMENTAL: ${{ inputs.review_incremental }}
         REVIEW_AUTO_RESOLVE: ${{ inputs.review_auto_resolve }}
@@ -577,6 +626,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -612,6 +662,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -856,6 +907,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -891,6 +943,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -948,6 +1001,7 @@ runs:
         fi
         /usr/bin/env -i \
           DROID_EXEC_RUN_TYPE="${DROID_EXEC_RUN_TYPE:-}" \
+          DROID_GITHUB_ACTION_REF="${DROID_GITHUB_ACTION_REF:-}" \
           PATH=/usr/bin:/bin \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           RUNNER_TEMP="${RUNNER_TEMP:-}" \
@@ -981,6 +1035,7 @@ runs:
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1014,7 +1069,7 @@ runs:
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_CANDIDATES_PATH: ${{ inputs.review_candidates_path }}
         DROID_COMMENT_ID: ${{ steps.prepare.outputs.droid_comment_id }}
-        REVIEW_DEPTH: ${{ fromJSON(steps.prepare.outputs.review_config_json).review_depth }}
+        REVIEW_DEPTH: ${{ fromJSON(steps.prepare.outputs.review_config_json || '{}').review_depth }}
         REVIEW_MODEL: ${{ steps.prepare.outputs.review_model }}
         REASONING_EFFORT: ${{ steps.prepare.outputs.review_reasoning_effort != 'default' && steps.prepare.outputs.review_reasoning_effort || '' }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}
@@ -1213,6 +1268,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1248,6 +1304,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1325,6 +1382,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1343,11 +1401,13 @@ runs:
           REVIEW_POST_RESULTS_PATH="${REVIEW_POST_RESULTS_PATH:-}" \
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
+          MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
         REASONING_EFFORT: ${{ steps.prepare.outputs.review_reasoning_effort }}
         REVIEW_MODEL: ${{ steps.prepare.outputs.review_model }}
+        MODEL_FALLBACK_NOTE: ${{ steps.prepare.outputs.model_fallback_note || steps.prepare_validator.outputs.model_fallback_note || steps.droid.outputs.model_fallback_note || steps.droid_validator.outputs.model_fallback_note || '' }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1366,6 +1426,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1441,6 +1502,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1492,6 +1554,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1588,6 +1651,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1628,6 +1692,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""

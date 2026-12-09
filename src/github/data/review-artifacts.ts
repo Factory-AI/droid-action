@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { writeFile, mkdir, readFile } from "fs/promises";
 import { createHash } from "crypto";
 import type { Octokits } from "../api/client";
@@ -18,13 +18,16 @@ import {
   finishReviewLifecycle,
   readReviewLifecycle,
   saveReviewLifecycle,
+  savePreparedPriorDiff,
   stateFindings,
 } from "../operations/review-lifecycle";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
   normalizePatchPath,
   pathsFromDiffHeader,
+  reviewPathsFromDiff,
 } from "../../core/review/validated/diff";
+import { record } from "../../core/review/validated/finding";
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
 
@@ -47,6 +50,7 @@ export async function computeAndStoreDiff(
     prNumber?: number;
     headRevision?: string | null;
     incrementalBaseSha?: string;
+    onDiff?: (diff: string) => void;
     onRangeSelected?: (base: string, incremental: boolean) => void;
   },
 ): Promise<string> {
@@ -61,23 +65,21 @@ export async function computeAndStoreDiff(
       throw new Error("PR head commit is not available locally");
     }
     const githubToken = options?.githubToken;
-    const fetchCommand = (args: string) =>
-      githubToken ? ghAuthenticatedGit(args) : `git ${args}`;
-    const fetchEnv = githubToken
-      ? { ...process.env, GH_TOKEN: githubToken }
-      : process.env;
+    const gitFetch = (args: string[]) =>
+      execFileSync("git", githubToken ? ghAuthenticatedGit(args) : args, {
+        encoding: "utf8",
+        stdio: "pipe",
+        env: githubToken
+          ? { ...process.env, GH_TOKEN: githubToken }
+          : process.env,
+      });
 
     // Unshallow the repo if it's a shallow clone (needed for merge-base)
     try {
-      execSync("git rev-parse --is-shallow-repository", {
+      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
         encoding: "utf8",
         stdio: "pipe",
-      }).trim() === "true" &&
-        execSync(fetchCommand("fetch --unshallow"), {
-          encoding: "utf8",
-          stdio: "pipe",
-          env: fetchEnv,
-        });
+      }).trim() === "true" && gitFetch(["fetch", "--unshallow"]);
       console.log("Unshallowed repository");
     } catch {
       console.log("Repository already has full history");
@@ -85,10 +87,13 @@ export async function computeAndStoreDiff(
 
     // Fetch the base branch (it may not exist locally yet)
     try {
-      execSync(
-        fetchCommand(`fetch origin ${baseRef}:refs/remotes/origin/${baseRef}`),
-        { encoding: "utf8", stdio: "pipe", env: fetchEnv },
-      );
+      // refs/heads/ keeps a branch name that starts with "-" from reading
+      // as an option.
+      gitFetch([
+        "fetch",
+        "origin",
+        `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
+      ]);
       console.log(`Fetched base branch: ${baseRef}`);
     } catch {
       console.log(`Base branch fetch skipped (may already exist): ${baseRef}`);
@@ -100,10 +105,11 @@ export async function computeAndStoreDiff(
       /^[a-f0-9]{7,64}$/i.test(options.incrementalBaseSha)
     ) {
       try {
-        execSync(`git cat-file -e ${options.incrementalBaseSha}^{commit}`, {
-          encoding: "utf8",
-          stdio: "pipe",
-        });
+        execFileSync(
+          "git",
+          ["cat-file", "-e", `${options.incrementalBaseSha}^{commit}`],
+          { encoding: "utf8", stdio: "pipe" },
+        );
         incrementalBase = options.incrementalBaseSha;
       } catch {
         console.log(
@@ -113,15 +119,17 @@ export async function computeAndStoreDiff(
     }
     const mergeBase =
       incrementalBase ??
-      execSync(
-        `git merge-base ${headRevision} refs/remotes/origin/${baseRef}`,
+      execFileSync(
+        "git",
+        ["merge-base", headRevision, `refs/remotes/origin/${baseRef}`],
         { encoding: "utf8" },
       ).trim();
 
-    diff = execSync(`git --no-pager diff ${mergeBase}..${headRevision}`, {
-      encoding: "utf8",
-      maxBuffer: DIFF_MAX_BUFFER,
-    });
+    diff = execFileSync(
+      "git",
+      ["--no-pager", "diff", `${mergeBase}..${headRevision}`],
+      { encoding: "utf8", maxBuffer: DIFF_MAX_BUFFER },
+    );
     options?.onRangeSelected?.(mergeBase, !!incrementalBase);
   } catch {
     // Fallback: use gh CLI to get the diff (works even with shallow clones)
@@ -133,7 +141,7 @@ export async function computeAndStoreDiff(
       diff = await retryWithBackoff(
         () =>
           Promise.resolve(
-            execSync(`gh pr diff ${options.prNumber}`, {
+            execFileSync("gh", ["pr", "diff", String(options.prNumber)], {
               encoding: "utf8",
               maxBuffer: DIFF_MAX_BUFFER,
               env: { ...process.env, GH_TOKEN: options.githubToken },
@@ -150,9 +158,56 @@ export async function computeAndStoreDiff(
   }
 
   const diffPath = `${promptsDir}/pr.diff`;
+  options?.onDiff?.(diff);
   await writeFile(diffPath, redactCredentials(diff));
   console.log(`Stored PR diff (${diff.length} bytes) at ${diffPath}`);
   return diffPath;
+}
+
+const ACTOR_PROFILE_FIELDS = [
+  "url",
+  "html_url",
+  "avatar_url",
+  "gravatar_id",
+  "followers_url",
+  "following_url",
+  "gists_url",
+  "starred_url",
+  "subscriptions_url",
+  "organizations_url",
+  "repos_url",
+  "events_url",
+  "received_events_url",
+] as const;
+
+function compactActor(actor: Record<string, unknown>): Record<string, unknown> {
+  const result = { ...actor };
+  for (const field of ACTOR_PROFILE_FIELDS) delete result[field];
+  return result;
+}
+
+// Strip only profile decoration from the prompt copy, not from the API data.
+function compactCommentForPrompt(comment: unknown): unknown {
+  const data = record(comment);
+  if (!data) return comment;
+  const result = { ...data };
+  const user = record(result.user);
+  if (user) result.user = compactActor(user);
+  const app = record(result.performed_via_github_app);
+  const owner = record(app?.owner);
+  if (app && owner) {
+    result.performed_via_github_app = {
+      ...app,
+      owner: compactActor(owner),
+    };
+  }
+  const sourceReactions = record(result.reactions);
+  if (sourceReactions) {
+    const reactions = { ...sourceReactions };
+    delete reactions.url;
+    result.reactions = reactions;
+  }
+  return result;
 }
 
 export async function fetchAndStoreComments(
@@ -165,7 +220,7 @@ export async function fetchAndStoreComments(
   const promptsDir = `${tempDir}/droid-prompts`;
   await mkdir(promptsDir, { recursive: true });
 
-  const [issueComments, reviewComments] = await Promise.all([
+  const [firstIssuePage, firstReviewPage] = await Promise.all([
     octokit.rest.issues.listComments({
       owner,
       repo,
@@ -179,7 +234,9 @@ export async function fetchAndStoreComments(
       per_page: 100,
     }),
   ]);
-  for (let page = 2, count = issueComments.data.length; count === 100; page++) {
+  const issueComments = [...firstIssuePage.data];
+  const reviewComments = [...firstReviewPage.data];
+  for (let page = 2, count = issueComments.length; count === 100; page++) {
     const next = await octokit.rest.issues.listComments({
       owner,
       repo,
@@ -188,13 +245,9 @@ export async function fetchAndStoreComments(
       page,
     });
     count = next.data.length;
-    issueComments.data.push(...next.data);
+    issueComments.push(...next.data);
   }
-  for (
-    let page = 2, count = reviewComments.data.length;
-    count === 100;
-    page++
-  ) {
+  for (let page = 2, count = reviewComments.length; count === 100; page++) {
     const next = await octokit.rest.pulls.listReviewComments({
       owner,
       repo,
@@ -203,12 +256,12 @@ export async function fetchAndStoreComments(
       page,
     });
     count = next.data.length;
-    reviewComments.data.push(...next.data);
+    reviewComments.push(...next.data);
   }
 
   const comments = {
-    issueComments: issueComments.data,
-    reviewComments: reviewComments.data,
+    issueComments: issueComments.map(compactCommentForPrompt),
+    reviewComments: reviewComments.map(compactCommentForPrompt),
   };
 
   const commentsPath = `${promptsDir}/existing_comments.json`;
@@ -217,7 +270,7 @@ export async function fetchAndStoreComments(
     redactCredentials(JSON.stringify(comments, null, 2)),
   );
   console.log(
-    `Stored existing comments (${issueComments.data.length} issue, ${reviewComments.data.length} review) at ${commentsPath}`,
+    `Stored existing comments (${issueComments.length} issue, ${reviewComments.length} review) at ${commentsPath}`,
   );
   return commentsPath;
 }
@@ -254,7 +307,12 @@ export async function computeReviewArtifacts(opts: {
   githubToken?: string;
   headRevision?: string | null;
   incrementalBaseSha?: string;
-}): Promise<ReviewArtifacts> {
+}): Promise<
+  ReviewArtifacts & {
+    selectedPaths: { paths: string[]; hasChanges: boolean };
+  }
+> {
+  let originalDiff: string | undefined;
   let actualBase = "";
   let incrementalUsed = false;
   const [diffPath, commentsPath, descriptionPath] = await Promise.all([
@@ -263,6 +321,9 @@ export async function computeReviewArtifacts(opts: {
       prNumber: opts.prNumber,
       headRevision: opts.headRevision,
       incrementalBaseSha: opts.incrementalBaseSha,
+      onDiff: (diff) => {
+        originalDiff = diff;
+      },
       onRangeSelected: (base, incremental) => {
         actualBase = base;
         incrementalUsed = incremental;
@@ -282,12 +343,17 @@ export async function computeReviewArtifacts(opts: {
   try {
     rawDiff = await readFile(diffPath, "utf8");
   } catch {
-    return { diffPath, commentsPath, descriptionPath };
+    return {
+      diffPath,
+      commentsPath,
+      descriptionPath,
+      selectedPaths: { paths: [], hasChanges: false },
+    };
   }
   const config = reviewConfigFromEnvironment();
   const skipped: Array<{ path: string; reason: string }> = [];
   const reviewed: string[] = [];
-  const filtered = rawDiff
+  const filtered = (originalDiff ?? rawDiff)
     .split(/(?=^diff --git )/m)
     .filter((block) => {
       const headers = block.split("\n@@", 1)[0]!;
@@ -300,16 +366,16 @@ export async function computeReviewArtifacts(opts: {
       if (!filePath) return true;
       if (shouldIgnoreReviewPath(filePath, config)) {
         skipped.push({
-          path: filePath,
+          path: redactCredentials(filePath),
           reason: "ignored by review_ignore_paths",
         });
         return false;
       }
-      reviewed.push(filePath);
+      reviewed.push(redactCredentials(filePath));
       return true;
     })
     .join("");
-  await writeFile(diffPath, filtered);
+  await writeFile(diffPath, redactCredentials(filtered));
   await writeFile(
     `${opts.tempDir}/droid-prompts/review_files.json`,
     JSON.stringify({ reviewed, skipped }),
@@ -336,11 +402,31 @@ export async function computeReviewArtifacts(opts: {
         /* No fixed eligibility without the actual prior-head diff. */
       }
     }
+    if (priorDiff !== undefined)
+      await savePreparedPriorDiff(
+        { base: lifecycle.state.head, head: lifecycle.head },
+        priorDiff,
+      );
     const changedFindings =
       priorDiff === undefined
         ? []
         : changedFindingCandidates(previous, priorDiff);
     lifecycle.eligibleFixedIds = changedFindings.map((finding) => finding.id);
+    const openFindings = previous.filter(
+      (finding) =>
+        finding.state !== "resolved" && finding.state !== "dismissed",
+    );
+    const changedFindingIndexes: number[] = [];
+    let nextOpenIndex = 0;
+    for (const finding of changedFindings) {
+      const index = openFindings.indexOf(finding, nextOpenIndex);
+      if (index < 0) break;
+      changedFindingIndexes.push(index);
+      nextOpenIndex = index + 1;
+    }
+    // Never guess by ID if a future selector stops returning ordered references.
+    const canIndexChangedFindings =
+      changedFindingIndexes.length === changedFindings.length;
     await writeFile(
       `${opts.tempDir}/droid-prompts/review_prior_findings.json`,
       redactCredentials(
@@ -348,11 +434,10 @@ export async function computeReviewArtifacts(opts: {
           {
             head: lifecycle.head,
             reviewedHead: lifecycle.state.head,
-            openFindings: previous.filter(
-              (finding) =>
-                finding.state !== "resolved" && finding.state !== "dismissed",
-            ),
-            changedFindings,
+            openFindings,
+            ...(canIndexChangedFindings
+              ? { changedFindingIndexes }
+              : { changedFindings }),
             eligibleFixedIds: lifecycle.eligibleFixedIds,
           },
           null,
@@ -385,5 +470,13 @@ export async function computeReviewArtifacts(opts: {
       });
     }
   }
-  return { diffPath, commentsPath, descriptionPath };
+  return {
+    diffPath,
+    commentsPath,
+    descriptionPath,
+    selectedPaths: {
+      paths: reviewPathsFromDiff(filtered),
+      hasChanges: Boolean(filtered.trim()),
+    },
+  };
 }

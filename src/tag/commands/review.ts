@@ -132,6 +132,8 @@ export async function prepareReviewMode({
     repo: context.repository.repo,
     baseRef: prData.baseRefName,
     tempDir,
+    diffPath: reviewArtifacts.diffPath,
+    selectedPaths: reviewArtifacts.selectedPaths,
   });
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";

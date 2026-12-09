@@ -114,12 +114,14 @@ export function withoutMarkdownCode(text: string): string {
   return visible.join("");
 }
 
-export function parseDroidCommand(text: string): ParsedCommand | null {
-  if (!text) return null;
+type ParsedMention = { command: ParsedCommand; fallback: boolean };
+
+/** Each visible mention parsed up to the next one; fallbacks yield to commands. */
+function parseMentions(text: string): ParsedMention[] {
+  if (!text) return [];
   const visible = withoutMarkdownCode(text);
   const mentions = [...visible.matchAll(/(?<![\w@/])@droid(?![\w-])/gi)];
-  let fallback: ParsedCommand | null = null;
-  for (const mention of mentions) {
+  return mentions.map((mention): ParsedMention => {
     const start = mention.index!;
     const mentionEnd = start + mention[0].length;
     const end =
@@ -135,10 +137,8 @@ export function parseDroidCommand(text: string): ParsedCommand | null {
       raw: text.slice(start, start + mention[0].length),
       location: "body" as const,
     };
-    if (!tail.trim()) {
-      fallback ??= { ...base, command: "default" };
-      continue;
-    }
+    if (!tail.trim())
+      return { fallback: true, command: { ...base, command: "default" } };
     const word = /^([a-z]+)(?=$|[\s,:;.!?])/i.exec(tail);
     const name = word?.[1]?.toLowerCase();
     if (
@@ -154,10 +154,11 @@ export function parseDroidCommand(text: string): ParsedCommand | null {
         "resume",
         "risk",
       ].includes(name)
-    ) {
-      fallback ??= { ...base, command: "unknown", text: originalTail };
-      continue;
-    }
+    )
+      return {
+        fallback: true,
+        command: { ...base, command: "unknown", text: originalTail },
+      };
     const prefixLength = separator + word![0].length;
     const raw = text.slice(start, start + mention[0].length + prefixLength);
     let args = rest.slice(prefixLength);
@@ -168,9 +169,12 @@ export function parseDroidCommand(text: string): ParsedCommand | null {
       args = args.replace(/^[\s,:;.!?]*security[\s,:;.!?]*/i, "");
       const full = /^--full(?:$|[\s.!?,;:])/i.test(args);
       return {
-        ...base,
-        raw: `${raw} security${full ? " --full" : ""}`,
-        command: full ? "security-full" : "security",
+        fallback: false,
+        command: {
+          ...base,
+          raw: `${raw} security${full ? " --full" : ""}`,
+          command: full ? "security-full" : "security",
+        },
       };
     }
     if (name === "review") {
@@ -179,7 +183,10 @@ export function parseDroidCommand(text: string): ParsedCommand | null {
       const reviewFlags =
         /(?:^|\s)--(?:full|showme)(?=$|[\s.!?,;:])(?:[.!?,;:](?=$))?/gi;
       if (/(?:^|\s)--\S+/.test(args.replace(reviewFlags, " ")))
-        return { ...base, command: "unknown", text: originalTail };
+        return {
+          fallback: false,
+          command: { ...base, command: "unknown", text: originalTail },
+        };
       let originalArgs = text.slice(mentionEnd + prefixLength, end);
       for (const flag of [...args.matchAll(reviewFlags)].reverse()) {
         originalArgs =
@@ -189,23 +196,44 @@ export function parseDroidCommand(text: string): ParsedCommand | null {
       }
       const focus = originalArgs.replace(/^[\s,:;.!?]+/, "").trim();
       return {
-        ...base,
-        raw,
-        command: "review",
-        ...(showme ? { showme: true } : {}),
-        ...(fullReview ? { fullReview: true } : {}),
-        ...(focus ? { focus } : {}),
+        fallback: false,
+        command: {
+          ...base,
+          raw,
+          command: "review",
+          ...(showme ? { showme: true } : {}),
+          ...(fullReview ? { fullReview: true } : {}),
+          ...(focus ? { focus } : {}),
+        },
       };
     }
     if (name === "security") {
       const full = /^[\s,:;.!?]*--full(?:$|[\s.!?,;:])/i.test(args);
       return {
-        ...base,
-        raw: `${raw}${full ? " --full" : ""}`,
-        command: full ? "security-full" : "security",
+        fallback: false,
+        command: {
+          ...base,
+          raw: `${raw}${full ? " --full" : ""}`,
+          command: full ? "security-full" : "security",
+        },
       };
     }
-    return { ...base, raw, command: name as DroidCommand };
-  }
-  return fallback;
+    return {
+      fallback: false,
+      command: { ...base, raw, command: name as DroidCommand },
+    };
+  });
+}
+
+/** Every visible mention, including ones another command takes precedence over. */
+export function parseDroidMentions(text: string): ParsedCommand[] {
+  return parseMentions(text).map((mention) => mention.command);
+}
+
+export function parseDroidCommand(text: string): ParsedCommand | null {
+  const mentions = parseMentions(text);
+  return (
+    (mentions.find((mention) => !mention.fallback) ?? mentions[0])?.command ??
+    null
+  );
 }

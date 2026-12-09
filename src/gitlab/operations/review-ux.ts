@@ -212,7 +212,7 @@ export async function updateLifecycleAward(
   client: GitlabClient,
   projectId: string | number,
   mrIid: number,
-  phase: "running" | "clean" | "failed" | "done",
+  phase: "running" | "clean" | "done",
   enabled = true,
   knownOwnAward?: LifecycleAwardContext | null,
 ): Promise<LifecycleAwardContext | null> {
@@ -228,14 +228,9 @@ export async function updateLifecycleAward(
       knownOwnAward.id > 0
     )
       await client.removeAward(projectId, mrIid, knownOwnAward.id);
+    // Failures are explained by the review note, not an ambiguous award.
     const target =
-      phase === "running"
-        ? "eyes"
-        : phase === "clean"
-          ? "tada"
-          : phase === "failed"
-            ? "confused"
-            : null;
+      phase === "running" ? "eyes" : phase === "clean" ? "tada" : null;
     if (!target) return null;
     const award = await client.addAward(projectId, mrIid, target);
     return Number.isSafeInteger(award.id) && award.id > 0

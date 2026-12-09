@@ -136,7 +136,7 @@ pipelines:
     "**":
       - step:
           name: Droid code review
-          image: oven/bun:1.2.11
+          image: oven/bun:1.4.5
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl
             - git clone --depth 1 --branch "${DROID_ACTION_REF:-main}" https://github.com/Factory-AI/droid-action.git /tmp/droid-action
@@ -308,7 +308,7 @@ Review output is rendered by TypeScript from the two-pass validator's structured
 - Findings use colored image severity labels by default, optional complete suggestions, a stable hidden finding marker, and a collapsed **Fix with an agent** prompt with an untrusted-data warning. The marker carries each finding's severity, title, and Security flag, so tools that read review comments do not depend on the visible layout. Review details are not displayed; hidden review state retains finding metadata, and security severity and CWE remain visible inline. Use `text` or `emoji` badges when remote images are blocked.
 - Completed summaries with active findings include a **Fix in Factory** button. Browser clicks open `/new?prompt=` with editable text that is not sent until you choose Send; the desktop app can auto-send this route. Review the text before sending, especially in author-editable PR/MR descriptions. The button loads the static [Factory SVG artwork](assets/fix-in-factory.svg) from an immutable repository commit independently of severity badges; it is not embedded as inline SVG. Set `include_agent_prompts: false` or omit `findings` from `review_summary_sections` to hide the button and summary agent-copy prompt.
 - Clean reviews explicitly say no issues were found. Droid does not submit an empty review object.
-- Lifecycle reactions are eyes while running, hooray when clean, and confused on failure. Eyes are removed at completion. Droid does not request, read, or learn from thumbs feedback.
+- Lifecycle reactions are eyes while running and hooray when clean. Eyes are removed at completion. A failed run gets no reaction; the review summary explains the failure and links the job. Droid does not request, read, or learn from thumbs feedback.
 - Re-reviews use stored state to avoid duplicates, honor human-dismissed threads, and resolve only confirmed fixes. Unchanged optional suggestions are suppressed only when explicitly classified as optional, never merely because they are P2.
 - The `Droid Review` check is successful when clean, neutral for nonblocking findings or review errors, and fails only at a configured priority/security threshold. Droid never approves or requests changes.
 - Generated/lock files are excluded by default and listed with reasons. Unknown `review_depth` values warn and use `deep`. The legacy `label_trigger` input is unsupported and has no default trigger.
@@ -469,12 +469,13 @@ To leave comments and reviews on your PRs, Droid needs a GitHub token. Droid nev
 
 ### Review Configuration
 
-| Input                         | Default | Purpose                                                                                              |
-| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
-| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                              |
-| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below. |
-| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                           |
-| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                     |
+| Input                         | Default | Purpose                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `automatic_review`            | `false` | Automatically run code review on PRs without requiring `@droid review`.                                                                                                                                                                                             |
+| `review_depth`                | `deep`  | Review depth preset: `shallow` (fast) or `deep` (thorough). See [Review Depth](#review-depth) below.                                                                                                                                                                |
+| `review_candidates_max_turns` | `100`   | Stop candidate generation after this many assistant turns.                                                                                                                                                                                                          |
+| `review_validator_max_turns`  | `40`    | Stop validation after this many assistant turns.                                                                                                                                                                                                                    |
+| `review_check_name`           | `""`    | GitHub check name, also for security-only runs. Empty, `Droid Review` or `Droid Security Review` keeps the defaults (`Droid Review`, or `Droid Security Review` for security-only runs); each other name keeps its own summary comment. GitHub workflow input only. |
 
 ### Review UX Inputs
 
@@ -596,6 +597,10 @@ Additional checks for this codebase:
 ```
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
+
+Add a `REVIEW.md` to a directory, for example `frontend/REVIEW.md`, to give both passes additional guidance for changes in that directory and its descendants. A root `REVIEW.md` applies to the whole repository. Global skill guidance still applies; changing a guideline file in the pull request does not change the rules for that review.
+
+The action looks for `REVIEW.md` files only in the root and ancestor directories of paths in the review diff. Renames include both paths, and deletions include the old path. Discovery is limited to 24 distinct lookups, starting at the root and proceeding from shallower to deeper directories, and 32 KiB of directory guidance per review. The existing global skill is not subject to these limits.
 
 ### Learning guidelines from past reviews
 

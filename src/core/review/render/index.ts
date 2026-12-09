@@ -1,13 +1,17 @@
 import {
-  SUMMARY_MARKER,
   encodeFindingMarker,
   encodeReviewMarker,
   encodeReviewState,
   encodeSeverityMarker,
   findTopLevelCommentRange,
+  summaryMarker,
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -439,11 +443,12 @@ function reviewSummaryBody(
   compactionNotice = "",
 ): string {
   const markers = [
-    SUMMARY_MARKER,
+    summaryMarker(),
     input.reviewState ? encodeReviewState(input.reviewState) : "",
   ]
     .filter(Boolean)
     .join("\n");
+  const notice = input.notice ? `> [!NOTE]\n> ${prose(input.notice)}` : "";
   if (input.state === "in_progress")
     return [
       markers,
@@ -458,6 +463,7 @@ function reviewSummaryBody(
     return [
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
       input.error ? details("Error details", fenced(input.error)) : "",
       previousReview(input),
       compactionNotice,
@@ -469,6 +475,7 @@ function reviewSummaryBody(
     return [
       markers,
       `> [!IMPORTANT]\n> **Review skipped:** ${prose(input.skipReason ?? "No review was needed.")}\n>\n> Comment \`@droid review --full\` to request a full review.${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
       previousReview(input),
       compactionNotice,
     ]
@@ -494,8 +501,9 @@ function reviewSummaryBody(
       ? `### ${input.blocked ? "🔴 Blocking issues found" : findings.length ? "🟡 Changes recommended" : "🟢 Looks good to merge"}`
       : "",
     input.blocked
-      ? "> [!CAUTION]\n> The Droid Review check is blocking this change at the configured severity threshold."
+      ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? DEFAULT_REVIEW_CHECK_NAME)} check is blocking this change at the configured severity threshold.`
       : "",
+    notice,
     findings.length
       ? input.summary?.body
         ? prose(input.summary.body)
@@ -616,15 +624,17 @@ function checkRunOutput(input: CheckRunInput): {
         `${{ pending: "○", running: "◉", completed: "✅", failed: "⚠️" }[step.status]} ${prose(step.name)}${step.durationSeconds !== undefined ? ` (${duration(step.durationSeconds)})` : ""}`,
     )
     .join("\n\n");
+  const failure =
+    input.state === "failed"
+      ? friendlyReviewError(input.error ?? "", input.platform).message
+      : "";
   return {
     title: redactSecrets(title.replace(/\s+/g, " ")).slice(0, 255),
     summary:
-      steps ||
-      (input.state === "failed"
-        ? friendlyReviewError(input.error ?? "", input.platform).message
-        : input.state === "skipped"
-          ? prose(input.skipReason ?? "Review skipped.")
-          : transparency(input, findings)),
+      [steps, failure].filter(Boolean).join("\n\n") ||
+      (input.state === "skipped"
+        ? prose(input.skipReason ?? "Review skipped.")
+        : transparency(input, findings)),
     text: [
       renderCountsTable(findings),
       input.summaryUrl ? link("Review summary", input.summaryUrl) : "",
@@ -698,7 +708,7 @@ export function renderReviewStateNote(state?: ReviewState): string {
     { state: "clean", reviewState: state },
     (input) =>
       [
-        SUMMARY_MARKER,
+        summaryMarker(),
         input.reviewState ? encodeReviewState(input.reviewState) : "",
       ]
         .filter(Boolean)
