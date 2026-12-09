@@ -5,16 +5,19 @@ import {
   getRiskOidcToken,
   settleRisk,
   type RiskClientOptions,
-} from "../../../src/core/risk/client";
+} from "../../../src/github/risk/client";
 import type {
   RiskBeginRequest,
   RiskBeginResponse,
   RiskFetch,
   RiskSettleRequest,
 } from "../../../src/core/risk/types";
-import { judge, planFor } from "./fixtures";
+import { judge, planFor } from "../../core/risk/fixtures";
 
 type Call = { url: string; headers: Headers; body: unknown };
+
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function stubFetch(answers: Array<Response | Error>): {
   calls: Call[];
@@ -104,8 +107,31 @@ describe("beginRisk", () => {
     expect(calls[0]?.headers.get("authorization")).toBe("Bearer factory-key");
     expect(calls[0]?.headers.get("content-type")).toBe("application/json");
     expect(calls[0]?.headers.get("x-github-oidc-token")).toBe("oidc-jwt");
-    expect(calls[0]?.body).toEqual(beginRequest);
+    expect(calls[0]?.body).toEqual({
+      ...beginRequest,
+      invocationId: expect.stringMatching(UUID),
+    });
     expect(answer).toEqual(judgeAnswer);
+  });
+
+  it("names one invocation on every attempt of a call, and a new one for the next call", async () => {
+    const { calls, fetch } = stubFetch([
+      new Response("bad gateway", { status: 503 }),
+      new Error("socket hang up"),
+      json(200, judgeAnswer),
+      json(200, judgeAnswer),
+    ]);
+
+    await beginRisk(beginRequest, clientOptions(fetch));
+    await beginRisk(beginRequest, clientOptions(fetch));
+
+    const invocations = calls.map(
+      (call) => (call.body as { invocationId?: unknown }).invocationId,
+    );
+    expect(invocations[0]).toMatch(UUID);
+    expect(invocations.slice(0, 3)).toEqual(Array(3).fill(invocations[0]));
+    expect(invocations[3]).toMatch(UUID);
+    expect(invocations[3]).not.toBe(invocations[0]);
   });
 
   it("sends no OIDC header when the run has no token to offer", async () => {

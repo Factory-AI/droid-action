@@ -1,12 +1,12 @@
 import * as core from "@actions/core";
 import { reviewConfigFromEnvironment } from "../core/review/config";
-import { parseFlag } from "../core/risk/plan";
+import { describeFailure, parseFlag } from "../core/risk/plan";
 import {
   parseRunMode,
   resolveRunPlan,
   type RunMode,
   type RunPlan,
-} from "../core/risk/run-plan";
+} from "../github/risk/run-plan";
 import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import type { ParsedGitHubContext } from "../github/context";
@@ -53,7 +53,7 @@ export function readRiskRunInputs(
 
 /**
  * Whether this run may assess risk, so prepare freezes the risk scripts. A
- * comment or a dispatch can ask for an assessment whatever the automatic
+ * dispatch with risk_pr_number asks for an assessment whatever the automatic
  * setting says.
  */
 export function riskRuntimeNeeded(
@@ -63,7 +63,8 @@ export function riskRuntimeNeeded(
   return (
     inputs.automaticRisk ||
     (inputs.available &&
-      (eventName === "issue_comment" || eventName === "workflow_dispatch"))
+      eventName === "workflow_dispatch" &&
+      inputs.riskPrNumber !== "")
   );
 }
 
@@ -158,7 +159,7 @@ export async function replyRiskNeedsIdToken(
     });
   } catch (error) {
     core.warning(
-      `Could not reply to the risk request: ${error instanceof Error ? error.message : String(error)}`,
+      `Could not reply to the risk request: ${describeFailure(error)}`,
     );
   }
 }

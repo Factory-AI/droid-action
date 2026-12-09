@@ -220,7 +220,22 @@ describe("prepare's run plan", () => {
     expect(riskFrozen()).toBe(true);
   });
 
+  it("leaves an @droid risk comment to tag mode, and freezes nothing, where risk assessment is not opted in", async () => {
+    context = prComment("@droid risk");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_risk: "false",
+      risk_manual: "false",
+      contains_trigger: "true",
+    });
+    expect(events).toContain("tag");
+    expect(riskFrozen()).toBe(false);
+    expect(reactions).toHaveLength(0);
+  });
+
   it("checks a comment's actor for write access before it plans a manual assessment", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     context = prComment("@droid risk");
     await run();
     expect(outputs).toMatchObject({
@@ -268,6 +283,7 @@ describe("prepare's run plan", () => {
 
   it("assesses nothing for a comment whose actor cannot write", async () => {
     hasWrite = false;
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     context = prComment("@droid risk");
     await run();
     expect(events).toContain("exit");
@@ -282,6 +298,7 @@ describe("prepare's run plan", () => {
         throw new Error("Workflow initiated by non-human actor");
       }),
     );
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     context = prComment("@droid risk");
     await run();
     expect(events).toContain("exit");
@@ -353,6 +370,7 @@ describe("prepare's run plan", () => {
 
   it("answers an @droid risk comment that cannot start for lack of an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
     context = prComment("@droid risk");
     await run();
     expect(outputs).toMatchObject({
@@ -386,12 +404,12 @@ describe("prepare's run plan", () => {
     ["a comment", () => prComment("thanks")],
     ["a dispatch", () => createMockAutomationContext()],
   ])(
-    "freezes the risk scripts for %s without automatic_risk_assessment",
+    "freezes no risk script for %s that asks for no assessment, without automatic_risk_assessment",
     async (_name, build) => {
       context = build();
       await run();
-      expect(riskFrozen()).toBe(true);
-      expect(frozen[0]).toBeUndefined();
+      expect(riskFrozen()).toBe(false);
+      expect(frozen).toEqual([undefined]);
     },
   );
 
@@ -405,6 +423,7 @@ describe("prepare's run plan", () => {
       risk_manual: "true",
       contains_trigger: "false",
     });
+    expect(riskFrozen()).toBe(true);
     expect(events).not.toContain("write");
   });
 

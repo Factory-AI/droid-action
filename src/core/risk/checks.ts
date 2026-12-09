@@ -14,7 +14,9 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { REMOVE_WORKSPACE_OPTIONS, git } from "./evidence";
+import { pickEnv } from "../../utils/env";
+import { git } from "./evidence/git";
+import { REMOVE_WORKSPACE_OPTIONS } from "./evidence/workspace";
 import { describeFailure } from "./plan";
 import type { PrRiskEvidenceWorkspace, RiskCheckRun } from "./types";
 import type { PrRiskVerdict } from "./verdict";
@@ -125,9 +127,7 @@ function checkEnvironment(
   tempDir: string,
 ): NodeJS.ProcessEnv {
   return {
-    ...(source.PATH ? { PATH: source.PATH } : {}),
-    ...(source.HOME ? { HOME: source.HOME } : {}),
-    ...(source.LANG ? { LANG: source.LANG } : {}),
+    ...pickEnv(source, ["PATH", "HOME", "LANG"]),
     TMPDIR: tempDir,
     CI: "true",
   };

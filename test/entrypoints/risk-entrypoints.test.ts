@@ -23,8 +23,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { run as assess } from "../../src/entrypoints/risk-assess";
-import { run as begin } from "../../src/entrypoints/risk-begin";
-import { run as settle } from "../../src/entrypoints/risk-settle";
+import {
+  main as beginStep,
+  run as begin,
+  RISK_FAILED_WARNING_TITLE,
+  WORKFLOW_NOT_TRUSTED_WARNING_TITLE,
+} from "../../src/entrypoints/risk-begin";
+import {
+  main as settleStep,
+  run as settle,
+  RISK_UNAVAILABLE_WARNING_TITLE,
+  RISK_UNREPORTED_WARNING_TITLE,
+} from "../../src/entrypoints/risk-settle";
 import * as pullRequestRisk from "../../src/github/data/pr-risk";
 import {
   commit,
@@ -38,8 +48,11 @@ import {
 
 type Received = { path: string; headers: Headers; body: unknown };
 
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 /** A stand-in for Factory that records each request and answers with JSON. */
-function fakeFactory(answer: unknown) {
+function fakeFactory(answer: unknown, status = 200) {
   const received: Received[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -50,7 +63,7 @@ function fakeFactory(answer: unknown) {
         headers: request.headers,
         body: await request.json(),
       });
-      return Response.json(answer);
+      return Response.json(answer, { status });
     },
   });
   return {
@@ -75,8 +88,8 @@ describe("risk action entrypoints", () => {
   let factory: ReturnType<typeof fakeFactory> | undefined;
   const frozen: string[] = [];
 
-  function serve(answer: unknown) {
-    factory = fakeFactory(answer);
+  function serve(answer: unknown, status?: number) {
+    factory = fakeFactory(answer, status);
     return factory;
   }
 
@@ -163,6 +176,7 @@ describe("risk action entrypoints", () => {
         manual: false,
         reviewOutcome: "success",
         capabilities: ["incremental"],
+        invocationId: expect.stringMatching(UUID),
         run: plan.run,
       });
       expect(outputs).toEqual({
@@ -305,6 +319,68 @@ describe("risk action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    it("warns, with a title, when Factory does not trust the workflow run", async () => {
+      const notice = spyOn(core, "notice").mockImplementation(() => {});
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      serve(
+        {
+          detail:
+            "This workflow differs from the version on the default branch, so its runs are not assessed until the change is merged.",
+          code: "workflow_not_trusted",
+        },
+        403,
+      );
+
+      await begin(
+        jobEnv({ GITHUB_EVENT_PATH: await eventFile(pullRequestEvent) }),
+      );
+
+      expect(outputs).toEqual({ action: "skip" });
+      expect(warning.mock.calls).toEqual([
+        [
+          "Workflow differs from default branch",
+          { title: WORKFLOW_NOT_TRUSTED_WARNING_TITLE },
+        ],
+      ]);
+      expect(notice).not.toHaveBeenCalled();
+      expect(await exists(planPath)).toBe(false);
+      expect(failed).toEqual([]);
+    });
+
+    it("warns and passes when Factory cannot be asked, and stops the later steps", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      serve(
+        { detail: "The OIDC token was issued to another repository." },
+        403,
+      );
+
+      await beginStep(
+        jobEnv({ GITHUB_EVENT_PATH: await eventFile(pullRequestEvent) }),
+      );
+
+      expect(outputs).toEqual({ action: "", outcome: "failed" });
+      expect(warning.mock.calls).toEqual([
+        [
+          "PR risk begin failed with status 403: The OIDC token was issued to another repository.",
+          { title: RISK_FAILED_WARNING_TITLE },
+        ],
+      ]);
+      expect(failed).toEqual([]);
+      expect(await exists(planPath)).toBe(false);
+    });
+
+    it("rejects on any other refusal, so the step can warn about it", async () => {
+      serve(
+        { detail: "The OIDC token was issued to another repository." },
+        403,
+      );
+
+      await expect(
+        begin(jobEnv({ GITHUB_EVENT_PATH: await eventFile(pullRequestEvent) })),
+      ).rejects.toThrow("PR risk begin failed with status 403");
+      expect(outputs).toEqual({});
+    });
+
     it("judges nothing when Factory asks for something this version does not know", async () => {
       serve({ action: "an_action_added_later", ...assignment });
 
@@ -351,6 +427,7 @@ describe("risk action entrypoints", () => {
         pr: 456,
         manual: true,
         capabilities: ["incremental"],
+        invocationId: expect.stringMatching(UUID),
         run: { ...plan.run, trigger: "workflow_dispatch" },
       });
     });
@@ -391,6 +468,23 @@ describe("risk action entrypoints", () => {
 
       expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
         result: { status: "failed", reason: "plan_unreadable" },
+      });
+    });
+
+    it("starts no judge, and leaves a failed result, when this run's Droid CLI was not installed", async () => {
+      await mkdir(join(dir, "pr-risk"), { recursive: true });
+      await writeFile(planPath, JSON.stringify(planFor()));
+
+      await assess(
+        [],
+        jobEnv({
+          GITHUB_WORKSPACE: dir,
+          RISK_DROID_INSTALL_OUTCOME: "failure",
+        }),
+      );
+
+      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+        result: { status: "failed", reason: "droid_cli_unavailable" },
       });
     });
 
@@ -650,7 +744,8 @@ describe("risk action entrypoints", () => {
       expect(received[0]?.body).not.toHaveProperty("leaseToken");
     });
 
-    it("settles a run that left no result as a failure, and fails the step", async () => {
+    it("settles a run that left no result as a failure, and warns without failing the step", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
       const { received } = serve({
         status: "published",
         outcome: "unavailable",
@@ -666,9 +761,30 @@ describe("risk action entrypoints", () => {
         result: { status: "failed", reason: "runner_died" },
       });
       expect(outputs).toEqual({ outcome: "unavailable" });
-      expect(failed).toEqual([
-        `PR risk assessment is unavailable for ${plan.headSha} (runner_died).`,
+      expect(warning.mock.calls).toEqual([
+        [
+          `PR risk assessment is unavailable for ${plan.headSha} (runner_died).`,
+          { title: RISK_UNAVAILABLE_WARNING_TITLE },
+        ],
       ]);
+      expect(failed).toEqual([]);
+    });
+
+    it("warns and passes when the result cannot be reported", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      serve({ detail: "Factory is down." }, 500);
+      await writeFile(resultPath, JSON.stringify(judged));
+
+      await settleStep(jobEnv());
+
+      expect(outputs).toEqual({ outcome: "failed" });
+      expect(warning.mock.calls).toEqual([
+        [
+          "PR risk settle failed with status 500: Factory is down.",
+          { title: RISK_UNREPORTED_WARNING_TITLE },
+        ],
+      ]);
+      expect(failed).toEqual([]);
     });
 
     it("leaves a head that moved on to the run for the newer head", async () => {

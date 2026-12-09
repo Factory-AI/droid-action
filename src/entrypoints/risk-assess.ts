@@ -4,7 +4,7 @@
  * Judges one pull request head and writes what came of it.
  *
  * In the risk action it takes no arguments: it reads the plan the begin step
- * left, always writes a result for the settle step, and always exits 0, so a
+ * left, writes a result for the settle step, and always exits 0, so a
  * failed judge is still reported to Factory.
  *
  * Offline it runs a judge file against a pull request without calling
@@ -34,8 +34,6 @@ import {
   describeFailure,
   readRiskPlan,
   requiredEnv,
-  riskPlanPath,
-  riskResultPath,
   writePrivateJson,
 } from "../core/risk/plan";
 import {
@@ -50,6 +48,7 @@ import {
   type RiskResultFile,
 } from "../core/risk/types";
 import { createOctokit } from "../github/api/client";
+import { riskPlanPath, riskResultPath } from "../github/risk/event";
 import { fetchPullRequestRiskSummary } from "../github/data/pr-risk";
 import { z } from "zod";
 
@@ -82,6 +81,15 @@ type AssessInputs = {
 };
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
+  // Without this run's own install, the `droid` on PATH may be one an earlier
+  // session of the job could have replaced. It is never given the key.
+  const install = env.RISK_DROID_INSTALL_OUTCOME;
+  if (install !== undefined && install !== "success") {
+    throw new RiskError(
+      "droid_cli_unavailable",
+      "The Droid CLI for the judge could not be installed",
+    );
+  }
   return {
     plan: await readRiskPlan(riskPlanPath(env)),
     repoDir: requiredEnv("GITHUB_WORKSPACE", env),
@@ -269,9 +277,25 @@ export async function run(
   }
 }
 
-if (import.meta.main) {
-  run().catch((error) => {
-    console.error(`PR risk assess failed: ${describeFailure(error)}`);
-    process.exit(1);
-  });
+/**
+ * In the action a crash here is a warning on a job that still passes: the
+ * settle step reports the missing result. Offline it is the command's error.
+ */
+export async function main(
+  argv: readonly string[] = process.argv.slice(2),
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  try {
+    await run(argv, env);
+  } catch (error) {
+    const message = `PR risk assess failed: ${describeFailure(error)}`;
+    if (argv.length > 0) {
+      console.error(message);
+      process.exitCode = 1;
+    } else {
+      core.warning(message);
+    }
+  }
 }
+
+if (import.meta.main) void main();

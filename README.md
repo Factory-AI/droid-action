@@ -374,7 +374,7 @@ jobs:
 
 ## Risk assessment and run modes
 
-On `Factory-AI/droid-action@dev-internal`, the same step can assess the pull request's risk after its review. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+Preview: the same step can assess the pull request's risk after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
 Set `automatic_risk_assessment: true` to assess automatically. The `run` input then chooses what the step does on each event. It defaults to `auto`:
 
@@ -400,10 +400,10 @@ The other values of `run` apply only when `automatic_risk_assessment` is `true`:
 
 Without `automatic_risk_assessment`, the step reviews exactly as it always has and assesses nothing on its own.
 
-**Manual requests always run.** Two requests run a risk assessment, and nothing else, whatever `automatic_risk_assessment` and `run` say:
+**Manual requests.** Two requests run a risk assessment and nothing else, whatever `run` says:
 
-- an `@droid risk` comment on a pull request, from someone with write access;
-- a `workflow_dispatch` that sets `risk_pr_number`.
+- an `@droid risk` comment on a pull request, from someone with write access, where `automatic_risk_assessment` is `true`. Elsewhere the comment gets a one-line reply that risk assessment isn't available in the workflow;
+- a `workflow_dispatch` that sets `risk_pr_number`, whatever `automatic_risk_assessment` says.
 
 Factory treats both as explicit requests to assess. `@droid risk` in a pull request description is not a request.
 
