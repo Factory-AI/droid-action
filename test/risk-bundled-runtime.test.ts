@@ -264,4 +264,22 @@ describe("full action risk steps before the judge", () => {
     );
     expect(await exists(sentinel)).toBe(false);
   });
+
+  it("assesses through the frozen bundle, and leaves a result even when there is no plan", async () => {
+    const { env } = await beginEnv(bindingsFor("risk_assess"));
+
+    const result = await runStep(step("risk_assess"), {
+      ...env,
+      GITHUB_WORKSPACE: dir,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+    });
+
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(await readFile(env.RISK_RESULT_PATH, "utf8"))).toEqual({
+      result: { status: "failed", reason: "plan_unreadable" },
+    });
+    expect(received).toEqual([]);
+    expect(await exists(sentinel)).toBe(false);
+  });
 });
