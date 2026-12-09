@@ -153,7 +153,7 @@ Self-hosted agents need:
 - Linux or macOS, x64 or arm64. Windows agents are not supported.
 - `bash`, `git`, `curl`, and `sha256sum` or `shasum`. `unzip` is only
   needed when bun is not preinstalled.
-- bun 1.2.11 runs the TypeScript steps. If `bun` is not on `PATH`, the
+- bun 1.4.5 runs the TypeScript steps. If `bun` is not on `PATH`, the
   script installs it into `~/.bun`. Node.js is not required.
 - The droid CLI is installed into `~/.local/bin` when `droid` is not
   already on `PATH`.

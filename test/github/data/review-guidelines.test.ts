@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fsPromises from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   fetchAndStoreReviewGuidelines,
   loadReviewGuidelinesStoredForValidator,
@@ -43,6 +45,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "develop",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
     });
 
     expect(spy).toHaveBeenCalledWith({
@@ -73,6 +77,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 
@@ -99,6 +105,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 
@@ -118,6 +126,8 @@ describe("fetchAndStoreReviewGuidelines", () => {
       repo: "web",
       baseRef: "main",
       tempDir: "/tmp/test",
+      diffPath: "/tmp/test/pr.diff",
+      selectedPaths: { paths: [], hasChanges: false },
       retryDelayMs: 0,
     });
 
@@ -129,6 +139,54 @@ describe("fetchAndStoreReviewGuidelines", () => {
 });
 
 describe("loadReviewGuidelinesStoredForValidator", () => {
+  it("reuses the exact scoped artifact without rereading the base branch", async () => {
+    const tempDir = await fsPromises.mkdtemp(
+      join(tmpdir(), "review-guidelines-"),
+    );
+    try {
+      const diffPath = join(tempDir, "pr.diff");
+      await fsPromises.writeFile(
+        diffPath,
+        "diff --git a/web/app.ts b/web/app.ts",
+      );
+      const { octokit, spy } = octokitReturning(SKILL);
+      spy.mockImplementation(
+        async ({ path, ref }: { path: string; ref: string }) => {
+          expect(ref).toBe("main");
+          if (path === "REVIEW.md")
+            throw Object.assign(new Error(), { status: 404 });
+          return {
+            data: {
+              content: Buffer.from(
+                path === "web/REVIEW.md" ? "Scoped web rule" : SKILL,
+              ).toString("base64"),
+            },
+          };
+        },
+      );
+      const prepared = await fetchAndStoreReviewGuidelines({
+        octokit,
+        owner: "acme",
+        repo: "web",
+        baseRef: "main",
+        tempDir,
+        diffPath,
+      });
+      if (!prepared) throw new Error("Expected the prepared guidelines");
+      expect(prepared.body).toContain('### Scope: `"web/"`\n\nScoped web rule');
+      expect(prepared.body).toContain("Keep PRs small.");
+      const reloaded = await loadReviewGuidelinesStoredForValidator({
+        baseRef: "main",
+        tempDir,
+      });
+      if (!reloaded) throw new Error("Expected the reloaded guidelines");
+      expect(reloaded).toEqual(prepared);
+      expect(spy).toHaveBeenCalledTimes(3);
+    } finally {
+      await fsPromises.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("reloads the copy the candidates step stored for the same base branch", async () => {
     const readFileSpy = spyOn(fsPromises, "readFile").mockResolvedValue(
       "# Rules\n\n- Keep PRs small.",
