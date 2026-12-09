@@ -32,8 +32,17 @@ const thread: lifecycle.DroidReviewThread = {
   url: "https://github.com/org/repo/pull/12#discussion_r100",
   findingId: "f-1",
   comments: [
-    { id: 100, body: "Verified finding" },
-    { id: 101, body: "@droid why?" },
+    {
+      id: 100,
+      body: "Verified finding",
+      author: { id: 138933559, login: "factory-droid[bot]" },
+    },
+    { id: 101, body: "@droid why?", author: { id: 12, login: "maintainer" } },
+    {
+      id: 103,
+      body: "denied-reply-sentinel",
+      author: { id: 13, login: "reader" },
+    },
   ],
 };
 describe("command execution isolation and replies", () => {
@@ -77,6 +86,7 @@ describe("command execution isolation and replies", () => {
     client = {
       rest: {
         pulls: {
+          listReviews: async () => ({ data: [] }),
           get: async () => ({
             data: {
               head: {
@@ -93,12 +103,26 @@ describe("command execution isolation and replies", () => {
           },
         },
         issues: {
+          listComments: async () => ({ data: [] }),
           createComment: async (value: any) => {
             issueComments.push(value);
             return { data: {} };
           },
         },
         repos: {
+          getCollaboratorPermissionLevel: async ({
+            username,
+          }: {
+            username: string;
+          }) => ({
+            data: {
+              permission: username === "maintainer" ? "write" : "read",
+              user: {
+                id: username === "maintainer" ? 12 : 13,
+                login: username,
+              },
+            },
+          }),
           getContent: async () => ({
             data: {
               type: "file",
@@ -136,7 +160,12 @@ describe("command execution isolation and replies", () => {
         reviewConfig: resolveReviewUxConfig(),
       },
       payload: {
-        comment: { id: 101, in_reply_to_id: 100, body: "@droid why?" },
+        comment: {
+          id: 101,
+          in_reply_to_id: 100,
+          body: "@droid why?",
+          user: { id: 12, login: "maintainer" },
+        },
       } as any,
     });
   function output(name: string): string {
@@ -155,6 +184,24 @@ describe("command execution isolation and replies", () => {
     expect(issueComments[0].body).toContain("@droid review --full");
     expect(output("run_code_review")).toBe("false");
     expect(output("droid_args")).toBe("");
+  });
+  test("never prepares a question from an unverified trigger author", async () => {
+    const event = context(true);
+    event.payload = {
+      comment: {
+        id: 101,
+        in_reply_to_id: 100,
+        body: "@droid why? denied-trigger",
+        user: { id: 13, login: "maintainer" },
+      },
+    } as any;
+    const result = await prepareTagExecution({
+      context: event,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.reason).toBe("unverified_command_author");
+    expect(output("command_output_path")).toBe("");
   });
   test("the real dispatcher routes unknown comments to help even with automatic review enabled", async () => {
     const automatic = context();
@@ -519,7 +566,7 @@ describe("command execution isolation and replies", () => {
         commentId: 200,
         findingId: "f-2",
         path: "src/other.ts",
-        comments: [],
+        comments: [{ ...thread.comments[0]!, id: 200 }],
       },
       {
         ...thread,
@@ -585,6 +632,14 @@ describe("command execution isolation and replies", () => {
       output("command_publisher_sha256"),
     );
     expect(output("command_runtime_sha256")).toMatch(/^[0-9a-f]{64}$/);
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(modelContext).toContain("Why is this unsafe?");
+    expect(modelContext).toContain("Verified finding");
+    expect(modelContext).toContain("@droid why?");
+    expect(modelContext).not.toContain("denied-reply-sentinel");
     const code = publisher.toString("utf8");
     expect(code).not.toMatch(/^\s*import[^;\n]*from\s+["'](?:@|\.|\/)/m);
     expect(replies).toHaveLength(0);
@@ -605,6 +660,58 @@ describe("command execution isolation and replies", () => {
     );
     expect(prompt).toContain("untrusted review data");
     expect(prompt).toContain("Do not claim tests ran");
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(modelContext).toContain("Verified finding");
+    expect(modelContext).not.toContain("denied-reply-sentinel");
+  });
+  test("keeps thread identity and verified replies when the custom App root cannot be verified", async () => {
+    listSpy.mockResolvedValue([
+      {
+        ...thread,
+        body: "unverified-custom-root-sentinel",
+        findingId: "unverified-marker-sentinel",
+        comments: [
+          {
+            id: 100,
+            body: "unverified-custom-root-sentinel",
+            author: { id: 90, login: "custom-app[bot]" },
+          },
+          ...thread.comments.slice(1),
+        ],
+      },
+    ]);
+    await prepareConversationCommand({
+      context: context(true),
+      octokit: client,
+      command: {
+        command: "question",
+        text: "Why is this unsafe?",
+        raw: "@droid why?",
+        location: "comment",
+      },
+    });
+    expect(output("command_root_comment_id")).toBe("100");
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(JSON.parse(modelContext).threads).toEqual([
+      {
+        nodeId: "thread",
+        commentId: 100,
+        path: "src/file.ts",
+        line: 4,
+        resolved: false,
+        url: "https://github.com/org/repo/pull/12#discussion_r100",
+        body: "",
+        comments: [{ id: 101, body: "@droid why?" }],
+      },
+    ]);
+    expect(modelContext).not.toContain("unverified-custom-root-sentinel");
+    expect(modelContext).not.toContain("unverified-marker-sentinel");
   });
   test("publisher answers only the verified root thread, without review or top-level comments", async () => {
     const outputPath = path.join(dir, "answer.txt");

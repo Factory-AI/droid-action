@@ -28,6 +28,11 @@ import {
   reviewPathsFromDiff,
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
+import {
+  collectCommentPages,
+  createCommentTrust,
+  trustedComments,
+} from "./comment-trust";
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
 
@@ -210,69 +215,124 @@ function compactCommentForPrompt(comment: unknown): unknown {
   return result;
 }
 
-export async function fetchAndStoreComments(
+async function storeTrustedCommentContext(
   octokit: Octokits,
   owner: string,
   repo: string,
   prNumber: number,
   tempDir: string,
+  forFill: boolean,
+  trust = createCommentTrust(octokit.rest, owner, repo),
 ): Promise<string> {
   const promptsDir = `${tempDir}/droid-prompts`;
   await mkdir(promptsDir, { recursive: true });
 
-  const [firstIssuePage, firstReviewPage] = await Promise.all([
-    octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: prNumber,
-      per_page: 100,
-    }),
-    octokit.rest.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-    }),
+  const [issueComments, reviewComments, reviews] = await Promise.all([
+    collectCommentPages(
+      (page) =>
+        octokit.rest.issues.listComments({
+          owner,
+          repo,
+          issue_number: prNumber,
+          per_page: 100,
+          page,
+        }),
+      100,
+    ),
+    forFill
+      ? []
+      : collectCommentPages(
+          (page) =>
+            octokit.rest.pulls.listReviewComments({
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+              page,
+            }),
+          100,
+        ),
+    forFill
+      ? collectCommentPages(
+          (page) =>
+            octokit.rest.pulls.listReviews({
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+              page,
+            }),
+          100,
+        )
+      : [],
   ]);
-  const issueComments = [...firstIssuePage.data];
-  const reviewComments = [...firstReviewPage.data];
-  for (let page = 2, count = issueComments.length; count === 100; page++) {
-    const next = await octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: prNumber,
-      per_page: 100,
-      page,
-    });
-    count = next.data.length;
-    issueComments.push(...next.data);
-  }
-  for (let page = 2, count = reviewComments.length; count === 100; page++) {
-    const next = await octokit.rest.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-      page,
-    });
-    count = next.data.length;
-    reviewComments.push(...next.data);
-  }
+  const [trustedIssues, trustedInline, trustedReviews] = await Promise.all([
+    trustedComments(issueComments, ({ user }) => user, trust),
+    trustedComments(reviewComments, ({ user }) => user, trust),
+    trustedComments(
+      reviews.filter(({ state }) => state !== "PENDING"),
+      ({ user }) => user,
+      trust,
+    ),
+  ]);
+  const comments = forFill
+    ? {
+        issueComments: trustedIssues.map(({ id, body }) => ({ id, body })),
+        reviews: trustedReviews.map(({ id, body, state }) => ({
+          id,
+          body,
+          state,
+        })),
+      }
+    : {
+        issueComments: trustedIssues.map(compactCommentForPrompt),
+        reviewComments: trustedInline.map(compactCommentForPrompt),
+      };
 
-  const comments = {
-    issueComments: issueComments.map(compactCommentForPrompt),
-    reviewComments: reviewComments.map(compactCommentForPrompt),
-  };
-
-  const commentsPath = `${promptsDir}/existing_comments.json`;
+  const commentsPath = `${promptsDir}/${forFill ? "fill_comments.json" : "existing_comments.json"}`;
   await writeFile(
     commentsPath,
     redactCredentials(JSON.stringify(comments, null, 2)),
+    { mode: 0o600 },
   );
-  console.log(
-    `Stored existing comments (${issueComments.length} issue, ${reviewComments.length} review) at ${commentsPath}`,
-  );
+  console.log(`Stored verified comment context at ${commentsPath}`);
   return commentsPath;
+}
+
+export function fetchAndStoreComments(
+  octokit: Octokits,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  tempDir: string,
+  trust?: ReturnType<typeof createCommentTrust>,
+) {
+  return storeTrustedCommentContext(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    tempDir,
+    false,
+    trust,
+  );
+}
+
+export function fetchAndStoreFillComments(
+  octokit: Octokits,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  tempDir: string,
+) {
+  return storeTrustedCommentContext(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    tempDir,
+    true,
+  );
 }
 
 export async function storeDescription(
@@ -307,6 +367,7 @@ export async function computeReviewArtifacts(opts: {
   githubToken?: string;
   headRevision?: string | null;
   incrementalBaseSha?: string;
+  commentTrust?: ReturnType<typeof createCommentTrust>;
 }): Promise<
   ReviewArtifacts & {
     selectedPaths: { paths: string[]; hasChanges: boolean };
@@ -335,6 +396,7 @@ export async function computeReviewArtifacts(opts: {
       opts.repo,
       opts.prNumber,
       opts.tempDir,
+      opts.commentTrust,
     ),
     storeDescription(opts.title, opts.body, opts.tempDir),
   ]);

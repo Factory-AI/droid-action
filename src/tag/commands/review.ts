@@ -3,6 +3,7 @@ import type { GitHubContext } from "../../github/context";
 import { fetchPRBranchData } from "../../github/data/pr-fetcher";
 import { preparePullRequestHead } from "../../github/data/pr-checkout";
 import { computeReviewArtifacts } from "../../github/data/review-artifacts";
+import type { createCommentTrust } from "../../github/data/comment-trust";
 import { fetchAndStoreReviewGuidelines } from "../../github/data/review-guidelines";
 import { createPrompt } from "../../create-prompt";
 import { prepareMcpTools } from "../../mcp/install-mcp-server";
@@ -34,6 +35,7 @@ type ReviewCommandOptions = {
   runType?: DroidRunType | null;
   fullReview?: boolean;
   focus?: string;
+  commentTrust?: ReturnType<typeof createCommentTrust>;
 };
 
 export async function prepareReviewMode({
@@ -44,6 +46,7 @@ export async function prepareReviewMode({
   runType = DroidRunType.Review,
   fullReview,
   focus,
+  commentTrust,
 }: ReviewCommandOptions): Promise<PrepareResult> {
   if (!isEntityContext(context)) {
     throw new Error("Review command requires an entity event context");
@@ -120,6 +123,7 @@ export async function prepareReviewMode({
     githubToken,
     headRevision,
     incrementalBaseSha: lifecycle.incrementalBaseSha,
+    commentTrust,
   });
 
   const reviewGuidelines = await fetchAndStoreReviewGuidelines({

@@ -1,0 +1,111 @@
+import { GITHUB_API_URL } from "../api/config";
+import { DROID_APP_BOT_ID } from "../bot-identity";
+import {
+  isIssueCommentEvent,
+  isPullRequestReviewCommentEvent,
+  isPullRequestReviewEvent,
+  type ParsedGitHubContext,
+} from "../context";
+
+export type CommentAuthor = { id?: unknown; login?: unknown } | null;
+
+export type CommentPermissionClient = {
+  repos?: {
+    getCollaboratorPermissionLevel(options: {
+      owner: string;
+      repo: string;
+      username: string;
+    }): Promise<{ data: { user?: CommentAuthor; permission?: unknown } }>;
+  };
+};
+
+export function triggerCommentAuthor(context: ParsedGitHubContext) {
+  if (isIssueCommentEvent(context) || isPullRequestReviewCommentEvent(context))
+    return context.payload.comment.user;
+  if (isPullRequestReviewEvent(context)) return context.payload.review.user;
+  return undefined;
+}
+
+/** One instance per target repository and ingestion, never shared across runs. */
+export function createCommentTrust(
+  rest: CommentPermissionClient,
+  owner: string,
+  repo: string,
+) {
+  const decisions = new Map<string, Promise<boolean>>();
+  async function check(id: number, login: string): Promise<boolean> {
+    try {
+      const result = await rest.repos?.getCollaboratorPermissionLevel({
+        owner,
+        repo,
+        username: login,
+      });
+      const data = result?.data;
+      return (
+        data?.user?.id === id &&
+        typeof data.user.login === "string" &&
+        data.user.login.toLowerCase() === login &&
+        typeof data.permission === "string" &&
+        ["write", "maintain", "admin"].includes(data.permission)
+      );
+    } catch {
+      return false;
+    }
+  }
+  return (author: CommentAuthor | undefined): Promise<boolean> => {
+    if (
+      typeof author?.id !== "number" ||
+      !Number.isSafeInteger(author.id) ||
+      author.id <= 0 ||
+      typeof author.login !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/.test(author.login)
+    ) {
+      return Promise.resolve(false);
+    }
+    // The pinned Factory account ID is authoritative only on GitHub.com.
+    if (
+      author.id === DROID_APP_BOT_ID &&
+      GITHUB_API_URL.replace(/\/$/, "") === "https://api.github.com"
+    ) {
+      return Promise.resolve(true);
+    }
+    const login = author.login.toLowerCase();
+    const key = `${author.id}:${login}`;
+    const existing = decisions.get(key);
+    if (existing) return existing;
+    const pending = check(author.id, login);
+    decisions.set(key, pending);
+    return pending;
+  };
+}
+
+export async function trustedComments<T>(
+  comments: readonly T[],
+  author: (comment: T) => CommentAuthor | undefined,
+  trusted: ReturnType<typeof createCommentTrust>,
+): Promise<T[]> {
+  const result: T[] = [];
+  // Bound concurrent permission requests while preserving API order.
+  for (let start = 0; start < comments.length; start += 10) {
+    const slice = comments.slice(start, start + 10);
+    const decisions = await Promise.all(
+      slice.map((comment) => trusted(author(comment))),
+    );
+    result.push(...slice.filter((_, index) => decisions[index]));
+  }
+  return result;
+}
+
+export async function collectCommentPages<T>(
+  list: (page: number) => Promise<{ data: T[] }>,
+  perPage: number,
+): Promise<T[]> {
+  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 100)
+    throw new Error("Invalid GitHub comment page size");
+  const result: T[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await list(page);
+    result.push(...data);
+    if (data.length < perPage) return result;
+  }
+}

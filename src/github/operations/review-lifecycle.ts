@@ -61,7 +61,11 @@ export type DroidReviewThread = {
   resolved: boolean;
   url: string;
   findingId: string;
-  comments: Array<{ id: number; body: string }>;
+  comments: Array<{
+    id: number;
+    body: string;
+    author?: { id?: number; login: string };
+  }>;
 };
 export type ReviewLifecycleRun = {
   owner: string;
@@ -580,6 +584,7 @@ export async function listDroidThreads(options: {
   owner: string;
   repo: string;
   prNumber: number;
+  includeCommentAuthors?: boolean;
 }): Promise<DroidReviewThread[]> {
   const viewer = await viewerLogin(options.octokit);
   type ThreadNode = {
@@ -650,10 +655,24 @@ export async function listDroidThreads(options: {
         continue;
       const marker = decodeFindingMarker(root.body);
       if (!marker) continue;
-      const comments = node.comments.nodes.map((comment) => ({
+      const toComment = (
+        comment: Pick<
+          ThreadNode["comments"]["nodes"][number],
+          "databaseId" | "body" | "author"
+        >,
+      ) => ({
         id: comment.databaseId,
         body: comment.body,
-      }));
+        ...(options.includeCommentAuthors && comment.author
+          ? {
+              author: {
+                id: comment.author.databaseId,
+                login: comment.author.login,
+              },
+            }
+          : {}),
+      });
+      const comments = node.comments.nodes.map(toComment);
       let commentPage = node.comments.pageInfo;
       const seenCursors = new Set<string>();
       while (commentPage?.hasNextPage) {
@@ -666,24 +685,24 @@ export async function listDroidThreads(options: {
         const next = await options.octokit.graphql<{
           node: {
             comments: {
-              nodes: Array<{ databaseId: number; body: string }>;
+              nodes: Array<
+                Pick<
+                  ThreadNode["comments"]["nodes"][number],
+                  "databaseId" | "body" | "author"
+                >
+              >;
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
             };
           };
         }>(
           `query DroidReviewThreadComments($id:ID!,$cursor:String!) {
             node(id:$id) { ... on PullRequestReviewThread { comments(first:100,after:$cursor) {
-              nodes { databaseId body } pageInfo { hasNextPage endCursor }
+              nodes { databaseId body ${options.includeCommentAuthors ? "author { login ... on User { databaseId } ... on Bot { databaseId } }" : ""} } pageInfo { hasNextPage endCursor }
             } } }
           }`,
           { id: node.id, cursor: after },
         );
-        comments.push(
-          ...next.node.comments.nodes.map((comment) => ({
-            id: comment.databaseId,
-            body: comment.body,
-          })),
-        );
+        comments.push(...next.node.comments.nodes.map(toComment));
         commentPage = next.node.comments.pageInfo;
       }
       threads.push({

@@ -6,6 +6,10 @@ import { isEntityContext, type ParsedGitHubContext } from "../github/context";
 import { extractCommandFromContext } from "../github/utils/command-parser";
 import { isManualReviewRequest } from "../github/utils/review-intent";
 import { prepareFillMode } from "./commands/fill";
+import {
+  createCommentTrust,
+  triggerCommentAuthor,
+} from "../github/data/comment-trust";
 import { prepareReviewMode } from "./commands/review";
 import { prepareSecurityReviewMode } from "./commands/security-review";
 import { prepareSecurityScanMode } from "./commands/security-scan";
@@ -131,6 +135,21 @@ export async function prepareTagExecution({
   }
 
   let commandContext = extractCommandFromContext(context);
+  const commentTrust = createCommentTrust(
+    octokit.rest,
+    context.repository.owner,
+    context.repository.repo,
+  );
+  if (
+    commandContext?.location === "comment" &&
+    commandContext.focus &&
+    !(await commentTrust(triggerCommentAuthor(context)))
+  ) {
+    console.warn(
+      "Omitting review focus: the comment author's repository write access could not be verified.",
+    );
+    commandContext = { ...commandContext, focus: undefined };
+  }
   const requestedMode =
     commandContext?.command === "security" ||
     commandContext?.command === "security-full"
@@ -265,6 +284,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
@@ -279,6 +299,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
@@ -344,6 +365,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
