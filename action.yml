@@ -199,11 +199,15 @@ inputs:
     required: false
     default: ""
   review_reactions:
-    description: "Lifecycle reactions: eyes while running, hooray when clean, confused on failure. Effective default true; no thumbs-up/down."
+    description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
     default: ""
   review_check_run:
     description: "Create the Droid Review check run with the caller token. Effective default true; missing checks write warns once."
+    required: false
+    default: ""
+  review_check_name:
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
     required: false
     default: ""
   fail_on_severity:
@@ -272,7 +276,7 @@ inputs:
     default: ""
 
   automatic_risk_assessment:
-    description: "Internal and experimental. Set to 'true' to assess the pull request's risk automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's risk settings can still skip the assessment. An `@droid risk` comment on a pull request, or a workflow_dispatch with risk_pr_number, runs a manual assessment whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
+    description: "Preview. Set to 'true' to assess the pull request's risk automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's risk settings can still skip the assessment. When it is 'true', an `@droid risk` comment on a pull request runs a manual assessment; a workflow_dispatch with risk_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
     required: false
     default: "false"
   run:
@@ -285,6 +289,10 @@ inputs:
     default: ""
   risk_pr_number:
     description: "Pull request to risk-assess. Empty uses the pull request of the triggering event."
+    required: false
+    default: ""
+  risk_factory_api_key:
+    description: "Factory API key for the risk assessment only: the begin and settle requests and the judge session. Empty uses factory_api_key. Set it when risk_api_base_url is a Factory deployment that does not accept the review's key."
     required: false
     default: ""
   risk_api_base_url:
@@ -303,67 +311,23 @@ inputs:
     description: "Set to 'true' to make the run an explicit request to risk-assess. Defaults to true for workflow_dispatch."
     required: false
     default: ${{ github.event_name == 'workflow_dispatch' }}
-  # Risk settings, the risk sub-action's with a risk_ prefix. Factory reads
-  # them from the workflow file, at the commit GitHub's OIDC token names for
-  # this run; no step reads them. An expression in one is refused and the pull
-  # request is not approved.
-  risk_enabled:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). 'false' turns the assessment off for every changed path."
-    required: false
-    default: ""
-  risk_approve_pr:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). 'true' lets Factory approve a pull request the judge rates at or below risk_approve_risk_level; 'false' only comments."
-    required: false
-    default: ""
-  risk_approve_risk_level:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Highest risk level Factory approves: low or medium."
-    required: false
-    default: ""
-  risk_disabled_paths:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Globs, one per line. A pull request touching any of them is not assessed."
-    required: false
-    default: ""
-  risk_shadow_paths:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Globs, one per line. A pull request touching any of them is assessed but never approved."
-    required: false
-    default: ""
-  risk_max_changed_lines:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Most changed lines a pull request may have and still be approved."
-    required: false
-    default: ""
-  risk_max_changed_files:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Most changed files a pull request may have and still be approved."
-    required: false
-    default: ""
-  risk_over_size:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). What Factory does with a pull request over risk_max_changed_lines or risk_max_changed_files."
-    required: false
-    default: ""
-  risk_skip_when_human_approved:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Whether Factory skips assessing a pull request a human has already approved: auto (the default when unset), always or never."
-    required: false
-    default: ""
-  risk_rules:
-    description: "Risk settings, read by Factory from the workflow file (write a literal; an expression means no approval). Path rules in the format of the `rules` key of .factory/review.yaml, for settings the inputs above cannot express."
-    required: false
-    default: ""
 outputs:
   github_token:
     description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
     value: ${{ steps.prepare.outputs.github_token }}
   review_base_sha:
-    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. The risk sub-action no longer needs it: Factory reads risk settings from the risk step's inputs."
+    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. The risk sub-action no longer needs it."
     value: ${{ steps.prepare.outputs.review_base_sha }}
   review_has_rules:
-    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The risk sub-action no longer needs it: Factory reads risk settings from the risk step's inputs."
+    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The risk sub-action no longer needs it."
     value: ${{ steps.prepare.outputs.review_has_rules }}
 
   risk_action:
     description: "What Factory asked the risk assessment to do: skip, hold or judge. Empty when no risk assessment ran."
     value: ${{ steps.risk_begin.outputs.action }}
   risk_outcome:
-    description: "Set after a risk judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when the result could not be reported."
-    value: ${{ steps.risk_settle.outputs.outcome }}
+    description: "Set after a risk judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. A risk assessment that fails never fails the job: read this output to act on it."
+    value: ${{ steps.risk_settle.outputs.outcome || steps.risk_begin.outputs.outcome }}
   risk_head_sha:
     description: "The head commit Factory named for a risk hold or judge run."
     value: ${{ steps.risk_begin.outputs.head_sha }}
@@ -375,7 +339,7 @@ runs:
       if: inputs.path_to_bun_executable == ''
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # https://github.com/oven-sh/setup-bun/releases/tag/v2.0.2
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Setup Custom Bun Path
       if: inputs.path_to_bun_executable != ''
@@ -402,6 +366,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/src/entrypoints/prepare.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         LD_AUDIT: ""
@@ -468,6 +433,7 @@ runs:
         REVIEW_BADGES: ${{ inputs.review_badges }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
         REVIEW_INCREMENTAL: ${{ inputs.review_incremental }}
         REVIEW_AUTO_RESOLVE: ${{ inputs.review_auto_resolve }}
@@ -620,6 +586,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -655,6 +622,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -899,6 +867,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -934,6 +903,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -991,6 +961,7 @@ runs:
         fi
         /usr/bin/env -i \
           DROID_EXEC_RUN_TYPE="${DROID_EXEC_RUN_TYPE:-}" \
+          DROID_GITHUB_ACTION_REF="${DROID_GITHUB_ACTION_REF:-}" \
           PATH=/usr/bin:/bin \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           RUNNER_TEMP="${RUNNER_TEMP:-}" \
@@ -1024,6 +995,7 @@ runs:
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1256,6 +1228,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1291,6 +1264,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1368,6 +1342,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1386,11 +1361,13 @@ runs:
           REVIEW_POST_RESULTS_PATH="${REVIEW_POST_RESULTS_PATH:-}" \
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
+          MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
         REASONING_EFFORT: ${{ steps.prepare.outputs.review_reasoning_effort }}
         REVIEW_MODEL: ${{ steps.prepare.outputs.review_model }}
+        MODEL_FALLBACK_NOTE: ${{ steps.prepare.outputs.model_fallback_note || steps.prepare_validator.outputs.model_fallback_note || steps.droid.outputs.model_fallback_note || steps.droid_validator.outputs.model_fallback_note || '' }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1409,6 +1386,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1484,6 +1462,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1535,6 +1514,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1631,6 +1611,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1671,6 +1652,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1847,31 +1829,18 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        for path in "${TRUSTED_TAIL_PATH:-}" "${TRUSTED_RUNTIME_PATH:-}"; do
-          case "$path" in /*) ;; *) echo "::error::The trusted risk begin step is unavailable; no mutable fallback will run"; exit 1 ;; esac
-          if [ ! -f "$path" ] || [ -L "$path" ]; then
-            echo "::error::Refusing a missing or symlinked risk begin executable"
-            exit 1
-          fi
+        refuse() { echo "::error::Risk begin: $1"; exit 1; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        if [[ ! "${TRUSTED_TAIL_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || [[ ! "${TRUSTED_RUNTIME_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
-          echo "::error::Missing trusted risk begin executable digest"
-          exit 1
-        fi
-        if [ -x /usr/bin/sha256sum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sha256sum --)
-        elif [ -x /usr/bin/shasum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a256 --)
-        else
-          echo "::error::No trusted SHA-256 verifier is available; refusing execution"
-          exit 1
-        fi
-        tail_hash=$("${digest_command[@]}" "$TRUSTED_TAIL_PATH")
-        runtime_hash=$("${digest_command[@]}" "$TRUSTED_RUNTIME_PATH")
-        if [ "${tail_hash%% *}" != "$TRUSTED_TAIL_SHA256" ] || [ "${runtime_hash%% *}" != "$TRUSTED_RUNTIME_SHA256" ]; then
-          echo "::error::Risk begin script or runtime changed; refusing to execute"
-          exit 1
-        fi
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" RISK_API_BASE_URL="${RISK_API_BASE_URL:-}" \
@@ -1899,7 +1868,7 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.factory_api_key }}
+        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
         RISK_API_BASE_URL: ${{ inputs.risk_api_base_url }}
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
@@ -1923,7 +1892,11 @@ runs:
     # Installed again even when the review installed one: the judge must not
     # start from an executable the review's session could have replaced.
     - name: Install Droid CLI for the risk judge
+      id: risk_droid
       if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+      # A failure here does not fail the job: the assess step starts no judge
+      # without this install, and the settle step reports that.
+      continue-on-error: true
       shell: bash
       run: |
         curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
@@ -1956,7 +1929,9 @@ runs:
     # The judge session's GitHub credential: read-only, so `gh` can read the
     # pull request, its checks and its linked issues, and nothing can be
     # written with it. A dry run without OIDC cannot mint it and reads with
-    # the workflow token instead.
+    # the workflow token instead. A frozen script or runtime that fails its
+    # check fails the step; a token that cannot be minted is a warning, and
+    # the assess and settle steps report it.
     - name: Mint judge read token
       id: risk_token
       if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
@@ -1972,37 +1947,25 @@ runs:
             fi
             ;;
         esac
-        for path in "${TRUSTED_TAIL_PATH:-}" "${TRUSTED_RUNTIME_PATH:-}"; do
-          case "$path" in /*) ;; *) echo "::error::The trusted token step is unavailable; no mutable fallback will run"; exit 1 ;; esac
-          if [ ! -f "$path" ] || [ -L "$path" ]; then
-            echo "::error::Refusing a missing or symlinked token executable"
-            exit 1
-          fi
+        refuse() { echo "::error::Token: $1"; exit 1; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        if [[ ! "${TRUSTED_TAIL_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || [[ ! "${TRUSTED_RUNTIME_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
-          echo "::error::Missing trusted token executable digest"
-          exit 1
-        fi
-        if [ -x /usr/bin/sha256sum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sha256sum --)
-        elif [ -x /usr/bin/shasum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a256 --)
-        else
-          echo "::error::No trusted SHA-256 verifier is available; refusing execution"
-          exit 1
-        fi
-        tail_hash=$("${digest_command[@]}" "$TRUSTED_TAIL_PATH")
-        runtime_hash=$("${digest_command[@]}" "$TRUSTED_RUNTIME_PATH")
-        if [ "${tail_hash%% *}" != "$TRUSTED_TAIL_SHA256" ] || [ "${runtime_hash%% *}" != "$TRUSTED_RUNTIME_SHA256" ]; then
-          echo "::error::Token script or runtime changed; refusing to execute"
-          exit 1
-        fi
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
           APP_TOKEN_PERMISSIONS="${APP_TOKEN_PERMISSIONS:-}" TRUSTED_TAIL_PREFROZEN=true \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
           GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
+          || echo "::warning title=Risk assessment: no read token::The judge's read-only GitHub token could not be minted."
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_risk_token_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_risk_token_publisher_sha256 }}
@@ -2032,31 +1995,18 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        for path in "${TRUSTED_TAIL_PATH:-}" "${TRUSTED_RUNTIME_PATH:-}"; do
-          case "$path" in /*) ;; *) echo "::error::The trusted assess step is unavailable; no mutable fallback will run"; exit 1 ;; esac
-          if [ ! -f "$path" ] || [ -L "$path" ]; then
-            echo "::error::Refusing a missing or symlinked assess executable"
-            exit 1
-          fi
+        refuse() { echo "::error::Assess: $1"; exit 1; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        if [[ ! "${TRUSTED_TAIL_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || [[ ! "${TRUSTED_RUNTIME_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
-          echo "::error::Missing trusted assess executable digest"
-          exit 1
-        fi
-        if [ -x /usr/bin/sha256sum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sha256sum --)
-        elif [ -x /usr/bin/shasum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a256 --)
-        else
-          echo "::error::No trusted SHA-256 verifier is available; refusing execution"
-          exit 1
-        fi
-        tail_hash=$("${digest_command[@]}" "$TRUSTED_TAIL_PATH")
-        runtime_hash=$("${digest_command[@]}" "$TRUSTED_RUNTIME_PATH")
-        if [ "${tail_hash%% *}" != "$TRUSTED_TAIL_SHA256" ] || [ "${runtime_hash%% *}" != "$TRUSTED_RUNTIME_SHA256" ]; then
-          echo "::error::Assess script or runtime changed; refusing to execute"
-          exit 1
-        fi
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
@@ -2073,8 +2023,9 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.factory_api_key }}
+        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.risk_token.outputs.github_token || (steps.risk_token.outputs.use_workflow_token == 'true' && github.token) || '' }}
+        RISK_DROID_INSTALL_OUTCOME: ${{ steps.risk_droid.outcome }}
         RISK_JUDGE_API_BASE_URL: ${{ inputs.risk_judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
@@ -2089,31 +2040,18 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        for path in "${TRUSTED_TAIL_PATH:-}" "${TRUSTED_RUNTIME_PATH:-}"; do
-          case "$path" in /*) ;; *) echo "::warning::Trusted token cleanup is unavailable; no mutable fallback will run"; exit 1 ;; esac
-          if [ ! -f "$path" ] || [ -L "$path" ]; then
-            echo "::warning::Refusing a missing or symlinked token cleanup executable"
-            exit 1
-          fi
+        refuse() { echo "::warning::Token cleanup: $1"; exit 1; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        if [[ ! "${TRUSTED_TAIL_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || [[ ! "${TRUSTED_RUNTIME_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
-          echo "::warning::Missing trusted token cleanup executable digest"
-          exit 1
-        fi
-        if [ -x /usr/bin/sha256sum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sha256sum --)
-        elif [ -x /usr/bin/shasum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a256 --)
-        else
-          echo "No trusted SHA-256 verifier is available; refusing execution"
-          exit 1
-        fi
-        tail_hash=$("${digest_command[@]}" "$TRUSTED_TAIL_PATH")
-        runtime_hash=$("${digest_command[@]}" "$TRUSTED_RUNTIME_PATH")
-        if [ "${tail_hash%% *}" != "$TRUSTED_TAIL_SHA256" ] || [ "${runtime_hash%% *}" != "$TRUSTED_RUNTIME_SHA256" ]; then
-          echo "::warning::Token cleanup script or runtime changed; refusing to execute"
-          exit 1
-        fi
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
           GITHUB_TOKEN="${GITHUB_TOKEN:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" \
@@ -2145,31 +2083,18 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        for path in "${TRUSTED_TAIL_PATH:-}" "${TRUSTED_RUNTIME_PATH:-}"; do
-          case "$path" in /*) ;; *) echo "::error::The trusted settle step is unavailable; no mutable fallback will run"; exit 1 ;; esac
-          if [ ! -f "$path" ] || [ -L "$path" ]; then
-            echo "::error::Refusing a missing or symlinked settle executable"
-            exit 1
-          fi
+        refuse() { echo "::error::Settle: $1"; exit 1; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        if [[ ! "${TRUSTED_TAIL_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || [[ ! "${TRUSTED_RUNTIME_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
-          echo "::error::Missing trusted settle executable digest"
-          exit 1
-        fi
-        if [ -x /usr/bin/sha256sum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/sha256sum --)
-        elif [ -x /usr/bin/shasum ]; then
-          digest_command=(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/shasum -a256 --)
-        else
-          echo "::error::No trusted SHA-256 verifier is available; refusing execution"
-          exit 1
-        fi
-        tail_hash=$("${digest_command[@]}" "$TRUSTED_TAIL_PATH")
-        runtime_hash=$("${digest_command[@]}" "$TRUSTED_RUNTIME_PATH")
-        if [ "${tail_hash%% *}" != "$TRUSTED_TAIL_SHA256" ] || [ "${runtime_hash%% *}" != "$TRUSTED_RUNTIME_SHA256" ]; then
-          echo "::error::Settle script or runtime changed; refusing to execute"
-          exit 1
-        fi
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" RISK_API_BASE_URL="${RISK_API_BASE_URL:-}" \
@@ -2191,7 +2116,7 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.factory_api_key }}
+        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
         RISK_API_BASE_URL: ${{ inputs.risk_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

@@ -18,6 +18,10 @@ import {
 } from "../../src/azure-devops/paths";
 import { DROID_TRACKING_PROPERTY } from "../../src/azure-devops/operations/tracking-thread";
 import {
+  reviewPassTagsFromShim,
+  seedActionCheckout,
+} from "../utils/session-tag-helpers";
+import {
   SERVICES_ENV,
   createFakeAdo,
   createPrRepo,
@@ -71,16 +75,26 @@ function pullRequest(over: Record<string, unknown> = {}) {
 
 function fakeAdo(
   pr = pullRequest(),
-  { guidelines }: { guidelines?: string } = {},
+  {
+    guidelines,
+    rootGuidelines,
+  }: { guidelines?: string; rootGuidelines?: string } = {},
 ) {
   const fake = createFakeAdo();
   fake.on("GET", `${PR_PATH}`, () => json(pr));
   // The review guidelines skill on the target branch, when the test ships one.
   fake.on("GET", "/items", (_req, url) => {
     expect(url.searchParams.get("versionDescriptor.version")).toBe("main");
-    return guidelines === undefined
+    const requestedPath = url.searchParams.get("path");
+    const content =
+      requestedPath === "/REVIEW.md"
+        ? rootGuidelines
+        : requestedPath === "/.factory/skills/review-guidelines/SKILL.md"
+          ? guidelines
+          : undefined;
+    return content === undefined
       ? json({ message: "not found" }, 404)
-      : json({ content: guidelines });
+      : json({ content });
   });
   fake.on("GET", `${PR_PATH}/threads`, () =>
     json({
@@ -237,7 +251,11 @@ describe("azure-devops-prepare", () => {
   it("creates the tracking thread, checks out the source commit, and writes artifacts + prompt", async () => {
     git(repo.dir, "checkout", "-q", repo.merge);
     const fake = fakeAdo();
-    const env = envFor();
+    const actionDir = tempDir("ado-action-runtime-");
+    dirs.push(actionDir);
+    const actionSha = seedActionCheckout(actionDir);
+    expect(actionSha).not.toBe(repo.source);
+    const env = envFor({ DROID_ACTION_DIR: actionDir });
     const state = await prepare(deps(env, fake));
 
     const tracking = fake.requests.find((r) => r.method === "POST")!;
@@ -286,6 +304,16 @@ describe("azure-devops-prepare", () => {
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-premium'");
     expect(shim).toContain('"platform":"azure-devops"');
     expect(shim).toContain('"runId":"4521"');
+    const [candidates, validator] = reviewPassTagsFromShim(shim);
+    for (const [tag, pass] of [
+      [candidates, "candidates"],
+      [validator, "validator"],
+    ]) {
+      expect(tag).toMatchObject({
+        name: "code-review",
+        metadata: { actionSha, pass, platform: "azure-devops", runId: "4521" },
+      });
+    }
   });
 
   it("reads the review guidelines from the target branch into both passes", async () => {
@@ -293,6 +321,7 @@ describe("azure-devops-prepare", () => {
     const fake = fakeAdo(pullRequest(), {
       guidelines:
         "---\nname: review-guidelines\n---\n# Web rules\n- Flag swallowed errors.\n",
+      rootGuidelines: "Root review rule.",
     });
     const env = envFor();
 
@@ -303,14 +332,15 @@ describe("azure-devops-prepare", () => {
       "review_guidelines.md",
     );
     expect(state.reviewGuidelines).toEqual({
-      source: ".factory/skills/review-guidelines/SKILL.md@main",
+      source: "repository review guidelines@main",
       path: stored,
     });
-    expect(fs.readFileSync(stored, "utf8")).toBe(
-      "# Web rules\n- Flag swallowed errors.",
+    const body = fs.readFileSync(stored, "utf8");
+    expect(body).toContain("# Web rules\n- Flag swallowed errors.");
+    expect(body).toContain(
+      "Scope: entire repository (root REVIEW.md)\n\nRoot review rule.",
     );
-    const block =
-      '<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n# Web rules\n- Flag swallowed errors.\n</review-guidelines>';
+    const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
     expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(block);
 
     fs.writeFileSync(

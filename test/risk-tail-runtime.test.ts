@@ -211,7 +211,8 @@ describe("risk action tail steps", () => {
 
     const result = await runStep(settleStep(), env);
 
-    expect(result.exit).toBe(1);
+    expect(result.exit).toBe(0);
+    expect(result.stdout).toContain("::warning ");
     expect(result.stdout).toContain(
       `Refusing to send the Factory API key to http://127.0.0.1:${server?.port}`,
     );

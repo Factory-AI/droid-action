@@ -10,18 +10,11 @@
 
 import * as core from "@actions/core";
 import { rm } from "node:fs/promises";
-import { beginRisk, getRiskOidcToken } from "../core/risk/client";
+import { beginRisk, getRiskOidcToken } from "../github/risk/client";
 import {
-  buildRiskRun,
   describeFailure,
   parseFlag,
-  parseReviewConfig,
-  parseReviewOutcome,
-  readEvent,
   requiredEnv,
-  resolveTarget,
-  riskPlanPath,
-  riskResultPath,
   writePrivateJson,
 } from "../core/risk/plan";
 import {
@@ -31,7 +24,22 @@ import {
   RISK_WORKFLOW_NOT_TRUSTED,
   type RiskPlan,
 } from "../core/risk/types";
+import {
+  buildRiskRun,
+  parseReviewConfig,
+  parseReviewOutcome,
+  readEvent,
+  resolveTarget,
+  riskPlanPath,
+  riskResultPath,
+} from "../github/risk/event";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
+
+export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
+  "Risk assessment skipped: Factory did not trust this workflow run";
+
+export const RISK_FAILED_WARNING_TITLE =
+  "Risk assessment failed: nothing was assessed";
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
@@ -93,11 +101,16 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
       core.warning(
         `Factory asked for something this version of the risk action does not know, so nothing was assessed for #${target.pr}. Update the action.`,
       );
+    } else if (response.reason === RISK_WORKFLOW_NOT_TRUSTED) {
+      // A notice is easy to miss on a green job, and this refusal leaves the
+      // pull request with no assessment at all. Factory refuses only a
+      // workflow that is missing from, or differs from, the default branch.
+      core.warning("Workflow differs from default branch", {
+        title: WORKFLOW_NOT_TRUSTED_WARNING_TITLE,
+      });
     } else {
       core.notice(
-        response.reason === RISK_WORKFLOW_NOT_TRUSTED
-          ? `Factory does not accept PR risk requests from this workflow run (${RISK_WORKFLOW_NOT_TRUSTED}); nothing was assessed.`
-          : `PR risk assessment skipped for #${target.pr} (${response.reason}).`,
+        `PR risk assessment skipped for #${target.pr} (${response.reason}).`,
       );
     }
     return;
@@ -130,9 +143,21 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   );
 }
 
-if (import.meta.main) {
-  run().catch((error) => {
-    core.setFailed(`PR risk begin failed: ${describeFailure(error)}`);
-    process.exit(1);
-  });
+/**
+ * The step itself: a risk assessment that cannot start is a warning on a job
+ * that still passes, so it never takes the review or the workflow with it.
+ */
+export async function main(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  try {
+    await run(env);
+  } catch (error) {
+    core.warning(describeFailure(error), { title: RISK_FAILED_WARNING_TITLE });
+    // Cleared so the judge and settle steps do not run on half a begin.
+    core.setOutput("action", "");
+    core.setOutput("outcome", "failed");
+  }
 }
+
+if (import.meta.main) void main();

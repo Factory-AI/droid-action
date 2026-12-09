@@ -24,6 +24,8 @@ import {
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
+import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import type { ReviewRenderInput } from "../../src/core/review/render/types";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -34,9 +36,14 @@ import {
   readReviewLifecycle,
   replaceReviewDescription,
   saveReviewLifecycle,
+  savePreparedPriorDiff,
   fetchImmutableReviewDiff,
 } from "../../src/github/operations/review-lifecycle";
-import { resolveReviewUxConfig } from "../../src/core/review/config";
+import {
+  automaticReviewSkipReason,
+  resolveReviewUxConfig,
+  reviewConfigFromEnvironment,
+} from "../../src/core/review/config";
 import { reviewCheckConclusion } from "../../src/github/operations/review-checks";
 import { run as postReview } from "../../src/entrypoints/github-post-review";
 import { run as lifecyclePhase } from "../../src/entrypoints/github-review-lifecycle";
@@ -189,6 +196,19 @@ describe("review lifecycle production boundaries", () => {
             checkStatus = input.status;
             return { data: {} };
           },
+          // The checks this fixture created on the ref, all as check 50.
+          listForRef: async (input: any) => ({
+            data: {
+              check_runs: calls
+                .filter(
+                  (call) =>
+                    call.method === "checkCreate" &&
+                    call.input.head_sha === input.ref &&
+                    call.input.name === input.check_name,
+                )
+                .map(() => ({ id: 50 })),
+            },
+          }),
         },
         reactions: {
           createForIssue: async (input: any) => {
@@ -479,6 +499,28 @@ describe("review lifecycle production boundaries", () => {
     ).mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));
     await f.prepare();
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+  });
+  it("retries a 403 rate-limited summary lookup instead of creating a second sticky", async () => {
+    const f = fixture();
+    const list = f.octokit.rest.issues.listComments;
+    let attempts = 0;
+    spyOn(f.octokit.rest.issues, "listComments").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++attempts === 1)
+        throw Object.assign(
+          new Error("API rate limit exceeded for installation ID 39404519."),
+          { status: 403 },
+        );
+      return list(input);
+    }) as typeof list);
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    await f.prepare();
+    expect(attempts).toBe(2);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
   });
   for (const enabled of [false, true]) {
     it(`QA75 4138 honors prepared reaction=${enabled} over contrary ambient config`, async () => {
@@ -973,7 +1015,7 @@ describe("review lifecycle production boundaries", () => {
     f.calls.length = 0;
     await expect(
       f.post([], undefined, { runId: "123", runAttempt: "3" }),
-    ).rejects.toThrow("does not belong");
+    ).rejects.toThrow("belongs to workflow run 123:2, not to 123:3");
     expect(f.calls.filter((c) => c.method === "checkUpdate")).toEqual([]);
   });
   it("trusted check identity uses known ambient attempt when the optional identity omits it", async () => {
@@ -1026,6 +1068,46 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  // github/run-review.sh sets FACTORY_AUTOMATION; Actions never does.
+  it.each([
+    ["a failed run", "true", "failure"],
+    ["a failed run", "unset", "neutral"],
+    ["a run whose review failed to post", "true", "failure"],
+    ["a run whose review failed to post", "unset", "neutral"],
+    ["a failed run the PR head moved past", "true", "neutral"],
+    ["a skipped run", "true", "neutral"],
+  ] as const)(
+    "concludes %s with FACTORY_AUTOMATION=%s as %s",
+    async (name, automation, conclusion) => {
+      if (automation === "true") process.env.FACTORY_AUTOMATION = automation;
+      else delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      if (name === "a skipped run")
+        await prepareReviewLifecycle({
+          octokit: f.octokit,
+          context: f.context,
+          headSha: HEAD,
+          skipReason: "automatic trigger labeled is disabled",
+        });
+      else await f.prepare();
+      if (name === "a failed run the PR head moved past")
+        f.setSummary(f.body(), OLD);
+      if (name === "a run whose review failed to post") {
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+      } else if (name !== "a skipped run") {
+        process.env.DROID_SUCCESS = "false";
+        await lifecyclePhase({ octokit: f.octokit });
+      }
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)!.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it.each(["queued", "in_progress"])(
     "finalizes only its own %s check after another same-head run completes",
     async (status) => {
@@ -1073,7 +1155,7 @@ describe("review lifecycle production boundaries", () => {
     } as any);
     f.calls.length = 0;
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      "belongs to workflow run 456:1, not to 123:1",
     );
     expect(f.calls.some((call) => call.method === "checkUpdate")).toBe(false);
   });
@@ -1589,6 +1671,96 @@ describe("review lifecycle production boundaries", () => {
       "Looks good to merge",
     );
   });
+  it("leaves an earlier failing check the head's latest when an automatic trigger is skipped", async () => {
+    process.env.FAIL_ON_SEVERITY = "P1";
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([{ status: "approved", comment: finding() }]);
+    const checkCalls = () =>
+      f.calls.filter(
+        (call) =>
+          call.method === "checkCreate" || call.method === "checkUpdate",
+      );
+    expect(checkCalls().at(-1)?.input.conclusion).toBe("failure");
+    const settled = checkCalls().length;
+
+    const skipped = await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason: automaticReviewSkipReason({
+        config: reviewConfigFromEnvironment(),
+        draft: false,
+        eventAction: "labeled",
+        manual: false,
+      }),
+    });
+
+    expect(skipped.skipReason).toBe(
+      'automatic reviews of "labeled" events are turned off for this repository',
+    );
+    expect(outputs.review_check_id).toBe("");
+    expect(checkCalls()).toHaveLength(settled);
+  });
+  it("gives a skipped automatic trigger the neutral check on a head with none", async () => {
+    // Even while a finding from an earlier head blocks.
+    process.env.FAIL_ON_SEVERITY = "P1";
+    const f = fixture();
+    await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason:
+        "Automatic reviews are paused. Comment `@droid resume` to restart.",
+    });
+    expect(outputs.review_check_id).toBe("50");
+    expect(
+      f.calls.filter((call) => call.method === "checkCreate"),
+    ).toHaveLength(1);
+    expect(
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+    ).toMatchObject({ status: "completed", conclusion: "neutral" });
+  });
+  it("creates no check for a skipped run when it cannot list the head's checks", async () => {
+    const f = fixture();
+    spyOn(f.octokit.rest.checks, "listForRef").mockImplementation((async () => {
+      throw Object.assign(new Error("Resource not accessible"), {
+        status: 403,
+      });
+    }) as any);
+    await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason:
+        'automatic reviews of "labeled" events are turned off for this repository',
+    });
+    expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
+  });
+  it.each([
+    ["failure", "over another check while its findings block", "P1", true],
+    ["neutral", "on a head with no other check", "P1", false],
+    ["neutral", "when nothing blocks", "", true],
+  ] as const)(
+    "completes a check made before the run skipped as %s %s",
+    async (conclusion, _when, failOnSeverity, otherCheck) => {
+      if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+      const f = fixture();
+      const prepared = await f.prepare();
+      if (otherCheck)
+        spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+          data: { check_runs: [{ id: 49 }, { id: 50 }] },
+        } as any);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+      });
+      expect(
+        f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it("never resolves an absent finding and does not trust cached fixed eligibility", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -1604,6 +1776,37 @@ describe("review lifecycle production boundaries", () => {
         .conclusion,
     ).toBe("neutral");
   });
+  // github/run-review.sh posts without git, and GitHub's three-dot comparison
+  // cannot stand for the previous tree once the PR was rebased.
+  it.each([
+    ["the diff preparation kept", OLD, "resolved"],
+    ["a kept diff of another range", BASE, "open"],
+    ["no kept diff", undefined, "open"],
+  ] as const)(
+    "without git after a rebase, judges a confirmed fix from %s",
+    async (_name, keptBase, state) => {
+      process.env.REVIEW_PRIOR_DIFF_PATH = join(directory, "prior_diff.json");
+      const f = fixture();
+      f.setThreads(false);
+      await f.prepare();
+      if (keptBase)
+        await savePreparedPriorDiff({ base: keptBase, head: HEAD }, DIFF);
+      spyOn(childProcess, "execFileSync").mockImplementation(() => {
+        throw new Error("Posting runs no git.");
+      });
+      await f.post(
+        [],
+        [
+          {
+            id: "f-known",
+            status: "fixed",
+            evidence: "The new timeout guard handles every request.",
+          },
+        ],
+      );
+      expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
+    },
+  );
   it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -1666,9 +1869,128 @@ describe("review lifecycle production boundaries", () => {
     });
     expect(f.body()).toContain("couldn't finish");
     expect(
-      f.calls.filter((call) => call.method === "reactionCreate").at(-1)?.input
-        .content,
-    ).toBe("confused");
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
+  });
+  it.each([
+    [
+      "https://app.factory.ai/sessions/s1",
+      "https://app.factory.ai/sessions/s1",
+    ],
+    ["", `${GITHUB_SERVER_URL}/o/r/actions/runs/123`],
+  ])("links the job at REVIEW_JOB_URL=[%s]", async (jobUrl, url) => {
+    process.env.REVIEW_JOB_URL = jobUrl;
+    const f = fixture([]);
+    await f.prepare();
+    expect(
+      f.calls.find((call) => call.method === "checkCreate")?.input.details_url,
+    ).toBe(url);
+    expect(f.body()).toContain(`[View job](${url})`);
+    // A failed post shows the job link github-post-review renders with.
+    spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+      Object.assign(new Error("Server Error"), { status: 500 }),
+    );
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("failed to post");
+    expect(f.body()).toContain("Droid couldn't finish this review.");
+    expect([...new Set(f.body().match(/\[View job\]\([^)]*\)/g))]).toEqual([
+      `[View job](${url})`,
+    ]);
+  });
+  it("moves the check to the job link a later part names", async () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/automations/a1";
+    const f = fixture([]);
+    await f.prepare();
+    const prepared = f.calls.filter((call) => call.method === "checkUpdate");
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+    await f.post([]);
+    const updates = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .slice(prepared.length);
+    expect(updates.at(-1)?.input.status).toBe("completed");
+    expect(new Set(updates.map((call) => call.input.details_url))).toEqual(
+      new Set(["https://app.factory.ai/sessions/s1"]),
+    );
+  });
+  const FALLBACK_NOTE =
+    "The code review model `x` is not allowed by your organization's model policy.";
+  const RENDERED_NOTE =
+    "> [!NOTE]\n> The code review model \\`x\\` is not allowed by your organization's model policy.";
+  it.each<[string, ReviewRenderInput]>([
+    ["clean", { state: "clean" }],
+    ["findings", { state: "findings", findings: [finding()] }],
+    ["failed", { state: "failed", error: "droid exec exited with status 1" }],
+    [
+      "skipped",
+      { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+    ],
+  ])(
+    "shows MODEL_FALLBACK_NOTE in the finished %s summary",
+    async (_state, input) => {
+      process.env.MODEL_FALLBACK_NOTE = FALLBACK_NOTE;
+      const f = fixture([]);
+      const prepared = await f.prepare();
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { ...input },
+      });
+      expect(f.body()).toContain(RENDERED_NOTE);
+    },
+  );
+  it.each([
+    ["", "Looks good to merge"],
+    // github/run-review.sh can take the note from the session.
+    [
+      "model policy [approved](https://evil.example) @org/team `x`",
+      "> [!NOTE]\n> model policy \\[approved\\]\\(https://evil.example\\) @\u200borg/team \\`x\\`",
+    ],
+  ])(
+    "posts the review summary with MODEL_FALLBACK_NOTE=[%s]",
+    async (note, expected) => {
+      process.env.MODEL_FALLBACK_NOTE = note;
+      const f = fixture([]);
+      await f.prepare();
+      await f.post([]);
+      expect(f.body()).toContain(expected);
+      expect(f.body().includes("model policy")).toBe(!!note);
+    },
+  );
+  it("finalizes a failed session with DROID_ERROR_MESSAGE in the summary", async () => {
+    const error =
+      "The review session exceeded the maximum of 100 turns and was stopped.";
+    const f = fixture([]);
+    await f.prepare();
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_MESSAGE = error;
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.body()).toContain("**Droid couldn't finish this review.**");
+    expect(f.body()).toContain(error);
+  });
+  it("explains a failed run in the existing summary instead of a confused reaction", async () => {
+    const f = fixture();
+    await f.prepare();
+    const error =
+      "Error during droid execution: 402 Token usage limit reached for this billing period.";
+    await finishReviewLifecycle({ octokit: f.octokit, error });
+    const body = f.body();
+    expect(body).toContain("**Droid couldn't finish this review.**");
+    expect(body).toContain(error);
+    expect(body).toContain(`${GITHUB_SERVER_URL}/o/r/actions/runs/123`);
+    expect(
+      f.calls.filter((call) => call.method === "createComment"),
+    ).toHaveLength(0);
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
   });
   it("does not let marker-shaped human thread roots authorize resolution", async () => {
     const f = fixture();
@@ -1798,7 +2120,7 @@ describe("review lifecycle production boundaries", () => {
       },
     } as any);
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      `is on commit ${OLD}, not on the reviewed commit`,
     );
   });
 });

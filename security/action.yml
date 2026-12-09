@@ -80,11 +80,15 @@ inputs:
     required: false
     default: ""
   review_reactions:
-    description: "Lifecycle reactions: eyes while running, hooray when clean, confused on failure. Effective default true; no thumbs-up/down."
+    description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
     default: ""
   review_check_run:
     description: "Create the Droid Review check run with the caller token. Effective default true; missing checks write warns once."
+    required: false
+    default: ""
+  review_check_name:
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
     required: false
     default: ""
   fail_on_severity:
@@ -171,7 +175,7 @@ runs:
     - name: Install Bun
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Install Dependencies
       shell: bash
@@ -225,6 +229,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/generate-review-prompt.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -251,6 +256,7 @@ runs:
         REVIEW_BADGES: ${{ inputs.review_badges }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
         REVIEW_INCREMENTAL: ${{ inputs.review_incremental }}
         REVIEW_AUTO_RESOLVE: ${{ inputs.review_auto_resolve }}
@@ -340,6 +346,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -375,6 +382,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -477,6 +485,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -512,6 +521,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -817,6 +827,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -852,6 +863,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -929,6 +941,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -947,11 +960,13 @@ runs:
           REVIEW_POST_RESULTS_PATH="${REVIEW_POST_RESULTS_PATH:-}" \
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
+          MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prompt.outputs.droid_exec_run_type }}
         REASONING_EFFORT: ${{ steps.prompt.outputs.review_reasoning_effort }}
         REVIEW_MODEL: ${{ steps.prompt.outputs.review_model }}
+        MODEL_FALLBACK_NOTE: ${{ steps.prompt.outputs.model_fallback_note || steps.prepare_validator.outputs.model_fallback_note || steps.review.outputs.model_fallback_note || steps.validator.outputs.model_fallback_note || '' }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -970,6 +985,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1046,6 +1062,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1089,6 +1106,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1177,6 +1195,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1216,6 +1235,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""

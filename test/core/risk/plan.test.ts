@@ -3,18 +3,20 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildRiskRun,
   buildSettleRequest,
   describeFailure,
   parseFlag,
-  parseReviewOutcome,
   readRiskPlan,
   readRiskResult,
+  writePrivateJson,
+} from "../../../src/core/risk/plan";
+import {
+  buildRiskRun,
+  parseReviewOutcome,
   resolveTarget,
   riskPlanPath,
   riskResultPath,
-  writePrivateJson,
-} from "../../../src/core/risk/plan";
+} from "../../../src/github/risk/event";
 import {
   RISK_SETTLE_MAX_BODY_BYTES,
   RiskError,

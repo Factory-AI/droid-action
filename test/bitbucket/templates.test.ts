@@ -12,7 +12,7 @@ const RUN = "bash /tmp/droid-action/bitbucket/droid-review.sh";
 
 function expectReviewStep(step: any) {
   expect(step.name).toBe("Droid code review");
-  expect(step.image).toBe("oven/bun:1.2.11");
+  expect(step.image).toBe("oven/bun:1.4.5");
   expect(step["max-time"]).toBeGreaterThan(0);
   expect(step.script).toHaveLength(3);
   expect(step.script[0]).toContain("apt-get install");
