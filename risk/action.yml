@@ -92,9 +92,10 @@ runs:
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
 
     - name: Install Droid CLI
+      id: droid
       if: steps.begin.outputs.action == 'judge'
-      # A failure here is reported by the assess and settle steps, not by
-      # failing the job.
+      # A failure here does not fail the job: the assess step starts no judge
+      # without this install, and the settle step reports that.
       continue-on-error: true
       shell: bash
       run: |
@@ -180,6 +181,7 @@ runs:
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.token.outputs.github_token || (steps.token.outputs.use_workflow_token == 'true' && github.token) || '' }}
+        RISK_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
         RISK_JUDGE_API_BASE_URL: ${{ inputs.judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

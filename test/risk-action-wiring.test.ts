@@ -211,7 +211,26 @@ describe.each(variants)(
         candidate.name?.startsWith("Install Droid CLI"),
       );
       expect(install?.["continue-on-error"]).toBe(true);
-      expect(step("token")["continue-on-error"]).toBe(true);
+      // The full action's token step also checks its frozen script, which
+      // must stay fatal, so only the mint itself is softened there.
+      if (p) {
+        expect(step("token")["continue-on-error"]).toBeUndefined();
+        expect(step("token").run).toMatch(
+          /run "\$TRUSTED_TAIL_PATH" \\\n\s*\|\| echo "::warning /,
+        );
+      } else {
+        expect(step("token")["continue-on-error"]).toBe(true);
+      }
+    });
+
+    it("tells the assess step whether this run's own Droid CLI was installed", () => {
+      const install = steps.find((candidate) =>
+        candidate.name?.startsWith("Install Droid CLI"),
+      );
+      expect(install?.id).toBe(`${p}droid`);
+      expect(step("assess").env?.RISK_DROID_INSTALL_OUTCOME).toBe(
+        `\${{ steps.${p}droid.outcome }}`,
+      );
     });
 
     it("installs and runs nothing of the judge unless Factory asked for one", () => {

@@ -95,10 +95,10 @@ export async function main(
   try {
     await run(env);
   } catch (error) {
-    core.setOutput("outcome", "failed");
     core.warning(describeFailure(error), {
       title: RISK_UNREPORTED_WARNING_TITLE,
     });
+    core.setOutput("outcome", "failed");
   }
 }
 

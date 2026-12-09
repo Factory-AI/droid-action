@@ -265,6 +265,21 @@ describe("full action risk steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
+  it("warns, and passes the step, when the frozen token script runs but mints nothing", async () => {
+    const { env } = await beginEnv(bindingsFor("risk_token"));
+
+    const result = await runStep(step("risk_token"), {
+      ...env,
+      RISK_DRY_RUN: "false",
+    });
+
+    expect(result.exit).toBe(0);
+    expect(result.stdout).toContain(
+      "::warning title=Risk assessment: no read token::",
+    );
+    // The token script retries before it gives up.
+  }, 60_000);
+
   it("assesses through the frozen bundle, and leaves a result even when there is no plan", async () => {
     const { env } = await beginEnv(bindingsFor("risk_assess"));
 

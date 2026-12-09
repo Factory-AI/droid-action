@@ -81,6 +81,15 @@ type AssessInputs = {
 };
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
+  // Without this run's own install, the `droid` on PATH may be one an earlier
+  // session of the job could have replaced. It is never given the key.
+  const install = env.RISK_DROID_INSTALL_OUTCOME;
+  if (install !== undefined && install !== "success") {
+    throw new RiskError(
+      "droid_cli_unavailable",
+      "The Droid CLI for the judge could not be installed",
+    );
+  }
   return {
     plan: await readRiskPlan(riskPlanPath(env)),
     repoDir: requiredEnv("GITHUB_WORKSPACE", env),

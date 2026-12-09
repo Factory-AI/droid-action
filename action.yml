@@ -1892,9 +1892,10 @@ runs:
     # Installed again even when the review installed one: the judge must not
     # start from an executable the review's session could have replaced.
     - name: Install Droid CLI for the risk judge
+      id: risk_droid
       if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
-      # A failure here is reported by the assess and settle steps, not by
-      # failing the job.
+      # A failure here does not fail the job: the assess step starts no judge
+      # without this install, and the settle step reports that.
       continue-on-error: true
       shell: bash
       run: |
@@ -1928,13 +1929,12 @@ runs:
     # The judge session's GitHub credential: read-only, so `gh` can read the
     # pull request, its checks and its linked issues, and nothing can be
     # written with it. A dry run without OIDC cannot mint it and reads with
-    # the workflow token instead.
+    # the workflow token instead. A frozen script or runtime that fails its
+    # check fails the step; a token that cannot be minted is a warning, and
+    # the assess and settle steps report it.
     - name: Mint judge read token
       id: risk_token
       if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
-      # A failure here is reported by the assess and settle steps, not by
-      # failing the job.
-      continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1964,7 +1964,8 @@ runs:
           APP_TOKEN_PERMISSIONS="${APP_TOKEN_PERMISSIONS:-}" TRUSTED_TAIL_PREFROZEN=true \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
           GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
+          || echo "::warning title=Risk assessment: no read token::The judge's read-only GitHub token could not be minted."
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_risk_token_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_risk_token_publisher_sha256 }}
@@ -2024,6 +2025,7 @@ runs:
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.risk_token.outputs.github_token || (steps.risk_token.outputs.use_workflow_token == 'true' && github.token) || '' }}
+        RISK_DROID_INSTALL_OUTCOME: ${{ steps.risk_droid.outcome }}
         RISK_JUDGE_API_BASE_URL: ${{ inputs.risk_judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

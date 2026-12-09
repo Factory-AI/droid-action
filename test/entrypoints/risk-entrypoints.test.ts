@@ -471,6 +471,23 @@ describe("risk action entrypoints", () => {
       });
     });
 
+    it("starts no judge, and leaves a failed result, when this run's Droid CLI was not installed", async () => {
+      await mkdir(join(dir, "pr-risk"), { recursive: true });
+      await writeFile(planPath, JSON.stringify(planFor()));
+
+      await assess(
+        [],
+        jobEnv({
+          GITHUB_WORKSPACE: dir,
+          RISK_DROID_INSTALL_OUTCOME: "failure",
+        }),
+      );
+
+      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+        result: { status: "failed", reason: "droid_cli_unavailable" },
+      });
+    });
+
     it("leaves a failed result, and nothing else, when it has no token to read GitHub with", async () => {
       const plan = planFor();
       await mkdir(join(dir, "pr-risk"));
