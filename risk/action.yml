@@ -1,5 +1,5 @@
 name: "Droid PR Risk Assessment"
-description: "Internal and experimental. Asks Factory whether a pull request should be risk-assessed, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish."
+description: "Preview. Asks Factory whether a pull request should be risk-assessed, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish."
 
 inputs:
   factory_api_key:

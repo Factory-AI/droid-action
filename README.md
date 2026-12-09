@@ -374,7 +374,7 @@ jobs:
 
 ## Risk assessment and run modes
 
-On `Factory-AI/droid-action@dev-internal`, the same step can assess the pull request's risk after its review. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+Preview: the same step can assess the pull request's risk after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
 Set `automatic_risk_assessment: true` to assess automatically. The `run` input then chooses what the step does on each event. It defaults to `auto`:
 

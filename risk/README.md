@@ -1,8 +1,8 @@
 # Droid PR risk assessment
 
-> Internal and experimental. The inputs, outputs and behavior of this
-> sub-action can change without notice, and Factory only answers it for
-> repositories and workflows it has been set up to trust.
+> Preview. The inputs, outputs and behavior of this sub-action can change
+> without notice, and Factory only answers it for repositories and workflows
+> it has been set up to trust.
 
 This sub-action asks Factory whether a pull request should be risk-assessed,
 runs the judge Factory serves against the pull request's exact head commit,
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Factory-AI/droid-action/risk@dev-internal
+      - uses: Factory-AI/droid-action/risk@main
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           pr_number: ${{ inputs.pr_number }}
@@ -120,7 +120,7 @@ When the action runs after a review step in the same job, pass that step's
 conclusion so Factory can tell whether the pull request is ready to assess:
 
 ```yaml
-- uses: Factory-AI/droid-action/risk@dev-internal
+- uses: Factory-AI/droid-action/risk@main
   if: ${{ !cancelled() }}
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
@@ -144,7 +144,7 @@ The full action runs the same steps after its review when
 `automatic_risk_assessment` is `true`, so one step does both:
 
 ```yaml
-- uses: Factory-AI/droid-action@dev-internal
+- uses: Factory-AI/droid-action@main
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
     automatic_review: true
