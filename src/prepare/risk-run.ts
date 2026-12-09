@@ -51,7 +51,7 @@ export function readRiskRunInputs(
   return {
     available,
     automaticRisk,
-    run: automaticRisk ? parseRunMode(env.RUN_MODE) : "auto",
+    run: parseRunMode(automaticRisk ? env.RUN_MODE : undefined),
     riskPrNumber: env.RISK_PR_NUMBER?.trim() ?? "",
   };
 }

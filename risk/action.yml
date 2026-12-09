@@ -158,6 +158,9 @@ runs:
         # A token the job's environment provides is the caller's: it may
         # write, and the revoke step below would end it.
         OVERRIDE_GITHUB_TOKEN: ""
+        # Nor may the job's environment send the minted token to a file: the
+        # judge and the revoke step read it from this step's output.
+        GITHUB_TOKEN_FILE: ""
         RISK_DRY_RUN: ${{ inputs.dry_run }}
 
     # The judge runs pull request code. This step therefore drops the OIDC

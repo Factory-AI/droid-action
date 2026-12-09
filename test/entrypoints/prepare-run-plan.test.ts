@@ -360,8 +360,22 @@ describe("prepare's run plan", () => {
       run_risk: "true",
       contains_trigger: "true",
     });
-    expect(preparedContext?.inputs.automaticReview).toBe(false);
+    expect(preparedContext?.inputs.automaticReview).toBe(true);
     expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
+    expect(isManualReviewRequest(preparedContext!)).toBe(true);
+  });
+
+  it("leaves automatic_review off for run: auto", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    spies.push(
+      spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
+    );
+    context = pullRequest("synchronize");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      contains_trigger: "false",
+    });
   });
 
   it("keeps run: auto's review subject to the allowlist", async () => {

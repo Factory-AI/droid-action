@@ -239,7 +239,9 @@ export function parseDroidCommand(
       mentions.find(
         ({ fallback, command }) =>
           !fallback && !prose.includes(command.command),
-      ) ?? mentions[0]
+      ) ??
+      mentions.find(({ command }) => !prose.includes(command.command)) ??
+      mentions[0]
     )?.command ?? null
   );
 }

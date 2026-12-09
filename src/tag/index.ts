@@ -2,11 +2,7 @@ import * as core from "@actions/core";
 import { checkContainsTrigger } from "../github/validation/trigger";
 import { checkHumanActor } from "../github/validation/actor";
 import { createInitialComment } from "../github/operations/comments/create-initial";
-import {
-  isEntityContext,
-  isPullRequestEvent,
-  type ParsedGitHubContext,
-} from "../github/context";
+import { isEntityContext, type ParsedGitHubContext } from "../github/context";
 import { extractCommandFromContext } from "../github/utils/command-parser";
 import { isRequestedManualReview } from "../github/utils/review-intent";
 import { prepareFillMode } from "./commands/fill";
@@ -39,10 +35,7 @@ export function shouldTriggerTag(context: GitHubContext): boolean {
   }
   if (
     context.inputs.automaticReview ||
-    context.inputs.automaticSecurityReview ||
-    // A run plan's manual review is the trigger for a pull request event,
-    // whatever automatic_review says. A comment still needs its own.
-    (context.inputs.manualReview && isPullRequestEvent(context))
+    context.inputs.automaticSecurityReview
   ) {
     return context.isPR;
   }

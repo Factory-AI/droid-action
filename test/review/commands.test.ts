@@ -103,6 +103,7 @@ describe("review UX command grammar", () => {
       )?.command;
     expect(described("@droid risk\n\n@droid review")).toBe("review");
     expect(described("@droid\n\n@droid risk")).toBe("default");
+    expect(described("@droid risk\n\n@droid")).toBe("default");
     expect(described("@droid risk")).toBe("unknown");
     const comment = createMockContext({
       eventName: "issue_comment",

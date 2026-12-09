@@ -99,6 +99,7 @@ describe.each(variants)(
         expect(token.run).not.toContain("OVERRIDE_GITHUB_TOKEN");
       } else {
         expect(token.env?.OVERRIDE_GITHUB_TOKEN).toBe("");
+        expect(token.env?.GITHUB_TOKEN_FILE).toBe("");
       }
     });
 

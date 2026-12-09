@@ -125,6 +125,16 @@ export async function run() {
     }
     if (plan.review === "manual") {
       context.inputs.manualReview = true;
+      // run: both reviews a pull request event whatever automatic_review
+      // says. Running it as the automatic review gives it that review's
+      // trigger, run type and handling of a description's old commands.
+      if (
+        context.eventName === "pull_request" &&
+        !context.inputs.automaticReview &&
+        !context.inputs.automaticSecurityReview
+      ) {
+        context.inputs.automaticReview = true;
+      }
     }
 
     // Check trigger conditions
