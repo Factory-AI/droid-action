@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pickEnv } from "../../utils/env";
 import { removeCheckoutCredentials } from "./evidence/credentials";
 import {
   createPrRiskEvidenceWorkspace,
@@ -258,10 +259,7 @@ export async function readDroidCliVersion(
   try {
     const { stdout } = await execFileAsync(droidBinary, ["--version"], {
       timeout: 15_000,
-      env: {
-        ...(env.PATH ? { PATH: env.PATH } : {}),
-        ...(env.HOME ? { HOME: env.HOME } : {}),
-      },
+      env: pickEnv(env, ["PATH", "HOME"]),
     });
     return stdout.trim().split("\n")[0]?.trim() || undefined;
   } catch {

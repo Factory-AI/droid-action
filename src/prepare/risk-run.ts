@@ -1,6 +1,6 @@
 import * as core from "@actions/core";
 import { reviewConfigFromEnvironment } from "../core/review/config";
-import { parseFlag } from "../core/risk/plan";
+import { describeFailure, parseFlag } from "../core/risk/plan";
 import {
   parseRunMode,
   resolveRunPlan,
@@ -159,7 +159,7 @@ export async function replyRiskNeedsIdToken(
     });
   } catch (error) {
     core.warning(
-      `Could not reply to the risk request: ${error instanceof Error ? error.message : String(error)}`,
+      `Could not reply to the risk request: ${describeFailure(error)}`,
     );
   }
 }

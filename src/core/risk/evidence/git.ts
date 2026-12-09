@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { GITHUB_SERVER_URL } from "../../../github/api/config";
+import { pickEnv } from "../../../utils/env";
 import { RiskError } from "../types";
 
 const execFileAsync = promisify(execFile);
@@ -21,9 +22,7 @@ export function gitEnvironment(
 ): NodeJS.ProcessEnv {
   const header = `http.${serverUrl}/.extraheader`;
   return {
-    ...(source.PATH ? { PATH: source.PATH } : {}),
-    ...(source.HOME ? { HOME: source.HOME } : {}),
-    ...(source.TMPDIR ? { TMPDIR: source.TMPDIR } : {}),
+    ...pickEnv(source, ["PATH", "HOME", "TMPDIR"]),
     ...(githubToken
       ? {
           // actions/checkout leaves its own Authorization header in the
