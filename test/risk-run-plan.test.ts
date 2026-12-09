@@ -5,7 +5,7 @@ import {
   RUN_MODES,
   type RunPlan,
   type RunPlanInput,
-} from "../src/core/risk/run-plan";
+} from "../src/github/risk/run-plan";
 import {
   parseDroidCommand,
   type ParsedCommand,

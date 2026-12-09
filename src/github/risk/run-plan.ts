@@ -1,4 +1,4 @@
-import type { ParsedCommand } from "../review/triggers/parse-command";
+import type { ParsedCommand } from "../../core/review/triggers/parse-command";
 
 export const RUN_MODES = ["auto", "review", "risk", "both"] as const;
 export type RunMode = (typeof RUN_MODES)[number];

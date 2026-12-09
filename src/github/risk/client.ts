@@ -16,7 +16,7 @@ import {
   type RiskFetch,
   type RiskSettleRequest,
   type RiskSettleResponse,
-} from "./types";
+} from "../../core/risk/types";
 
 const BEGIN_TIMEOUT_MS = 60_000;
 const SETTLE_TIMEOUT_MS = 90_000;

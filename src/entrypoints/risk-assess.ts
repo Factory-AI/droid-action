@@ -34,8 +34,6 @@ import {
   describeFailure,
   readRiskPlan,
   requiredEnv,
-  riskPlanPath,
-  riskResultPath,
   writePrivateJson,
 } from "../core/risk/plan";
 import {
@@ -50,6 +48,7 @@ import {
   type RiskResultFile,
 } from "../core/risk/types";
 import { createOctokit } from "../github/api/client";
+import { riskPlanPath, riskResultPath } from "../github/risk/event";
 import { fetchPullRequestRiskSummary } from "../github/data/pr-risk";
 import { z } from "zod";
 

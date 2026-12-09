@@ -5,14 +5,14 @@ import {
   getRiskOidcToken,
   settleRisk,
   type RiskClientOptions,
-} from "../../../src/core/risk/client";
+} from "../../../src/github/risk/client";
 import type {
   RiskBeginRequest,
   RiskBeginResponse,
   RiskFetch,
   RiskSettleRequest,
 } from "../../../src/core/risk/types";
-import { judge, planFor } from "./fixtures";
+import { judge, planFor } from "../../core/risk/fixtures";
 
 type Call = { url: string; headers: Headers; body: unknown };
 

@@ -6,7 +6,7 @@ import {
   resolveRunPlan,
   type RunMode,
   type RunPlan,
-} from "../core/risk/run-plan";
+} from "../github/risk/run-plan";
 import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import type { ParsedGitHubContext } from "../github/context";

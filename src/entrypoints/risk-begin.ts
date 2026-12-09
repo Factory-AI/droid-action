@@ -10,18 +10,11 @@
 
 import * as core from "@actions/core";
 import { rm } from "node:fs/promises";
-import { beginRisk, getRiskOidcToken } from "../core/risk/client";
+import { beginRisk, getRiskOidcToken } from "../github/risk/client";
 import {
-  buildRiskRun,
   describeFailure,
   parseFlag,
-  parseReviewConfig,
-  parseReviewOutcome,
-  readEvent,
   requiredEnv,
-  resolveTarget,
-  riskPlanPath,
-  riskResultPath,
   writePrivateJson,
 } from "../core/risk/plan";
 import {
@@ -31,6 +24,15 @@ import {
   RISK_WORKFLOW_NOT_TRUSTED,
   type RiskPlan,
 } from "../core/risk/types";
+import {
+  buildRiskRun,
+  parseReviewConfig,
+  parseReviewOutcome,
+  readEvent,
+  resolveTarget,
+  riskPlanPath,
+  riskResultPath,
+} from "../github/risk/event";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
