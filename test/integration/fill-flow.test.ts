@@ -87,7 +87,10 @@ describe("fill command integration", () => {
     });
 
     const octokit = {
-      rest: {},
+      rest: {
+        issues: { listComments: async () => ({ data: [] }) },
+        pulls: { listReviews: async () => ({ data: [] }) },
+      },
       graphql: () =>
         Promise.resolve({
           repository: {

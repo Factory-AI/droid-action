@@ -18,6 +18,7 @@ async function fixture() {
   const previousTemp = process.env.RUNNER_TEMP;
   process.env.RUNNER_TEMP = directory;
   const head = "a".repeat(40);
+  const requester = { id: 31, login: "maintainer" };
   let root = 100;
   const replies: Array<{ body: string; comment_id: number }> = [];
   const issueComments: unknown[] = [];
@@ -40,7 +41,13 @@ async function fixture() {
         resolved: false,
         url: `https://github.com/org/repo/pull/12#discussion_r${root}`,
         findingId: `finding-${root}`,
-        comments: [{ id: root, body: "Verified finding" }],
+        comments: [
+          {
+            id: root,
+            body: "Verified finding",
+            author: { id: 138933559, login: "factory-droid[bot]" },
+          },
+        ],
       },
     ],
   );
@@ -72,6 +79,16 @@ async function fixture() {
         },
       },
       repos: {
+        getCollaboratorPermissionLevel: async ({
+          username,
+        }: {
+          username: string;
+        }) => ({
+          data: {
+            permission: username === requester.login ? "write" : "none",
+            user: requester,
+          },
+        }),
         getContent: async () => ({
           data: {
             type: "file",
@@ -98,7 +115,12 @@ async function fixture() {
         isPR: true,
         entityNumber: 12,
         payload: {
-          comment: { id: root + 1, in_reply_to_id: root, body },
+          comment: {
+            id: root + 1,
+            in_reply_to_id: root,
+            body,
+            user: requester,
+          },
         } as any,
       });
       return prepareTagExecution({
