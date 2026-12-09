@@ -65,12 +65,27 @@ jobs:
       - name: Resolve commit
         id: target
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
           REF: ${{ inputs.ref }}
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
-            echo "::error::tag $VERSION already exists; tags are immutable, pick a new version"
-            exit 1
+            # Tags are immutable, so a run that pushed the tag but failed before the
+            # draft existed can only be finished, not redone under the same version.
+            releases="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+            if grep -qxF "$VERSION" <<<"$releases"; then
+              echo "::error::release $VERSION already exists; tags are immutable, pick a new version"
+              exit 1
+            fi
+            git fetch --no-tags origin "+refs/tags/$VERSION:refs/tags/$VERSION"
+            scripts/verify-release-tag.sh "$VERSION" .github/release-signers || {
+              echo "::error::tag $VERSION already exists but is not a verified release tag; pick a new version"
+              exit 1
+            }
+            echo "resume=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$VERSION was pushed without a release; creating the draft for the existing tag at $(git rev-parse "$VERSION^{commit}")"
+            exit 0
           fi
           sha="$(git rev-parse -q --verify "origin/$REF^{commit}" || git rev-parse -q --verify "$REF^{commit}")" || {
             echo "::error::'$REF' is not a branch or commit in this repository"
@@ -80,6 +95,7 @@ jobs:
           echo "Releasing $VERSION at $sha ($(git log -1 --format=%s "$sha"))"
 
       - name: Create signed tag
+        if: steps.target.outputs.resume != 'true'
         env:
           VERSION: ${{ inputs.version }}
           SHA: ${{ steps.target.outputs.sha }}
@@ -98,11 +114,13 @@ jobs:
           git tag -s "$VERSION" -m "$VERSION" "$SHA"
 
       - name: Verify signed tag
+        if: steps.target.outputs.resume != 'true'
         env:
           VERSION: ${{ inputs.version }}
         run: scripts/verify-release-tag.sh "$VERSION" .github/release-signers
 
       - name: Push tag
+        if: steps.target.outputs.resume != 'true'
         env:
           VERSION: ${{ inputs.version }}
         run: git push origin "refs/tags/$VERSION"

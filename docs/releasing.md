@@ -16,6 +16,7 @@ Tags are immutable in this repository (the "Immutable tags" ruleset blocks updat
 2. Enter the version (for example `v15`) and the branch or commit to release (defaults to `main`).
 3. Approve the run if the `release` environment requires it.
 4. When the run finishes, open the draft release on the Releases page, edit the notes, and publish it.
+   If the run fails after pushing the tag, run it again with the same version. It verifies the existing tag and only creates the missing draft.
 5. After the next mirror sync (at most 30 minutes), confirm the tag shows **Verified** under **Code → Tags** on GitLab.
 
 ## One-time setup
@@ -40,7 +41,7 @@ Generate a second key, `ssh-keygen -t ed25519 -N '' -C droid-action-release-push
 
 ### 3. Environment, secrets and variables
 
-Create an environment named `release` under **Settings → Environments**. Add the signer as a required reviewer, so nobody can sign a tag in their name without their approval, and limit it to the default branch. Then add:
+Create an environment named `release` under **Settings → Environments**. Before adding any secret, set **Deployment branches and tags** to allow only the protected default branch (`dev`) and no tags. Without that, anyone who can push a branch can dispatch an edited copy of the workflow from it and read both private keys. The restriction only controls which workflow definition can use the keys; the `ref` input can still release any commit. Also add the signer as a required reviewer, so nobody can sign a tag in their name without their approval. Then add:
 
 | Kind     | Name                  | Value                                       |
 | -------- | --------------------- | ------------------------------------------- |
@@ -80,7 +81,7 @@ curl -fsSL https://gitlab.com/factory-components/droid-action/-/raw/dev/.github/
 scripts/verify-release-tag.sh v15 release-signers
 ```
 
-Or with plain git: `git -c gpg.ssh.allowedSignersFile=release-signers verify-tag v15`.
+Plain git, `git -c gpg.ssh.allowedSignersFile=release-signers verify-tag v15`, only checks that a listed key made the signature. It does not check that the key is registered for the tagger's email or that the tag was signed under the name `v15`; the script checks both.
 
 ## Rotating the signing key
 
