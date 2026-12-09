@@ -10,6 +10,16 @@ export type AdoIdentityRef = {
   uniqueName?: string;
 };
 
+/** Azure identity IDs are GUIDs; the nil GUID does not identify an account. */
+export function normalizeAzureIdentityId(id: unknown): string | null {
+  return typeof id === "string" &&
+    id.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) &&
+    id !== "00000000-0000-0000-0000-000000000000"
+    ? id.toLowerCase()
+    : null;
+}
+
 export type AdoCommitRef = { commitId: string };
 
 export type AdoPullRequestStatus =
@@ -127,4 +137,5 @@ export type AdoListResponse<T> = { value: T[]; count?: number };
 
 export type AdoConnectionData = {
   authenticatedUser?: { id?: string; providerDisplayName?: string };
+  authorizedUser?: { id?: string };
 };

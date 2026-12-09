@@ -19,6 +19,7 @@ import type {
   AdoPullRequest,
   AdoThread,
 } from "../types";
+import { normalizeAzureIdentityId } from "../types";
 
 /**
  * Azure DevOps puts the useful part of an error in the JSON body
@@ -349,12 +350,31 @@ export class AzureDevopsClient {
    * query makes some Server versions reject it.
    */
   async getAuthenticatedUserId(): Promise<string | null> {
-    const data = await this.request<AdoConnectionData>(
+    const data = await this.getConnectionData();
+    const id = data?.authenticatedUser?.id;
+    return typeof id === "string" && id.length > 0 ? id : null;
+  }
+
+  private getConnectionData() {
+    return this.request<AdoConnectionData>(
       `${this.collectionUri}/_apis/connectionData`,
       { withApiVersion: false },
     );
-    const id = data?.authenticatedUser?.id;
-    return typeof id === "string" && id.length > 0 ? id : null;
+  }
+
+  /** Strict account proof for model context, not tracking ownership. */
+  async getVerifiedPostingAccountId(): Promise<string | null> {
+    const data = await this.getConnectionData();
+    const id = normalizeAzureIdentityId(data?.authenticatedUser?.id);
+    // When Azure reports a separate authorization identity, it must agree
+    // with the authenticated account before we can identify the poster.
+    if (
+      data?.authorizedUser !== undefined &&
+      normalizeAzureIdentityId(data.authorizedUser?.id) !== id
+    ) {
+      return null;
+    }
+    return id;
   }
 
   getThread(pullRequestId: number, threadId: number): Promise<AdoThread> {

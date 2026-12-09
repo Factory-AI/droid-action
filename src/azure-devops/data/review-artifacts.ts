@@ -9,7 +9,12 @@
 
 import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
-import type { AdoIteration, AdoPullRequest, AdoThread } from "../types";
+import {
+  normalizeAzureIdentityId,
+  type AdoIteration,
+  type AdoPullRequest,
+  type AdoThread,
+} from "../types";
 import { diffCommits, ensureCommit, mergeBase, type GitRunner } from "../git";
 
 export type ExistingComment = {
@@ -26,8 +31,13 @@ export type ExistingComment = {
   }>;
 };
 
-/** Drops deleted threads/comments and system notices (votes, pushes). */
-export function flattenThreads(threads: AdoThread[]): ExistingComment[] {
+/** Projects only the verified posting account's live, non-system comments. */
+export function flattenThreads(
+  threads: AdoThread[],
+  postingAccountId: string | null,
+): ExistingComment[] {
+  const ownerId = normalizeAzureIdentityId(postingAccountId);
+  if (!ownerId) return [];
   const out: ExistingComment[] = [];
   for (const thread of threads) {
     if (thread.isDeleted) continue;
@@ -36,6 +46,7 @@ export function flattenThreads(threads: AdoThread[]): ExistingComment[] {
         (c) =>
           !c.isDeleted &&
           c.commentType !== "system" &&
+          normalizeAzureIdentityId(c.author?.id) === ownerId &&
           typeof c.content === "string" &&
           c.content.length > 0,
       )
@@ -47,12 +58,20 @@ export function flattenThreads(threads: AdoThread[]): ExistingComment[] {
       }));
     if (comments.length === 0) continue;
 
-    const ctx = thread.threadContext ?? null;
+    // A reply does not make the original author's thread context trusted.
+    const root = thread.comments?.[0];
+    const ownsRoot =
+      root &&
+      !root.isDeleted &&
+      root.commentType !== "system" &&
+      (root.parentCommentId === undefined || root.parentCommentId === 0) &&
+      normalizeAzureIdentityId(root.author?.id) === ownerId;
+    const ctx = ownsRoot ? thread.threadContext : null;
     const right = ctx?.rightFileEnd ?? ctx?.rightFileStart;
     const left = ctx?.leftFileEnd ?? ctx?.leftFileStart;
     out.push({
       threadId: thread.id,
-      status: thread.status ?? null,
+      status: ownsRoot ? (thread.status ?? null) : null,
       filePath: ctx?.filePath ? ctx.filePath.replace(/^\//, "") : null,
       line: right?.line ?? left?.line ?? null,
       side: right ? "RIGHT" : left ? "LEFT" : null,
@@ -117,6 +136,7 @@ export async function writeAzureDevopsReviewArtifacts(opts: {
   git: GitRunner;
   pr: AdoPullRequest;
   threads: AdoThread[];
+  postingAccountId: string | null;
   range: { base: string; head: string };
   outDir: string;
 }): Promise<ReviewArtifactPaths> {
@@ -124,7 +144,7 @@ export async function writeAzureDevopsReviewArtifacts(opts: {
     opts.outDir,
     {
       diff: diffCommits(opts.git, opts.range.base, opts.range.head),
-      comments: flattenThreads(opts.threads),
+      comments: flattenThreads(opts.threads, opts.postingAccountId),
       description: buildDescriptionContent(opts.pr),
     },
     {
