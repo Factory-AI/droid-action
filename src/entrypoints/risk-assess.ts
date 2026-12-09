@@ -4,7 +4,7 @@
  * Judges one pull request head and writes what came of it.
  *
  * In the risk action it takes no arguments: it reads the plan the begin step
- * left, always writes a result for the settle step, and always exits 0, so a
+ * left, writes a result for the settle step, and always exits 0, so a
  * failed judge is still reported to Factory.
  *
  * Offline it runs a judge file against a pull request without calling
@@ -268,9 +268,25 @@ export async function run(
   }
 }
 
-if (import.meta.main) {
-  run().catch((error) => {
-    console.error(`PR risk assess failed: ${describeFailure(error)}`);
-    process.exit(1);
-  });
+/**
+ * In the action a crash here is a warning on a job that still passes: the
+ * settle step reports the missing result. Offline it is the command's error.
+ */
+export async function main(
+  argv: readonly string[] = process.argv.slice(2),
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  try {
+    await run(argv, env);
+  } catch (error) {
+    const message = `PR risk assess failed: ${describeFailure(error)}`;
+    if (argv.length > 0) {
+      console.error(message);
+      process.exitCode = 1;
+    } else {
+      core.warning(message);
+    }
+  }
 }
+
+if (import.meta.main) void main();

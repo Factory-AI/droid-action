@@ -38,6 +38,9 @@ import { freezeReviewRuntime } from "../prepare/review-runtime";
 export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
   "Risk assessment skipped: Factory did not trust this workflow run";
 
+export const RISK_FAILED_WARNING_TITLE =
+  "Risk assessment failed: nothing was assessed";
+
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
@@ -140,9 +143,21 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   );
 }
 
-if (import.meta.main) {
-  run().catch((error) => {
-    core.setFailed(`PR risk begin failed: ${describeFailure(error)}`);
-    process.exit(1);
-  });
+/**
+ * The step itself: a risk assessment that cannot start is a warning on a job
+ * that still passes, so it never takes the review or the workflow with it.
+ */
+export async function main(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  try {
+    await run(env);
+  } catch (error) {
+    core.warning(describeFailure(error), { title: RISK_FAILED_WARNING_TITLE });
+    // Cleared so the judge and settle steps do not run on half a begin.
+    core.setOutput("action", "");
+    core.setOutput("outcome", "failed");
+  }
 }
+
+if (import.meta.main) void main();

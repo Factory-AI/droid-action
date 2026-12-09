@@ -19,6 +19,10 @@ import {
 import { RISK_DEFAULT_API_BASE_URL } from "../core/risk/types";
 import { riskPlanPath, riskResultPath } from "../github/risk/event";
 
+export const RISK_UNAVAILABLE_WARNING_TITLE = "Risk assessment unavailable";
+export const RISK_UNREPORTED_WARNING_TITLE =
+  "Risk assessment failed: the result could not be reported";
+
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const plan = await readRiskPlan(riskPlanPath(env));
   const request = buildSettleRequest(
@@ -65,8 +69,9 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     request.result.status === "failed" ||
     response.outcome === "unavailable"
   ) {
-    core.setFailed(
+    core.warning(
       `PR risk assessment is unavailable for ${plan.headSha}${reason ? ` (${reason})` : ""}.`,
+      { title: RISK_UNAVAILABLE_WARNING_TITLE },
     );
     return;
   }
@@ -80,10 +85,21 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   );
 }
 
-if (import.meta.main) {
-  run().catch((error) => {
+/**
+ * The step itself: a result that could not be reported is a warning on a job
+ * that still passes.
+ */
+export async function main(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  try {
+    await run(env);
+  } catch (error) {
     core.setOutput("outcome", "failed");
-    core.setFailed(`PR risk settle failed: ${describeFailure(error)}`);
-    process.exit(1);
-  });
+    core.warning(describeFailure(error), {
+      title: RISK_UNREPORTED_WARNING_TITLE,
+    });
+  }
 }
+
+if (import.meta.main) void main();

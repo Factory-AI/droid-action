@@ -12,6 +12,7 @@ type Step = {
   shell?: string;
   run?: string;
   env?: Record<string, string>;
+  "continue-on-error"?: boolean;
 };
 
 function load(relativePath: string): Step[] {
@@ -203,6 +204,14 @@ describe.each(variants)(
           expect(candidate.env?.[name]).toBe("");
         }
       }
+    });
+
+    it("lets no setup step of the judge fail the job: the assess and settle steps report it", () => {
+      const install = steps.find((candidate) =>
+        candidate.name?.startsWith("Install Droid CLI"),
+      );
+      expect(install?.["continue-on-error"]).toBe(true);
+      expect(step("token")["continue-on-error"]).toBe(true);
     });
 
     it("installs and runs nothing of the judge unless Factory asked for one", () => {

@@ -245,7 +245,7 @@ describe("risk steps, begin to settle", () => {
       result: { status: "failed", reason: expect.any(String) },
     });
     expect(outputs.outcome).toBe("unavailable");
-    expect(failed).toHaveLength(1);
+    expect(failed).toEqual([]);
   }, 30_000);
 
   it.each([

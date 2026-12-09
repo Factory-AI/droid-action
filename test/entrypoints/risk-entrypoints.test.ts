@@ -24,10 +24,17 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { run as assess } from "../../src/entrypoints/risk-assess";
 import {
+  main as beginStep,
   run as begin,
+  RISK_FAILED_WARNING_TITLE,
   WORKFLOW_NOT_TRUSTED_WARNING_TITLE,
 } from "../../src/entrypoints/risk-begin";
-import { run as settle } from "../../src/entrypoints/risk-settle";
+import {
+  main as settleStep,
+  run as settle,
+  RISK_UNAVAILABLE_WARNING_TITLE,
+  RISK_UNREPORTED_WARNING_TITLE,
+} from "../../src/entrypoints/risk-settle";
 import * as pullRequestRisk from "../../src/github/data/pr-risk";
 import {
   commit,
@@ -340,7 +347,29 @@ describe("risk action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
-    it("fails on any other refusal, so it cannot pass unseen", async () => {
+    it("warns and passes when Factory cannot be asked, and stops the later steps", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      serve(
+        { detail: "The OIDC token was issued to another repository." },
+        403,
+      );
+
+      await beginStep(
+        jobEnv({ GITHUB_EVENT_PATH: await eventFile(pullRequestEvent) }),
+      );
+
+      expect(outputs).toEqual({ action: "", outcome: "failed" });
+      expect(warning.mock.calls).toEqual([
+        [
+          "PR risk begin failed with status 403: The OIDC token was issued to another repository.",
+          { title: RISK_FAILED_WARNING_TITLE },
+        ],
+      ]);
+      expect(failed).toEqual([]);
+      expect(await exists(planPath)).toBe(false);
+    });
+
+    it("rejects on any other refusal, so the step can warn about it", async () => {
       serve(
         { detail: "The OIDC token was issued to another repository." },
         403,
@@ -698,7 +727,8 @@ describe("risk action entrypoints", () => {
       expect(received[0]?.body).not.toHaveProperty("leaseToken");
     });
 
-    it("settles a run that left no result as a failure, and fails the step", async () => {
+    it("settles a run that left no result as a failure, and warns without failing the step", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
       const { received } = serve({
         status: "published",
         outcome: "unavailable",
@@ -714,9 +744,30 @@ describe("risk action entrypoints", () => {
         result: { status: "failed", reason: "runner_died" },
       });
       expect(outputs).toEqual({ outcome: "unavailable" });
-      expect(failed).toEqual([
-        `PR risk assessment is unavailable for ${plan.headSha} (runner_died).`,
+      expect(warning.mock.calls).toEqual([
+        [
+          `PR risk assessment is unavailable for ${plan.headSha} (runner_died).`,
+          { title: RISK_UNAVAILABLE_WARNING_TITLE },
+        ],
       ]);
+      expect(failed).toEqual([]);
+    });
+
+    it("warns and passes when the result cannot be reported", async () => {
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      serve({ detail: "Factory is down." }, 500);
+      await writeFile(resultPath, JSON.stringify(judged));
+
+      await settleStep(jobEnv());
+
+      expect(outputs).toEqual({ outcome: "failed" });
+      expect(warning.mock.calls).toEqual([
+        [
+          "PR risk settle failed with status 500: Factory is down.",
+          { title: RISK_UNREPORTED_WARNING_TITLE },
+        ],
+      ]);
+      expect(failed).toEqual([]);
     });
 
     it("leaves a head that moved on to the run for the newer head", async () => {

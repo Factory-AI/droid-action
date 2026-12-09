@@ -88,8 +88,8 @@ outputs:
     description: "What Factory asked this run to do: skip, hold or judge."
     value: ${{ steps.begin.outputs.action }}
   outcome:
-    description: "Set after a judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when the result could not be reported."
-    value: ${{ steps.settle.outputs.outcome }}
+    description: "Set after a judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. A risk assessment that fails never fails the job: read this output to act on it."
+    value: ${{ steps.settle.outputs.outcome || steps.begin.outputs.outcome }}
   head_sha:
     description: "The head commit Factory named for a hold or a judge run."
     value: ${{ steps.begin.outputs.head_sha }}
@@ -138,6 +138,9 @@ runs:
 
     - name: Install Droid CLI
       if: steps.begin.outputs.action == 'judge'
+      # A failure here is reported by the assess and settle steps, not by
+      # failing the job.
+      continue-on-error: true
       shell: bash
       run: |
         curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
@@ -174,6 +177,9 @@ runs:
     - name: Mint judge read token
       id: token
       if: steps.begin.outputs.action == 'judge'
+      # A failure here is reported by the assess and settle steps, not by
+      # failing the job.
+      continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         dry_run=$(printf '%s' "$RISK_DRY_RUN" | tr '[:upper:]' '[:lower:]')

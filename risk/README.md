@@ -240,14 +240,17 @@ request of a `workflow_run` event, or from `pr_number`.
 
 ## Outputs
 
-| Output     | Description                                                                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                           |
-| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `stale_head`, `skipped`, `unknown`, or `failed` when the result could not be reported. |
-| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                            |
+| Output     | Description                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                                                         |
+| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `stale_head`, `skipped`, `unknown`, or `failed` when Factory could not be asked or the result could not be reported. |
+| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                                                          |
 
-The step fails when the outcome is `unavailable` or the result could not be
-reported. `stale_head` means the pull request moved on while it was being
+A risk assessment never fails the job. When the outcome is `unavailable`, or
+`failed` because Factory could not be asked or the result could not be
+reported, the step passes with a warning; read `outcome` to act on it. The
+one exception is a frozen script that is missing or was changed, which
+fails the step. `stale_head` means the pull request moved on while it was being
 judged; nothing is published and the run for the newer head owns the result.
 `skipped` means Factory took the report and published nothing; the step
 passes and the job log gives Factory's reason.
