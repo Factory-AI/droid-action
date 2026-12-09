@@ -304,7 +304,9 @@ describe("prepare's run plan", () => {
         eventAction: prepared.eventAction,
         manual,
       });
-    expect(skip(false)).toBe("automatic trigger synchronize is disabled");
+    expect(skip(false)).toBe(
+      "automatic reviews of new pushes are turned off for this repository",
+    );
     expect(skip(isManualReviewRequest(prepared))).toBeNull();
   });
 
