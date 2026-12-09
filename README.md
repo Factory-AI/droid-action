@@ -400,10 +400,10 @@ The other values of `run` apply only when `automatic_risk_assessment` is `true`:
 
 Without `automatic_risk_assessment`, the step reviews exactly as it always has and assesses nothing on its own.
 
-**Manual requests always run.** Two requests run a risk assessment, and nothing else, whatever `automatic_risk_assessment` and `run` say:
+**Manual requests.** Two requests run a risk assessment and nothing else, whatever `run` says:
 
-- an `@droid risk` comment on a pull request, from someone with write access;
-- a `workflow_dispatch` that sets `risk_pr_number`.
+- an `@droid risk` comment on a pull request, from someone with write access, where `automatic_risk_assessment` is `true`. Elsewhere the comment gets a one-line reply that risk assessment isn't available in the workflow;
+- a `workflow_dispatch` that sets `risk_pr_number`, whatever `automatic_risk_assessment` says.
 
 Factory treats both as explicit requests to assess. `@droid risk` in a pull request description is not a request.
 

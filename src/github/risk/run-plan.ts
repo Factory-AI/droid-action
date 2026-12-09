@@ -55,10 +55,12 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
   const prComment = input.eventName === "issue_comment" && input.isPR;
   const command = prComment ? input.command?.command : undefined;
 
-  // Explicit requests run whatever the automatic settings say. Both already
-  // passed a write-access check: dispatch needs write access to start, and a
-  // comment's actor is checked before the plan is made.
-  if (command === "risk")
+  // Explicit requests. Both already passed a write-access check: dispatch
+  // needs write access to start, and a comment's actor is checked before the
+  // plan is made. A comment is honoured only where the workflow opted in to
+  // risk assessment; elsewhere tag mode answers that it is unavailable. A
+  // dispatch names risk_pr_number in the workflow file, which is its opt-in.
+  if (command === "risk" && input.automaticRisk)
     return {
       review: "off",
       risk: true,

@@ -276,7 +276,7 @@ inputs:
     default: ""
 
   automatic_risk_assessment:
-    description: "Internal and experimental. Set to 'true' to assess the pull request's risk automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's risk settings can still skip the assessment. An `@droid risk` comment on a pull request, or a workflow_dispatch with risk_pr_number, runs a manual assessment whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
+    description: "Internal and experimental. Set to 'true' to assess the pull request's risk automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's risk settings can still skip the assessment. When it is 'true', an `@droid risk` comment on a pull request runs a manual assessment; a workflow_dispatch with risk_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
     required: false
     default: "false"
   run:

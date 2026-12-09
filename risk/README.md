@@ -152,8 +152,8 @@ The full action runs the same steps after its review when
 ```
 
 Its `run` input chooses, per event, whether the step reviews, assesses or
-both, and an `@droid risk` comment or a dispatch with `risk_pr_number`
-always runs a manual assessment. The root README's "Risk assessment and run
+both; an `@droid risk` comment there, or a dispatch with `risk_pr_number`,
+runs a manual assessment. The root README's "Risk assessment and run
 modes" section has the table. `risk_assessment` is the deprecated name of
 `automatic_risk_assessment`.
 

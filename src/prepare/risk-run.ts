@@ -53,7 +53,7 @@ export function readRiskRunInputs(
 
 /**
  * Whether this run may assess risk, so prepare freezes the risk scripts. A
- * comment or a dispatch can ask for an assessment whatever the automatic
+ * dispatch with risk_pr_number asks for an assessment whatever the automatic
  * setting says.
  */
 export function riskRuntimeNeeded(
@@ -63,7 +63,8 @@ export function riskRuntimeNeeded(
   return (
     inputs.automaticRisk ||
     (inputs.available &&
-      (eventName === "issue_comment" || eventName === "workflow_dispatch"))
+      eventName === "workflow_dispatch" &&
+      inputs.riskPrNumber !== "")
   );
 }
 
