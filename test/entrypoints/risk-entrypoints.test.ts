@@ -772,7 +772,7 @@ describe("risk action entrypoints", () => {
 
     it("warns and passes when the result cannot be reported", async () => {
       const warning = spyOn(core, "warning").mockImplementation(() => {});
-      serve({ detail: "Factory is down." }, 500);
+      serve({ detail: "Factory refused." }, 400);
       await writeFile(resultPath, JSON.stringify(judged));
 
       await settleStep(jobEnv());
@@ -780,7 +780,7 @@ describe("risk action entrypoints", () => {
       expect(outputs).toEqual({ outcome: "failed" });
       expect(warning.mock.calls).toEqual([
         [
-          "PR risk settle failed with status 500: Factory is down.",
+          "PR risk settle failed with status 400: Factory refused.",
           { title: RISK_UNREPORTED_WARNING_TITLE },
         ],
       ]);
