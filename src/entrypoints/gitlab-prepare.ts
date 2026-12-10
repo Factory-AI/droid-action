@@ -37,6 +37,7 @@ import {
   UnexpandedGitlabTokenError,
 } from "../gitlab/token";
 import { GitlabClient } from "../gitlab/api/client";
+import type { GitlabMr } from "../gitlab/types";
 import { computeReviewArtifacts } from "../gitlab/data/review-artifacts";
 import { GitlabNoteTrust } from "../gitlab/data/note-trust";
 import {
@@ -250,32 +251,34 @@ async function writeState(state: PrepareState): Promise<void> {
 }
 
 /**
- * Why a hosted run for the event's head `expected` reviews nothing: the
- * merge request has moved on, and a run for its new head reviews that. Waits
- * up to GITLAB_MR_REF_WAIT_SECONDS for GitLab to compute a new merge
- * request's diff_refs.
+ * Why a hosted run for the event's head `expected` reviews nothing (the
+ * merge request has moved on, and a run for its new head reviews that), with
+ * the merge request it read. Waits up to GITLAB_MR_REF_WAIT_SECONDS for
+ * GitLab to compute a new merge request's diff_refs.
  */
 async function hostedStaleHeadReason(
   client: GitlabClient,
   projectId: string,
   mrIid: number,
   expected: string,
-): Promise<string | null> {
-  const raw = process.env.GITLAB_MR_REF_WAIT_SECONDS || "60";
-  // The same whole seconds gitlab/run-review.sh accepts for its ref wait.
-  if (!/^\d+$/.test(raw))
-    throw new Error(
-      "GITLAB_MR_REF_WAIT_SECONDS must be a whole number of seconds.",
-    );
-  const deadline = Date.now() + parseInt(raw, 10) * 1000;
+): Promise<{ reason: string | null; mr: GitlabMr }> {
+  // gitlab/run-review.sh validates the wait before it runs prepare; a value
+  // that is not a number waits no longer than zero.
+  const deadline =
+    Date.now() + Number(process.env.GITLAB_MR_REF_WAIT_SECONDS || "60") * 1000;
   for (;;) {
-    const live = (await client.getMr(projectId, mrIid)).diff_refs?.head_sha;
+    const mr = await client.getMr(projectId, mrIid);
+    const live = mr.diff_refs?.head_sha;
     if (live)
-      return live === expected
-        ? null
-        : `the merge request moved on from ${expected} to ${live}, which a newer run reviews`;
+      return {
+        reason:
+          live === expected
+            ? null
+            : `the merge request moved on from ${expected} to ${live}, which a newer run reviews`,
+        mr,
+      };
     const remaining = deadline - Date.now();
-    if (remaining <= 0)
+    if (!(remaining > 0))
       throw new Error(
         "GitLab has not computed the merge request's diff yet; try again shortly.",
       );
@@ -392,8 +395,9 @@ async function run(): Promise<void> {
       return;
     }
   }
+  let hostedMr: GitlabMr | undefined;
   if (context.hosted?.headSha) {
-    const staleReason = await hostedStaleHeadReason(
+    const { reason: staleReason, mr: liveMr } = await hostedStaleHeadReason(
       client,
       projectId,
       mrIid,
@@ -404,13 +408,14 @@ async function run(): Promise<void> {
       await writeState({ ...baseState, reason: staleReason });
       return;
     }
+    hostedMr = liveMr;
   }
 
   // Anyone who can comment on the MR can paste the tracking marker, so only
   // a note this token's user wrote is reused.
   const [memory, mr, fullChanges] = await Promise.all([
     loadReviewMemory(client, projectId, mrIid, noteTrust.currentUser()),
-    client.getMr(projectId, mrIid),
+    hostedMr ?? client.getMr(projectId, mrIid),
     client.getMrChanges(projectId, mrIid),
   ]);
   const existing = memory.note;
@@ -713,6 +718,7 @@ async function run(): Promise<void> {
         coveredHead: covered.head,
         currentHead: mr.diff_refs.head_sha,
         diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
+        isIgnored: (file) => shouldIgnoreReviewPath(file, config),
       });
       await fs.writeFile(
         path.join(promptsDir(), "previous_findings.json"),

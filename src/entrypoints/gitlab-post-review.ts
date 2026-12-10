@@ -614,18 +614,16 @@ async function run(): Promise<void> {
       warnCapability("incremental comparison (using the full MR diff)", error);
     }
   }
-  const eligibleFixedIds = new Set(
-    (
-      await changedRetainedFindings({
-        findings: previous.findings,
-        discussions,
-        userId: memory.user.id,
-        coveredHead,
-        currentHead: mr.diff_refs.head_sha,
-        diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
-      })
-    ).map((f) => f.id),
-  );
+  const eligible = await changedRetainedFindings({
+    findings: previous.findings,
+    discussions,
+    userId: memory.user.id,
+    coveredHead,
+    currentHead: mr.diff_refs.head_sha,
+    diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
+    isIgnored: (file) => shouldIgnoreReviewPath(file, config),
+  });
+  const eligibleFixedIds = new Set(eligible.map((f) => f.id));
   const reviewChanges =
     state.fullReview || !config.review_incremental
       ? fullChanges
@@ -642,7 +640,9 @@ async function run(): Promise<void> {
       discussions,
       userId: memory.user.id,
       fixed: parsed.fixedFindings.filter((f) => eligibleFixedIds.has(f.id)),
-      changedPaths,
+      // An eligible finding's path changed in its own anchor comparison,
+      // which can differ from this run's review diff.
+      changedPaths: [...changedPaths, ...eligible.map((f) => f.path)],
       enabled: config.review_auto_resolve,
     });
     previous = fixed.state;
@@ -739,9 +739,19 @@ async function run(): Promise<void> {
     comments: commentsToPost,
     renderOptions,
     onPosted: (finding) =>
-      postedFindings.push({ ...finding, state: "open", isNew: true }),
+      postedFindings.push({
+        ...finding,
+        state: "open",
+        isNew: true,
+        anchorHead: mr.diff_refs.head_sha,
+      }),
     onOutsideDiff: (finding) =>
-      outside.push({ ...finding, state: "open", isNew: true }),
+      outside.push({
+        ...finding,
+        state: "open",
+        isNew: true,
+        anchorHead: mr.diff_refs.head_sha,
+      }),
   });
 
   const all = [

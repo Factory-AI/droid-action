@@ -163,6 +163,8 @@ export async function changedRetainedFindings(options: {
   coveredHead: string;
   currentHead: string;
   diffFrom: (head: string) => Promise<string>;
+  /** The configured review ignore policy; ignored findings are never eligible. */
+  isIgnored: (path: string) => boolean;
 }): Promise<ReviewFinding[]> {
   const markerHeads = new Map<string, string>();
   for (const discussion of options.discussions) {
@@ -171,7 +173,12 @@ export async function changedRetainedFindings(options: {
   }
   const open = options.findings
     .filter((entry) => entry.state === "open")
-    .map(findingFromState);
+    .map(findingFromState)
+    .filter(
+      (finding) =>
+        !options.isIgnored(finding.path) &&
+        !(finding.oldPath && options.isIgnored(finding.oldPath)),
+    );
   const byAnchor = new Map<string, ReviewFinding[]>();
   for (const finding of open) {
     const anchor =
@@ -181,12 +188,13 @@ export async function changedRetainedFindings(options: {
     group.push(finding);
     byAnchor.set(anchor, group);
   }
-  const changed = new Set<string>();
+  // Rows, not ids: the stored state may repeat an id across rows.
+  const changed = new Set<ReviewFinding>();
   for (const [anchor, group] of byAnchor) {
     try {
       const diff = await options.diffFrom(anchor);
       for (const finding of changedFindingCandidates(group, diff))
-        changed.add(finding.id);
+        changed.add(finding);
     } catch (error) {
       warnCapability(
         "fixed-finding eligibility (auto-resolution skipped)",
@@ -194,7 +202,7 @@ export async function changedRetainedFindings(options: {
       );
     }
   }
-  return open.filter((finding) => changed.has(finding.id));
+  return open.filter((finding) => changed.has(finding));
 }
 export function renderGitlabSummary(input: ReviewRenderInput): string {
   try {
