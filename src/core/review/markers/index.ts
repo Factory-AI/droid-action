@@ -324,6 +324,10 @@ function persistedFinding(value: unknown): ReviewFinding | undefined {
     /^[a-f0-9]{7,64}$/i.test(data.fixedIn)
       ? { fixedIn: data.fixedIn }
       : {}),
+    ...(typeof data.anchorHead === "string" &&
+    /^[a-f0-9]{7,64}$/i.test(data.anchorHead)
+      ? { anchorHead: data.anchorHead }
+      : {}),
     ...(data.pendingThreadAction === "resolve" ||
     data.pendingThreadAction === "reopen"
       ? { pendingThreadAction: data.pendingThreadAction }

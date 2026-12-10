@@ -148,6 +148,10 @@ function setup(
     guidelines?: string;
     scopedGuidelines?: string;
     compareTimeout?: boolean;
+    /** Compare diffs keyed by the `from` head; "timeout" fails that compare. */
+    compareByFrom?: Record<string, string>;
+    markerHead?: string;
+    secondDiscussion?: boolean;
   } = {},
 ) {
   const trigger = note(20, options.command ?? "@droid help", 5);
@@ -165,6 +169,11 @@ function setup(
     notes: [
       {
         ...root,
+        ...(options.markerHead
+          ? {
+              body: `Finding\n\n${encodeFindingMarker({ id: finding.id, sev: "P1", head: options.markerHead })}`,
+            }
+          : {}),
         resolvable: true,
         resolved: options.humanResolved ?? false,
         resolved_by: options.humanResolved
@@ -172,6 +181,21 @@ function setup(
           : null,
       },
       ...(options.thread ? [reporterNote, trigger, inlineNote] : []),
+    ],
+  };
+  const secondDiscussion = {
+    id: "discussion-2",
+    individual_note: false,
+    notes: [
+      {
+        ...note(
+          11,
+          `Other finding\n\n${encodeFindingMarker({ id: "f-other", sev: "P1", head: BASE })}`,
+        ),
+        resolvable: true,
+        resolved: false,
+        resolved_by: null,
+      },
     ],
   };
   const notes = [
@@ -293,7 +317,11 @@ function setup(
       return json(notes[0]);
     if (url.pathname.endsWith("/discussions") && req.method === "GET")
       return json(
-        options.noState && !options.existingDiscussions ? [] : [discussion],
+        options.noState && !options.existingDiscussions
+          ? []
+          : options.secondDiscussion
+            ? [discussion, secondDiscussion]
+            : [discussion],
       );
     if (url.pathname.endsWith("/discussions") && req.method === "POST")
       return json({
@@ -306,6 +334,11 @@ function setup(
       req.method === "PUT"
     )
       return json(discussion);
+    if (
+      url.pathname.endsWith("/discussions/discussion-2") &&
+      req.method === "PUT"
+    )
+      return json(secondDiscussion);
     if (url.pathname.endsWith("/changes"))
       return json({
         changes: [
@@ -316,6 +349,15 @@ function setup(
           },
         ],
         diff_refs: mr.diff_refs,
+      });
+    const byFrom = options.compareByFrom?.[url.searchParams.get("from") ?? ""];
+    if (url.pathname.endsWith("/repository/compare") && byFrom !== undefined)
+      return json({
+        compare_timeout: byFrom === "timeout",
+        diffs:
+          byFrom === "timeout"
+            ? []
+            : [{ old_path: "src/x.ts", new_path: "src/x.ts", diff: byFrom }],
       });
     if (url.pathname.endsWith("/repository/compare"))
       return json({
@@ -2362,6 +2404,116 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  const SECURITY_HEAD = "d".repeat(40);
+  const fixedAt = (line: number) =>
+    `@@ -${line} +${line} @@\n-old code\n+new code\n`;
+  // The security head inserted ten lines above the finding, so the general
+  // head's line 10 is the security head's line 20.
+  const insertedAbove = `@@ -0,0 +1,10 @@\n${"+inserted\n".repeat(10)}@@ -10 +20 @@\n-old code\n+new code\n`;
+  async function postCrossScope(
+    t: ReturnType<typeof setup>,
+    findings: ReviewFinding[],
+  ) {
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+      ...state,
+      head: BASE,
+      securityReviewedHead: SECURITY_HEAD,
+      findings: findings.map(stateFinding),
+    })}`;
+    await environment(async (directory) => {
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          headSha: HEAD,
+          validatedPath: path.join(directory, "validated.json"),
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [],
+          findingResolutions: findings.map((f) => ({
+            id: f.id,
+            status: "fixed",
+            evidence: "Traced the replacement",
+          })),
+        }),
+      );
+      await postRun();
+    });
+    const resolvedThreads = t.requests
+      .filter((r) => r.method === "PUT" && r.path.includes("/discussions/"))
+      .filter((r) => r.body.resolved === true)
+      .map((r) => r.path.split("/").at(-1));
+    const compares = t.requests
+      .filter((r) => r.path.includes("/repository/compare"))
+      .map((r) => new URL(r.path, "http://x").searchParams.get("from"));
+    return { resolvedThreads, compares };
+  }
+
+  for (const testCase of [
+    { name: "the persisted anchor head", persisted: true },
+    { name: "the discussion marker head", persisted: false },
+  ])
+    it(`checks a security-head finding against its own head via ${testCase.name}`, async () => {
+      const t = setup({
+        // The marker keeps the general head when only the state knows better.
+        markerHead: testCase.persisted ? undefined : SECURITY_HEAD,
+        compareByFrom: {
+          [BASE]: insertedAbove,
+          [SECURITY_HEAD]: fixedAt(20),
+        },
+      });
+      const { resolvedThreads, compares } = await postCrossScope(t, [
+        {
+          ...finding,
+          line: 20,
+          threadId: "discussion-1",
+          ...(testCase.persisted ? { anchorHead: SECURITY_HEAD } : {}),
+        },
+      ]);
+      expect(compares).toContain(SECURITY_HEAD);
+      expect(resolvedThreads).toEqual(["discussion-1"]);
+    });
+
+  it("checks a general-head finding against the general head comparison", async () => {
+    const t = setup({
+      markerHead: SECURITY_HEAD,
+      compareByFrom: { [BASE]: fixedAt(10), [SECURITY_HEAD]: fixedAt(30) },
+    });
+    const { resolvedThreads, compares } = await postCrossScope(t, [
+      { ...finding, line: 10, threadId: "discussion-1", anchorHead: BASE },
+    ]);
+    expect(compares).toEqual([BASE]);
+    expect(resolvedThreads).toEqual(["discussion-1"]);
+  });
+
+  it("keeps other anchor groups eligible when one comparison fails", async () => {
+    const t = setup({
+      markerHead: SECURITY_HEAD,
+      secondDiscussion: true,
+      compareByFrom: { [BASE]: fixedAt(10), [SECURITY_HEAD]: "timeout" },
+    });
+    const { resolvedThreads, compares } = await postCrossScope(t, [
+      { ...finding, line: 20, threadId: "discussion-1" },
+      {
+        ...finding,
+        id: "f-other",
+        line: 10,
+        threadId: "discussion-2",
+        anchorHead: BASE,
+      },
+    ]);
+    expect(compares.sort()).toEqual([BASE, SECURITY_HEAD].sort());
+    expect(resolvedThreads).toEqual(["discussion-2"]);
+  });
   it("renders draft skips and writes the skipped-file manifest", async () => {
     const t = setup({ draft: true });
     await environment(async (directory) => {
