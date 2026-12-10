@@ -1,9 +1,13 @@
 #!/usr/bin/env bun
 
+import { isGitlabHosted } from "./context";
+
 export class MissingGitlabTokenError extends Error {
   constructor() {
     super(
-      "Missing GITLAB_TOKEN. Set a GitLab Project or Group access token with `api` scope as a masked CI/CD variable named GITLAB_TOKEN.",
+      isGitlabHosted()
+        ? "Missing GITLAB_TOKEN. Hosted GitLab runs need the bot's token in GITLAB_TOKEN in before and after."
+        : "Missing GITLAB_TOKEN. Set a GitLab Project or Group access token with `api` scope as a masked CI/CD variable named GITLAB_TOKEN.",
     );
     this.name = "MissingGitlabTokenError";
   }

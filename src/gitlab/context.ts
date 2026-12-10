@@ -1,6 +1,17 @@
+export type HostedGitlabSettings = {
+  eventName: string | null;
+  actor: string | null;
+  headSha: string | null;
+  sourceProjectId: string | null;
+  botLogin: string | null;
+  allowedBots: string[];
+};
+
 export type ParsedGitlabContext = {
   serverUrl: string;
   apiUrl: string;
+  /** Set when Factory runs the review outside GitLab CI (GITLAB_HOSTED=true). */
+  hosted: HostedGitlabSettings | null;
   pipelineId: string | null;
   pipelineUrl: string | null;
   jobId: string | null;
@@ -48,27 +59,129 @@ export type ParsedGitlabContext = {
   };
 };
 
-function required(name: string): string {
-  const value = process.env[name];
+/**
+ * Factory's hosted GitLab runs set these instead of GitLab CI's variables.
+ * In hosted mode a CI variable is never read, so a stray one in the runner's
+ * environment cannot pick the project or merge request.
+ */
+const HOSTED_EQUIVALENTS = {
+  CI_SERVER_URL: "GITLAB_SERVER_URL",
+  CI_API_V4_URL: "GITLAB_API_URL",
+  CI_PROJECT_ID: "GITLAB_PROJECT_ID",
+  CI_PROJECT_PATH: "GITLAB_PROJECT_PATH",
+  CI_MERGE_REQUEST_IID: "GITLAB_MR_IID",
+  CI_MERGE_REQUEST_SOURCE_BRANCH_SHA: "GITLAB_HEAD_SHA",
+  CI_COMMIT_SHA: "GITLAB_HEAD_SHA",
+  CI_JOB_ID: "GITLAB_RUN_ID",
+  CI_JOB_URL: "REVIEW_JOB_URL",
+  CI_PIPELINE_URL: "REVIEW_JOB_URL",
+  GITLAB_USER_LOGIN: "GITLAB_ACTOR",
+} as const;
+
+export type GitlabCiVariable =
+  | keyof typeof HOSTED_EQUIVALENTS
+  | "CI_PROJECT_NAME"
+  | "CI_PROJECT_URL"
+  | "CI_PIPELINE_ID"
+  | "CI_PIPELINE_SOURCE"
+  | "CI_COMMIT_BRANCH"
+  | "CI_COMMIT_TAG"
+  | "CI_MERGE_REQUEST_TARGET_BRANCH_SHA"
+  | "CI_MERGE_REQUEST_DIFF_BASE_SHA"
+  | "CI_MERGE_REQUEST_TITLE"
+  | "GITLAB_USER_NAME"
+  | "GITLAB_USER_EMAIL";
+
+export function isGitlabHosted(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.GITLAB_HOSTED === "true";
+}
+
+/** A GitLab CI variable, or its hosted equivalent (if any) in hosted mode. */
+export function gitlabVariable(
+  name: GitlabCiVariable,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const value = isGitlabHosted(env)
+    ? name in HOSTED_EQUIVALENTS
+      ? env[HOSTED_EQUIVALENTS[name as keyof typeof HOSTED_EQUIVALENTS]]
+      : undefined
+    : env[name];
+  return value ? value : undefined;
+}
+
+/** The commit status name; REVIEW_STATUS_NAME lets a caller give it its own. */
+export function reviewStatusName(env: NodeJS.ProcessEnv = process.env): string {
+  return env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+}
+
+function list(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+export function parseHostedGitlabSettings(
+  env: NodeJS.ProcessEnv = process.env,
+): HostedGitlabSettings | null {
+  if (!isGitlabHosted(env)) return null;
+  return {
+    eventName: env.GITLAB_EVENT_NAME || null,
+    actor: env.GITLAB_ACTOR || null,
+    headSha: env.GITLAB_HEAD_SHA || null,
+    sourceProjectId: env.GITLAB_SOURCE_PROJECT_ID || null,
+    botLogin: env.DROID_BOT_LOGIN?.trim() || null,
+    allowedBots: list(env.ALLOWED_BOTS),
+  };
+}
+
+// GitLab names project, group and service-account bot users this way.
+const GITLAB_BOT_USERNAME = /^(?:project|group)_\d+_bot(?:_[0-9a-f]+)?$/i;
+
+/**
+ * Why a hosted run sent by `actor` does nothing, or null when it runs:
+ * Droid's own bot never triggers itself, and another bot user triggers a
+ * run only when ALLOWED_BOTS names it (or is "*").
+ */
+export function hostedActorSkipReason(
+  settings: HostedGitlabSettings,
+  actor: { username: string; bot?: boolean } | null,
+): string | null {
+  if (!actor) return null;
+  const username = actor.username.toLowerCase();
+  if (settings.botLogin && username === settings.botLogin.toLowerCase())
+    return `the event came from Droid's own bot user @${actor.username}`;
+  const isBot = actor.bot === true || GITLAB_BOT_USERNAME.test(actor.username);
+  if (!isBot) return null;
+  const allowed = settings.allowedBots.map((bot) => bot.toLowerCase());
+  if (allowed.includes("*") || allowed.includes(username)) return null;
+  return `bot user @${actor.username} is not in ALLOWED_BOTS`;
+}
+function required(name: GitlabCiVariable): string {
+  const value = gitlabVariable(name);
   if (!value) {
+    const hosted = isGitlabHosted()
+      ? HOSTED_EQUIVALENTS[name as keyof typeof HOSTED_EQUIVALENTS]
+      : undefined;
     throw new Error(
-      `Missing required GitLab CI environment variable: ${name}. Are you running inside a GitLab CI job?`,
+      hosted
+        ? `Missing required hosted GitLab environment variable: ${hosted}.`
+        : `Missing required GitLab CI environment variable: ${name}. Are you running inside a GitLab CI job?`,
     );
   }
   return value;
 }
 
-function optional(name: string): string | null {
-  const value = process.env[name];
-  return value && value.length > 0 ? value : null;
+function optional(name: GitlabCiVariable): string | null {
+  return gitlabVariable(name) ?? null;
 }
 
 export function parseGitlabContext(): ParsedGitlabContext {
-  const serverUrl = (process.env.CI_SERVER_URL || "https://gitlab.com").replace(
+  const serverUrl = (optional("CI_SERVER_URL") || "https://gitlab.com").replace(
     /\/+$/,
     "",
   );
-  const apiUrl = (process.env.CI_API_V4_URL || `${serverUrl}/api/v4`).replace(
+  const apiUrl = (optional("CI_API_V4_URL") || `${serverUrl}/api/v4`).replace(
     /\/+$/,
     "",
   );
@@ -76,9 +189,9 @@ export function parseGitlabContext(): ParsedGitlabContext {
   const projectId = required("CI_PROJECT_ID");
   const projectPath = required("CI_PROJECT_PATH");
   const projectName =
-    process.env.CI_PROJECT_NAME || projectPath.split("/").pop()!;
+    optional("CI_PROJECT_NAME") || projectPath.split("/").pop()!;
   const projectUrl =
-    process.env.CI_PROJECT_URL || `${serverUrl}/${projectPath}`;
+    optional("CI_PROJECT_URL") || `${serverUrl}/${projectPath}`;
 
   const mrIid = optional("CI_MERGE_REQUEST_IID");
   const mr = mrIid
@@ -94,6 +207,7 @@ export function parseGitlabContext(): ParsedGitlabContext {
   return {
     serverUrl,
     apiUrl,
+    hosted: parseHostedGitlabSettings(),
     pipelineId: optional("CI_PIPELINE_ID"),
     pipelineUrl: optional("CI_PIPELINE_URL"),
     jobId: optional("CI_JOB_ID"),

@@ -17,6 +17,7 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
+import { isGitlabHosted, reviewStatusName } from "../context";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -174,8 +175,26 @@ export async function updateReviewStatus(
   input: ReviewRenderInput,
   enabled = true,
   phase?: "queued" | "in_progress",
+  mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   if (!enabled || !sha) return;
+  const hosted = isGitlabHosted(env);
+  if (
+    hosted &&
+    env.FACTORY_SKIP_FORK_STATUS === "true" &&
+    mr &&
+    String(mr.source_project_id) !== String(mr.target_project_id)
+  ) {
+    console.log(
+      "Skipping the commit status: FACTORY_SKIP_FORK_STATUS is set and this merge request comes from a fork.",
+    );
+    return;
+  }
+  const ref =
+    hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
+      ? `refs/merge-requests/${mr.iid}/head`
+      : undefined;
   const resolvedPhase =
     phase ?? (input.state === "in_progress" ? "in_progress" : "completed");
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
@@ -194,9 +213,10 @@ export async function updateReviewStatus(
   try {
     await client.setCommitStatus(projectId, sha, {
       state,
-      name: "Droid Review",
+      name: reviewStatusName(env),
       description: rendered.title.slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
+      ...(ref ? { ref } : {}),
     });
   } catch (error) {
     warnCapability("commit status", error);

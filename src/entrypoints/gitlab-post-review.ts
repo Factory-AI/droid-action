@@ -21,6 +21,7 @@ import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { setupGitlabToken } from "../gitlab/token";
+import { gitlabVariable } from "../gitlab/context";
 import { GitlabClient } from "../gitlab/api/client";
 import { resolvePostTarget } from "../gitlab/operations/post-target";
 import type { GitlabMrDiff, GitlabPosition } from "../gitlab/types";
@@ -460,7 +461,11 @@ async function run(): Promise<void> {
   }
   const { projectId, mrIid } = resolvePostTarget(state);
 
-  const validatedPath = state.validatedPath ?? validatedFilePath();
+  // An explicit path wins: hosted after hands over its own copy of the file.
+  const validatedPath =
+    process.env.REVIEW_VALIDATED_PATH ||
+    state.validatedPath ||
+    validatedFilePath();
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -490,7 +495,7 @@ async function run(): Promise<void> {
 
   const client = new GitlabClient(
     setupGitlabToken(),
-    process.env.CI_API_V4_URL ||
+    gitlabVariable("CI_API_V4_URL") ||
       process.env.GITLAB_API_URL ||
       "https://gitlab.com/api/v4",
   );
@@ -713,7 +718,7 @@ async function run(): Promise<void> {
           ? mr.web_url
           : `${mr.web_url}#note_${memory.note.id}`,
       head: mr.diff_refs.head_sha,
-      runId: process.env.CI_JOB_ID,
+      runId: gitlabVariable("CI_JOB_ID"),
     };
   const commentsToPost = parsed.approved.filter((comment) => {
     const candidate = comment.finding ?? normalizeFinding({ ...comment });

@@ -124,6 +124,8 @@ export async function dispatchGitlabCommand(options: {
   noteTrust?: GitlabNoteTrust;
   execute?: CommandExecution;
   push?: typeof pushFixCommit;
+  /** Hosted runs: reply instead of running a command's own model session. */
+  reviewOnly?: boolean;
 }): Promise<GitlabCommandResult> {
   const { client, projectId, mr, config } = options;
   const noteTrust = options.noteTrust ?? new GitlabNoteTrust(client, projectId);
@@ -224,6 +226,15 @@ export async function dispatchGitlabCommand(options: {
     }
     await respond(
       `Resolved ${count} Droid ${count === 1 ? "discussion" : "discussions"}. Dismissed findings will not be raised again.`,
+    );
+    return { handled: true };
+  }
+  if (
+    options.reviewOnly &&
+    (parsed.command === "fix" || parsed.command === "fill" || thread)
+  ) {
+    await respond(
+      `Hosted GitLab reviews run review commands only, so \`@droid ${parsed.command === "fix" || parsed.command === "fill" ? parsed.command : "<question>"}\` was not run. Comment \`@droid review\` to request a review.`,
     );
     return { handled: true };
   }

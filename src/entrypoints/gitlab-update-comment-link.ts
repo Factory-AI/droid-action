@@ -24,6 +24,7 @@
 
 import * as fs from "fs/promises";
 import { setupGitlabToken } from "../gitlab/token";
+import { gitlabVariable } from "../gitlab/context";
 import { GitlabClient } from "../gitlab/api/client";
 import { buildTrackingNoteBody } from "../gitlab/operations/tracking-note";
 import {
@@ -90,7 +91,7 @@ async function run(): Promise<void> {
 
   const token = setupGitlabToken();
   const apiUrl =
-    process.env.CI_API_V4_URL ||
+    gitlabVariable("CI_API_V4_URL") ||
     process.env.GITLAB_API_URL ||
     "https://gitlab.com/api/v4";
 
@@ -111,10 +112,10 @@ async function run(): Promise<void> {
       : null) ?? skippedValidation;
   const securityReviewRan = process.env.AUTOMATIC_SECURITY_REVIEW === "true";
   const triggerUsername =
-    process.env.TRIGGER_USERNAME || process.env.GITLAB_USER_LOGIN || null;
+    process.env.TRIGGER_USERNAME || gitlabVariable("GITLAB_USER_LOGIN") || null;
 
-  const pipelineUrl = process.env.CI_PIPELINE_URL || state.pipelineUrl;
-  const jobUrl = process.env.CI_JOB_URL || state.jobUrl;
+  const pipelineUrl = gitlabVariable("CI_PIPELINE_URL") || state.pipelineUrl;
+  const jobUrl = gitlabVariable("CI_JOB_URL") || state.jobUrl;
 
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
@@ -182,7 +183,7 @@ async function run(): Promise<void> {
             ? mr.web_url
             : `${mr.web_url}#note_${noteId}`,
         head: reviewedHead,
-        runId: process.env.CI_JOB_ID,
+        runId: gitlabVariable("CI_JOB_ID"),
       };
     const rendered = renderGitlabSummary(input);
     if (config.review_summary === "description")
@@ -208,6 +209,8 @@ async function run(): Promise<void> {
         reviewedHead,
         input,
         config.review_check_run,
+        undefined,
+        mr,
       );
     else
       console.warn(
