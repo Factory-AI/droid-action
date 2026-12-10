@@ -424,7 +424,10 @@ needs and the files they write. Notable differences from the CI template:
 - `REVIEW_STATUS_NAME` names the commit status (default `Droid Review`).
   `FACTORY_SKIP_FORK_STATUS=true` skips the status on fork merge requests,
   and `GITLAB_STATUS_SEND_REF=true` sends the merge request ref with it.
-- `before` exits 78 when there is nothing to review; skip the session then.
+- `before` exits 78 when there is nothing to review, including an event for
+  a head the merge request has moved on from; skip the session then.
+- The session's Factory profile, including any droid settings, is the
+  caller's to set up; hosted runs do not apply `DROID_SETTINGS`.
 
 ## Platform differences
 

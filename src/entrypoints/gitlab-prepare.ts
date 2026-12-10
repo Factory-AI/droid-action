@@ -247,6 +247,37 @@ async function writeState(state: PrepareState): Promise<void> {
   console.log(`Wrote droid state to ${filePath}`);
 }
 
+/**
+ * Why a hosted run for the event's head `expected` reviews nothing: the
+ * merge request has moved on, and a run for its new head reviews that. Waits
+ * up to GITLAB_MR_REF_WAIT_SECONDS for GitLab to compute a new merge
+ * request's diff_refs.
+ */
+async function hostedStaleHeadReason(
+  client: GitlabClient,
+  projectId: string,
+  mrIid: number,
+  expected: string,
+): Promise<string | null> {
+  const wait = Number(process.env.GITLAB_MR_REF_WAIT_SECONDS || 60);
+  const deadline = Date.now() + (Number.isFinite(wait) ? wait : 60) * 1000;
+  for (;;) {
+    const live = (await client.getMr(projectId, mrIid)).diff_refs?.head_sha;
+    if (live)
+      return live === expected
+        ? null
+        : `the merge request moved on from ${expected} to ${live}, which a newer run reviews`;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0)
+      throw new Error(
+        "GitLab has not computed the merge request's diff yet; try again shortly.",
+      );
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(remaining, 5000)),
+    );
+  }
+}
+
 async function run(): Promise<void> {
   const context = parseGitlabContext();
 
@@ -319,13 +350,17 @@ async function run(): Promise<void> {
   // Write ~/.factory/droid/settings.json. Accepts either a raw JSON string
   // or a path to a JSON file (matching the GitHub action's `settings`
   // input).
-  try {
-    await setupDroidSettings(context.inputs.settings || undefined);
-  } catch (err) {
-    console.warn(
-      "Failed to setup droid settings; continuing with defaults:",
-      err,
-    );
+  // A hosted run's passes run as the session user, from a Factory profile
+  // its caller sets up; this process's own profile reaches neither.
+  if (!context.hosted) {
+    try {
+      await setupDroidSettings(context.inputs.settings || undefined);
+    } catch (err) {
+      console.warn(
+        "Failed to setup droid settings; continuing with defaults:",
+        err,
+      );
+    }
   }
 
   const client = new GitlabClient(token, context.apiUrl);
@@ -333,8 +368,8 @@ async function run(): Promise<void> {
   const projectId = context.project.id;
   const noteTrust = new GitlabNoteTrust(client, projectId);
 
-  if (context.hosted?.actor) {
-    const username = context.hosted.actor;
+  if (context.hosted && context.user.login) {
+    const username = context.user.login;
     const actor = await client.findUserByUsername(username).catch((error) => {
       warnCapability("event actor lookup", error);
       return null;
@@ -346,6 +381,19 @@ async function run(): Promise<void> {
     if (actorSkip) {
       console.log(`Not reviewing: ${actorSkip}.`);
       await writeState({ ...baseState, reason: actorSkip });
+      return;
+    }
+  }
+  if (context.hosted?.headSha) {
+    const staleReason = await hostedStaleHeadReason(
+      client,
+      projectId,
+      mrIid,
+      context.hosted.headSha,
+    );
+    if (staleReason) {
+      console.log(`Not reviewing: ${staleReason}.`);
+      await writeState({ ...baseState, reason: staleReason });
       return;
     }
   }
@@ -603,6 +651,13 @@ async function run(): Promise<void> {
       });
       return;
     }
+    if (context.hosted)
+      // gitlab/run-review.sh closes a review whose before part was stopped
+      // from this file, and the award's ID exists nowhere else yet.
+      await writeResolvedEnvShim(null, null, {
+        DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
+        DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
+      });
     await updateReviewStatus(
       client,
       projectId,
@@ -695,8 +750,7 @@ async function run(): Promise<void> {
     // securityReview flag records whether the security-reviewer subagent runs.
     const actionSha = actionCheckoutSha(
       process.env.DROID_ACTION_DIR,
-      process.env.CI_PROJECT_DIR ||
-        (context.hosted ? process.cwd() : undefined),
+      context.hosted ? process.cwd() : process.env.CI_PROJECT_DIR,
     );
     const sessionTagJson = (pass: ReviewPass): string =>
       JSON.stringify(
@@ -724,6 +778,8 @@ async function run(): Promise<void> {
         DROID_SECURITY_ONLY: command?.security ? "true" : "false",
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
+        // A hosted after part gets no trigger note of its own.
+        ...(triggerNoteId ? { DROID_TRIGGER_NOTE_ID: triggerNoteId } : {}),
       },
     );
 

@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { GitlabClient } from "../../src/gitlab/api/client";
 import {
+  factoryFixRunId,
   gitlabVariable,
   hostedActorSkipReason,
   parseGitlabContext,
@@ -25,6 +26,8 @@ import {
 } from "../../src/gitlab/operations/commands";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
 import { run as prepareRun } from "../../src/entrypoints/gitlab-prepare";
+import { run as finalizeRun } from "../../src/entrypoints/gitlab-update-comment-link";
+import { DROID_TRACKING_MARKER } from "../../src/gitlab/operations/tracking-note";
 import * as droidSettings from "../../base-action/src/setup-droid-settings";
 import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
 import {
@@ -91,21 +94,39 @@ afterEach(async () => {
 });
 
 function fakeGitlab(
-  options: { draft?: boolean; command?: string; actorBot?: boolean } = {},
+  options: {
+    draft?: boolean;
+    command?: string;
+    actorBot?: boolean;
+    head?: string | null;
+  } = {},
 ) {
+  const liveMr = {
+    ...mr,
+    draft: options.draft ?? false,
+    diff_refs: {
+      ...mr.diff_refs,
+      head_sha: "head" in options ? options.head : HEAD,
+    },
+  };
   const trigger = note(20, options.command ?? "@droid review", 5);
   const notes: GitlabNote[] = [trigger];
   server = startFakeServer((req, url) => {
     const p = url.pathname;
     if (p === "/api/v4/user") return json({ id: 1, username: "droid-bot" });
-    if (p === "/api/v4/users") {
-      const username = url.searchParams.get("username") ?? "";
-      return json([{ id: 9, username, bot: options.actorBot ?? false }]);
-    }
+    // As GitLab does, only the single-user endpoint says whether it is a bot.
+    if (p === "/api/v4/users")
+      return json([{ id: 9, username: url.searchParams.get("username") }]);
+    if (p === "/api/v4/users/9")
+      return json({
+        id: 9,
+        username: process.env.GITLAB_ACTOR,
+        bot: options.actorBot ?? false,
+      });
     if (/\/members\/all\/5$/.test(p))
       return json({ id: 5, access_level: 30, state: "active" });
     if (p.endsWith("/merge_requests/7") && req.method === "GET")
-      return json({ ...mr, draft: options.draft ?? false });
+      return json(liveMr);
     if (p.endsWith("/merge_requests/7/changes"))
       return json({
         changes: [
@@ -115,9 +136,11 @@ function fakeGitlab(
             diff: "@@ -10 +10 @@\n-old code\n+new code\n",
           },
         ],
-        diff_refs: mr.diff_refs,
+        diff_refs: liveMr.diff_refs,
       });
     if (p.endsWith("/notes/20")) return json(trigger);
+    if (p.endsWith("/notes/99") && req.method === "GET")
+      return json(note(99, DROID_TRACKING_MARKER));
     if (p.endsWith("/notes") && req.method === "GET") return json(notes);
     if (p.endsWith("/notes") && req.method === "POST") {
       const created = note(99, req.body.body);
@@ -176,6 +199,8 @@ async function prepared() {
   );
   try {
     await prepareRun();
+    // The session user's passes never read this process's profile.
+    expect(settings).not.toHaveBeenCalled();
   } finally {
     settings.mockRestore();
   }
@@ -207,14 +232,23 @@ describe("hosted GitLab context", () => {
     expect(context.jobUrl).toBe("https://app.factory.ai/runs/run-1");
     expect(context.user.login).toBe("author");
     expect(context.hosted).toEqual({
-      eventName: "merge_request",
-      actor: "author",
       headSha: HEAD,
-      sourceProjectId: "42",
       botLogin: "droid-bot",
       allowedBots: ["renovate-bot", "project_42_bot_abc"],
     });
     expect(resolvePostTarget({})).toEqual({ projectId: "42", mrIid: 7 });
+  });
+
+  it("refuses a merge request IID that is not a positive number", () => {
+    hostedEnv({ GITLAB_MR_IID: "7junk" });
+    expect(() => parseGitlabContext()).toThrow("GITLAB_MR_IID");
+  });
+
+  it("gives Factory Fix links the CI job's ID only outside hosted mode", () => {
+    process.env.CI_JOB_ID = "123";
+    expect(factoryFixRunId()).toBe("123");
+    hostedEnv();
+    expect(factoryFixRunId()).toBeUndefined();
   });
 
   it("still reads GitLab CI's variables outside hosted mode", () => {
@@ -274,14 +308,26 @@ describe("hosted GitLab commit status", () => {
   const input = { platform: "gitlab" as const, state: "in_progress" as const };
   const statuses = () =>
     (server?.requests ?? []).filter((r) => r.path.includes("/statuses/"));
+  const STATUS_VARIABLES = [
+    "GITLAB_HOSTED",
+    "REVIEW_STATUS_NAME",
+    "GITLAB_STATUS_SEND_REF",
+    "FACTORY_SKIP_FORK_STATUS",
+  ];
+  async function statusWith(
+    env: Record<string, string>,
+    target: GitlabMr = mr,
+  ) {
+    for (const name of STATUS_VARIABLES) delete process.env[name];
+    Object.assign(process.env, env);
+    const client = new GitlabClient("t", `${server!.url}/api/v4`);
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", target);
+  }
 
   it("names the status from REVIEW_STATUS_NAME, defaulting to Droid Review", async () => {
     fakeGitlab();
-    const client = new GitlabClient("t", `${server!.url}/api/v4`);
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
-      REVIEW_STATUS_NAME: "Droid Review (Factory)",
-    });
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {});
+    await statusWith({ REVIEW_STATUS_NAME: "Droid Review (Factory)" });
+    await statusWith({});
     expect(statuses().map((r) => r.body.name)).toEqual([
       "Droid Review (Factory)",
       "Droid Review",
@@ -290,24 +336,9 @@ describe("hosted GitLab commit status", () => {
 
   it("sends the merge request ref only when hosted mode asks for it", async () => {
     fakeGitlab();
-    const client = new GitlabClient("t", `${server!.url}/api/v4`);
-    const hosted = { GITLAB_HOSTED: "true", GITLAB_STATUS_SEND_REF: "true" };
-    await updateReviewStatus(
-      client,
-      42,
-      HEAD,
-      input,
-      true,
-      "queued",
-      mr,
-      hosted,
-    );
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
-      GITLAB_HOSTED: "true",
-    });
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
-      GITLAB_STATUS_SEND_REF: "true",
-    });
+    await statusWith({ GITLAB_HOSTED: "true", GITLAB_STATUS_SEND_REF: "true" });
+    await statusWith({ GITLAB_HOSTED: "true" });
+    await statusWith({ GITLAB_STATUS_SEND_REF: "true" });
     expect(statuses().map((r) => r.body.ref)).toEqual([
       "refs/merge-requests/7/head",
       undefined,
@@ -317,24 +348,12 @@ describe("hosted GitLab commit status", () => {
 
   it("posts no status on a fork merge request with FACTORY_SKIP_FORK_STATUS", async () => {
     fakeGitlab();
-    const client = new GitlabClient("t", `${server!.url}/api/v4`);
     const fork = { ...mr, source_project_id: 99 };
     const skip = { GITLAB_HOSTED: "true", FACTORY_SKIP_FORK_STATUS: "true" };
-    await updateReviewStatus(
-      client,
-      42,
-      HEAD,
-      input,
-      true,
-      "queued",
-      fork,
-      skip,
-    );
+    await statusWith(skip, fork);
     expect(statuses()).toHaveLength(0);
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, skip);
-    await updateReviewStatus(client, 42, HEAD, input, true, "queued", fork, {
-      FACTORY_SKIP_FORK_STATUS: "true",
-    });
+    await statusWith(skip, mr);
+    await statusWith({ FACTORY_SKIP_FORK_STATUS: "true" }, fork);
     expect(statuses()).toHaveLength(2);
   });
 });
@@ -416,6 +435,10 @@ describe("hosted GitLab drafts", () => {
     const state = await prepared();
     expect(state.shouldRunReview).toBe(true);
     expect(state.automatic).toBe(false);
+    // after publishes a full-security report with it, and gets no note ID.
+    expect(
+      await fs.readFile(process.env.DROID_RESOLVED_ENV_FILE!, "utf8"),
+    ).toContain("export DROID_TRIGGER_NOTE_ID='20'");
   });
 });
 
@@ -435,5 +458,57 @@ describe("hosted GitLab actors", () => {
     expect((await prepared()).reason).toContain("not in ALLOWED_BOTS");
     process.env.ALLOWED_BOTS = "renovate";
     expect((await prepared()).shouldRunReview).toBe(true);
+  });
+});
+
+describe("hosted GitLab heads", () => {
+  it("reviews nothing, and changes nothing, for an event about an old head", async () => {
+    fakeGitlab({ head: "c".repeat(40) });
+    hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toContain(
+      `moved on from ${HEAD} to ${"c".repeat(40)}`,
+    );
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  it("fails, opening nothing, while GitLab has no diff for a new merge request", async () => {
+    fakeGitlab({ head: null });
+    hostedEnv({ GITLAB_MR_REF_WAIT_SECONDS: "0" });
+    await expect(prepared()).rejects.toThrow("has not computed");
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  it("leaves the summary of a newer head alone when closing an old head's review", async () => {
+    const finalize = async (reviewedHead: string) => {
+      fakeGitlab();
+      hostedEnv({
+        DROID_SUCCESS: "false",
+        DROID_REVIEW_HEAD_SHA: reviewedHead,
+        DROID_PASS1_LOG: path.join(tmp, "none"),
+        DROID_PASS2_LOG: path.join(tmp, "none"),
+        REVIEW_POST_RESULTS_PATH: path.join(tmp, "none.json"),
+      });
+      await fs.writeFile(
+        process.env.DROID_STATE_FILE!,
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 99,
+          headSha: reviewedHead,
+          reviewConfig: resolveReviewUxConfig(),
+        }),
+      );
+      await finalizeRun();
+      const writes = server!.requests.filter(
+        (r) => r.method !== "GET" && r.path.includes("/notes"),
+      );
+      server!.stop();
+      return writes;
+    };
+    expect(await finalize("c".repeat(40))).toHaveLength(0);
+    expect(await finalize(HEAD)).toHaveLength(1);
   });
 });

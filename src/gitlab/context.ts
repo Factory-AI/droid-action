@@ -1,8 +1,6 @@
 export type HostedGitlabSettings = {
-  eventName: string | null;
-  actor: string | null;
+  /** The merge request head the event was sent for. */
   headSha: string | null;
-  sourceProjectId: string | null;
   botLogin: string | null;
   allowedBots: string[];
 };
@@ -109,9 +107,12 @@ export function gitlabVariable(
   return value ? value : undefined;
 }
 
-/** The commit status name; REVIEW_STATUS_NAME lets a caller give it its own. */
-export function reviewStatusName(env: NodeJS.ProcessEnv = process.env): string {
-  return env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+/**
+ * The run ID a Factory Fix link names: the GitLab CI job's. A hosted run's
+ * ID is Factory's own, which the link does not accept.
+ */
+export function factoryFixRunId(): string | undefined {
+  return isGitlabHosted() ? undefined : gitlabVariable("CI_JOB_ID");
 }
 
 function list(value: string | undefined): string[] {
@@ -126,10 +127,7 @@ export function parseHostedGitlabSettings(
 ): HostedGitlabSettings | null {
   if (!isGitlabHosted(env)) return null;
   return {
-    eventName: env.GITLAB_EVENT_NAME || null,
-    actor: env.GITLAB_ACTOR || null,
     headSha: env.GITLAB_HEAD_SHA || null,
-    sourceProjectId: env.GITLAB_SOURCE_PROJECT_ID || null,
     botLogin: env.DROID_BOT_LOGIN?.trim() || null,
     allowedBots: list(env.ALLOWED_BOTS),
   };
@@ -157,6 +155,7 @@ export function hostedActorSkipReason(
   if (allowed.includes("*") || allowed.includes(username)) return null;
   return `bot user @${actor.username} is not in ALLOWED_BOTS`;
 }
+
 function required(name: GitlabCiVariable): string {
   const value = gitlabVariable(name);
   if (!value) {
@@ -194,6 +193,10 @@ export function parseGitlabContext(): ParsedGitlabContext {
     optional("CI_PROJECT_URL") || `${serverUrl}/${projectPath}`;
 
   const mrIid = optional("CI_MERGE_REQUEST_IID");
+  // parseInt would read "7junk" as 7, while the ref fetch and the finalizer
+  // use the raw value; a hosted caller gets no CI runner to vouch for it.
+  if (mrIid && isGitlabHosted() && !/^[1-9]\d*$/.test(mrIid))
+    throw new Error("GITLAB_MR_IID must be a positive merge request IID.");
   const mr = mrIid
     ? {
         iid: parseInt(mrIid, 10),

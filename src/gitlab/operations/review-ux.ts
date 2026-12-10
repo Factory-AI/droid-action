@@ -17,7 +17,7 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
-import { isGitlabHosted, reviewStatusName } from "../context";
+import { isGitlabHosted } from "../context";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -176,10 +176,10 @@ export async function updateReviewStatus(
   enabled = true,
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
-  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   if (!enabled || !sha) return;
-  const hosted = isGitlabHosted(env);
+  const env = process.env;
+  const hosted = isGitlabHosted();
   if (
     hosted &&
     env.FACTORY_SKIP_FORK_STATUS === "true" &&
@@ -213,7 +213,7 @@ export async function updateReviewStatus(
   try {
     await client.setCommitStatus(projectId, sha, {
       state,
-      name: reviewStatusName(env),
+      name: env.REVIEW_STATUS_NAME?.trim() || "Droid Review",
       description: rendered.title.slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
       ...(ref ? { ref } : {}),

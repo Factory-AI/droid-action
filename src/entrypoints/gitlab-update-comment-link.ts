@@ -24,7 +24,11 @@
 
 import * as fs from "fs/promises";
 import { setupGitlabToken } from "../gitlab/token";
-import { gitlabVariable } from "../gitlab/context";
+import {
+  factoryFixRunId,
+  gitlabVariable,
+  isGitlabHosted,
+} from "../gitlab/context";
 import { GitlabClient } from "../gitlab/api/client";
 import { buildTrackingNoteBody } from "../gitlab/operations/tracking-note";
 import {
@@ -183,20 +187,35 @@ async function run(): Promise<void> {
             ? mr.web_url
             : `${mr.web_url}#note_${noteId}`,
         head: reviewedHead,
-        runId: gitlabVariable("CI_JOB_ID"),
+        runId: factoryFixRunId(),
       };
     const rendered = renderGitlabSummary(input);
-    if (config.review_summary === "description")
-      await client.updateMrDescription(
-        target.projectId,
-        target.mrIid,
-        descriptionWithReview(mr.description ?? "", rendered),
+    // Once the merge request has moved on, the summary and the review memory
+    // in it belong to the run for the live head. GitLab CI's per-MR
+    // resource_group runs those one at a time; hosted runs overlap.
+    const superseded = Boolean(
+      isGitlabHosted() &&
+        reviewedHead &&
+        mr.diff_refs.head_sha !== reviewedHead,
+    );
+    if (superseded)
+      console.warn(
+        "Leaving the review summary alone: the merge request moved on from the reviewed head.",
       );
-    const body =
-      config.review_summary === "comment" ? rendered : stateOnlyNote(input);
-    if (noteId === null)
-      await client.createNote(target.projectId, target.mrIid, body);
-    else await client.updateNote(target.projectId, target.mrIid, noteId, body);
+    else {
+      if (config.review_summary === "description")
+        await client.updateMrDescription(
+          target.projectId,
+          target.mrIid,
+          descriptionWithReview(mr.description ?? "", rendered),
+        );
+      const body =
+        config.review_summary === "comment" ? rendered : stateOnlyNote(input);
+      if (noteId === null)
+        await client.createNote(target.projectId, target.mrIid, body);
+      else
+        await client.updateNote(target.projectId, target.mrIid, noteId, body);
+    }
     if (
       reviewedHead &&
       /^[a-f0-9]{40}$/i.test(reviewedHead) &&
