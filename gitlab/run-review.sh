@@ -338,24 +338,8 @@ validate() {
   if grep -q '"validatorSkippedReason"' "$WORK_DIR/prepare-state.json"; then
     fail "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi
-  local -a args=(exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS"
-    --output-format stream-json --skip-permissions-unsafe)
-  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
-  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
-    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
-  fi
-  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
-  # Only an allowlisted environment reaches the validator, kept out of
-  # env(1)'s arguments, which any user can read.
-  local factory_env="$SESSION_FACTORY_ENV"
-  (
-    keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL)$'
-    for name in $(compgen -e); do
-      [[ "$name" =~ $keep ]] || unset "$name"
-    done
-    export FACTORY_ENV="$factory_env" FACTORY_DROID_AUTO_UPDATE_ENABLED=false
-    exec droid "${args[@]}"
-  ) || fail "The validator pass failed with exit status $?."
+  factory_run_validator "$DROID_PROMPT_FILE" "$VALIDATOR_TOOLS" "$SESSION_FACTORY_ENV" ||
+    fail "The validator pass failed with exit status $?."
   [ -s "$REVIEW_VALIDATED_PATH" ] ||
     fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
 }

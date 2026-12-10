@@ -90,3 +90,26 @@ install_bun() {
     echo "$sum  $1/bun.zip" | sha256sum -c --quiet - &&
     mkdir -p "$HOME/.bun/bin" && unzip -joq "$1/bun.zip" "bun-$build/bun" -d "$HOME/.bun/bin"
 }
+# Runs the validator pass on the prompt file $1 with the enabled tools $2, as
+# FACTORY_ENV=$3, adding RESOLVED_MODEL, RESOLVED_REASONING_EFFORT and
+# DROID_SESSION_TAG_VALIDATOR when they are set. Only an allowlisted
+# environment reaches the validator, kept out of env(1)'s arguments, which
+# any user can read.
+factory_run_validator() {
+  local -a args=(exec -f "$1" --enabled-tools "$2"
+    --output-format stream-json --skip-permissions-unsafe)
+  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
+  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
+    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
+  fi
+  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
+  local factory_env="$3"
+  (
+    keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL)$'
+    for name in $(compgen -e); do
+      [[ "$name" =~ $keep ]] || unset "$name"
+    done
+    export FACTORY_ENV="$factory_env" FACTORY_DROID_AUTO_UPDATE_ENABLED=false
+    exec droid "${args[@]}"
+  )
+}

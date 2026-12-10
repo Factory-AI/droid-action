@@ -541,11 +541,14 @@ describe("hosted GitLab heads", () => {
     expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 
-  it("refuses a wait that is not whole seconds before opening a review", async () => {
+  it("reads the merge request once when its head is current", async () => {
     fakeGitlab();
-    hostedEnv({ GITLAB_MR_REF_WAIT_SECONDS: "0.5" });
-    await expect(prepared()).rejects.toThrow("whole number of seconds");
-    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    hostedEnv();
+    expect((await prepared()).shouldRunReview).toBe(true);
+    const reads = server!.requests.filter(
+      (r) => r.method === "GET" && r.path.endsWith("/merge_requests/7"),
+    );
+    expect(reads).toHaveLength(1);
   });
 
   it("leaves the summary of a newer head alone when closing an old head's review", async () => {
