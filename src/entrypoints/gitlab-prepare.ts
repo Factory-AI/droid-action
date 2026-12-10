@@ -250,6 +250,10 @@ async function writeState(state: PrepareState): Promise<void> {
   console.log(`Wrote droid state to ${filePath}`);
 }
 
+function movedOnReason(expected: string, live: string): string {
+  return `the merge request moved on from ${expected} to ${live}, which a newer run reviews`;
+}
+
 /**
  * Why a hosted run for the event's head `expected` reviews nothing (the
  * merge request has moved on, and a run for its new head reviews that), with
@@ -271,10 +275,7 @@ async function hostedStaleHeadReason(
     const live = mr.diff_refs?.head_sha;
     if (live)
       return {
-        reason:
-          live === expected
-            ? null
-            : `the merge request moved on from ${expected} to ${live}, which a newer run reviews`,
+        reason: live === expected ? null : movedOnReason(expected, live),
         mr,
       };
     const remaining = deadline - Date.now();
@@ -418,6 +419,18 @@ async function run(): Promise<void> {
     hostedMr ?? client.getMr(projectId, mrIid),
     client.getMrChanges(projectId, mrIid),
   ]);
+  // The changes are read after the accepted merge request, so a push in
+  // between pairs that head's metadata with a newer head's diff.
+  const changesHead = fullChanges.diff_refs?.head_sha;
+  if (context.hosted?.headSha && changesHead !== context.hosted.headSha) {
+    const reason = movedOnReason(
+      context.hosted.headSha,
+      changesHead || "an unknown commit",
+    );
+    console.log(`Not reviewing: ${reason}.`);
+    await writeState({ ...baseState, reason });
+    return;
+  }
   const existing = memory.note;
   const config = await loadGitlabReviewConfig(client, projectId, mr);
   const triggerNoteId = process.env.DROID_TRIGGER_NOTE_ID;
