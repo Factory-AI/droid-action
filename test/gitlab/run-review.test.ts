@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -47,6 +47,7 @@ case "$*" in
     echo "validator prompt" > "$DROID_PROMPT_FILE"
     ;;
   *gitlab-post-review.ts)
+    [ -z "\${STUB_POST_SLEEP:-}" ] || sleep "$STUB_POST_SLEEP"
     echo "post token=$GITLAB_TOKEN state=$DROID_STATE_FILE from=$REVIEW_VALIDATED_PATH validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) git=$(git config --get droid.planted || echo unreadable)" >> "$STUB_LOG"
     echo posted-results > "$REVIEW_POST_RESULTS_PATH"
     [ -z "\${STUB_POST_ERROR:-}" ] || exit 1
@@ -166,6 +167,7 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string | undefined> = {},
+    copies = 1,
   ) => {
     fs.writeFileSync(log, "");
     fs.rmSync(validatorEnv, { force: true });
@@ -201,9 +203,21 @@ function machine() {
       VALIDATE_RESULT: "succeeded",
       ...env,
     };
+    const script = path.join(action, "gitlab/run-review.sh");
+    // Several copies start together and report each exit status as
+    // "exit=N" lines on stdout.
     const result = spawnSync(
       "bash",
-      [path.join(action, "gitlab/run-review.sh"), part],
+      copies === 1
+        ? [script, part]
+        : [
+            "-c",
+            'pids=(); for _ in $(seq "$3"); do bash "$1" "$2" & pids+=($!); done; for p in "${pids[@]}"; do wait "$p"; echo "exit=$?"; done',
+            "race",
+            script,
+            part,
+            String(copies),
+          ],
       {
         encoding: "utf8",
         cwd: checkout,
@@ -550,6 +564,64 @@ describe("gitlab/run-review.sh after", () => {
     failed.run("before");
     expect(failed.run("after", { VALIDATE_RESULT: "failed" }).status).toBe(1);
     expect(failed.run("after").entrypoints).toEqual([]);
+  });
+
+  it("posts the review once when two attempts overlap", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    const r = m.run("after", { STUB_POST_SLEEP: "1" }, 2);
+    expect(r.stdout.match(/exit=0/g)).toHaveLength(2);
+    expect(r.calls.match(/^post token=/gm)).toHaveLength(1);
+    expect(r.calls.match(/^finalize success=true/gm)).toHaveLength(1);
+    expect(r.stdout).toContain("already closed; nothing to do");
+  });
+
+  it("fails without posting when another attempt keeps the lock past the wait", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    const ready = path.join(m.root, "holder-ready");
+    // exec keeps the lock in the spawned process itself, so killing it frees
+    // the lock.
+    const holder = spawn("sh", [
+      "-c",
+      'exec 9>>"$1" && flock 9 && touch "$2" && exec sleep 30',
+      "holder",
+      path.join(m.stateDir, "after.lock"),
+      ready,
+    ]);
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(ready)) {
+        if (Date.now() > deadline) throw new Error("lock holder never started");
+        spawnSync("sleep", ["0.05"]);
+      }
+      const r = m.run("after", { GITLAB_AFTER_LOCK_WAIT_SECONDS: "1" });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("still held its lock");
+      expect(r.entrypoints).toEqual([]);
+    } finally {
+      holder.kill("SIGKILL");
+    }
+    expect(m.run("after").calls).toContain("post token=");
+  });
+
+  it("fails when it cannot record the review as closed, so a retry closes it", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    expect(m.run("after", { STUB_FINALIZE_ERROR: "1" }).status).toBe(1);
+    const closed = path.join(m.stateDir, "closed");
+    fs.mkdirSync(closed);
+    const unrecorded = m.run("after");
+    expect(unrecorded.calls).toContain("finalize success=true");
+    expect(unrecorded.status).toBe(1);
+    fs.rmdirSync(closed);
+    const retry = m.run("after");
+    expect(retry.status).toBe(0);
+    expect(retry.entrypoints).toEqual(["gitlab-update-comment-link.ts"]);
+    expect(m.run("after").entrypoints).toEqual([]);
   });
 
   it("closes the review as failed when posting fails", () => {

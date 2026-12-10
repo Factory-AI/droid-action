@@ -95,6 +95,12 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
+const change = (file: string) => ({
+  old_path: file,
+  new_path: file,
+  diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+});
+
 function fakeGitlab(
   options: {
     draft?: boolean;
@@ -102,16 +108,21 @@ function fakeGitlab(
     actorBot?: boolean;
     actorLookupFails?: boolean;
     head?: string | null;
+    /** The merge request's changes, by head; src/x.ts's by default. */
+    changes?: Record<string, ReturnType<typeof change>[]>;
+    /** What a compare between two heads returns. */
+    compare?: ReturnType<typeof change>[];
   } = {},
 ) {
-  const liveMr = {
+  // Read per request, so a test can move the head between runs.
+  const live = () => ({
     ...mr,
     draft: options.draft ?? false,
     diff_refs: {
       ...mr.diff_refs,
       head_sha: "head" in options ? options.head : HEAD,
     },
-  };
+  });
   const trigger = note(20, options.command ?? "@droid review", 5);
   const notes: GitlabNote[] = [trigger];
   server = startFakeServer((req, url) => {
@@ -131,29 +142,35 @@ function fakeGitlab(
     if (/\/members\/all\/5$/.test(p))
       return json({ id: 5, access_level: 30, state: "active" });
     if (p.endsWith("/merge_requests/7") && req.method === "GET")
-      return json(liveMr);
-    if (p.endsWith("/merge_requests/7/changes"))
+      return json(live());
+    if (p.endsWith("/merge_requests/7/changes")) {
+      const { diff_refs } = live();
       return json({
-        changes: [
-          {
-            old_path: "src/x.ts",
-            new_path: "src/x.ts",
-            diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-          },
+        changes: options.changes?.[diff_refs.head_sha ?? ""] ?? [
+          change("src/x.ts"),
         ],
-        diff_refs: liveMr.diff_refs,
+        diff_refs,
       });
+    }
+    if (p.endsWith("/repository/compare"))
+      return json({ compare_timeout: false, diffs: options.compare ?? [] });
     if (p.endsWith("/notes/20")) return json(trigger);
     if (p.endsWith("/notes/99") && req.method === "GET")
-      return json(note(99, DROID_TRACKING_MARKER));
+      return json(
+        notes.find((n) => n.id === 99) ?? note(99, DROID_TRACKING_MARKER),
+      );
     if (p.endsWith("/notes") && req.method === "GET") return json(notes);
     if (p.endsWith("/notes") && req.method === "POST") {
       const created = note(99, req.body.body);
       notes.push(created);
       return json(created);
     }
-    if (/\/notes\/\d+$/.test(p) && req.method === "PUT")
-      return json(note(99, req.body.body));
+    if (/\/notes\/\d+$/.test(p) && req.method === "PUT") {
+      const updated = note(Number(p.split("/").at(-1)), req.body.body);
+      const index = notes.findIndex((n) => n.id === updated.id);
+      if (index >= 0) notes[index] = updated;
+      return json(updated);
+    }
     if (p.endsWith("/discussions") && req.method === "GET") return json([]);
     if (p.endsWith("/discussions") && req.method === "POST")
       return json({
@@ -634,5 +651,107 @@ describe("hosted GitLab security-only automatic reviews", () => {
         reason: "Not a security finding in a security-only review",
       }),
     ]);
+  });
+});
+describe("hosted GitLab review coverage by scope", () => {
+  const NEW = "d".repeat(40);
+  const SECURITY_ONLY = {
+    AUTOMATIC_REVIEW: "false",
+    AUTOMATIC_SECURITY_REVIEW: "true",
+  };
+  const GENERAL = {
+    AUTOMATIC_REVIEW: "true",
+    AUTOMATIC_SECURITY_REVIEW: "false",
+  };
+
+  /** before, a session that found nothing, and after, as gitlab/run-review.sh runs them. */
+  async function reviewRun(env: Record<string, string>) {
+    delete process.env.DROID_SECURITY_ONLY;
+    hostedEnv({
+      REVIEW_POST_RESULTS_PATH: path.join(tmp, "results.json"),
+      DROID_PASS1_LOG: path.join(tmp, "none"),
+      DROID_PASS2_LOG: path.join(tmp, "none"),
+      ...env,
+    });
+    const state = await prepared();
+    if (!state.shouldRunReview) return { state, diff: null };
+    const diff = await fs.readFile(state.diffPath, "utf8");
+    const resolved = await fs.readFile(
+      process.env.DROID_RESOLVED_ENV_FILE!,
+      "utf8",
+    );
+    for (const name of ["DROID_SECURITY_ONLY", "DROID_REVIEW_HEAD_SHA"])
+      process.env[name] = new RegExp(`export ${name}='([^']*)'`).exec(
+        resolved,
+      )?.[1];
+    await fs.writeFile(
+      state.validatedPath,
+      JSON.stringify({ meta: { headSha: state.headSha }, results: [] }),
+    );
+    await postRun();
+    await finalizeRun();
+    return { state, diff };
+  }
+
+  it("reviews a head again in full for a general review after a security-only one", async () => {
+    fakeGitlab();
+    expect((await reviewRun(SECURITY_ONLY)).state.shouldRunReview).toBe(true);
+
+    const general = await reviewRun(GENERAL);
+    expect(general.state.shouldRunReview).toBe(true);
+    expect(general.diff).toContain("src/x.ts");
+
+    // Each scope still skips a head it has covered.
+    expect((await reviewRun(GENERAL)).state.reason).toContain(
+      "No new changes since",
+    );
+    expect((await reviewRun(SECURITY_ONLY)).state.reason).toContain(
+      "No new changes since",
+    );
+  });
+
+  it("reviews the whole merge request in a general review after a security-only review of an older head", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    expect((await reviewRun(SECURITY_ONLY)).state.shouldRunReview).toBe(true);
+    options.head = NEW;
+
+    const general = await reviewRun({ ...GENERAL, GITLAB_HEAD_SHA: NEW });
+    expect(general.diff).toContain("src/x.ts");
+    expect(general.diff).toContain("src/y.ts");
+
+    // A security-only review still reviews only what is new to it.
+    const security = await reviewRun({
+      ...SECURITY_ONLY,
+      GITLAB_HEAD_SHA: NEW,
+    });
+    expect(security.diff).toContain("src/y.ts");
+    expect(security.diff).not.toContain("src/x.ts");
+  });
+
+  it("counts an incremental review with security as security coverage only from a head security covered", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    expect((await reviewRun(GENERAL)).state.shouldRunReview).toBe(true);
+    options.head = NEW;
+    const withSecurity = await reviewRun({
+      AUTOMATIC_REVIEW: "true",
+      AUTOMATIC_SECURITY_REVIEW: "true",
+      GITLAB_HEAD_SHA: NEW,
+    });
+    expect(withSecurity.diff).not.toContain("src/x.ts");
+
+    const security = await reviewRun({
+      ...SECURITY_ONLY,
+      GITLAB_HEAD_SHA: NEW,
+    });
+    expect(security.state.shouldRunReview).toBe(true);
+    expect(security.diff).toContain("src/x.ts");
   });
 });

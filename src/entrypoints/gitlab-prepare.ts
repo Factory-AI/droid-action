@@ -470,8 +470,17 @@ async function run(): Promise<void> {
   const fullReview = Boolean(
     command?.securityFull || command?.command?.fullReview,
   );
+  // A security-only review reports no correctness findings, so it covers code
+  // only for later security-only reviews; head and diffHash stay the general
+  // review's. A review that includes security covers both.
+  const covered = securityOnly
+    ? {
+        head: previous?.securityReviewedHead ?? "",
+        diffHash: previous?.securityDiffHash,
+      }
+    : { head: previous?.head ?? "", diffHash: previous?.diffHash };
   const plan = planIncrementalReview({
-    state: previous,
+    state: previous && { ...previous, head: covered.head },
     head: mr.diff_refs.head_sha,
     full: fullReview,
     automatic,
@@ -484,7 +493,7 @@ async function run(): Promise<void> {
       : mr.draft && automatic && !config.review_drafts
         ? "draft MR. Comment @droid review to run anyway."
         : plan.skipReason;
-  const eventAction = previous?.head ? "synchronize" : "opened";
+  const eventAction = covered.head ? "synchronize" : "opened";
   if (!skipReason)
     skipReason =
       automaticReviewSkipReason({
@@ -503,8 +512,8 @@ async function run(): Promise<void> {
       incrementalUsed: false,
       empty: false,
       hash: diffHash,
-      previousHash: previous?.diffHash,
-      previousHead: previous?.head,
+      previousHash: covered.diffHash,
+      previousHead: covered.head || undefined,
     });
   let selectedChanges = fullChanges;
   if (!skipReason && plan.incrementalBaseSha) {

@@ -417,6 +417,10 @@ needs and the files they write. Notable differences from the CI template:
   `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that git
   process sees, never in the clone's config.
 - `validate` never receives `GITLAB_TOKEN`.
+- `after` can be retried. Attempts for one `RUNNER_TEMP` run one at a
+  time, so overlapping retries post the review once; an attempt waits up to
+  `GITLAB_AFTER_LOCK_WAIT_SECONDS` (default 900) for another to finish and
+  fails without posting if it does not.
 - As in the GitHub action, `AUTOMATIC_SECURITY_REVIEW=true` with
   `AUTOMATIC_REVIEW=false` runs a security-only review of each merge request
   event, posting only security findings. Left unset,
