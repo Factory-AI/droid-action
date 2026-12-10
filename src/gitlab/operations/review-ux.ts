@@ -1,5 +1,5 @@
 import { GitlabApiError, type GitlabClient } from "../api/client";
-import type { GitlabDiscussion, GitlabMr } from "../types";
+import type { GitlabDiscussion, GitlabMr, GitlabMrChanges } from "../types";
 import {
   findReviewSummaryRange,
   decodeFindingMarker,
@@ -16,6 +16,7 @@ import {
 } from "../../core/review/render";
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
+import { changedFindingCandidates } from "../../core/review/incremental";
 import { findOwnTrackingNote } from "./post-target";
 import { isGitlabHosted } from "../context";
 
@@ -122,6 +123,79 @@ export function stateFinding(finding: ReviewFinding): ReviewStateFinding {
   };
 }
 
+/**
+ * Compares each head with the current head at most once, so a covered-head
+ * comparison and an anchor group sharing that head make one request.
+ */
+export function headComparer(
+  client: GitlabClient,
+  projectId: string | number,
+  diffRefs: GitlabMrChanges["diff_refs"],
+): (from: string) => Promise<GitlabMrChanges> {
+  const comparisons = new Map<string, Promise<GitlabMrChanges>>();
+  return (from) => {
+    let comparison = comparisons.get(from);
+    if (!comparison) {
+      comparison = client
+        .compare(projectId, from, diffRefs.head_sha)
+        .then((result) => {
+          if (result.compare_timeout)
+            throw new Error("Incremental comparison timed out");
+          return { changes: result.diffs, diff_refs: diffRefs };
+        });
+      comparisons.set(from, comparison);
+    }
+    return comparison;
+  };
+}
+
+/**
+ * General and security reviews advance separate heads, so a retained
+ * finding's coordinates belong to the head that last reported it, which need
+ * not be the head this run's review diff starts from. Each open finding is
+ * checked against the diff from its own head; a failed comparison skips only
+ * the findings anchored there.
+ */
+export async function changedRetainedFindings(options: {
+  findings: ReviewStateFinding[];
+  discussions: GitlabDiscussion[];
+  userId: number;
+  coveredHead: string;
+  currentHead: string;
+  diffFrom: (head: string) => Promise<string>;
+}): Promise<ReviewFinding[]> {
+  const markerHeads = new Map<string, string>();
+  for (const discussion of options.discussions) {
+    const owned = discussionFinding(discussion, options.userId);
+    if (owned?.marker.head) markerHeads.set(owned.marker.id, owned.marker.head);
+  }
+  const open = options.findings
+    .filter((entry) => entry.state === "open")
+    .map(findingFromState);
+  const byAnchor = new Map<string, ReviewFinding[]>();
+  for (const finding of open) {
+    const anchor =
+      finding.anchorHead ?? markerHeads.get(finding.id) ?? options.coveredHead;
+    if (!anchor || anchor === options.currentHead) continue;
+    const group = byAnchor.get(anchor) ?? [];
+    group.push(finding);
+    byAnchor.set(anchor, group);
+  }
+  const changed = new Set<string>();
+  for (const [anchor, group] of byAnchor) {
+    try {
+      const diff = await options.diffFrom(anchor);
+      for (const finding of changedFindingCandidates(group, diff))
+        changed.add(finding.id);
+    } catch (error) {
+      warnCapability(
+        "fixed-finding eligibility (auto-resolution skipped)",
+        error,
+      );
+    }
+  }
+  return open.filter((finding) => changed.has(finding.id));
+}
 export function renderGitlabSummary(input: ReviewRenderInput): string {
   try {
     return renderReviewSummary({ ...input, platform: "gitlab" });

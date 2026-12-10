@@ -54,17 +54,16 @@ import {
 } from "../core/review/render";
 import type { ReviewFinding } from "../core/review/validated/types";
 import {
+  changedRetainedFindings,
   discussionFinding,
   findingFromState,
+  headComparer,
   loadReviewMemory,
   resolveFixedDiscussions,
   stateFinding,
   warnCapability,
 } from "../gitlab/operations/review-ux";
-import {
-  changedFindingCandidates,
-  reconcileFindings,
-} from "../core/review/incremental";
+import { reconcileFindings } from "../core/review/incremental";
 import { buildDiffContent } from "../gitlab/data/review-artifacts";
 import { enrichReviewSummary } from "../core/review/validated/metadata";
 import { isMissingFile } from "../gitlab/operations/review-ux";
@@ -558,7 +557,6 @@ async function run(): Promise<void> {
   let resolved: ReviewFinding[] = [];
   const fullChanges = await client.getMrChanges(projectId, mrIid);
   let actualChanges = fullChanges;
-  const eligibleFixedIds = new Set<string>();
   let discussions: Awaited<ReturnType<GitlabClient["listDiscussions"]>> = [];
   try {
     discussions = await client.listDiscussions(projectId, mrIid);
@@ -608,69 +606,26 @@ async function run(): Promise<void> {
       }),
     );
   }
-  const currentHead = mr.diff_refs.head_sha;
-  const comparisons = new Map<
-    string,
-    Promise<Awaited<ReturnType<GitlabClient["compare"]>>>
-  >();
-  const compareToCurrent = (from: string) => {
-    let comparison = comparisons.get(from);
-    if (!comparison) {
-      comparison = client
-        .compare(projectId, from, currentHead)
-        .then((result) => {
-          if (result.compare_timeout)
-            throw new Error("Incremental comparison timed out");
-          return result;
-        });
-      comparisons.set(from, comparison);
-    }
-    return comparison;
-  };
-  if (coveredHead && coveredHead !== currentHead) {
+  const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
+  if (coveredHead && coveredHead !== mr.diff_refs.head_sha) {
     try {
-      const comparison = await compareToCurrent(coveredHead);
-      actualChanges = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      actualChanges = await compareToCurrent(coveredHead);
     } catch (error) {
       warnCapability("incremental comparison (using the full MR diff)", error);
     }
   }
-  // General and security reviews advance separate heads, so a retained
-  // finding's coordinates belong to the head that last reported it, which
-  // need not be the head this run's review diff starts from.
-  const markerHeads = new Map<string, string>();
-  for (const discussion of discussions) {
-    const owned = discussionFinding(discussion, memory.user.id);
-    if (owned?.marker.head) markerHeads.set(owned.marker.id, owned.marker.head);
-  }
-  const openByAnchor = new Map<string, ReviewFinding[]>();
-  for (const entry of previous.findings) {
-    if (entry.state !== "open") continue;
-    const open = findingFromState(entry);
-    const anchor = open.anchorHead ?? markerHeads.get(open.id) ?? coveredHead;
-    if (!anchor || anchor === currentHead) continue;
-    const group = openByAnchor.get(anchor) ?? [];
-    group.push(open);
-    openByAnchor.set(anchor, group);
-  }
-  for (const [anchor, open] of openByAnchor) {
-    try {
-      const comparison = await compareToCurrent(anchor);
-      const changed = changedFindingCandidates(
-        open,
-        buildDiffContent({
-          changes: comparison.diffs,
-          diff_refs: mr.diff_refs,
-        }),
-      );
-      for (const f of changed) eligibleFixedIds.add(f.id);
-    } catch (error) {
-      warnCapability(
-        "fixed-finding eligibility (auto-resolution skipped)",
-        error,
-      );
-    }
-  }
+  const eligibleFixedIds = new Set(
+    (
+      await changedRetainedFindings({
+        findings: previous.findings,
+        discussions,
+        userId: memory.user.id,
+        coveredHead,
+        currentHead: mr.diff_refs.head_sha,
+        diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
+      })
+    ).map((f) => f.id),
+  );
   const reviewChanges =
     state.fullReview || !config.review_incremental
       ? fullChanges

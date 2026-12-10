@@ -61,7 +61,6 @@ import {
 } from "../core/review/config";
 import {
   planIncrementalReview,
-  changedFindingCandidates,
   identicalReviewDiffSkipReason,
 } from "../core/review/incremental";
 import { createHash } from "node:crypto";
@@ -69,8 +68,10 @@ import { DroidRunType, resolveTagRunType } from "../run-type";
 import type { ReviewState } from "../core/review/markers";
 import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import {
+  changedRetainedFindings,
   descriptionWithReview,
   findingFromState,
+  headComparer,
   loadReviewMemory,
   reconcileDiscussionState,
   renderGitlabSummary,
@@ -442,11 +443,13 @@ async function run(): Promise<void> {
   Object.assign(process.env, reviewConfigEnvironment(config));
   context.inputs.reviewDepth = config.review_depth;
   let previous = memory.state;
+  let discussions: Awaited<ReturnType<GitlabClient["listDiscussions"]>> = [];
   if (previous) {
     try {
+      discussions = await client.listDiscussions(projectId, mrIid);
       previous = reconcileDiscussionState(
         previous,
-        await client.listDiscussions(projectId, mrIid),
+        discussions,
         memory.user.id,
       );
     } catch (error) {
@@ -516,23 +519,18 @@ async function run(): Promise<void> {
       previousHead: covered.head || undefined,
     });
   let selectedChanges = fullChanges;
+  const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
   if (!skipReason && plan.incrementalBaseSha) {
     try {
-      const comparison = await client.compare(
-        projectId,
-        plan.incrementalBaseSha,
-        mr.diff_refs.head_sha,
-      );
-      if (comparison.compare_timeout)
-        throw new Error("incremental compare timed out");
+      const comparison = await compareToCurrent(plan.incrementalBaseSha);
       selectedChanges = {
-        changes: comparison.diffs,
+        changes: comparison.changes,
         diff_refs: fullChanges.diff_refs,
       };
       skipReason = identicalReviewDiffSkipReason({
         full: fullReview,
         incrementalUsed: true,
-        empty: !comparison.diffs.length,
+        empty: !comparison.changes.length,
         hash: diffHash,
         previousHead: plan.incrementalBaseSha,
       });
@@ -708,12 +706,14 @@ async function run(): Promise<void> {
       noteTrust,
     });
     if (previous) {
-      const eligible = changedFindingCandidates(
-        previous.findings
-          .filter((f) => f.state === "open")
-          .map(findingFromState),
-        buildDiffContent(selectedChanges),
-      );
+      const eligible = await changedRetainedFindings({
+        findings: previous.findings,
+        discussions,
+        userId: memory.user.id,
+        coveredHead: covered.head,
+        currentHead: mr.diff_refs.head_sha,
+        diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
+      });
       await fs.writeFile(
         path.join(promptsDir(), "previous_findings.json"),
         JSON.stringify(
