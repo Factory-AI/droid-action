@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import shape from "../../fixtures/review-state-long-pr-shape.json";
+import shapeA from "../../fixtures/review-state-long-pr-shape-a.json";
+import shapeB from "../../fixtures/review-state-long-pr-shape-b.json";
 import {
   decodeReviewState,
   encodeReviewState,
@@ -29,9 +31,31 @@ const text = (length: number, seed: string) =>
 const url = (n: number) =>
   `https://github.com/example/repo/pull/7#discussion_r${4619948510 + n}`;
 
-/** Rebuilds the real long-PR state: same counts, states, field lengths, and thread fields. */
-function longPrState(): ReviewState {
-  const findings: ReviewStateFinding[] = shape.findings.map((item, i) => {
+type StateShape = {
+  reviewed: number;
+  autoRunCount: number;
+  findings: Array<{
+    state: string;
+    sev: string;
+    id: number;
+    title: number;
+    body: number;
+    prompt?: number;
+    path: number;
+    line: number | null;
+    cat: string;
+    security?: boolean;
+    side: string;
+    outside: boolean;
+    fixedIn: boolean;
+    pending: string | null;
+    thread: boolean;
+  }>;
+};
+
+/** Rebuilds a real review state: same counts, states, field lengths, and thread fields. */
+function stateFromShape(source: StateShape): ReviewState {
+  const findings: ReviewStateFinding[] = source.findings.map((item, i) => {
     const id = `f-${i}-${"x".repeat(Math.max(0, item.id - 3 - String(i).length))}`;
     const finding: ReviewFinding = {
       ...normalizeFinding({
@@ -39,10 +63,14 @@ function longPrState(): ReviewState {
         title: text(item.title, `Title${i}`),
         severity: item.sev,
         category: item.cat,
+        security: item.security === true,
         path: text(item.path, `src/p${i}`).replace(/ /g, "_"),
         line: item.line,
         side: item.side,
         body: text(item.body, `Body${i}`),
+        ...(item.prompt
+          ? { agent_prompt: text(item.prompt, `Prompt${i}`) }
+          : {}),
         outside_diff: item.outside,
       }),
       state: item.state as ReviewFinding["state"],
@@ -50,6 +78,7 @@ function longPrState(): ReviewState {
       ...(item.thread
         ? { threadUrl: url(i), threadId: `PRRT_kwDOM5mLFc65K${i}` }
         : {}),
+      ...(item.fixedIn ? { fixedIn: "a".repeat(40) } : {}),
       ...(item.pending === "resolve"
         ? { pendingThreadAction: "resolve" as const, fixedIn: "a".repeat(40) }
         : {}),
@@ -73,12 +102,16 @@ function longPrState(): ReviewState {
     head: "1".repeat(40),
     base: "2".repeat(40),
     diffHash: "d".repeat(64),
-    reviewed: Array.from({ length: shape.reviewed }, (_, i) =>
+    reviewed: Array.from({ length: source.reviewed }, (_, i) =>
       String(i).repeat(40).slice(0, 40),
     ),
-    autoRunCount: shape.autoRunCount,
+    autoRunCount: source.autoRunCount,
     findings,
   };
+}
+
+function longPrState(): ReviewState {
+  return stateFromShape(shape);
 }
 
 /** A later round like the one that failed: 13 new findings, a P1 and a P2 outside the diff. */
@@ -705,5 +738,51 @@ describe("failed summaries never hide findings", () => {
       expect(summary).not.toContain("listed below");
       expect(summary).not.toContain("without an inline comment");
     }
+  });
+});
+
+describe("real long-PR shapes that failed with the output-limit error", () => {
+  for (const [name, source, closed, threadless] of [
+    ["shape A", shapeA, 60, 0],
+    ["shape B", shapeB, 50, 3],
+  ] as const)
+    it(`keeps every record of ${name} when its open findings are rendered again`, () => {
+      const state = stateFromShape(source);
+      const closedRecords = state.findings.filter((f) => f.state !== "open");
+      expect(closedRecords).toHaveLength(closed);
+      expect(
+        closedRecords.filter((f) => f.threadId === undefined),
+      ).toHaveLength(threadless);
+      const findings = stateFindings({
+        ...state,
+        findings: state.findings.filter((f) => f.state === "open"),
+      });
+      const summary = renderReviewSummary({
+        state: "findings",
+        head: HEAD,
+        repositoryUrl: "https://github.com/example/repo",
+        findings,
+        reviewState: { ...state, head: HEAD },
+      });
+      expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+      expect(summary).not.toContain("shortened to fit the output limit");
+      expect(summary).not.toContain("couldn't finish this review");
+      const ids = new Set(
+        decodeReviewState(summary)!.findings.map((f) => f.id),
+      );
+      for (const item of state.findings) expect(ids.has(item.id)).toBe(true);
+    });
+
+  it("keeps every record of shape A with a new round added", () => {
+    const state = stateFromShape(shapeA);
+    // Ten heavy findings still leave room for every record; a larger round
+    // drops the oldest thread-backed closed records, as tested above.
+    const findings = newRound().slice(0, 10);
+    const summary = renderReviewSummary(summaryInput(state, findings));
+    expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(summary).not.toContain("shortened to fit the output limit");
+    const ids = new Set(decodeReviewState(summary)!.findings.map((f) => f.id));
+    for (const item of state.findings) expect(ids.has(item.id)).toBe(true);
+    for (const finding of findings) expect(ids.has(finding.id)).toBe(true);
   });
 });
