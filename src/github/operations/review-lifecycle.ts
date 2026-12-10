@@ -46,7 +46,10 @@ import {
   reviewConfigFromEnvironment,
 } from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
-import { fixedReplyBody } from "../../core/review/state-retention";
+import {
+  fixedReplyBody,
+  identityOnlyState,
+} from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
 import { isPermissionError } from "./review-checks";
@@ -1154,12 +1157,12 @@ export async function finishReviewLifecycle(options: {
   )
     run.state.securityReviewedHead = run.head;
   const warn = lifecycleWarning(run);
-  let summary: string;
+  let summary: string | undefined;
   try {
     summary = redactCredentials(renderReviewSummary(input));
   } catch (error) {
     run.state = run.previousState || { head: "", findings: [] };
-    input = {
+    const failedInput: ReviewRenderInput = {
       state: "failed",
       head: run.head,
       base: run.base,
@@ -1173,11 +1176,41 @@ export async function finishReviewLifecycle(options: {
       ),
       jobUrl: input.jobUrl,
     };
-    summary = redactCredentials(renderReviewSummary(input));
+    // Each fallback carries less: first without the findings list, then with
+    // only each record's identity. Whatever happens, the check run below
+    // still completes on the smallest failed input.
+    for (const candidate of [
+      failedInput,
+      { ...failedInput, findings: undefined },
+      {
+        state: "failed" as const,
+        head: run.head,
+        base: run.base,
+        error: failedInput.error,
+        jobUrl: failedInput.jobUrl,
+        reviewState: identityOnlyState(run.state),
+      },
+    ]) {
+      input = candidate;
+      try {
+        summary = redactCredentials(renderReviewSummary(candidate));
+        break;
+      } catch {}
+    }
+    if (summary === undefined)
+      core.warning(
+        "Droid could not render a failed review summary; the summary comment was left unchanged.",
+      );
   }
   const config = reviewConfigFromEnvironment();
   let terminalWriteAttempted = false;
-  if (run.commentId && !run.superseded && config.review_summary !== "off")
+  const rendered = summary;
+  if (
+    rendered !== undefined &&
+    run.commentId &&
+    !run.superseded &&
+    config.review_summary !== "off"
+  )
     await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
@@ -1189,7 +1222,7 @@ export async function finishReviewLifecycle(options: {
         repo: run.repo,
         comment_id: run.commentId,
         body: fitReviewOutput(
-          { ...input, reviewState: decodeReviewState(summary) || run.state },
+          { ...input, reviewState: decodeReviewState(rendered) || run.state },
           (value) =>
             `${
               config.review_summary === "description"
@@ -1199,7 +1232,11 @@ export async function finishReviewLifecycle(options: {
         ),
       });
     }, warn);
-  if (!run.superseded && config.review_summary === "description")
+  if (
+    rendered !== undefined &&
+    !run.superseded &&
+    config.review_summary === "description"
+  )
     await publishDescriptionSummary(options.octokit, run, input);
   const last = run.steps.at(-1);
   if (last?.status === "running") {
@@ -1240,20 +1277,36 @@ export async function finishReviewLifecycle(options: {
       }))
         ? "failure"
         : "neutral";
-  const output = renderCheckRun({
-    ...input,
-    phase: "completed",
-    steps: run.steps,
-  });
+  let output: ReturnType<typeof renderCheckRun>;
+  try {
+    output = renderCheckRun({
+      ...input,
+      phase: "completed",
+      steps: run.steps,
+    });
+  } catch {
+    core.warning("Droid could not render the review check details.");
+    output = {
+      title: input.state === "failed" ? "Review failed" : "Review finished",
+      summary: "Droid could not render the details of this review.",
+      text: "",
+    };
+  }
   if (
     config.review_summary === "off" &&
     input.findings?.some((finding) => finding.outside_diff)
   )
-    output.text = fitReviewOutput(
-      { ...input, reviewState: undefined, previousBody: undefined },
-      (candidate) =>
-        `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
-    );
+    try {
+      output.text = fitReviewOutput(
+        { ...input, reviewState: undefined, previousBody: undefined },
+        (candidate) =>
+          `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
+      );
+    } catch {
+      core.warning(
+        "Droid could not add findings without an inline comment to the review check.",
+      );
+    }
   await updateReviewCheck({
     octokit: checkClient(options.octokit),
     owner: run.owner,
@@ -1318,10 +1371,14 @@ export async function finishReviewLifecycle(options: {
       }, warn);
   }
   if (process.env.GITHUB_STEP_SUMMARY)
-    await fs.appendFile(
-      process.env.GITHUB_STEP_SUMMARY,
-      `${redactCredentials(renderStepSummary(input))}\n`,
-    );
+    try {
+      await fs.appendFile(
+        process.env.GITHUB_STEP_SUMMARY,
+        `${redactCredentials(renderStepSummary(input))}\n`,
+      );
+    } catch {
+      core.warning("Droid could not write the job step summary.");
+    }
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);

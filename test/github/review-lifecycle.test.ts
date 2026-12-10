@@ -26,6 +26,8 @@ import {
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
 import { GITHUB_SERVER_URL } from "../../src/github/api/config";
 import type { ReviewRenderInput } from "../../src/core/review/render/types";
+import * as render from "../../src/core/review/render";
+import { ReviewOutputBudgetError } from "../../src/core/review/render";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -2032,6 +2034,160 @@ describe("review lifecycle production boundaries", () => {
         .filter((call) => call.method === "reactionCreate")
         .map((call) => call.input.content),
     ).toEqual(["eyes"]);
+  });
+  describe("failed summary fallbacks", () => {
+    const security = () =>
+      finding({
+        id: "f-sec",
+        title: "Tokens are logged in plain text",
+        category: "security",
+        security: true,
+        path: "src/log.ts",
+      });
+    const outside = () =>
+      ({
+        ...finding({
+          id: "f-out",
+          title: "Retries drop the original request body",
+          line: null,
+          outside_diff: true,
+        }),
+        state: "open" as const,
+      }) as const;
+    /** Lets the first `failures` summary renders throw, then calls through. */
+    function failFirst(failures: number) {
+      const original = render.renderReviewSummary;
+      let calls = 0;
+      return spyOn(render, "renderReviewSummary").mockImplementation(
+        (input) => {
+          if (calls++ < failures) throw new ReviewOutputBudgetError();
+          return original(input);
+        },
+      );
+    }
+    async function finishFailing(failures: number) {
+      const f = fixture([finding(), security()]);
+      f.setMemoryState("resolved", { fixedIn: OLD });
+      await f.prepare();
+      f.calls.length = 0;
+      const spy = failFirst(failures);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      return { f, spy };
+    }
+    const checkUpdate = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input;
+
+    it("drops the findings list but keeps every lifecycle field when the list does not fit", async () => {
+      process.env.FACTORY_AUTOMATION = "true";
+      const { f } = await finishFailing(2);
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).not.toContain("without an inline comment");
+      const state = decodeReviewState(body)!;
+      const fixed = state.findings.find((item) => item.id === "f-known");
+      expect(fixed?.state).toBe("resolved");
+      expect(fixed?.finding?.fixedIn).toBe(OLD);
+      expect(
+        state.findings.find((item) => item.id === "f-sec")?.finding?.security,
+      ).toBe(true);
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps only identities when nothing larger fits", async () => {
+      const { f } = await finishFailing(3);
+      const state = decodeReviewState(f.body())!;
+      const fixed = state.findings.find((item) => item.id === "f-known");
+      expect(fixed?.state).toBe("resolved");
+      expect(fixed?.title).toBe("Requests lose their timeout");
+      expect(fixed?.path).toBe("src/x.ts");
+      expect(fixed?.finding?.fixedIn).toBeUndefined();
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("still completes the check when no failed summary renders", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      const { f } = await finishFailing(Number.POSITIVE_INFINITY);
+      expect(
+        f.calls.some(
+          (call) =>
+            call.method === "updateComment" || call.method === "createComment",
+        ),
+      ).toBe(false);
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "neutral",
+        output: { title: "Review failed" },
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps the plain check text when the summary-off findings list cannot render", async () => {
+      process.env.REVIEW_SUMMARY = "off";
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      // Only the combined check text renders without review state.
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (!input.reviewState) throw new Error("render failed");
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      const update = checkUpdate(f);
+      expect(update?.status).toBe("completed");
+      expect(update?.output.text).not.toContain(
+        "Retries drop the original request body",
+      );
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("completes the review when the step summary cannot render", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(render, "renderStepSummary").mockImplementation(() => {
+        throw new Error("render failed");
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "clean", findings: [] },
+      });
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("completes a failed review when the check details cannot render", async () => {
+      process.env.FACTORY_AUTOMATION = "true";
+      const f = fixture([]);
+      await f.prepare();
+      f.calls.length = 0;
+      spyOn(render, "renderCheckRun").mockImplementation(() => {
+        throw new Error("render failed");
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "failed", error: "droid exec exited with status 1" },
+      });
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        output: {
+          title: "Review failed",
+          summary: "Droid could not render the details of this review.",
+        },
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
   });
   describe("restoring a resolved finding missing from state", () => {
     const DROID = {
