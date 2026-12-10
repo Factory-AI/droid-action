@@ -98,6 +98,7 @@ function fakeGitlab(
     draft?: boolean;
     command?: string;
     actorBot?: boolean;
+    actorLookupFails?: boolean;
     head?: string | null;
   } = {},
 ) {
@@ -117,6 +118,8 @@ function fakeGitlab(
     // As GitLab does, only the single-user endpoint says whether it is a bot.
     if (p === "/api/v4/users")
       return json([{ id: 9, username: url.searchParams.get("username") }]);
+    if (p === "/api/v4/users/9" && options.actorLookupFails)
+      return json({ message: "403 Forbidden" }, 403);
     if (p === "/api/v4/users/9")
       return json({
         id: 9,
@@ -452,6 +455,13 @@ describe("hosted GitLab actors", () => {
     expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 
+  it("opens nothing when it cannot tell whether the actor is a bot", async () => {
+    fakeGitlab({ actorLookupFails: true });
+    hostedEnv({ GITLAB_ACTOR: "release-automation" });
+    await expect(prepared()).rejects.toThrow();
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
   it("runs for a bot only when ALLOWED_BOTS names it", async () => {
     fakeGitlab({ actorBot: true });
     hostedEnv({ GITLAB_ACTOR: "renovate" });
@@ -477,6 +487,13 @@ describe("hosted GitLab heads", () => {
     fakeGitlab({ head: null });
     hostedEnv({ GITLAB_MR_REF_WAIT_SECONDS: "0" });
     await expect(prepared()).rejects.toThrow("has not computed");
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  it("refuses a wait that is not whole seconds before opening a review", async () => {
+    fakeGitlab();
+    hostedEnv({ GITLAB_MR_REF_WAIT_SECONDS: "0.5" });
+    await expect(prepared()).rejects.toThrow("whole number of seconds");
     expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 

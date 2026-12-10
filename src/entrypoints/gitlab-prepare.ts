@@ -259,8 +259,13 @@ async function hostedStaleHeadReason(
   mrIid: number,
   expected: string,
 ): Promise<string | null> {
-  const wait = Number(process.env.GITLAB_MR_REF_WAIT_SECONDS || 60);
-  const deadline = Date.now() + (Number.isFinite(wait) ? wait : 60) * 1000;
+  const raw = process.env.GITLAB_MR_REF_WAIT_SECONDS || "60";
+  // The same whole seconds gitlab/run-review.sh accepts for its ref wait.
+  if (!/^\d+$/.test(raw))
+    throw new Error(
+      "GITLAB_MR_REF_WAIT_SECONDS must be a whole number of seconds.",
+    );
+  const deadline = Date.now() + parseInt(raw, 10) * 1000;
   for (;;) {
     const live = (await client.getMr(projectId, mrIid)).diff_refs?.head_sha;
     if (live)
@@ -370,10 +375,9 @@ async function run(): Promise<void> {
 
   if (context.hosted && context.user.login) {
     const username = context.user.login;
-    const actor = await client.findUserByUsername(username).catch((error) => {
-      warnCapability("event actor lookup", error);
-      return null;
-    });
+    // No fallback on failure: only the profile says a custom-named user is a
+    // bot, and a bot ALLOWED_BOTS leaves out must not open a review.
+    const actor = await client.findUserByUsername(username);
     const actorSkip = hostedActorSkipReason(
       context.hosted,
       actor ?? { username },
