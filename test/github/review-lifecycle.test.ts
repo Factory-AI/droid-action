@@ -2068,6 +2068,173 @@ describe("review lifecycle production boundaries", () => {
       input: { state: "clean" },
     });
     expect(core.warning).toHaveBeenCalledTimes(1);
+    expect((core.warning as any).mock.calls[0]?.[0]).toContain("checks: write");
+  });
+  it("warns explicitly about missing checks: write on HTTP 403 check creation", async () => {
+    const f = fixture([]);
+    const denied = Object.assign(
+      new Error("Resource not accessible by integration"),
+      { status: 403 },
+    );
+    spyOn(f.octokit.rest.checks, "create").mockRejectedValue(denied);
+    const prepared = await f.prepare();
+    expect(prepared.run.checkId).toBeUndefined();
+    expect(core.warning).toHaveBeenCalledTimes(1);
+    const message = String((core.warning as any).mock.calls[0]?.[0]);
+    expect(message).toContain("checks: write");
+    expect(message).toContain("HTTP 403");
+    expect(message).not.toContain("may have succeeded remotely");
+  });
+  it("keeps the ambiguous creation warning on rate-limit 403s instead of blaming checks: write", async () => {
+    const f = fixture([]);
+    const rateLimited = Object.assign(new Error("API rate limit exceeded"), {
+      status: 403,
+      response: { headers: { "x-ratelimit-remaining": "0" } },
+    });
+    spyOn(f.octokit.rest.checks, "create").mockRejectedValue(rateLimited);
+    const prepared = await f.prepare();
+    expect(prepared.run.checkId).toBeUndefined();
+    expect(core.warning).toHaveBeenCalledTimes(1);
+    const message = String((core.warning as any).mock.calls[0]?.[0]);
+    expect(message).toContain("may have succeeded remotely");
+    expect(message).not.toContain("checks: write");
+  });
+  it("removes its own eyes reaction when PR head advances without a newer review session", async () => {
+    const f = fixture([]);
+    process.env.GITHUB_RUN_ATTEMPT = "1";
+    const first = await f.prepare("1");
+    expect(first.run.reaction?.id).toBeDefined();
+    // Simulate a new commit pushed to the PR while no newer Droid review run starts.
+    f.setSummary(f.body(), "e".repeat(40));
+    f.calls.length = 0;
+
+    const bound = await loadBoundReviewLifecycle(f.octokit);
+    expect(bound?.superseded).toBe(true);
+    await finishReviewLifecycle({
+      octokit: f.octokit,
+      run: bound!,
+      error: "The run was cancelled.",
+    });
+
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(f.calls.filter((call) => call.method === "reactionCreate")).toEqual(
+      [],
+    );
+    expect(f.calls.filter((call) => call.method === "updateComment")).toEqual(
+      [],
+    );
+  });
+  it("adopts and cleans up shared eyes when a newer run supersedes an active review session with HTTP 200", async () => {
+    const f = fixture([]);
+    const first = await f.prepare("1");
+    const sharedReactionId = first.run.reaction!.id;
+
+    // When Run 2 starts while Run 1 is still active, GitHub returns 200 for the
+    // existing bot eyes reaction instead of 201.
+    spyOn(f.octokit.rest.reactions, "createForIssue").mockResolvedValueOnce({
+      status: 200,
+      data: { id: sharedReactionId },
+    } as any);
+    const second = await f.prepare("2");
+    expect(second.run.reaction).toEqual({
+      id: sharedReactionId,
+      kind: "issue",
+      targetId: 7,
+    });
+
+    // Run 1 finishes after Run 2 took over: Run 1 must leave shared eyes untouched.
+    f.calls.length = 0;
+    await finishReviewLifecycle({
+      octokit: f.octokit,
+      run: first.run,
+      error: "Cancelled by newer run",
+    });
+    expect(f.calls.filter((call) => /reaction/.test(call.method))).toEqual([]);
+
+    // Run 2 later finishes (even on failure/cancellation): Run 2 deletes shared eyes.
+    f.calls.length = 0;
+    await finishReviewLifecycle({
+      octokit: f.octokit,
+      run: second.run,
+      error: "Run 2 failed",
+    });
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(
+      f.calls.find((call) => call.method === "reactionDelete")?.input
+        .reaction_id,
+    ).toBe(sharedReactionId);
+  });
+  it("does not add an eyes reaction if creating the summary comment fails", async () => {
+    const f = fixture();
+    spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+      data: [],
+    } as any);
+    spyOn(f.octokit.rest.issues, "createComment").mockRejectedValue(
+      Object.assign(new Error("Forbidden"), { status: 403 }),
+    );
+    const prepared = await f.prepare();
+    expect(prepared.run.commentId).toBe(0);
+    expect(prepared.run.reaction).toBeUndefined();
+    expect(f.calls.filter((call) => call.method === "reactionCreate")).toEqual(
+      [],
+    );
+  });
+  it("records skipped validation and posts clean verdict when Pass 2 is short-circuited", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    const promptsDir = join(process.env.RUNNER_TEMP!, "droid-prompts");
+    await mkdir(promptsDir, { recursive: true });
+    await writeFile(join(promptsDir, "pr.diff"), DIFF);
+    await writeFile(
+      join(promptsDir, "review_candidates.json"),
+      JSON.stringify({ version: 1, comments: [] }),
+    );
+    const validatedPath = join(promptsDir, "review_validated.json");
+    await writeFile(
+      validatedPath,
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD, shortCircuited: true },
+        results: [],
+        reviewSummary: { body: "No issues found." },
+      }),
+    );
+    process.env.REVIEW_VALIDATED_PATH = validatedPath;
+    process.env.REVIEW_PHASE = "candidates";
+    await lifecyclePhase({ octokit: f.octokit });
+    process.env.REVIEW_PHASE = "validated";
+    await lifecyclePhase({ octokit: f.octokit });
+    process.env.REVIEW_PHASE = "posted";
+    await lifecyclePhase({ octokit: f.octokit });
+
+    await postReview({
+      context: f.context,
+      octokit: f.octokit,
+    });
+
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1)?.input;
+    expect(finalCheck.status).toBe("completed");
+    expect(finalCheck.conclusion).toBe("success");
+    expect(finalCheck.output.summary).toContain("Generated 0 candidates");
+    expect(finalCheck.output.summary).toContain(
+      "Skipped validation, 0 candidates",
+    );
+    expect(f.body()).toContain("Looks good to merge");
+    expect(f.body()).toContain("No issues found.");
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes", "hooray"]);
   });
   it("preserves only trusted incremental markers when the model updates visible progress", () => {
     const state = { head: OLD, findings: [] };
