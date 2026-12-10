@@ -39,6 +39,11 @@ import {
   prepareReviewGuidelines,
   type StoredReviewGuidelines,
 } from "../core/review/artifacts/guidelines";
+import {
+  prepareReviewBaseRef,
+  REVIEW_BASE_REF_ENV,
+} from "../core/review/base-ref";
+import { createGitRunner } from "../utils/git";
 import { generateGitlabReviewCandidatesPrompt } from "../gitlab/prompts/candidates";
 import type { GitlabReviewPromptContext } from "../gitlab/prompts/types";
 import { resolveReviewConfig } from "../utils/review-depth";
@@ -654,7 +659,6 @@ async function run(): Promise<void> {
       ? await prepareReviewGuidelines({
           ref: targetBranch,
           promptsDir: promptsDir(),
-          diffPath: artifacts.diffPath,
           read: (filePath, ref) => client.getRawFile(projectId, filePath, ref),
         })
       : undefined;
@@ -696,6 +700,13 @@ async function run(): Promise<void> {
         DROID_SECURITY_ONLY: command?.security ? "true" : "false",
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
+        // start_sha is the target branch's head for this diff version.
+        [REVIEW_BASE_REF_ENV]:
+          prepareReviewBaseRef(
+            createGitRunner(process.env.CI_PROJECT_DIR || process.cwd()),
+            artifacts.mr.diff_refs?.start_sha,
+            { branch: targetBranch },
+          ) ?? null,
       },
     );
 

@@ -198,7 +198,7 @@ describe("review-artifacts", () => {
   });
 });
 
-it("returns original selected paths without exposing them in prompt artifacts", async () => {
+it("keeps credential-like path segments out of the prompt artifacts", async () => {
   const tempDir = await fsPromises.mkdtemp(
     join(tmpdir(), "droid-review-diff-"),
   );
@@ -221,10 +221,6 @@ it("returns original selected paths without exposing them in prompt artifacts", 
       prNumber: 99,
       title: "Test PR",
       body: "Test body",
-    });
-    expect(result.selectedPaths).toEqual({
-      paths: [`src/${directory}/x.ts`, `src/${directory}/x.ts`],
-      hasChanges: true,
     });
     const diff = await fsPromises.readFile(result.diffPath, "utf8");
     expect(diff).toBe(

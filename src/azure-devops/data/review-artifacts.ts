@@ -16,7 +16,8 @@ import type {
   AdoPullRequest,
   AdoThread,
 } from "../types";
-import { diffCommits, ensureCommit, mergeBase, type GitRunner } from "../git";
+import type { GitRunner } from "../../utils/git";
+import { diffCommits, ensureCommit, mergeBase } from "../git";
 
 export type ExistingComment = {
   threadId: number;

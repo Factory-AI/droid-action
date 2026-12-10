@@ -553,9 +553,9 @@ Additional checks for this codebase:
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
 
-Add a `REVIEW.md` to a directory, for example `frontend/REVIEW.md`, to give both passes additional guidance for changes in that directory and its descendants. A root `REVIEW.md` applies to the whole repository. Global skill guidance still applies; changing a guideline file in the pull request does not change the rules for that review.
+You can also add a `REVIEW.md` file. A root `REVIEW.md` applies to the whole repository; one in a directory, for example `frontend/REVIEW.md`, adds guidance for files in that directory and its descendants. Droid loads these files itself during both passes, alongside the skill above.
 
-The action looks for `REVIEW.md` files only in the root and ancestor directories of paths in the review diff. Renames include both paths, and deletions include the old path. Discovery is limited to 24 distinct lookups, starting at the root and proceeding from shallower to deeper directories, and 32 KiB of directory guidance per review. The existing global skill is not subject to these limits.
+Droid reads `REVIEW.md` files from the base commit of the pull request (on GitLab, merge request), never from the change under review, so a pull request that adds or edits a `REVIEW.md` does not change the rules for its own review. The action fetches that commit and its `REVIEW.md` files into the checkout before the review starts and passes the commit to Droid in `FACTORY_REVIEW_BASE_REF`. If they cannot be fetched, the review runs without `REVIEW.md` guidance rather than read the pull request's copy.
 
 ### Learning guidelines from past reviews
 

@@ -10,8 +10,8 @@ import {
 import {
   CommitNotAvailableError,
   checkoutDetached,
-  createGitRunner,
 } from "../../src/azure-devops/git";
+import { createGitRunner } from "../../src/utils/git";
 import { buildUnifiedDiffIndex } from "../../src/core/review/validated/diff";
 import { createPrRepo, git, tempDir } from "./helpers";
 

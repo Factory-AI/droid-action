@@ -118,6 +118,29 @@ describe("review configuration action wiring", () => {
         expect(step.run).not.toContain("src/entrypoints/");
       }
     });
+    it(`${file} runs every review pass with REVIEW.md from the base commit`, () => {
+      const source = file === "action.yml" ? "prepare" : "prompt";
+      const baseRef = `\${{ steps.${source}.outputs.review_base_sha }}`;
+      const candidates = manifest.runs.steps.filter((step) =>
+        step.run?.includes("base-action/src/index.ts"),
+      );
+      // The validator runs the verified Droid executable directly.
+      const validators = manifest.runs.steps.filter(
+        (step) => step.env?.REVIEW_CLI_PATH,
+      );
+      if (file === "prepare/action.yml") {
+        expect([...candidates, ...validators]).toEqual([]);
+        return;
+      }
+      expect(candidates).toHaveLength(1);
+      expect(validators).toHaveLength(1);
+      for (const step of [...candidates, ...validators])
+        expect(step.env?.FACTORY_REVIEW_BASE_REF).toBe(baseRef);
+      // The validator's droid gets only an allowlisted environment.
+      expect(validators[0]!.run).toContain(
+        'FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}"',
+      );
+    });
   }
   it("removes the unsupported label trigger default", () => {
     const manifest: Manifest = parse(

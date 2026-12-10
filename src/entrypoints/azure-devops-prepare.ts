@@ -38,11 +38,12 @@ import {
   selectIteration,
   writeAzureDevopsReviewArtifacts,
 } from "../azure-devops/data/review-artifacts";
+import { checkoutDetached } from "../azure-devops/git";
+import { createGitRunner, type GitRunner } from "../utils/git";
 import {
-  checkoutDetached,
-  createGitRunner,
-  type GitRunner,
-} from "../azure-devops/git";
+  prepareReviewBaseRef,
+  REVIEW_BASE_REF_ENV,
+} from "../core/review/base-ref";
 import {
   generateAzureDevopsCandidatesPrompt,
   type AzureDevopsReviewPromptContext,
@@ -292,13 +293,16 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
+    [REVIEW_BASE_REF_ENV]:
+      prepareReviewBaseRef(git, iteration.targetRefCommit.commitId, {
+        branch: state.targetBranch,
+      }) ?? null,
   });
 
   const reviewGuidelines = state.targetBranch
     ? await prepareReviewGuidelines({
         ref: state.targetBranch,
         promptsDir: outDir,
-        diffPath: artifacts.diffPath,
         read: (filePath, ref) => client.getFileAtBranch(filePath, ref),
       })
     : undefined;

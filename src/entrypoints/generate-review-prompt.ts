@@ -126,6 +126,7 @@ export async function run() {
       githubToken,
       headRevision,
       incrementalBaseSha: lifecycle.incrementalBaseSha,
+      reviewBaseSha: process.env.REVIEW_BASE_SHA,
     });
     if ((await readReviewLifecycle())?.skipReason) {
       core.setOutput("review_skipped", "true");
@@ -141,8 +142,6 @@ export async function run() {
             repo: context.repository.repo,
             baseRef: prData.baseRefName,
             tempDir,
-            diffPath: reviewArtifacts.diffPath,
-            selectedPaths: reviewArtifacts.selectedPaths,
           });
 
     // Select prompt generator based on review type

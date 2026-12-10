@@ -9,7 +9,11 @@
 # before runs prepare.ts on the event. The session's prompt is
 # $RUNNER_TEMP/droid-prompts/droid-prompt.txt. For a review and for
 # `@droid security --full`, the REVIEW_MODEL= and REASONING_EFFORT= lines of
-# $RUNNER_TEMP/github-review/state hold the model prepare chose. validate runs
+# $RUNNER_TEMP/github-review/state hold the model prepare chose. For a review,
+# its REVIEW_BASE_SHA= line holds the PR's base commit, which before fetches
+# with its REVIEW.md files: run the session's droid with that commit as
+# FACTORY_REVIEW_BASE_REF, as validate runs the validator's, so neither reads
+# REVIEW.md from the PR under review. validate runs
 # a review's validator pass, and after posts the review and closes the Droid
 # Review check. For `@droid fix`, a question in a Droid finding's thread,
 # `@droid fill` and `@droid security --full`, the session writes its result
@@ -329,7 +333,8 @@ validate() {
     FACTORY_DROID_AUTO_UPDATE_ENABLED=false
     INPUT_MAX_TURNS=40 INPUT_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
     INPUT_DROID_ARGS="$(value "$WORK_DIR/validator-prompt" droid_args)"
-    INPUT_MCP_TOOLS="$(value "$WORK_DIR/validator-prompt" mcp_tools)")
+    INPUT_MCP_TOOLS="$(value "$WORK_DIR/validator-prompt" mcp_tools)"
+    FACTORY_REVIEW_BASE_REF="$REVIEW_BASE_SHA")
   if [ -n "${FACTORY_API_BASE_URL:-}" ]; then
     validator_env+=(FACTORY_API_BASE_URL="$FACTORY_API_BASE_URL")
   fi

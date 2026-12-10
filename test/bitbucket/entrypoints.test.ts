@@ -56,6 +56,7 @@ type Fake = {
 const CLOUD_REPO = "/2.0/repositories/acme/web-app";
 const DC_REPO = "/bitbucket/rest/api/1.0/projects/PLAT/repos/billing";
 const FULL_SHA = "abcdef123456" + "0".repeat(28);
+const FULL_BASE_SHA = "0123456789ab" + "0".repeat(28);
 const BOT = "droid-bot";
 
 function startCloud(fake: Omit<Fake, "server">): Fake {
@@ -96,6 +97,8 @@ function startCloud(fake: Omit<Fake, "server">): Fake {
       return new Response(APP_TS_DIFF);
     if (p === `${CLOUD_REPO}/commit/abcdef123456`)
       return json({ hash: FULL_SHA });
+    if (p === `${CLOUD_REPO}/commit/0123456789ab`)
+      return json({ hash: FULL_BASE_SHA });
     if (
       p === `${CLOUD_REPO}/pullrequests/42/comments` &&
       req.method === "GET"
@@ -243,6 +246,7 @@ function startDataCenter(fake: Omit<Fake, "server">): Fake {
 }
 
 const ENV_KEYS = [
+  "DROID_WORK_DIR",
   "BITBUCKET_WORKSPACE",
   "BITBUCKET_REPO_SLUG",
   "BITBUCKET_PR_ID",
@@ -311,6 +315,8 @@ beforeEach(async () => {
     delete process.env[k];
   }
   process.env.DROID_PROMPT_FILE = path.join(tmp, "droid-prompt.txt");
+  // Not a git checkout, so the base-ref helper never reaches a real remote.
+  process.env.DROID_WORK_DIR = tmp;
   process.env.FACTORY_API_KEY = "fk-test";
   process.env.DROID_BITBUCKET_TOKEN = "bb-secret";
 });
@@ -473,6 +479,7 @@ describe("Bitbucket Cloud review steps", () => {
     expect(prompt).toContain("security-reviewer");
     const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${FULL_BASE_SHA}'`);
     expect(shim).toContain('"platform":"bitbucket"');
     expect(shim).toContain('"runId":"{pipe}"');
     expect(shim).not.toContain("bb-secret");
@@ -929,28 +936,23 @@ describe("Bitbucket Cloud review steps", () => {
       guidelines:
         "---\nname: review-guidelines\n---\n# Web rules\n- Flag swallowed errors.\n",
     });
-    f.override = (req) =>
-      req.path === `${CLOUD_REPO}/src/main/src/REVIEW.md`
-        ? new Response("Use a scoped src rule.")
-        : undefined;
 
     const state = await prepare(deps);
 
     const read = reqs(f, "GET", "/src/main/");
-    expect(read.map((r) => r.path).sort()).toEqual([
+    expect(read.map((r) => r.path)).toEqual([
       `${CLOUD_REPO}/src/main/.factory/skills/review-guidelines/SKILL.md`,
-      `${CLOUD_REPO}/src/main/REVIEW.md`,
-      `${CLOUD_REPO}/src/main/src/REVIEW.md`,
     ]);
     const stored = path.join(tmp, "review_guidelines.md");
     expect(state.reviewGuidelines).toEqual({
-      source: "repository review guidelines@main",
+      source: ".factory/skills/review-guidelines/SKILL.md@main",
       path: stored,
     });
-    const body = await fs.readFile(stored, "utf8");
-    expect(body).toContain("# Web rules\n- Flag swallowed errors.");
-    expect(body).toContain('### Scope: `"src/"`\n\nUse a scoped src rule.');
-    const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
+    expect(await fs.readFile(stored, "utf8")).toBe(
+      "# Web rules\n- Flag swallowed errors.",
+    );
+    const block =
+      '<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n# Web rules\n- Flag swallowed errors.\n</review-guidelines>';
     expect(await fs.readFile(state.promptPath!, "utf8")).toContain(block);
 
     await fs.writeFile(
@@ -968,7 +970,7 @@ describe("Bitbucket Cloud review steps", () => {
 
     const state = await prepare(deps);
 
-    expect(reqs(f, "GET", "/src/main/")).toHaveLength(3);
+    expect(reqs(f, "GET", "/src/main/")).toHaveLength(1);
     expect(state.reviewGuidelines).toBeNull();
     expect(await fs.readFile(state.promptPath!, "utf8")).not.toContain(
       "<review-guidelines",
@@ -983,10 +985,8 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
     const state = await prepare(deps);
 
     const read = reqs(f, "GET", "/raw/");
-    expect(read.map((r) => r.path).sort()).toEqual([
+    expect(read.map((r) => r.path)).toEqual([
       `${DC_REPO}/raw/.factory/skills/review-guidelines/SKILL.md?at=refs%2Fheads%2Fmain`,
-      `${DC_REPO}/raw/REVIEW.md?at=refs%2Fheads%2Fmain`,
-      `${DC_REPO}/raw/src/REVIEW.md?at=refs%2Fheads%2Fmain`,
     ]);
     expect(state.reviewGuidelines).toEqual({
       source: ".factory/skills/review-guidelines/SKILL.md@main",
