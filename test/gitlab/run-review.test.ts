@@ -364,10 +364,12 @@ describe("gitlab/run-review.sh before", () => {
   it("fails with the reason when the ref never reaches the head, and closes the review", () => {
     const m = machine();
     git(m.origin, "update-ref", "refs/merge-requests/1/head", m.base);
-    const r = m.run("before");
+    // bash's SECONDS ticks on whole seconds, so a 1s wait can run out during
+    // the first fetch; 2s always leaves room for a retry.
+    const r = m.run("before", { GITLAB_MR_REF_WAIT_SECONDS: "2" });
     expect(r.status).toBe(1);
     expect(r.fetches.length).toBeGreaterThanOrEqual(2);
-    const reason = `refs/merge-requests/1/head did not reach ${m.head} within 1s (it is at ${m.base}).`;
+    const reason = `refs/merge-requests/1/head did not reach ${m.head} within 2s (it is at ${m.base}).`;
     expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(`${reason}\n`);
     expect(r.calls).toContain(`finalize success=false head=${m.head}`);
     expect(r.calls).toContain(`error=${reason}`);
