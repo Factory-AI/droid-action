@@ -2167,8 +2167,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           : testCase.prior === "unchanged"
             ? [retained[1]!]
             : retained;
+      // A failed comparison leaves its findings ineligible rather than
+      // reading their coordinates against the full MR diff.
       const eligible =
-        testCase.prior === "mixed" ? [retained[0]!, retained[3]!] : [];
+        testCase.prior === "mixed" && !testCase.compareTimeout
+          ? [retained[0]!, retained[3]!]
+          : [];
       const memory = spyOn(reviewUx, "loadReviewMemory").mockResolvedValue({
         user: { id: 1, username: "droid" },
         note: t.notes[0]!,
@@ -2514,6 +2518,53 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     expect(compares.sort()).toEqual([BASE, SECURITY_HEAD].sort());
     expect(resolvedThreads).toEqual(["discussion-2"]);
   });
+  for (const testCase of [
+    { name: "the persisted anchor head", persisted: true },
+    { name: "the discussion marker head", persisted: false },
+  ])
+    it(`prepares a security-head finding as changed via ${testCase.name}`, async () => {
+      const t = setup({
+        markerHead: testCase.persisted ? undefined : SECURITY_HEAD,
+        compareByFrom: {
+          [BASE]: insertedAbove,
+          [SECURITY_HEAD]: fixedAt(20),
+        },
+      });
+      t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+        ...state,
+        head: BASE,
+        securityReviewedHead: SECURITY_HEAD,
+        findings: [
+          stateFinding({
+            ...finding,
+            line: 20,
+            threadId: "discussion-1",
+            ...(testCase.persisted ? { anchorHead: SECURITY_HEAD } : {}),
+          }),
+        ],
+      })}`;
+      await environment(async (directory) => {
+        await prepareRun();
+        const prepared = JSON.parse(
+          await fs.readFile(path.join(directory, "state.json"), "utf8"),
+        );
+        expect(prepared.shouldRunReview).toBe(true);
+        const previous = JSON.parse(
+          await fs.readFile(
+            path.join(directory, "previous_findings.json"),
+            "utf8",
+          ),
+        );
+        expect(previous.eligibleFixedIds).toEqual([finding.id]);
+        expect(
+          previous.changedFindings.map((f: { id: string }) => f.id),
+        ).toEqual([finding.id]);
+        // The review diff still starts from the general head.
+        expect(
+          await fs.readFile(path.join(directory, "mr.diff"), "utf8"),
+        ).toContain("+inserted");
+      });
+    });
   it("renders draft skips and writes the skipped-file manifest", async () => {
     const t = setup({ draft: true });
     await environment(async (directory) => {
