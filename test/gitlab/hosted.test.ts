@@ -896,25 +896,44 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
-  it("does not carry a blocker to a head that has another scope's older patch", async () => {
-    const REVERT = "e".repeat(40);
+  it("keeps a combined review's blocker when the MR returns to its head after another scope's review", async () => {
     const options: Parameters<typeof fakeGitlab>[0] = {
       changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
       compare: [change("src/y.ts")],
     };
     fakeGitlab(options);
-    await reviewRun(GENERAL);
-    options.head = NEW;
     await reviewRun(
-      { ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW },
-      { results: [{ ...critical, path: "src/y.ts" }] },
+      { AUTOMATIC_REVIEW: "true", AUTOMATIC_SECURITY_REVIEW: "true" },
+      { results: [critical] },
     );
     expect(lastStatus()).toBe("failed");
-    // REVERT drops src/y.ts again, so its patch is the general review's.
-    options.head = REVERT;
-    const skipped = await reviewRun({ ...GENERAL, GITLAB_HEAD_SHA: REVERT });
+    options.head = NEW;
+    await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
+    // A force push returns the MR to the combined review's head.
+    options.head = HEAD;
+    const skipped = await reviewRun(GENERAL);
+    expect(skipped.state.reason).toContain("No new changes since");
+    expect(lastStatus()).toBe("failed");
+  });
+
+  it("keeps the blocker when scopes share a head but saw different patches", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [HEAD]: [change("src/x.ts")] },
+    };
+    fakeGitlab(options);
+    await reviewRun(GENERAL);
+    // A retarget changes the patch of the same source commit.
+    options.changes = {
+      [HEAD]: [change("src/x.ts"), change("src/y.ts")],
+      [NEW]: [change("src/x.ts"), change("src/y.ts")],
+    };
+    await reviewRun(SECURITY_ONLY, { results: [critical] });
+    expect(lastStatus()).toBe("failed");
+    // A metadata-only amend keeps the security review's patch.
+    options.head = NEW;
+    const skipped = await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
     expect(skipped.state.shouldRunReview).toBe(false);
-    expect(lastStatus()).toBe("skipped");
+    expect(lastStatus()).toBe("failed");
   });
 
   it("keeps the blocker on a skip of a head reviewed again after a later one", async () => {

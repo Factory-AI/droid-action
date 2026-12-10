@@ -1891,8 +1891,15 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     empty?: boolean;
     humanResolved?: boolean;
     previousFailure?: boolean;
+    reviewed?: string[];
     status: "failed" | "skipped" | "off";
   }[] = [
+    {
+      name: "keeps the same-head gate when legacy history lists another head last",
+      yaml: "fail_on_severity: P1",
+      reviewed: [HEAD, BASE],
+      status: "failed",
+    },
     {
       name: "retains the failed P1 gate on a same-head retry",
       yaml: "fail_on_severity: P1",
@@ -2047,6 +2054,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         ...state,
         head: testCase.priorHead ?? HEAD,
         paused: testCase.paused,
+        ...(testCase.reviewed ? { reviewed: testCase.reviewed } : {}),
         findings: testCase.empty ? [] : [stateFinding(retained)],
       })}`;
       await environment(async (directory) => {
