@@ -611,15 +611,21 @@ async function run(): Promise<void> {
     command?.security || config.automatic_security_review,
   );
 
-  // A skip of a reviewed head, or of a head with a reviewed patch, does not
-  // revalidate or clear retained open findings.
+  // Retained open findings describe the code of the latest review, in either
+  // scope. A skip of that head, or of a head with its patch, keeps their gate;
+  // any other code may no longer have them, and a skip does not revalidate.
+  const latest = previous?.reviewed?.at(-1) ?? previous?.head;
+  const latestHash =
+    latest === previous?.head
+      ? previous?.diffHash
+      : latest === previous?.securityReviewedHead
+        ? previous?.securityDiffHash
+        : undefined;
   const blocked = Boolean(
     skipReason &&
       previous &&
-      (previous.head === mr.diff_refs.head_sha ||
-        previous.securityReviewedHead === mr.diff_refs.head_sha ||
-        previous.diffHash === diffHash ||
-        previous.securityDiffHash === diffHash) &&
+      latest &&
+      (latest === mr.diff_refs.head_sha || latestHash === diffHash) &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)

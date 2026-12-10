@@ -827,8 +827,10 @@ async function run(): Promise<void> {
         }
       : {}),
     depth: config.review_depth,
+    // Last is the latest review: prepare's skip gate reads it.
     reviewed: [
-      ...new Set([...(previous.reviewed ?? []), mr.diff_refs.head_sha]),
+      ...(previous.reviewed ?? []).filter((h) => h !== mr.diff_refs.head_sha),
+      mr.diff_refs.head_sha,
     ],
     findings: all.map(stateFinding),
     autoRunCount:
