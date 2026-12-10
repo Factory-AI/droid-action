@@ -554,6 +554,20 @@ async function run(): Promise<void> {
     ? (previous.securityReviewedHead ?? "")
     : previous.head;
   const priorSecurityHead = previous.securityReviewedHead;
+  const dropReason = (finding: ReviewFinding) =>
+    shouldIgnoreReviewPath(finding.path, config)
+      ? "Ignored path (generated, lock file, or configured exclusion)"
+      : securityOnly && !finding.security
+        ? "Not a security finding in a security-only review"
+        : Number(finding.severity.slice(1)) >
+            Number(config.review_severity_threshold.slice(1))
+          ? `Below report priority threshold ${config.review_severity_threshold}`
+          : finding.security &&
+              finding.securitySeverity &&
+              SECURITY_SEVERITY_RANK[finding.securitySeverity] >
+                SECURITY_SEVERITY_RANK[config.security_severity_threshold]
+            ? `Below security threshold ${config.security_severity_threshold}`
+            : null;
   let resolved: ReviewFinding[] = [];
   const fullChanges = await client.getMrChanges(projectId, mrIid);
   let actualChanges = fullChanges;
@@ -575,11 +589,15 @@ async function run(): Promise<void> {
         ? saved.findings.find((f) => f.id === owned.marker.id)
         : undefined;
     const position = owned.note.position;
-    const reported = parsed.findings.find((f) => f.id === owned.marker.id);
-    const candidate: ReviewFinding = reported
-      ? { ...reported, anchorHead: mr.diff_refs.head_sha }
-      : entry
-        ? findingFromState(entry)
+    // The saved entry is what was published; a current result with the same
+    // id may be one this run's filters drop, such as a duplicate.
+    const reported = parsed.findings.find(
+      (f) => f.id === owned.marker.id && !dropReason(f),
+    );
+    const candidate: ReviewFinding = entry
+      ? findingFromState(entry)
+      : reported
+        ? { ...reported, anchorHead: mr.diff_refs.head_sha }
         : normalizeFinding({
             id: owned.marker.id,
             severity: owned.marker.sev,
@@ -607,7 +625,11 @@ async function run(): Promise<void> {
     );
   }
   const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
-  if (coveredHead && coveredHead !== mr.diff_refs.head_sha) {
+  if (
+    !state.reviewedPaths &&
+    coveredHead &&
+    coveredHead !== mr.diff_refs.head_sha
+  ) {
     try {
       actualChanges = await compareToCurrent(coveredHead);
     } catch (error) {
@@ -628,9 +650,11 @@ async function run(): Promise<void> {
     state.fullReview || !config.review_incremental
       ? fullChanges
       : actualChanges;
-  const changedPaths = reviewChanges.changes.map(
-    (c) => c.new_path || c.old_path,
-  );
+  // Prepare's list is the diff the model reviewed; this step's own
+  // comparison can time out and fall back to the full MR diff.
+  const changedPaths =
+    state.reviewedPaths ??
+    reviewChanges.changes.map((c) => c.new_path || c.old_path);
   try {
     const fixed = await resolveFixedDiscussions({
       client,
@@ -656,20 +680,6 @@ async function run(): Promise<void> {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   const dropped = [...parsed.dropped];
-  const dropReason = (finding: ReviewFinding) =>
-    shouldIgnoreReviewPath(finding.path, config)
-      ? "Ignored path (generated, lock file, or configured exclusion)"
-      : securityOnly && !finding.security
-        ? "Not a security finding in a security-only review"
-        : Number(finding.severity.slice(1)) >
-            Number(config.review_severity_threshold.slice(1))
-          ? `Below report priority threshold ${config.review_severity_threshold}`
-          : finding.security &&
-              finding.securitySeverity &&
-              SECURITY_SEVERITY_RANK[finding.securitySeverity] >
-                SECURITY_SEVERITY_RANK[config.security_severity_threshold]
-            ? `Below security threshold ${config.security_severity_threshold}`
-            : null;
   // A run without security review cannot judge a security classification.
   const keepsSecurity = !securityOnly && !state.securityReviewEnabled;
   const findings = parsed.findings
@@ -739,14 +749,20 @@ async function run(): Promise<void> {
       head: mr.diff_refs.head_sha,
       runId: factoryFixRunId(),
     };
+  // Approved results can repeat an id: each is filtered, and only the first
+  // that passes is posted, so one id never owns two discussions.
+  const postedIds = new Set<string>();
   const commentsToPost = parsed.approved.filter((comment) => {
     const candidate = comment.finding ?? normalizeFinding({ ...comment });
-    // Approved results can repeat an id, so each is filtered, not only its id.
-    return (
-      fresh.has(candidate.id) &&
-      !candidate.outside_diff &&
-      !dropReason(candidate)
-    );
+    if (
+      !fresh.has(candidate.id) ||
+      candidate.outside_diff ||
+      dropReason(candidate) ||
+      postedIds.has(candidate.id)
+    )
+      return false;
+    postedIds.add(candidate.id);
+    return true;
   });
 
   const result = await postReview({
