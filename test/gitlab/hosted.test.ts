@@ -27,6 +27,8 @@ import {
 import { resolveReviewUxConfig } from "../../src/core/review/config";
 import { run as prepareRun } from "../../src/entrypoints/gitlab-prepare";
 import { run as finalizeRun } from "../../src/entrypoints/gitlab-update-comment-link";
+import { run as postRun } from "../../src/entrypoints/gitlab-post-review";
+import { normalizeFinding } from "../../src/core/review/validated/finding";
 import { DROID_TRACKING_MARKER } from "../../src/gitlab/operations/tracking-note";
 import * as droidSettings from "../../base-action/src/setup-droid-settings";
 import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
@@ -153,6 +155,12 @@ function fakeGitlab(
     if (/\/notes\/\d+$/.test(p) && req.method === "PUT")
       return json(note(99, req.body.body));
     if (p.endsWith("/discussions") && req.method === "GET") return json([]);
+    if (p.endsWith("/discussions") && req.method === "POST")
+      return json({
+        id: "posted-discussion",
+        individual_note: false,
+        notes: [note(100, "posted")],
+      });
     if (p.includes("/repository/branches/"))
       return json({
         name: "main",
@@ -533,5 +541,98 @@ describe("hosted GitLab heads", () => {
     };
     expect(await finalize("c".repeat(40))).toHaveLength(0);
     expect(await finalize(HEAD)).toHaveLength(1);
+  });
+});
+describe("hosted GitLab security-only automatic reviews", () => {
+  const shim = () => fs.readFile(process.env.DROID_RESOLVED_ENV_FILE!, "utf8");
+
+  it("runs a security-only review when only automatic security review is on", async () => {
+    fakeGitlab();
+    hostedEnv({ AUTOMATIC_REVIEW: "false", AUTOMATIC_SECURITY_REVIEW: "true" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(true);
+    expect(state.automatic).toBe(true);
+    expect(state.securityReviewEnabled).toBe(true);
+    // after sources the shim, so this is what makes it drop other findings.
+    expect(await shim()).toContain("export DROID_SECURITY_ONLY='true'");
+    expect(await fs.readFile(process.env.DROID_PROMPT_FILE!, "utf8")).toContain(
+      "This is a security-only automatic review.",
+    );
+  });
+
+  it("keeps the general review when both automatic reviews are on", async () => {
+    fakeGitlab();
+    hostedEnv({ AUTOMATIC_SECURITY_REVIEW: "true" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(true);
+    expect(state.securityReviewEnabled).toBe(true);
+    expect(await shim()).toContain("export DROID_SECURITY_ONLY='false'");
+  });
+
+  it.each([
+    ["off", { AUTOMATIC_SECURITY_REVIEW: "false" }],
+    ["left unset", {}],
+  ])(
+    "skips when automatic review is off and security review is %s",
+    async (_name, security: Record<string, string>) => {
+      fakeGitlab();
+      hostedEnv({ AUTOMATIC_REVIEW: "false", ...security });
+      const state = await prepared();
+      expect(state.shouldRunReview).toBe(false);
+      expect(state.reason).toBe("automatic review is disabled");
+    },
+  );
+
+  it("posts only security findings from a security-only automatic review", async () => {
+    fakeGitlab();
+    hostedEnv({
+      AUTOMATIC_REVIEW: "false",
+      AUTOMATIC_SECURITY_REVIEW: "true",
+      REVIEW_POST_RESULTS_PATH: path.join(tmp, "results.json"),
+    });
+    const state = await prepared();
+    // What gitlab/run-review.sh's after part sources before posting.
+    const securityOnly = /export DROID_SECURITY_ONLY='(\w+)'/.exec(
+      await shim(),
+    )?.[1];
+    process.env.DROID_SECURITY_ONLY = securityOnly;
+    const general = normalizeFinding({
+      id: "f-retry",
+      title: "Requests stop retrying",
+      severity: "P1",
+      path: "src/x.ts",
+      line: 10,
+      body: "A dropped connection remains unusable.",
+    });
+    const security = {
+      ...general,
+      id: "f-token",
+      title: "Token logged",
+      security: true,
+      securitySeverity: "high" as const,
+    };
+    await fs.writeFile(
+      state.validatedPath,
+      JSON.stringify({
+        meta: { headSha: HEAD },
+        results: [general, security].map((comment) => ({
+          status: "approved",
+          comment,
+        })),
+      }),
+    );
+    await postRun();
+    const result = JSON.parse(
+      await fs.readFile(path.join(tmp, "results.json"), "utf8"),
+    );
+    expect(
+      result.renderInput.findings.map((f: { id: string }) => f.id),
+    ).toEqual(["f-token"]);
+    expect(result.renderInput.dropped).toEqual([
+      expect.objectContaining({
+        title: "Requests stop retrying",
+        reason: "Not a security finding in a security-only review",
+      }),
+    ]);
   });
 });
