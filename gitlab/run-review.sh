@@ -354,7 +354,13 @@ lock_after() {
     '' | *[!0-9]*) fail "GITLAB_AFTER_LOCK_WAIT_SECONDS must be a whole number of seconds." ;;
   esac
   command -v flock >/dev/null 2>&1 || fail "after needs flock(1)."
+  # Private from creation: flock needs only an open file, so a lock the session
+  # user could read would let a process it left behind hold off after.
+  local mask
+  mask="$(umask)"
+  umask 077
   exec 9>>"$STATE_DIR/after.lock" || fail "Could not open $STATE_DIR/after.lock."
+  umask "$mask"
   flock -w "$((10#$wait))" 9 ||
     fail "Another after attempt for this run still held its lock after ${wait}s; nothing was posted."
 }
