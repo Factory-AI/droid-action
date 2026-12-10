@@ -408,6 +408,26 @@ describe("hosted GitLab commands", () => {
     expect(reply?.body.body).toContain("`@droid fix`");
   });
 
+  it("lists only the commands a hosted run accepts in @droid help", async () => {
+    fakeGitlab({ command: "@droid help" });
+    await dispatchGitlabCommand({
+      client: new GitlabClient("t", `${server!.url}/api/v4`),
+      projectId: 42,
+      mr,
+      config: resolveReviewUxConfig(),
+      noteId: 20,
+      reviewOnly: true,
+    });
+    const reply = server!.requests.find(
+      (r) => r.method === "POST" && r.path.endsWith("/notes"),
+    )?.body.body;
+    expect(reply).toContain("`@droid review`");
+    expect(reply).not.toContain("`@droid fix`");
+    expect(reply).not.toContain("`@droid fill`");
+    expect(reply).not.toContain("in a Droid discussion");
+    expect(reply).not.toContain("pipeline bridge");
+  });
+
   it("prepares no session for a hosted @droid fix note", async () => {
     fakeGitlab({ command: "@droid fix" });
     hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
