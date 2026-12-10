@@ -17,7 +17,11 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
-import { fixedReplyBody, lastFixedIn } from "../../core/review/state-retention";
+import {
+  fixedReplyBody,
+  identityOnlyState,
+  lastFixedIn,
+} from "../../core/review/state-retention";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -150,23 +154,29 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
     return renderReviewSummary({ ...input, platform: "gitlab" });
   } catch (error) {
     if (!(error instanceof ReviewOutputBudgetError)) throw error;
-    return renderReviewSummary({
+    const failed: ReviewRenderInput = {
       platform: "gitlab",
       state: "failed",
       head: input.head,
+      base: input.base,
+      repositoryUrl: input.repositoryUrl,
       jobUrl: input.jobUrl,
-      error:
-        "The review output is too large to post safely. Reduce the review scope or summary sections, then retry.",
-      ...(input.reviewState
-        ? {
-            reviewState: {
-              ...input.reviewState,
-              findings: input.reviewState.findings.map(
-                ({ finding: _finding, body: _body, ...finding }) => finding,
-              ),
-            },
-          }
-        : {}),
+      error: error.message,
+      findings: input.findings,
+      reviewState: input.reviewState,
+    };
+    // Each fallback carries less: first without the findings list, then
+    // with only each record's identity, which is the smallest state there is.
+    try {
+      return renderReviewSummary(failed);
+    } catch {}
+    try {
+      return renderReviewSummary({ ...failed, findings: undefined });
+    } catch {}
+    return renderReviewSummary({
+      ...failed,
+      findings: undefined,
+      reviewState: input.reviewState && identityOnlyState(input.reviewState),
     });
   }
 }

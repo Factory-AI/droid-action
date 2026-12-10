@@ -1,0 +1,102 @@
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { decodeReviewState } from "../../src/core/review/markers";
+import * as render from "../../src/core/review/render";
+import { ReviewOutputBudgetError } from "../../src/core/review/render";
+import type { ReviewRenderInput } from "../../src/core/review/render/types";
+import { normalizeFinding } from "../../src/core/review/validated/finding";
+import type { ReviewFinding } from "../../src/core/review/validated/types";
+import {
+  renderGitlabSummary,
+  stateFinding,
+} from "../../src/gitlab/operations/review-ux";
+
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+
+function overflowing(count = 120): ReviewRenderInput {
+  const findings: ReviewFinding[] = Array.from({ length: count }, (_, i) => ({
+    ...normalizeFinding({
+      id: `f-out-${i}`,
+      title: i === 0 ? "Tokens are logged in plain text" : `Large finding ${i}`,
+      severity: i === 0 ? "P1" : "P2",
+      category: i === 0 ? "security" : "correctness",
+      security: i === 0,
+      path: `src/module-${i}.ts`,
+      line: 99,
+      outside_diff: true,
+      body: "x".repeat(3000),
+    }),
+    state: "open" as const,
+  }));
+  return {
+    platform: "gitlab",
+    state: "findings",
+    head: HEAD,
+    base: BASE,
+    repositoryUrl: "https://gitlab.com/group/repo",
+    findings,
+    reviewState: { head: HEAD, findings: findings.map(stateFinding) },
+  };
+}
+
+/** Lets the first `failures` summary renders throw, then calls through. */
+function failFirst(failures: number) {
+  const original = render.renderReviewSummary;
+  let calls = 0;
+  return spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+    if (calls++ < failures) throw new ReviewOutputBudgetError();
+    return original(input);
+  });
+}
+
+afterEach(() => mock.restore());
+
+describe("GitLab failed summary when the review does not fit", () => {
+  it("lists outside-diff findings and explains the size limit", () => {
+    const body = renderGitlabSummary(overflowing());
+    expect(body).toContain("Droid couldn't finish this review.");
+    expect(body).toContain(
+      "The review summary is larger than GitLab allows in one comment.",
+    );
+    expect(body).not.toContain("Split the change into smaller MRs");
+    expect(body).toContain("120 findings without an inline comment");
+    expect(body).toContain("Tokens are logged in plain text");
+    expect(decodeReviewState(body)?.findings).toHaveLength(120);
+  });
+
+  it("drops the findings list but keeps lifecycle fields when the list does not fit", () => {
+    const spy = failFirst(2);
+    const body = renderGitlabSummary(overflowing());
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(body).toContain(
+      "The review summary is larger than GitLab allows in one comment.",
+    );
+    expect(body).not.toContain("without an inline comment");
+    const state = decodeReviewState(body)!;
+    expect(state.findings).toHaveLength(120);
+    const security = state.findings.find((item) => item.id === "f-out-0");
+    expect(security?.finding?.security).toBe(true);
+    expect(security?.finding?.outside_diff).toBe(true);
+  });
+
+  it("keeps only identities when nothing larger fits", () => {
+    const spy = failFirst(3);
+    const body = renderGitlabSummary(overflowing());
+    expect(spy).toHaveBeenCalledTimes(4);
+    const state = decodeReviewState(body)!;
+    expect(state.findings).toHaveLength(120);
+    const first = state.findings.find((item) => item.id === "f-out-0");
+    expect(first?.title).toBe("Tokens are logged in plain text");
+    expect(first?.path).toBe("src/module-0.ts");
+    // The decoder rebuilds a plain finding from the identity alone.
+    expect(first?.finding?.security).toBe(false);
+    expect(first?.finding?.outside_diff).toBe(false);
+  });
+
+  it("rethrows errors that are not about size", () => {
+    spyOn(render, "renderReviewSummary").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect(() => renderGitlabSummary(overflowing(1))).toThrow("boom");
+  });
+});
