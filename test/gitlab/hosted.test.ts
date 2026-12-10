@@ -112,6 +112,8 @@ function fakeGitlab(
     changes?: Record<string, ReturnType<typeof change>[]>;
     /** What a compare between two heads returns. */
     compare?: ReturnType<typeof change>[];
+    /** The head the changes endpoint reports, when a push lands between reads. */
+    changesHead?: string;
   } = {},
 ) {
   // Read per request, so a test can move the head between runs.
@@ -144,7 +146,10 @@ function fakeGitlab(
     if (p.endsWith("/merge_requests/7") && req.method === "GET")
       return json(live());
     if (p.endsWith("/merge_requests/7/changes")) {
-      const { diff_refs } = live();
+      const diff_refs = {
+        ...live().diff_refs,
+        ...(options.changesHead ? { head_sha: options.changesHead } : {}),
+      };
       return json({
         changes: options.changes?.[diff_refs.head_sha ?? ""] ?? [
           change("src/x.ts"),
@@ -538,6 +543,16 @@ describe("hosted GitLab heads", () => {
     fakeGitlab({ head: null });
     hostedEnv({ GITLAB_MR_REF_WAIT_SECONDS: "0" });
     await expect(prepared()).rejects.toThrow("has not computed");
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  it("reviews nothing, and changes nothing, when the changes come from a newer head", async () => {
+    const newer = "c".repeat(40);
+    fakeGitlab({ changesHead: newer });
+    hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toContain(`moved on from ${HEAD} to ${newer}`);
     expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 
