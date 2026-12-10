@@ -4,6 +4,10 @@ import type { ReviewFinding, ReviewSeverity } from "../validated/types";
 import { redactSecrets } from "../render/helpers";
 import { truncateReviewText } from "../render/budget";
 import { reviewCheckNameFromEnvironment } from "../config";
+import {
+  isClosedStateFinding as closed,
+  isThreadBackedStateFinding as threaded,
+} from "../state-retention";
 
 export const SUMMARY_MARKER = "<!-- droid-review-summary:v1 -->";
 const SUMMARY_MARKER_PATTERN =
@@ -259,11 +263,12 @@ export function summaryMarkerIn(body: string): string | undefined {
   );
 }
 /**
- * Budget for the closed findings in the hidden state. Closed findings pile up
- * on long-lived PRs; capping them leaves the 60 KiB summary budget for the
- * open findings and the visible review.
+ * Backstop for the closed findings in the hidden state, for writers that store
+ * state without `fitReviewOutput` (state replacement, tracking-comment updates,
+ * GitLab pause and resume notes). Summaries drop further, oldest thread-backed
+ * first, only when they need the room.
  */
-export const MAX_CLOSED_STATE_BYTES = 16 * 1024;
+export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
 
 function markerBytes(value: unknown): number {
   // jsonMarker writes <, > and & as six-byte \u escapes.
@@ -271,10 +276,6 @@ function markerBytes(value: unknown): number {
   return (
     Buffer.byteLength(json, "utf8") + 5 * (json.match(/[<>&]/g)?.length ?? 0)
   );
-}
-
-function closed(item: ReviewStateFinding): boolean {
-  return item.state !== "open" && !item.finding?.pendingThreadAction;
 }
 
 /**
@@ -326,7 +327,8 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
 /**
  * Drops closed findings, oldest first, until they fit their budget.
  * Thread-backed ones go first because the next post reloads them from their
- * threads. Open findings and pending thread work are never dropped.
+ * threads, and a finding Droid marked fixed is rebuilt as resolved from its
+ * fixed reply. Open findings and pending work on a thread are never dropped.
  */
 function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const items = state.findings.map(persistedItem);
@@ -336,10 +338,6 @@ function boundedFindings(state: ReviewState): Record<string, unknown>[] {
     0,
   );
   if (total <= MAX_CLOSED_STATE_BYTES) return items;
-  const threaded = (item: ReviewStateFinding) =>
-    item.threadId !== undefined ||
-    item.thread !== undefined ||
-    item.commentId !== undefined;
   const order = state.findings
     .map((item, index) => ({ item, index }))
     .filter(({ item }) => closed(item))

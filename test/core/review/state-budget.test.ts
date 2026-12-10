@@ -19,6 +19,8 @@ import {
   fitReviewOutput,
 } from "../../../src/core/review/render/budget";
 import { normalizeFinding } from "../../../src/core/review/validated/finding";
+import { reconcileFindings } from "../../../src/core/review/incremental";
+import { stateFindings } from "../../../src/github/operations/review-lifecycle";
 import type { ReviewFinding } from "../../../src/core/review/validated/types";
 
 const HEAD = "3".repeat(40);
@@ -201,14 +203,15 @@ describe("review state budget", () => {
       side: "RIGHT",
       body: "",
     });
-    // Pending thread work keeps its full record so it can be retried.
-    const pending = decoded.findings.find(
-      (f) => f.finding?.pendingThreadAction === "resolve",
-    )!;
-    expect(pending.finding?.fixedIn).toBe("a".repeat(40));
-    expect(pending.finding?.body).toBe(
-      state.findings.find((f) => f.finding?.pendingThreadAction)!.finding!.body,
-    );
+    // A fixed finding with no thread has no thread work left to retry, so it
+    // is compact like any closed record but keeps what reopening reads.
+    const source = state.findings.find((f) => f.finding?.pendingThreadAction)!;
+    expect(source.threadId).toBeUndefined();
+    const fixed = decoded.findings.find((f) => f.id === source.id)!;
+    expect(fixed.state).toBe("resolved");
+    expect(fixed.finding?.fixedIn).toBe("a".repeat(40));
+    expect(fixed.finding?.body).toBe("");
+    expect(fixed.finding?.pendingThreadAction).toBeUndefined();
   });
 
   it("trims only the hidden copy of threaded open findings, and only when the summary would not fit", () => {
@@ -338,6 +341,291 @@ describe("review state budget", () => {
   });
 });
 
+/** A heavy open finding, like a fresh round's: full prose, no compaction yet. */
+function heavyOpen(i: number, outside = false): ReviewFinding {
+  return {
+    ...normalizeFinding({
+      id: `open-${i}`,
+      title: `Finding number ${i} has a moderately long descriptive title here`,
+      severity: "P2",
+      category: "correctness",
+      path: `apps/some/long/path/to/file_${i}.ts`,
+      line: 100 + i,
+      body: text(800, "Body"),
+      why: text(400, "Why"),
+      verification: text(300, "Verify"),
+      agent_prompt: text(600, "Prompt"),
+      outside_diff: outside,
+    }),
+    state: "open" as const,
+    ...(outside
+      ? {}
+      : { threadId: `PRRT_open_${i}`, threadUrl: url(9000 + i) }),
+  };
+}
+
+/** `count` closed thread-backed records cycled from the long-PR state, oldest first. */
+function closedHistory(count: number): ReviewStateFinding[] {
+  const source = longPrState().findings.filter(
+    (f) => f.state === "dismissed" && f.threadId !== undefined,
+  );
+  return Array.from({ length: count }, (_, k) => {
+    const item = source[k % source.length]!;
+    const id = `${item.id}-${k}`;
+    return {
+      ...item,
+      id,
+      threadId: `${item.threadId}_${k}`,
+      thread: `${item.threadId}_${k}`,
+      commentId: 5_000_000 + k,
+      finding: { ...item.finding!, id, threadId: `${item.threadId}_${k}` },
+    };
+  });
+}
+
+/** A fixed outside-diff finding without a thread, as `reconcileFindings` leaves it. */
+function fixedThreadless(i: number): ReviewStateFinding {
+  const finding: ReviewFinding = {
+    ...normalizeFinding({
+      id: `fixed-${i}`,
+      title: text(60, `Fixed${i}`),
+      severity: "P1",
+      category: "security",
+      security: true,
+      securitySeverity: "high",
+      path: `src/fixed/${i}.ts`,
+      line: 7,
+      body: text(300, "Body"),
+      outside_diff: true,
+    }),
+    state: "resolved",
+    fixedIn: "abc1234",
+    pendingThreadAction: "resolve",
+  };
+  return { id: finding.id, sev: "P1", state: "resolved", finding };
+}
+
+function stateWith(
+  closed: ReviewStateFinding[],
+  open: ReviewFinding[],
+): ReviewState {
+  return {
+    head: HEAD,
+    reviewed: [HEAD],
+    findings: [
+      ...closed,
+      ...open.map((finding) => ({
+        id: finding.id,
+        sev: finding.severity,
+        state: "open" as const,
+        finding,
+        ...(finding.threadId !== undefined
+          ? { threadId: String(finding.threadId), url: finding.threadUrl }
+          : {}),
+      })),
+    ],
+  };
+}
+
+function rendersWithin(closed: ReviewStateFinding[], openCount: number) {
+  const open = Array.from({ length: openCount }, (_, i) => heavyOpen(i));
+  try {
+    renderReviewSummary({
+      state: "findings",
+      head: HEAD,
+      findings: open,
+      reviewState: stateWith(closed, open),
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "ReviewOutputBudgetError")
+      return false;
+    throw error;
+  }
+}
+
+describe("adaptive closed-state retention", () => {
+  it("keeps every closed record while the summary fits", () => {
+    const state = longPrState();
+    // The full 13-finding round needs some room, which the next test covers.
+    const findings = newRound().slice(0, 10);
+    const summary = renderReviewSummary(summaryInput(state, findings));
+    const ids = new Set(decodeReviewState(summary)!.findings.map((f) => f.id));
+    for (const item of state.findings) expect(ids.has(item.id)).toBe(true);
+    expect(summary).not.toContain("shortened to fit the output limit");
+  });
+
+  it("drops the fewest oldest thread-backed closed records when only hidden state overflows", () => {
+    const closed = closedHistory(60);
+    const reviewState = stateWith(closed, []);
+    const input: ReviewRenderInput = {
+      state: "findings",
+      head: HEAD,
+      reviewState,
+    };
+    // About 3 KiB too large with every record kept.
+    const padding = "x".repeat(
+      MAX_REVIEW_OUTPUT_BYTES -
+        outputBytes(encodeReviewState(reviewState)) +
+        3000,
+    );
+    const render = (value: ReviewRenderInput) =>
+      `${encodeReviewState(value.reviewState!)}\n${padding}`;
+    const body = fitReviewOutput(input, render);
+    expect(outputBytes(body)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(body).not.toContain("Some optional review context");
+    const kept = decodeReviewState(body)!.findings.map((f) => f.id);
+    const dropped = closed.length - kept.length;
+    expect(dropped).toBeGreaterThan(0);
+    expect(kept).toEqual(closed.slice(dropped).map((f) => f.id));
+    // Keeping one more record would not fit.
+    const oneMore = render({
+      ...input,
+      reviewState: { ...reviewState, findings: closed.slice(dropped - 1) },
+    });
+    expect(outputBytes(oneMore)).toBeGreaterThan(MAX_REVIEW_OUTPUT_BYTES);
+  });
+
+  it("keeps closed history through compaction when open findings force it", () => {
+    const open = Array.from({ length: 40 }, (_, i) => heavyOpen(i));
+    const summary = renderReviewSummary({
+      state: "findings",
+      head: HEAD,
+      findings: open,
+      reviewState: stateWith(closedHistory(200), open),
+    });
+    expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(summary).toContain("shortened to fit the output limit");
+    const decoded = decodeReviewState(summary)!;
+    const closedKept = decoded.findings.filter((f) => f.state !== "open");
+    expect(closedKept.length).toBeGreaterThan(0);
+    for (const finding of open)
+      expect(decoded.findings.some((f) => f.id === finding.id)).toBe(true);
+
+    // The same search keeps the most closed records its compaction stage
+    // allows: keeping one more would not fit.
+    const input: ReviewRenderInput = {
+      state: "findings",
+      head: HEAD,
+      findings: open,
+      reviewState: stateWith(closedHistory(200), open),
+    };
+    const renders: [ReviewRenderInput, string][] = [];
+    const render = (value: ReviewRenderInput) => {
+      const visible = value.findings!.map((f) =>
+        [f.title, f.body, f.why, f.verification, f.agent_prompt].join("\n"),
+      );
+      const body = `${visible.join("\n")}\n${encodeReviewState(value.reviewState!)}`;
+      renders.push([value, body]);
+      return body;
+    };
+    const fitted = fitReviewOutput(input, render, "");
+    const [chosen, chosenBody] = renders.at(-1)!;
+    expect(fitted).toBe(chosenBody);
+    expect(chosen.findings).not.toBe(input.findings);
+    const [stageBase] = renders
+      .map(([value]) => value)
+      .filter((value) => value.findings === chosen.findings)
+      .sort(
+        (a, b) =>
+          b.reviewState!.findings.length - a.reviewState!.findings.length,
+      );
+    const stageFindings = stageBase!.reviewState!.findings;
+    const dropped = stageFindings.length - chosen.reviewState!.findings.length;
+    expect(dropped).toBeGreaterThan(0);
+    expect(dropped).toBeLessThan(200);
+    expect(chosen.reviewState!.findings).toEqual(stageFindings.slice(dropped));
+    const oneMore = render({
+      ...stageBase!,
+      reviewState: {
+        ...stageBase!.reviewState!,
+        findings: stageFindings.slice(dropped - 1),
+      },
+    });
+    expect(outputBytes(oneMore)).toBeGreaterThan(MAX_REVIEW_OUTPUT_BYTES);
+  });
+
+  it("never drops thread-less closed records or open records", () => {
+    const threadless = Array.from({ length: 5 }, (_, i) => fixedThreadless(i));
+    const threaded = closedHistory(60);
+    const open = [heavyOpen(1, true)];
+    const reviewState = stateWith([...threadless, ...threaded], open);
+    const input: ReviewRenderInput = {
+      state: "findings",
+      head: HEAD,
+      reviewState,
+    };
+    const keepOnly = stateWith(threadless, open);
+    // Fits only once every thread-backed closed record is gone.
+    const padding = "x".repeat(
+      MAX_REVIEW_OUTPUT_BYTES - outputBytes(encodeReviewState(keepOnly)) - 100,
+    );
+    const body = fitReviewOutput(
+      input,
+      (value) => `${encodeReviewState(value.reviewState!)}\n${padding}`,
+    );
+    const ids = decodeReviewState(body)!.findings.map((f) => f.id);
+    expect(ids).toEqual(keepOnly.findings.map((f) => f.id));
+  });
+
+  it("closed thread-backed history never lowers the open-finding ceiling", () => {
+    let ceiling = 60;
+    while (rendersWithin([], ceiling)) ceiling++;
+    expect(ceiling).toBeGreaterThan(70);
+    expect(rendersWithin(closedHistory(200), ceiling - 1)).toBe(true);
+  });
+
+  it("compacts a fixed finding without a thread and still reopens it when raised again", () => {
+    const threadless = fixedThreadless(1);
+    const threaded: ReviewStateFinding = {
+      ...fixedThreadless(2),
+      threadId: "PRRT_fixed_2",
+      url: url(2),
+    };
+    const encoded = encodeReviewState({
+      head: HEAD,
+      findings: [threadless, threaded],
+    });
+    const raw = JSON.parse(/droid-review-state:v1 (.*) -->/s.exec(encoded)![1]!)
+      .findings as Array<{ finding: Record<string, unknown> }>;
+    expect(raw[0]!.finding).toMatchObject({
+      id: "fixed-1",
+      body: "",
+      fixedIn: "abc1234",
+      security: true,
+      outside_diff: true,
+    });
+    expect(raw[0]!.finding.pendingThreadAction).toBeUndefined();
+    // Thread work that can still be retried keeps its full record.
+    expect(raw[1]!.finding).toMatchObject({
+      body: threaded.finding!.body,
+      pendingThreadAction: "resolve",
+    });
+    const previous = stateFindings(decodeReviewState(encoded)!);
+    const { findings } = reconcileFindings({
+      previous,
+      current: [{ ...threadless.finding!, state: "open", fixedIn: undefined }],
+      threads: [],
+      head: HEAD,
+    });
+    expect(findings.find((f) => f.id === "fixed-1")).toMatchObject({
+      state: "open",
+      fixedIn: undefined,
+    });
+  });
+
+  it("keeps thread-less closed records up to the backstop without failing the summary", () => {
+    const threadless = Array.from({ length: 200 }, (_, i) =>
+      fixedThreadless(i),
+    );
+    const encoded = encodeReviewState({ head: HEAD, findings: threadless });
+    expect(closedBytes(encoded)).toBeLessThanOrEqual(MAX_CLOSED_STATE_BYTES);
+    expect(decodeReviewState(encoded)!.findings.length).toBeGreaterThan(90);
+    // They are never dropped for room, so they lower the ceiling (75 here
+    // without them), but only as far as the backstop allows.
+    expect(rendersWithin(threadless, 35)).toBe(true);
+  });
+});
 describe("failed summaries never hide findings", () => {
   const findings = (): ReviewFinding[] => [
     ...Array.from({ length: 60 }, (_, i) => ({

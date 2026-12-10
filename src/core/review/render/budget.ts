@@ -1,5 +1,9 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { RenderOptions, ReviewRenderInput } from "./types";
+import {
+  isClosedStateFinding,
+  isThreadBackedStateFinding,
+} from "../state-retention";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;
@@ -234,16 +238,60 @@ export function fitReviewOutput(
 ): string {
   const initial = render(input);
   if (outputBytes(initial) <= MAX_REVIEW_OUTPUT_BYTES) return initial;
-  const hidden = trimHiddenState(input);
-  if (hidden) {
-    const result = render(hidden);
-    if (outputBytes(result) <= MAX_REVIEW_OUTPUT_BYTES) return result;
-  }
-  for (const stage of [1, 2, 3]) {
-    const result = `${render(compactInput(hidden ?? input, stage))}${compactionNotice ? `\n\n${compactionNotice}` : ""}`;
-    if (outputBytes(result) <= MAX_REVIEW_OUTPUT_BYTES) return result;
+  const hidden = trimHiddenState(input) ?? input;
+  const notice = compactionNotice ? `\n\n${compactionNotice}` : "";
+  for (const stage of [0, 1, 2, 3]) {
+    // Compact once per stage so dropping state records cannot change the
+    // visible quota; the rendered size then only shrinks as more are dropped.
+    const base = stage === 0 ? hidden : compactInput(hidden, stage);
+    const result = withFewestClosedDropped(base, (candidate) =>
+      stage === 0 ? render(candidate) : `${render(candidate)}${notice}`,
+    );
+    if (result !== undefined) return result;
   }
   throw new ReviewOutputBudgetError();
+}
+
+/** Drops the fewest oldest closed thread-backed records that make `base` fit. */
+function withFewestClosedDropped(
+  base: ReviewRenderInput,
+  renderStage: (candidate: ReviewRenderInput) => string,
+): string | undefined {
+  const fits = (value: string) => outputBytes(value) <= MAX_REVIEW_OUTPUT_BYTES;
+  const state = base.reviewState;
+  // State order is oldest first, so slicing from the front drops the oldest.
+  const droppable = state
+    ? state.findings.flatMap((item, index) =>
+        isClosedStateFinding(item) && isThreadBackedStateFinding(item)
+          ? [index]
+          : [],
+      )
+    : [];
+  const without = (count: number): ReviewRenderInput => {
+    if (!state || count === 0) return base;
+    const drop = new Set(droppable.slice(0, count));
+    const next = {
+      ...base,
+      reviewState: {
+        ...state,
+        findings: state.findings.filter((_, i) => !drop.has(i)),
+      },
+    };
+    if (hiddenOnly.has(base)) hiddenOnly.add(next);
+    return next;
+  };
+  const first = renderStage(base);
+  if (fits(first)) return first;
+  if (!droppable.length || !fits(renderStage(without(droppable.length))))
+    return undefined;
+  let lo = 1;
+  let hi = droppable.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(renderStage(without(mid)))) hi = mid;
+    else lo = mid + 1;
+  }
+  return renderStage(without(lo));
 }
 export function fitInlineOutput(
   finding: ReviewFinding,
