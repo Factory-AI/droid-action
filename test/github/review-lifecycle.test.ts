@@ -2212,6 +2212,29 @@ describe("review lifecycle production boundaries", () => {
       expect((await readReviewLifecycle())?.completed).toBe(true);
     });
 
+    it("reports a failed post when the failed summary fits only without its findings list", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.findings?.length) throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(
+        f.post([
+          {
+            status: "approved",
+            comment: finding({ outside_diff: true, line: null }),
+          },
+        ]),
+      ).rejects.toThrow("findings without an inline comment were not posted");
+      const saved = await readReviewLifecycle();
+      expect(saved?.renderInput).toMatchObject({ state: "failed" });
+      expect(saved?.renderInput?.findings).toBeUndefined();
+      expect(saved?.completed).toBe(true);
+      expect(checkUpdate(f)?.status).toBe("completed");
+    });
+
     it("keeps the plain check text when the summary-off findings list cannot render", async () => {
       process.env.REVIEW_SUMMARY = "off";
       const f = fixture([]);

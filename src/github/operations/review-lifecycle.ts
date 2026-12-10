@@ -1118,8 +1118,9 @@ function reviewJobUrl(run: ReviewLifecycleRun): string {
   return githubJobUrl(run.owner, run.repo, run.runId);
 }
 /**
- * Returns false only when no summary, not even the smallest failed one, could
- * be rendered, so the caller can report findings that only the summary carries.
+ * Returns false when no summary was rendered or the one written dropped the
+ * findings list, so the caller can report findings that only the summary
+ * carries.
  */
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1386,7 +1387,7 @@ export async function finishReviewLifecycle(options: {
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
-  return summary !== undefined;
+  return summary !== undefined && input.findings === prior.findings;
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
   return state.findings.flatMap((item) => {

@@ -909,15 +909,15 @@ export async function run(
         head,
         lifecycleWarning(lifecycle),
       );
-    const summaryRendered = await finishReviewLifecycle({
+    const findingsListed = await finishReviewLifecycle({
       octokit,
       run: lifecycle,
       input,
       error: posted.failures[0]?.error,
     });
-    if (!summaryRendered && results.fallbackPosted > 0)
+    if (!findingsListed && results.fallbackPosted > 0)
       throw new Error(
-        `github-post-review: the review summary could not be rendered, so ${results.fallbackPosted} findings without an inline comment were not posted.`,
+        `github-post-review: the review summary could not list them, so ${results.fallbackPosted} findings without an inline comment were not posted.`,
       );
   }
   console.log(
