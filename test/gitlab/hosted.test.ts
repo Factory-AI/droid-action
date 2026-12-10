@@ -896,6 +896,45 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
+  it("does not carry a blocker to a head that has another scope's older patch", async () => {
+    const REVERT = "e".repeat(40);
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    await reviewRun(GENERAL);
+    options.head = NEW;
+    await reviewRun(
+      { ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW },
+      { results: [{ ...critical, path: "src/y.ts" }] },
+    );
+    expect(lastStatus()).toBe("failed");
+    // REVERT drops src/y.ts again, so its patch is the general review's.
+    options.head = REVERT;
+    const skipped = await reviewRun({ ...GENERAL, GITLAB_HEAD_SHA: REVERT });
+    expect(skipped.state.shouldRunReview).toBe(false);
+    expect(lastStatus()).toBe("skipped");
+  });
+
+  it("keeps the blocker on a skip of a head reviewed again after a later one", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/x.ts")],
+    };
+    fakeGitlab(options);
+    await reviewRun(SECURITY_ONLY, { results: [critical] });
+    options.head = NEW;
+    await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
+    // A force push returns the MR to HEAD, which is reviewed again.
+    options.head = HEAD;
+    expect((await reviewRun(SECURITY_ONLY)).state.shouldRunReview).toBe(true);
+    expect(lastStatus()).toBe("failed");
+    const skipped = await reviewRun(SECURITY_ONLY);
+    expect(skipped.state.shouldRunReview).toBe(false);
+    expect(lastStatus()).toBe("failed");
+  });
+
   it("posts one discussion per id when two in-scope results repeat it", async () => {
     fakeGitlab();
     await reviewRun(GENERAL, {
