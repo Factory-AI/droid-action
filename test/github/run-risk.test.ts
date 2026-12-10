@@ -16,6 +16,11 @@ const BUN_STUB = `#!/usr/bin/env bash
 case " $* " in *" -e "*) exec "${process.execPath}" "$@" ;; esac
 printf '%s\\n' "$*" >> "__DIR__/bun.args"
 env > "__DIR__/bun.env"
+case "$*" in *"risk-session.ts prepare")
+  [ -e "__DIR__/writes-nothing" ] && exit 0
+  printf 'the prompt' > "$RISK_SESSION_DIR/session-prompt.txt"
+  printf '{}' > "$RISK_SESSION_DIR/session-frame.json" ;;
+esac
 `;
 
 function setup(plan = true) {
@@ -222,4 +227,127 @@ describe("github/run-risk.sh", () => {
       expect(read("bun.args")).toBe("install --frozen-lockfile\n");
     },
   );
+});
+
+describe("github/run-risk.sh for a session that judges", () => {
+  const sessionEnv = (runnerTemp: string, dir: string) => ({
+    GH_TOKEN: "ghs_read_token",
+    SESSION_FACTORY_DIR: path.join(dir, "factory"),
+    RISK_PROMPT_PATH: path.join(runnerTemp, "pr-risk/prompt.txt"),
+    RISK_WORKSPACE: path.join(runnerTemp, "pr-risk-judge/checkout"),
+    SOME_SECRET: "leak",
+  });
+  const envOf = (text: string) =>
+    Object.fromEntries(
+      text
+        .trim()
+        .split("\n")
+        .map((line) => [
+          line.slice(0, line.indexOf("=")),
+          line.slice(line.indexOf("=") + 1),
+        ]),
+    );
+
+  it("prepare builds the session's files in the judge's directory and keeps them beside the plan", () => {
+    const { run, read, runnerTemp, dir } = setup();
+    const result = run("prepare", sessionEnv(runnerTemp, dir));
+    expect(result.status).toBe(0);
+    expect(read("bun.args").trim().split("\n").at(-1)).toMatch(
+      /^--config=\/dev\/null --env-file=\/dev\/null run .*\/src\/entrypoints\/risk-session\.ts prepare$/,
+    );
+    const judgeDir = path.join(runnerTemp, "pr-risk-judge");
+    const env = envOf(read("bun.env"));
+    for (const name of ["PWD", "SHLVL", "_", "OLDPWD"]) delete env[name];
+    expect(env).toEqual({
+      PATH: expect.any(String),
+      HOME: expect.any(String),
+      TMPDIR: judgeDir,
+      GH_TOKEN: "ghs_read_token",
+      SESSION_FACTORY_DIR: path.join(dir, "factory"),
+      GITHUB_WORKSPACE: path.join(judgeDir, "checkout"),
+      RISK_PLAN_PATH: path.join(runnerTemp, "pr-risk/plan.json"),
+      RISK_RESULT_PATH: path.join(judgeDir, "result.json"),
+      RISK_SESSION_DIR: judgeDir,
+      RISK_VERDICT_PATH: path.join(judgeDir, "verdict.json"),
+      RISK_FINISH_COMMAND: `RUNNER_TEMP=${runnerTemp} bash ${path.resolve(import.meta.dir, "../..")}/github/run-risk.sh finish`,
+    });
+    expect(
+      fs.readFileSync(path.join(runnerTemp, "pr-risk/prompt.txt"), "utf8"),
+    ).toBe("the prompt");
+    expect(
+      fs.readFileSync(
+        path.join(runnerTemp, "pr-risk/session-frame.json"),
+        "utf8",
+      ),
+    ).toBe("{}");
+    expect(fs.readdirSync(judgeDir).sort()).toEqual(["checkout"]);
+    const config = fs.readFileSync(
+      path.join(judgeDir, "checkout/.git/config"),
+      "utf8",
+    );
+    expect(config).toContain("url = https://github.com/acme/widgets.git");
+    expect(config).not.toContain("ghs_read_token");
+  });
+
+  it("prepare puts the token on no command line", () => {
+    const { run, read, runnerTemp, dir } = setup();
+    for (const name of ["env", "bash"]) {
+      fs.writeFileSync(
+        path.join(dir, "bin", name),
+        `#!/bin/bash\nprintf '%s\\n' "$*" >> "${dir}/commands.args"\nexec /usr/bin/${name} "$@"\n`,
+        { mode: 0o755 },
+      );
+    }
+    expect(run("prepare", sessionEnv(runnerTemp, dir)).status).toBe(0);
+    const commandLines = read("bun.args") + read("commands.args");
+    expect(commandLines).toContain("prepare-session");
+    expect(commandLines).not.toContain("ghs_read_token");
+  });
+
+  it.each([
+    ["RISK_PROMPT_PATH", "/tmp/elsewhere.txt"],
+    ["RISK_WORKSPACE", "/tmp/elsewhere"],
+    ["GH_TOKEN", ""],
+    ["SESSION_FACTORY_DIR", ""],
+  ])("prepare builds nothing for a session with %s=%s", (name, value) => {
+    const { run, read, runnerTemp, dir } = setup();
+    const result = run("prepare", {
+      ...sessionEnv(runnerTemp, dir),
+      [name]: value,
+    });
+    expect(result.status).not.toBe(0);
+    expect(read("bun.args")).toBe("install --frozen-lockfile\n");
+    expect(fs.existsSync(path.join(runnerTemp, "pr-risk/prompt.txt"))).toBe(
+      false,
+    );
+  });
+
+  it("prepare fails when the session's files were not built", () => {
+    const { run, runnerTemp, dir } = setup();
+    fs.writeFileSync(path.join(dir, "writes-nothing"), "");
+    const result = run("prepare", sessionEnv(runnerTemp, dir));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Could not keep session-prompt.txt");
+  });
+
+  it("finish runs risk-session.ts with the run's paths and nothing else", () => {
+    const { run, read, runnerTemp, dir } = setup();
+    expect(run("prepare", sessionEnv(runnerTemp, dir)).status).toBe(0);
+    const result = run("finish", { GH_TOKEN: "ghs_other", SOME_SECRET: "x" });
+    expect(result.status).toBe(0);
+    expect(read("bun.args").trim().split("\n").at(-1)).toMatch(
+      /\/src\/entrypoints\/risk-session\.ts finish$/,
+    );
+    const judgeDir = path.join(runnerTemp, "pr-risk-judge");
+    const env = envOf(read("bun.env"));
+    for (const name of ["PWD", "SHLVL", "_", "OLDPWD"]) delete env[name];
+    expect(env).toEqual({
+      PATH: expect.any(String),
+      HOME: expect.any(String),
+      RISK_FRAME_PATH: path.join(runnerTemp, "pr-risk/session-frame.json"),
+      RISK_VERDICT_PATH: path.join(judgeDir, "verdict.json"),
+      RISK_ATTEMPTS_PATH: path.join(judgeDir, "attempts.json"),
+      RISK_RESULT_PATH: path.join(judgeDir, "result.json"),
+    });
+  });
 });

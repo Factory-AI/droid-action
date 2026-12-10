@@ -35,7 +35,7 @@ const execSummarySchema = z
   })
   .passthrough();
 
-type PrRiskJudgeParse = { sessionId?: string } & (
+type PrRiskVerdictParse =
   | { verdict: PrRiskVerdict }
   | {
       verdict?: undefined;
@@ -43,8 +43,9 @@ type PrRiskJudgeParse = { sessionId?: string } & (
       invalidPaths?: string[];
       invalidCodes?: string[];
       retryFeedback: string[];
-    }
-);
+    };
+
+type PrRiskJudgeParse = { sessionId?: string } & PrRiskVerdictParse;
 
 export type DroidRiskJudgeInvocation = {
   args: readonly string[];
@@ -94,11 +95,7 @@ export function buildJudgeEnvironment(
   };
 }
 
-/**
- * Validates one judge answer against the compiled contract. Feedback carries
- * schema codes and paths only: other Zod messages can echo rejected model
- * values, which are untrusted pull request content.
- */
+/** Validates the answer of one `droid exec` judge session. */
 function parsePrRiskJudgeOutput(
   stdout: string,
   scores: RiskScoreRanges,
@@ -124,11 +121,27 @@ function parsePrRiskJudgeOutput(
       retryFeedback: ["<root>: the session ended in an error"],
     };
   }
+  return {
+    sessionId,
+    ...parsePrRiskVerdictText(summary.result, scores, contract),
+  };
+}
+
+/**
+ * Reads one judge answer out of `text` and validates it against the compiled
+ * contract. Feedback carries schema codes and paths only: other Zod messages
+ * can echo rejected model values, which are untrusted pull request content.
+ */
+export function parsePrRiskVerdictText(
+  text: string,
+  scores: RiskScoreRanges,
+  contract: { incremental: boolean; verdictField?: RiskVerdictField },
+): PrRiskVerdictParse {
   const schema = compilePrRiskVerdictSchema(scores, contract);
-  const trimmed = summary.result.trim();
+  const trimmed = text.trim();
   const candidates = new Set([
     ...(trimmed.startsWith("{") && trimmed.endsWith("}") ? [trimmed] : []),
-    ...extractJsonCandidates(summary.result),
+    ...extractJsonCandidates(text),
   ]);
   let schemaFailure: z.ZodError | undefined;
   for (const candidate of candidates) {
@@ -140,12 +153,11 @@ function parsePrRiskJudgeOutput(
       throw error;
     }
     const result = schema.safeParse(payload);
-    if (result.success) return { sessionId, verdict: result.data };
+    if (result.success) return { verdict: result.data };
     schemaFailure ??= result.error;
   }
   if (!schemaFailure) {
     return {
-      sessionId,
       invalidReason: "no_json",
       retryFeedback: ["<root>: return exactly one JSON object"],
     };
@@ -153,7 +165,6 @@ function parsePrRiskJudgeOutput(
   const pathOf = (issue: z.ZodIssue) =>
     issue.path.length === 0 ? "<root>" : issue.path.join(".");
   return {
-    sessionId,
     invalidReason: "schema",
     invalidPaths: [...new Set(schemaFailure.issues.map(pathOf))],
     invalidCodes: [...new Set(schemaFailure.issues.map((issue) => issue.code))],
