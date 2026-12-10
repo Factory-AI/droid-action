@@ -3265,6 +3265,62 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
+  it("matches a dismissed finding with a long multibyte title instead of posting it again", async () => {
+    const title =
+      "重试请求时会丢失原始请求体，导致服务端收到空请求并返回错误".repeat(2);
+    const t = setup({ humanResolved: true });
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+      ...state,
+      findings: [
+        {
+          ...stateFinding({ ...finding, title, threadId: "discussion-1" }),
+          state: "dismissed",
+        },
+      ],
+    })}`;
+    await environment(async (directory) => {
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          headSha: HEAD,
+          validatedPath: path.join(directory, "validated.json"),
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [
+            {
+              status: "approved",
+              comment: { ...finding, id: "f-renamed", title },
+            },
+          ],
+        }),
+      );
+      await postRun();
+      expect(
+        t.requests.filter(
+          (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+        ),
+      ).toHaveLength(0);
+      const result = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(
+        result.renderInput.reviewState.findings.map(
+          (f: { id: string; state: string }) => [f.id, f.state],
+        ),
+      ).toEqual([[finding.id, "dismissed"]]);
+    });
+  });
+
   it("compacts oversized off-mode state and updates one owned hidden note without comment spam", async () => {
     const t = setup({ noState: true, yaml: "review_summary: off" });
     await environment(async (directory) => {

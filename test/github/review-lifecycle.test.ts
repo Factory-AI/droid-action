@@ -1850,6 +1850,32 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
     },
   );
+  it("still posts Droid's fixed reply when a person already wrote the same text", async () => {
+    const f = fixture();
+    f.setThreads(false, 138933559, 1, "RIGHT", {
+      replies: [
+        {
+          body: "✅ Fixed in aaaaaaa.",
+          author: { __typename: "User", login: "alice", databaseId: 5 },
+        },
+      ],
+    });
+    await f.prepare();
+    await f.post(
+      [],
+      [
+        {
+          id: "f-known",
+          status: "fixed",
+          evidence: "The new timeout guard handles every request.",
+        },
+      ],
+    );
+    // Only Droid's own fixed reply restores a dropped record as fixed later.
+    expect(
+      f.calls.find((call) => call.method === "reply")?.input,
+    ).toMatchObject({ comment_id: 81, body: "✅ Fixed in aaaaaaa." });
+  });
   it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -2100,16 +2126,56 @@ describe("review lifecycle production boundaries", () => {
       expect((await readReviewLifecycle())?.completed).toBe(true);
     });
 
-    it("keeps only identities when nothing larger fits", async () => {
+    it("keeps lifecycle and policy fields but no prose when nothing larger fits", async () => {
       const { f } = await finishFailing(3);
       const state = decodeReviewState(f.body())!;
       const fixed = state.findings.find((item) => item.id === "f-known");
       expect(fixed?.state).toBe("resolved");
-      expect(fixed?.title).toBe("Requests lose their timeout");
-      expect(fixed?.path).toBe("src/x.ts");
-      expect(fixed?.finding?.fixedIn).toBeUndefined();
+      expect(fixed?.finding?.title).toBe("Requests lose their timeout");
+      expect(fixed?.finding?.path).toBe("src/x.ts");
+      expect(fixed?.finding?.fixedIn).toBe(OLD);
+      const security = state.findings.find((item) => item.id === "f-sec");
+      expect(security?.finding?.security).toBe(true);
+      expect(security?.finding?.category).toBe("security");
       expect(checkUpdate(f)?.status).toBe("completed");
       expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("still reopens a fixed finding and blocks on a critical security finding after the smallest fallback", async () => {
+      const critical = finding({
+        id: "f-sec",
+        title: "Tokens are logged in plain text",
+        category: "security",
+        security: true,
+        securitySeverity: "critical",
+        path: "src/log.ts",
+      });
+      const f = fixture([finding(), critical]);
+      f.setMemoryState("resolved", { fixedIn: OLD });
+      await f.prepare();
+      const spy = failFirst(3);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      spy.mockRestore();
+      expect(decodeReviewState(f.body())!.findings[0]?.finding?.body).toBe("");
+      f.nextHead();
+      f.calls.length = 0;
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding() }]);
+      const state = decodeReviewState(f.body())!;
+      expect(state.findings.find((item) => item.id === "f-known")?.state).toBe(
+        "open",
+      );
+      expect(
+        state.findings.find((item) => item.id === "f-sec")?.finding,
+      ).toMatchObject({
+        state: "open",
+        security: true,
+        securitySeverity: "critical",
+      });
+      expect(checkUpdate(f)?.conclusion).toBe("failure");
     });
 
     it("still completes the check when no failed summary renders", async () => {

@@ -54,6 +54,7 @@ import {
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
+  outputBytes,
   truncateReviewText,
 } from "./budget";
 
@@ -441,6 +442,9 @@ function previousReview(input: ReviewRenderInput): string {
     : "";
 }
 const MAX_UNPOSTED_ROWS = 50;
+// Each row repeats its path in the label and the link, so long paths need a
+// byte bound too, or the fallback without the list is the only one that fits.
+const MAX_UNPOSTED_BYTES = 16 * 1024;
 /**
  * A failed summary is the only place findings without an inline comment
  * would appear, so list them, most severe first, instead of losing them.
@@ -451,24 +455,26 @@ function unpostedFindings(input: ReviewRenderInput): string {
     .filter((f) => (!f.state || f.state === "open") && f.outside_diff)
     .sort(
       (a, b) =>
-        Number(b.security) - Number(a.security) ||
-        rank[a.severity] - rank[b.severity],
+        rank[a.severity] - rank[b.severity] ||
+        Number(b.security) - Number(a.security),
     );
   if (!unposted.length) return "";
-  const shown = unposted.slice(0, MAX_UNPOSTED_ROWS);
+  const rows: string[] = [];
+  let bytes = 0;
+  for (const f of unposted.slice(0, MAX_UNPOSTED_ROWS)) {
+    const row = `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`;
+    if (rows.length && bytes + outputBytes(row) + 1 > MAX_UNPOSTED_BYTES) break;
+    rows.push(row);
+    bytes += outputBytes(row) + 1;
+  }
   const count = (severity: keyof typeof rank) =>
     unposted.filter((f) => f.severity === severity).length;
   return [
     `#### ${pluralize(unposted.length, "finding")} without an inline comment`,
     `P0: ${count("P0")} · P1: ${count("P1")} · P2: ${count("P2")}${unposted.some((f) => f.security) ? ` · security: ${unposted.filter((f) => f.security).length}` : ""}`,
-    shown
-      .map(
-        (f) =>
-          `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`,
-      )
-      .join("\n"),
-    unposted.length > shown.length
-      ? `${unposted.length - shown.length} more not listed. Comment \`@droid review\` to retry.`
+    rows.join("\n"),
+    unposted.length > rows.length
+      ? `${unposted.length - rows.length} more not listed. Comment \`@droid review\` to retry.`
       : "",
   ]
     .filter(Boolean)

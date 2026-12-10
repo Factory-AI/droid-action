@@ -48,7 +48,7 @@ import {
 import { fitReviewOutput } from "../../core/review/render/budget";
 import {
   fixedReplyBody,
-  identityOnlyState,
+  proseFreeState,
 } from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -734,7 +734,9 @@ export async function resolveDroidThread(options: {
       : undefined;
   if (
     reply &&
-    !options.thread.comments.some((comment) => comment.body === reply)
+    !options.thread.comments.some(
+      (comment) => comment.byDroid && comment.body === reply,
+    )
   ) {
     const response =
       await options.octokit.rest.pulls.createReplyForReviewComment({
@@ -1177,7 +1179,7 @@ export async function finishReviewLifecycle(options: {
       jobUrl: input.jobUrl,
     };
     // Each fallback carries less: first without the findings list, then with
-    // only each record's identity. Whatever happens, the check run below
+    // no prose in the state. Whatever happens, the check run below
     // still completes on the smallest failed input.
     for (const candidate of [
       failedInput,
@@ -1188,7 +1190,7 @@ export async function finishReviewLifecycle(options: {
         base: run.base,
         error: failedInput.error,
         jobUrl: failedInput.jobUrl,
-        reviewState: identityOnlyState(run.state),
+        reviewState: proseFreeState(run.state),
       },
     ]) {
       input = candidate;

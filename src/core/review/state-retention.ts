@@ -1,4 +1,6 @@
 import type { ReviewState, ReviewStateFinding } from "./markers";
+import type { ReviewFinding } from "./validated/types";
+import { redactSecrets } from "./render/helpers";
 
 /** Whether the record has a GitHub thread, GitLab discussion, or comment to act on. */
 export function isThreadBackedStateFinding(item: ReviewStateFinding): boolean {
@@ -24,17 +26,75 @@ export function isClosedStateFinding(item: ReviewStateFinding): boolean {
 }
 
 /**
- * Keeps only each record's identity, state, location and title. It loses
- * everything held only in `finding` (fixedIn, category, security, side,
- * outside_diff, pendingThreadAction), so use it only when nothing larger fits.
+ * Closed thread-backed records that may be dropped, because the next post
+ * reloads them from their threads. A dismissed record that Droid had fixed
+ * stays: its thread still holds Droid's fixed reply, so reloading it would
+ * turn the dismissal back into a fix.
  */
-export function identityOnlyState(state: ReviewState): ReviewState {
+export function isDroppableStateFinding(item: ReviewStateFinding): boolean {
+  return (
+    isClosedStateFinding(item) &&
+    isThreadBackedStateFinding(item) &&
+    !(item.state === "dismissed" && item.finding?.fixedIn)
+  );
+}
+
+/**
+ * Keeps every record's identity, location and title, and the lifecycle and
+ * policy fields that later runs read (fixedIn, category, security, side,
+ * outside_diff, pendingThreadAction), but no prose. Use it only when nothing
+ * larger fits.
+ */
+export function proseFreeState(state: ReviewState): ReviewState {
   return {
     ...state,
-    findings: state.findings.map(
-      ({ finding: _finding, body: _body, ...finding }) => finding,
+    findings: state.findings.map(({ body: _body, finding, ...item }) =>
+      finding ? { ...item, finding: proseFreeFinding(finding) } : item,
     ),
   };
+}
+
+function proseFreeFinding(finding: ReviewFinding): ReviewFinding {
+  return {
+    id: finding.id,
+    title: finding.title,
+    severity: finding.severity,
+    category: finding.category,
+    security: finding.security,
+    ...(finding.securitySeverity
+      ? { securitySeverity: finding.securitySeverity }
+      : {}),
+    path: finding.path,
+    ...(finding.oldPath ? { oldPath: finding.oldPath } : {}),
+    line: finding.line,
+    startLine: finding.startLine,
+    side: finding.side,
+    also_at: [],
+    body: "",
+    why: "",
+    verification: "",
+    agent_prompt: "",
+    outside_diff: finding.outside_diff,
+    ...(finding.threadId !== undefined ? { threadId: finding.threadId } : {}),
+    ...(finding.threadUrl ? { threadUrl: finding.threadUrl } : {}),
+    ...(finding.state ? { state: finding.state } : {}),
+    ...(finding.fixedIn ? { fixedIn: finding.fixedIn } : {}),
+    ...(finding.pendingThreadAction
+      ? { pendingThreadAction: finding.pendingThreadAction }
+      : {}),
+  };
+}
+
+/** Far above real finding titles, which nothing upstream bounds. */
+export const MAX_CLOSED_TITLE_CHARS = 1000;
+
+/**
+ * The title a closed record keeps. Redaction runs on the whole title first,
+ * so the cut can never leave part of a credential behind.
+ */
+export function closedTitle(title: string): string {
+  if (title.length <= MAX_CLOSED_TITLE_CHARS) return title;
+  return [...redactSecrets(title)].slice(0, MAX_CLOSED_TITLE_CHARS).join("");
 }
 
 const FIXED_REPLY = /^✅ Fixed in ([a-f0-9]{7})\.$/;

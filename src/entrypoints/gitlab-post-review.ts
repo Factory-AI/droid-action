@@ -74,6 +74,7 @@ import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import { decodeReviewState, encodeReviewState } from "../core/review/markers";
 import { fitInlineOutput } from "../core/review/render/budget";
 import { parseSecurityReport } from "../core/review/security-report";
+import { closedTitle } from "../core/review/state-retention";
 
 export type ReviewComment = ValidatedReviewComment;
 export {
@@ -679,7 +680,9 @@ async function run(): Promise<void> {
           f.id === finding.id ||
           (f.path === finding.path &&
             f.title &&
-            normalizedTitle(f.title) === normalizedTitle(finding.title)),
+            [finding.title, closedTitle(finding.title)].some(
+              (title) => normalizedTitle(f.title!) === normalizedTitle(title),
+            )),
       );
       return known ? { ...finding, id: known.id } : finding;
     });

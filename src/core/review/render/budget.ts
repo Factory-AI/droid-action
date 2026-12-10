@@ -1,9 +1,6 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { RenderOptions, ReviewRenderInput } from "./types";
-import {
-  isClosedStateFinding,
-  isThreadBackedStateFinding,
-} from "../state-retention";
+import { isDroppableStateFinding } from "../state-retention";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;
@@ -145,7 +142,10 @@ function compactInput(
       outputBytes(input.previousBody) < 20 * 1024
         ? input.previousBody
         : undefined,
-    error: input.error ? truncateReviewText(input.error, quota * 2) : undefined,
+    // The error's class phrase must survive so the failure is explained right.
+    error: input.error
+      ? truncateReviewText(input.error, Math.max(quota * 2, 200))
+      : undefined,
     skipReason: input.skipReason
       ? truncateReviewText(input.skipReason, quota)
       : undefined,
@@ -252,7 +252,7 @@ export function fitReviewOutput(
   throw new ReviewOutputBudgetError();
 }
 
-/** Drops the fewest oldest closed thread-backed records that make `base` fit. */
+/** Drops the fewest oldest droppable closed records that make `base` fit. */
 function withFewestClosedDropped(
   base: ReviewRenderInput,
   renderStage: (candidate: ReviewRenderInput) => string,
@@ -262,9 +262,7 @@ function withFewestClosedDropped(
   // State order is oldest first, so slicing from the front drops the oldest.
   const droppable = state
     ? state.findings.flatMap((item, index) =>
-        isClosedStateFinding(item) && isThreadBackedStateFinding(item)
-          ? [index]
-          : [],
+        isDroppableStateFinding(item) ? [index] : [],
       )
     : [];
   const without = (count: number): ReviewRenderInput => {

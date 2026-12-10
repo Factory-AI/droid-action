@@ -2,11 +2,11 @@ import { record } from "../validated/finding";
 import { normalizeFinding } from "../validated/finding";
 import type { ReviewFinding, ReviewSeverity } from "../validated/types";
 import { redactSecrets } from "../render/helpers";
-import { truncateReviewText } from "../render/budget";
 import { reviewCheckNameFromEnvironment } from "../config";
 import {
+  closedTitle,
   isClosedStateFinding as closed,
-  isThreadBackedStateFinding as threaded,
+  isDroppableStateFinding as droppable,
 } from "../state-retention";
 
 export const SUMMARY_MARKER = "<!-- droid-review-summary:v1 -->";
@@ -297,7 +297,7 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
       ...(item.commentId !== undefined ? { commentId: item.commentId } : {}),
       finding: {
         id: finding.id,
-        title: truncateReviewText(finding.title, 140),
+        title: closedTitle(finding.title),
         severity: finding.severity,
         category: finding.category,
         ...(finding.security
@@ -326,9 +326,10 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
 
 /**
  * Drops closed findings, oldest first, until they fit their budget.
- * Thread-backed ones go first because the next post reloads them from their
- * threads, and a finding Droid marked fixed is rebuilt as resolved from its
- * fixed reply. Open findings and pending work on a thread are never dropped.
+ * Droppable thread-backed ones go first because the next post reloads them
+ * from their threads, and a finding Droid marked fixed is rebuilt as resolved
+ * from its fixed reply. Open findings and pending work on a thread are never
+ * dropped.
  */
 function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const items = state.findings.map(persistedItem);
@@ -341,7 +342,7 @@ function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const order = state.findings
     .map((item, index) => ({ item, index }))
     .filter(({ item }) => closed(item))
-    .sort((a, b) => Number(threaded(b.item)) - Number(threaded(a.item)));
+    .sort((a, b) => Number(droppable(b.item)) - Number(droppable(a.item)));
   const dropped = new Set<number>();
   for (const { index } of order) {
     if (total <= MAX_CLOSED_STATE_BYTES) break;

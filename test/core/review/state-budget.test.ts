@@ -786,3 +786,164 @@ describe("real long-PR shapes that failed with the output-limit error", () => {
     for (const finding of findings) expect(ids.has(finding.id)).toBe(true);
   });
 });
+
+describe("closed titles, kept dismissals, and failed-summary rows", () => {
+  const closedRecord = (
+    i: number,
+    title: string,
+    extra: Partial<ReviewFinding> = {},
+  ): ReviewStateFinding => ({
+    id: `c-${i}`,
+    sev: "P2",
+    state: "dismissed",
+    threadId: `PRRT_c_${i}`,
+    commentId: 7000 + i,
+    finding: {
+      ...normalizeFinding({
+        id: `c-${i}`,
+        title,
+        severity: "P2",
+        path: `src/c/${i}.ts`,
+        line: 1,
+        body: text(300, "Body"),
+      }),
+      state: "dismissed",
+      ...extra,
+    },
+  });
+
+  it("stores no part of a credential in a closed title", () => {
+    const token = `glpat-${"A".repeat(30)}`;
+    // A cut at 140 bytes would leave a token prefix too short to redact.
+    const near = `${"x".repeat(130)} ${token}`;
+    // Past the length cap, redaction runs on the whole title before the cut.
+    const long = `${"界".repeat(995)} ${token}`;
+    const encoded = encodeReviewState({
+      head: HEAD,
+      findings: [closedRecord(1, near), closedRecord(2, long)],
+    });
+    expect(encoded).not.toContain("glpa");
+    expect(encoded).not.toContain("AAAAAAAAAA");
+    const [first, second] = decodeReviewState(encoded)!.findings;
+    expect(first!.title).toBe(`${"x".repeat(130)} [REDACTED_GITLAB_TOKEN]`);
+    expect([...second!.title!]).toHaveLength(1000);
+    expect(second!.title!.startsWith("界".repeat(995))).toBe(true);
+  });
+
+  it("keeps a multibyte closed title whole so later rounds can match it", () => {
+    const title =
+      "重试请求时会丢失原始请求体，导致服务端收到空请求并返回错误".repeat(2);
+    expect(outputBytes(title)).toBeGreaterThan(140);
+    const decoded = decodeReviewState(
+      encodeReviewState({ head: HEAD, findings: [closedRecord(1, title)] }),
+    )!;
+    expect(decoded.findings[0]!.title).toBe(title);
+    expect(decoded.findings[0]!.finding!.title).toBe(title);
+  });
+
+  it("never drops a dismissal Droid had marked fixed before other thread-backed records", () => {
+    const pinned = closedRecord(0, text(140, "Pinned"), { fixedIn: "abc1234" });
+    const others = Array.from({ length: 300 }, (_, i) =>
+      closedRecord(i + 1, text(140, `Closed${i}`)),
+    );
+    const encoded = encodeReviewState({
+      head: HEAD,
+      findings: [pinned, ...others],
+    });
+    expect(closedBytes(encoded)).toBeLessThanOrEqual(MAX_CLOSED_STATE_BYTES);
+    const kept = decodeReviewState(encoded)!.findings;
+    expect(kept.length).toBeLessThan(301);
+    const restored = kept.find((f) => f.id === "c-0");
+    expect(restored).toMatchObject({ state: "dismissed" });
+    expect(restored!.finding!.fixedIn).toBe("abc1234");
+
+    // The summary's own search for room keeps it too.
+    const closed = closedHistory(60);
+    closed[0] = {
+      ...closed[0]!,
+      finding: { ...closed[0]!.finding!, fixedIn: "abc1234" },
+    };
+    const reviewState = stateWith(closed, []);
+    const padding = "x".repeat(
+      MAX_REVIEW_OUTPUT_BYTES -
+        outputBytes(encodeReviewState(reviewState)) +
+        3000,
+    );
+    const body = fitReviewOutput(
+      { state: "findings", head: HEAD, reviewState },
+      (value) => `${encodeReviewState(value.reviewState!)}\n${padding}`,
+    );
+    const ids = decodeReviewState(body)!.findings.map((f) => f.id);
+    expect(ids.length).toBeLessThan(60);
+    expect(ids[0]).toBe(closed[0]!.id);
+  });
+
+  const outsideFinding = (
+    i: number,
+    severity: "P0" | "P1" | "P2",
+    extra: Record<string, unknown> = {},
+  ): ReviewFinding => ({
+    ...normalizeFinding({
+      id: `out-${i}`,
+      title: `Outside finding ${i}`,
+      severity,
+      path: `src/out/${i}.ts`,
+      line: 3,
+      body: "Body.",
+      outside_diff: true,
+      ...extra,
+    }),
+    state: "open" as const,
+  });
+  const failedSummary = (
+    findings: ReviewFinding[],
+    platform: "github" | "gitlab" = "github",
+  ) =>
+    renderReviewSummary({
+      platform,
+      state: "failed",
+      head: HEAD,
+      repositoryUrl:
+        platform === "gitlab"
+          ? "https://gitlab.com/example/repo"
+          : "https://github.com/example/repo",
+      error:
+        "The review's essential finding identities and state exceed the output limit; no truncated state was published.",
+      findings,
+    });
+  const rowsOf = (summary: string) =>
+    summary.split("\n").filter((line) => line.startsWith("- **"));
+
+  it("lists an unposted P0 before lower-priority security findings", () => {
+    const findings = [
+      ...Array.from({ length: 50 }, (_, i) =>
+        outsideFinding(i, "P2", { security: true, category: "security" }),
+      ),
+      outsideFinding(99, "P0", { title: "Payments are charged twice" }),
+    ];
+    const rows = rowsOf(failedSummary(findings));
+    expect(rows).toHaveLength(50);
+    expect(rows[0]).toContain("**P0**");
+    expect(rows[0]).toContain("Payments are charged twice");
+  });
+
+  for (const platform of ["github", "gitlab"] as const)
+    it(`keeps the most severe unposted finding listed when paths are long on ${platform}`, () => {
+      const findings = Array.from({ length: 60 }, (_, i) =>
+        outsideFinding(i, i === 0 ? "P1" : "P2", {
+          path: `src/${"deeply_nested_directory/".repeat(30)}file_${i}.ts`,
+          ...(i === 0
+            ? { title: "Retries drop the original request body" }
+            : {}),
+        }),
+      );
+      const summary = failedSummary(findings, platform);
+      expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+      expect(summary).toContain("60 findings without an inline comment");
+      const rows = rowsOf(summary);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.length).toBeLessThan(50);
+      expect(rows[0]).toContain("Retries drop the original request body");
+      expect(summary).toContain(`${60 - rows.length} more not listed`);
+    });
+});

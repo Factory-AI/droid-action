@@ -79,18 +79,28 @@ describe("GitLab failed summary when the review does not fit", () => {
     expect(security?.finding?.outside_diff).toBe(true);
   });
 
-  it("keeps only identities when nothing larger fits", () => {
+  it("keeps lifecycle and policy fields but no prose when nothing larger fits", () => {
     const spy = failFirst(3);
     const body = renderGitlabSummary(overflowing());
     expect(spy).toHaveBeenCalledTimes(4);
     const state = decodeReviewState(body)!;
     expect(state.findings).toHaveLength(120);
     const first = state.findings.find((item) => item.id === "f-out-0");
-    expect(first?.title).toBe("Tokens are logged in plain text");
-    expect(first?.path).toBe("src/module-0.ts");
-    // The decoder rebuilds a plain finding from the identity alone.
-    expect(first?.finding?.security).toBe(false);
-    expect(first?.finding?.outside_diff).toBe(false);
+    expect(first?.finding?.title).toBe("Tokens are logged in plain text");
+    expect(first?.finding?.path).toBe("src/module-0.ts");
+    expect(first?.finding?.security).toBe(true);
+    expect(first?.finding?.category).toBe("security");
+    expect(first?.finding?.outside_diff).toBe(true);
+    expect(first?.finding?.body).toBe("");
+    expect(body).not.toContain("x".repeat(100));
+  });
+
+  it("keeps the size-limit explanation when many findings force the strongest compaction", () => {
+    const body = renderGitlabSummary(overflowing(150));
+    expect(body).toContain(
+      "The review summary is larger than GitLab allows in one comment.",
+    );
+    expect(body).not.toContain("Split the change into smaller MRs");
   });
 
   it("rethrows errors that are not about size", () => {

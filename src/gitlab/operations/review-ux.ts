@@ -19,7 +19,7 @@ import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
 import {
   fixedReplyBody,
-  identityOnlyState,
+  proseFreeState,
   lastFixedIn,
 } from "../../core/review/state-retention";
 
@@ -166,7 +166,7 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       reviewState: input.reviewState,
     };
     // Each fallback carries less: first without the findings list, then
-    // with only each record's identity, which is the smallest state there is.
+    // with no prose in the state, which is the smallest state there is.
     try {
       return renderReviewSummary(failed);
     } catch {}
@@ -176,7 +176,7 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
     return renderReviewSummary({
       ...failed,
       findings: undefined,
-      reviewState: input.reviewState && identityOnlyState(input.reviewState),
+      reviewState: input.reviewState && proseFreeState(input.reviewState),
     });
   }
 }
