@@ -7,6 +7,7 @@ import {
   encodeFindingMarker,
   encodeReviewState,
   SUMMARY_MARKER,
+  type ReviewStateFinding,
 } from "../../src/core/review/markers";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
 import { run as postRun } from "../../src/entrypoints/gitlab-post-review";
@@ -55,7 +56,11 @@ let server: FakeServer | undefined;
 afterEach(() => server?.stop());
 
 /** A GitLab MR whose saved state lost the record of one owned discussion. */
-function setup(replies: GitlabNote[], resolved = true) {
+function setup(
+  replies: GitlabNote[],
+  resolved = true,
+  saved: ReviewStateFinding[] = [],
+) {
   const discussion = {
     id: "discussion-1",
     individual_note: false,
@@ -79,7 +84,7 @@ function setup(replies: GitlabNote[], resolved = true) {
   const notes = [
     note(
       1,
-      `${SUMMARY_MARKER}\n${encodeReviewState({ head: "", findings: [] })}`,
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: saved.length ? BASE : "", findings: saved })}`,
       DROID,
       { type: null, resolvable: false },
     ),
@@ -238,5 +243,31 @@ describe("GitLab recovery of an owned discussion missing from state", () => {
   it("keeps an unresolved discussion open even with a fixed note", async () => {
     setup([note(11, "✅ Fixed in 1234567.", DROID)], false);
     expect((await post([])).state).toBe("open");
+  });
+});
+
+describe("GitLab matching of a recurring finding by title", () => {
+  it("keeps a dismissed finding with a long multibyte title dismissed when its candidate ID changes", async () => {
+    const title =
+      "重试请求时会丢失原始请求体，导致服务端收到空请求并返回错误".repeat(2);
+    const t = setup([], true, [
+      {
+        id: finding.id,
+        sev: "P1",
+        state: "dismissed",
+        threadId: "discussion-1",
+        thread: "discussion-1",
+        finding: { ...finding, title, threadId: "discussion-1" },
+      },
+    ]);
+    const kept = await post([
+      { status: "approved", comment: { ...finding, id: "f-renamed", title } },
+    ]);
+    expect(kept.state).toBe("dismissed");
+    expect(
+      t.requests.some(
+        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+      ),
+    ).toBe(false);
   });
 });
