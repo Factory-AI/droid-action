@@ -1,6 +1,7 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { RenderOptions, ReviewRenderInput } from "./types";
 import { isDroppableStateFinding } from "../state-retention";
+import { redactSecrets } from "./helpers";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;
@@ -22,11 +23,17 @@ export function outputBytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-/** Only prose is truncated. Never apply this to replacement code or identities. */
+/**
+ * Only prose is truncated. Never apply this to replacement code or identities.
+ * Redaction runs on the whole text first, because a cut inside a credential
+ * leaves a prefix the redactor no longer recognizes.
+ */
 export function truncateReviewText(value: string, bytes: number): string {
   if (outputBytes(value) <= bytes) return value;
   if (bytes <= 0) return "";
-  return `${Buffer.from(value)
+  const redacted = redactSecrets(value);
+  if (outputBytes(redacted) <= bytes) return redacted;
+  return `${Buffer.from(redacted)
     .subarray(0, bytes)
     .toString("utf8")
     .replace(/\uFFFD$/, "")}… [shortened]`;

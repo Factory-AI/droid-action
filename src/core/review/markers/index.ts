@@ -270,9 +270,11 @@ export function summaryMarkerIn(body: string): string | undefined {
  */
 export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
 
+/** Sizes a value as jsonMarker writes it: redacted, with <, > and & as six-byte \u escapes. */
 function markerBytes(value: unknown): number {
-  // jsonMarker writes <, > and & as six-byte \u escapes.
-  const json = JSON.stringify(value);
+  const json = JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === "string" ? redactSecrets(item) : item,
+  );
   return (
     Buffer.byteLength(json, "utf8") + 5 * (json.match(/[<>&]/g)?.length ?? 0)
   );

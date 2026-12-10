@@ -48,7 +48,7 @@ import {
 import { fitReviewOutput } from "../../core/review/render/budget";
 import {
   fixedReplyBody,
-  proseFreeState,
+  failedSummaryTiers,
 } from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -1178,21 +1178,9 @@ export async function finishReviewLifecycle(options: {
       ),
       jobUrl: input.jobUrl,
     };
-    // Each fallback carries less: first without the findings list, then with
-    // no prose in the state. Whatever happens, the check run below
-    // still completes on the smallest failed input.
-    for (const candidate of [
-      failedInput,
-      { ...failedInput, findings: undefined },
-      {
-        state: "failed" as const,
-        head: run.head,
-        base: run.base,
-        error: failedInput.error,
-        jobUrl: failedInput.jobUrl,
-        reviewState: proseFreeState(run.state),
-      },
-    ]) {
+    // Whatever happens, the check run below still completes on the
+    // smallest failed input.
+    for (const candidate of failedSummaryTiers(failedInput)) {
       input = candidate;
       try {
         summary = redactCredentials(renderReviewSummary(candidate));

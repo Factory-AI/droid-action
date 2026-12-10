@@ -14,6 +14,7 @@ import {
 } from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
+import { SEVERITY_RANK } from "../validated/finding";
 import {
   details,
   duration,
@@ -92,7 +93,11 @@ function badges(f: ReviewFinding, options: RenderOptions): string {
   return `${renderBadge(f.severity, options.badges)}${f.security ? ` ${renderBadge("Security", options.badges)}` : ""}`;
 }
 function plainTitle(f: ReviewFinding): string {
-  const value = f.title.replace(/\s+/g, " ").replace(/\.+$/, "").trim();
+  // Redact before the length cut, which could otherwise split a credential.
+  const value = redactSecrets(f.title)
+    .replace(/\s+/g, " ")
+    .replace(/\.+$/, "")
+    .trim();
   return value.length > 70 ? `${value.slice(0, 69)}…` : value;
 }
 function title(f: ReviewFinding): string {
@@ -450,12 +455,11 @@ const MAX_UNPOSTED_BYTES = 16 * 1024;
  * would appear, so list them, most severe first, instead of losing them.
  */
 function unpostedFindings(input: ReviewRenderInput): string {
-  const rank = { P0: 0, P1: 1, P2: 2 };
   const unposted = (input.findings ?? [])
     .filter((f) => (!f.state || f.state === "open") && f.outside_diff)
     .sort(
       (a, b) =>
-        rank[a.severity] - rank[b.severity] ||
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
         Number(b.security) - Number(a.security),
     );
   if (!unposted.length) return "";
@@ -467,11 +471,10 @@ function unpostedFindings(input: ReviewRenderInput): string {
     rows.push(row);
     bytes += outputBytes(row) + 1;
   }
-  const count = (severity: keyof typeof rank) =>
-    unposted.filter((f) => f.severity === severity).length;
+  const counts = severityCounts(unposted);
   return [
     `#### ${pluralize(unposted.length, "finding")} without an inline comment`,
-    `P0: ${count("P0")} · P1: ${count("P1")} · P2: ${count("P2")}${unposted.some((f) => f.security) ? ` · security: ${unposted.filter((f) => f.security).length}` : ""}`,
+    `P0: ${counts.p0} · P1: ${counts.p1} · P2: ${counts.p2}${counts.security ? ` · security: ${counts.security}` : ""}`,
     rows.join("\n"),
     unposted.length > rows.length
       ? `${unposted.length - rows.length} more not listed. Comment \`@droid review\` to retry.`

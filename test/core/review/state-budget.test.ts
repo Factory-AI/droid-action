@@ -19,6 +19,7 @@ import {
 import {
   contextShortened,
   fitReviewOutput,
+  truncateReviewText,
 } from "../../../src/core/review/render/budget";
 import { normalizeFinding } from "../../../src/core/review/validated/finding";
 import { reconcileFindings } from "../../../src/core/review/incremental";
@@ -946,4 +947,42 @@ describe("closed titles, kept dismissals, and failed-summary rows", () => {
       expect(rows[0]).toContain("Retries drop the original request body");
       expect(summary).toContain(`${60 - rows.length} more not listed`);
     });
+
+  it("redacts a whole credential before shortening review text", () => {
+    const token = `glpat-${"A".repeat(30)}`;
+    // Any cut inside the token leaves a prefix too short to redact.
+    expect(
+      truncateReviewText(`${"x".repeat(390)} ${token}`, 400),
+    ).not.toContain("glpa");
+    const summary = failedSummary([
+      outsideFinding(1, "P1", { title: `${"x".repeat(60)} ${token}` }),
+    ]);
+    expect(summary).not.toContain("glpa");
+    expect(summary).not.toContain("AAAAAAAAAA");
+  });
+
+  it("sizes closed records as they are written, after redaction", () => {
+    const saved = process.env.CI_JOB_TOKEN;
+    // An eight-character secret redacts to ten characters, so each title grows.
+    process.env.CI_JOB_TOKEN = "s3cr3tXY";
+    try {
+      const growing = Array.from({ length: 40 }, (_, i) =>
+        closedRecord(i + 1, `${i} ${"s3cr3tXY ".repeat(100)}`),
+      );
+      const encoded = encodeReviewState({ head: HEAD, findings: growing });
+      expect(encoded).not.toContain("s3cr3tXY");
+      expect(closedBytes(encoded)).toBeLessThanOrEqual(MAX_CLOSED_STATE_BYTES);
+    } finally {
+      if (saved === undefined) delete process.env.CI_JOB_TOKEN;
+      else process.env.CI_JOB_TOKEN = saved;
+    }
+    // A long token redacts to a short label, so every record still fits.
+    const shrinking = Array.from({ length: 40 }, (_, i) =>
+      closedRecord(i + 1, `${i} glpat-${"A".repeat(900)}`),
+    );
+    expect(
+      decodeReviewState(encodeReviewState({ head: HEAD, findings: shrinking }))!
+        .findings,
+    ).toHaveLength(40);
+  });
 });

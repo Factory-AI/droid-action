@@ -44,6 +44,7 @@ import {
 import {
   normalizeFinding,
   SECURITY_SEVERITY_RANK,
+  SEVERITY_RANK,
 } from "../core/review/validated/finding";
 import {
   decodeFindingMarker,
@@ -455,11 +456,11 @@ export async function run(
   }
   let findings = parsed.findings;
   const config = reviewConfigFromEnvironment();
-  const priority = { P0: 0, P1: 1, P2: 2 };
   const excluded = findings.filter(
     (finding) =>
       shouldIgnoreReviewPath(finding.path, config) ||
-      priority[finding.severity] > priority[config.review_severity_threshold] ||
+      SEVERITY_RANK[finding.severity] >
+        SEVERITY_RANK[config.review_severity_threshold] ||
       (finding.security &&
         finding.securitySeverity &&
         SECURITY_SEVERITY_RANK[finding.securitySeverity] >
@@ -593,8 +594,14 @@ export async function run(
       changedPaths: new Set(changedReviewLines(priorDiff ?? diff).keys()),
     });
     const currentIds = new Set(findings.map((finding) => finding.id));
-    findings = reconciled.findings.map((finding) => {
-      const thread = threads.find((thread) => thread.findingId === finding.id);
+    findings = reconciled.findings.map((record) => {
+      const thread = threads.find((thread) => thread.findingId === record.id);
+      // Compact closed records keep no discussion link, so a reopened
+      // finding takes it from its live thread.
+      const finding =
+        thread && !record.threadUrl
+          ? { ...record, threadUrl: thread.url }
+          : record;
       // The live location is on the current head, so apply it only after
       // eligibility has used the previous reviewed head's coordinates.
       if (

@@ -2422,6 +2422,22 @@ describe("review lifecycle production boundaries", () => {
       expect(reopened(f)).toBe(true);
     });
 
+    it("links a reopened finding to its discussion after its record was compacted", async () => {
+      const f = fixture();
+      f.setMemoryState("resolved", { fixedIn: "1234567" });
+      // The compact closed record keeps the thread id but not its link.
+      expect(f.body()).not.toContain("discussion_r81");
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding() }]);
+      expect(reopened(f)).toBe(true);
+      const visible = f.body().replace(/<!--[\s\S]*?-->/g, "");
+      expect(visible).toContain("https://github.com/o/r/pull/7#discussion_r81");
+    });
+
     it("takes the last of several fixed replies", async () => {
       const f = fixture([]);
       f.setThreads(true, 138933559, 1, "RIGHT", {
