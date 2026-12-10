@@ -165,7 +165,8 @@ neither changed; nothing is run from the action's checkout or found on
 `PATH`. It still runs when the review failed, and Factory is told
 how the review ended: `success`, `failure`, or `skipped` when the step
 reviewed nothing, as on a `workflow_dispatch` that only asks for an
-assessment, a run with the review turned off, or a draft. A cancelled run assesses nothing. On a comment left on a pull
+assessment, a run with the review turned off, or a draft. A cancelled run assesses nothing and is reported to Factory as
+cancelled. On a comment left on a pull
 request, that pull request is the one assessed.
 
 The inputs are this sub-action's with a `risk_` prefix: `risk_pr_number`,
@@ -269,7 +270,10 @@ workflow token instead of a minted one.
 ## When no verdict is produced
 
 The assess step always leaves a result, and the settle step always reports
-it unless the run was cancelled. A failed result carries one short reason,
+it. A cancelled run is reported as a failure with the reason `cancelled`,
+whatever the judge left, so it never approves; Factory publishes nothing for
+it once the pull request has moved to a newer commit or a newer run holds
+the head. A failed result carries one short reason,
 for example `github_token_missing`, `evidence_git_failed`,
 `checkout_credentials_persisted`, `judge_timeout`, `judge_exec_failed`,
 `invalid_pr_risk_verdict`, `runner_died` or `unexpected`. The job log names

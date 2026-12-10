@@ -770,6 +770,103 @@ describe("risk action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    describe("in a cancelled job", () => {
+      const cancelledEnv = (overrides: NodeJS.ProcessEnv = {}) =>
+        jobEnv({ RISK_JOB_STATUS: "cancelled", ...overrides });
+
+      it("never reports a verdict, even an approving one the judge finished before the cancellation", async () => {
+        const warning = spyOn(core, "warning").mockImplementation(() => {});
+        const { received } = serve({
+          status: "published",
+          outcome: "unavailable",
+          publication: { approval: { action: "dismissed" } },
+        });
+        await writeFile(resultPath, JSON.stringify(judged));
+
+        await settle(cancelledEnv({ RISK_LEASE_TOKEN: "test-lease" }));
+
+        expect(received).toHaveLength(1);
+        expect(received[0]?.body).toEqual({
+          repo: "acme/app",
+          pr: 123,
+          headSha: plan.headSha,
+          leaseToken: "test-lease",
+          run: plan.run,
+          result: { status: "failed", reason: "cancelled" },
+        });
+        expect(JSON.stringify(received[0]?.body)).not.toContain("verdict");
+        expect(outputs).toEqual({ outcome: "unavailable" });
+        expect(warning.mock.calls).toEqual([
+          [
+            `PR risk assessment is unavailable for ${plan.headSha} (cancelled).`,
+            { title: RISK_UNAVAILABLE_WARNING_TITLE },
+          ],
+        ]);
+        expect(failed).toEqual([]);
+      });
+
+      it("reports cancelled, not a dead runner, when the judge left nothing", async () => {
+        const { received } = serve({
+          status: "published",
+          outcome: "unavailable",
+        });
+
+        await settle(cancelledEnv());
+
+        expect(received[0]?.body).toMatchObject({
+          result: { status: "failed", reason: "cancelled" },
+        });
+      });
+
+      // Factory decides who owns the head: the cancelled run only names the
+      // head and lease it began with, and claims nothing when it is refused.
+      it.each([
+        [
+          "the pull request moved to a newer head",
+          { status: "stale_head", headSha: "e".repeat(40) },
+          "stale_head",
+        ],
+        [
+          "a newer run holds the head",
+          { status: "skipped", reason: "superseded" },
+          "skipped",
+        ],
+      ])(
+        "publishes nothing and claims no outcome when %s",
+        async (_name, response, outcome) => {
+          const warning = spyOn(core, "warning").mockImplementation(() => {});
+          const { received } = serve(response);
+          await writeFile(resultPath, JSON.stringify(judged));
+
+          await settle(cancelledEnv({ RISK_LEASE_TOKEN: "test-lease" }));
+
+          expect(received[0]?.body).toMatchObject({
+            headSha: plan.headSha,
+            leaseToken: "test-lease",
+            result: { status: "failed", reason: "cancelled" },
+          });
+          expect(outputs).toEqual({ outcome });
+          expect(warning).not.toHaveBeenCalled();
+          expect(failed).toEqual([]);
+        },
+      );
+
+      it.each(["success", "failure", ""])(
+        "reports the verdict as usual when the job status is %p",
+        async (status) => {
+          const { received } = serve({
+            status: "published",
+            outcome: "approve",
+          });
+          await writeFile(resultPath, JSON.stringify(judged));
+
+          await settle(jobEnv({ RISK_JOB_STATUS: status }));
+
+          expect(received[0]?.body).toMatchObject({ result: judged.result });
+        },
+      );
+    });
+
     it("warns and passes when the result cannot be reported", async () => {
       const warning = spyOn(core, "warning").mockImplementation(() => {});
       serve({ detail: "Factory is down." }, 500);
