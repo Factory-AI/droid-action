@@ -98,6 +98,8 @@ BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 # Written by after once the review is posted, so a retry only closes it.
 POSTED_FILE="$STATE_DIR/review_post_results.json"
+# Written by after once the review is closed, so a replay changes nothing.
+CLOSED_FILE="$STATE_DIR/closed"
 # Written by validate, as the session user.
 ERROR_FILE="$PROMPTS_DIR/gitlab-review-error"
 MR_REF=refs/droid/mr-head
@@ -161,6 +163,8 @@ finish() {
     if ! finalize false "$PENDING_STATE"; then
       echo "warning: could not close the review; run after again to retry." >&2
       keep=true
+    elif [ "$PART" = after ]; then
+      : >"$CLOSED_FILE"
     fi
   fi
   if [ "$keep" = false ] && [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
@@ -357,9 +361,14 @@ after() {
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
   load_prepared
+  if [ -f "$CLOSED_FILE" ]; then
+    echo "This run's review is already closed; nothing to do."
+    exit 0
+  fi
   if [ -f "$POSTED_FILE" ]; then
     cp -- "$POSTED_FILE" "$WORK_DIR/review_post_results.json" || exit 1
     finalize true "$PREPARED_FILE" || exit 1
+    : >"$CLOSED_FILE"
     exit 0
   fi
   PENDING_STATE="$PREPARED_FILE"
@@ -381,7 +390,8 @@ after() {
     fail "Posting the review failed; see the run's log."
   PENDING_STATE=
   if [ -f "$WORK_DIR/review_post_results.json" ]; then
-    cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE"
+    cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" &&
+      mv -- "$POSTED_FILE.tmp" "$POSTED_FILE"
   else
     : >"$POSTED_FILE"
   fi || echo "warning: could not record that the review was posted." >&2
@@ -389,6 +399,7 @@ after() {
     echo "Could not update the review's summary and status." >&2
     exit 1
   }
+  : >"$CLOSED_FILE"
 }
 
 "$PART"

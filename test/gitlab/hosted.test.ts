@@ -462,6 +462,12 @@ describe("hosted GitLab actors", () => {
     expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
   });
 
+  it("skips Droid's own bot by name, without its profile", async () => {
+    fakeGitlab({ actorLookupFails: true });
+    hostedEnv({ GITLAB_ACTOR: "droid-bot", DROID_BOT_LOGIN: "droid-bot" });
+    expect((await prepared()).reason).toContain("Droid's own bot");
+  });
+
   it("runs for a bot only when ALLOWED_BOTS names it", async () => {
     fakeGitlab({ actorBot: true });
     hostedEnv({ GITLAB_ACTOR: "renovate" });
