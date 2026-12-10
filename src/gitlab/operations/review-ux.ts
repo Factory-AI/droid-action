@@ -165,8 +165,7 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       findings: input.findings,
       reviewState: input.reviewState,
     };
-    // Each fallback carries less: first without the findings list, then
-    // with no prose in the state, which is the smallest state there is.
+    // The last tier has no prose left to drop, so its error propagates.
     try {
       return renderReviewSummary(failed);
     } catch {}

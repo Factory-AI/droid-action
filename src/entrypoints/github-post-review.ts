@@ -511,12 +511,7 @@ export async function run(
       // resolving the thread is a dismissal, as it is for a kept record.
       const fixedIn =
         !remembered && thread.resolved && thread.resolvedByDroid
-          ? lastFixedIn(
-              thread.comments.map((comment) => ({
-                body: comment.body,
-                byDroid: comment.byDroid === true,
-              })),
-            )
+          ? lastFixedIn(thread.comments)
           : undefined;
       previous.push({
         ...normalizeFinding({

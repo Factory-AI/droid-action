@@ -3,7 +3,7 @@ import type { ReviewFinding } from "./validated/types";
 import { redactSecrets } from "./render/helpers";
 
 /** Whether the record has a GitHub thread, GitLab discussion, or comment to act on. */
-export function isThreadBackedStateFinding(item: ReviewStateFinding): boolean {
+function isThreadBackedStateFinding(item: ReviewStateFinding): boolean {
   return (
     item.threadId !== undefined ||
     item.thread !== undefined ||
@@ -86,7 +86,7 @@ function proseFreeFinding(finding: ReviewFinding): ReviewFinding {
 }
 
 /** Far above real finding titles, which nothing upstream bounds. */
-export const MAX_CLOSED_TITLE_CHARS = 1000;
+const MAX_CLOSED_TITLE_CHARS = 1000;
 
 /**
  * The title a closed record keeps. Redaction runs on the whole title first,
@@ -115,7 +115,7 @@ export function fixedInFromReply(body: string): string | undefined {
  * the fix that still stands.
  */
 export function lastFixedIn(
-  replies: ReadonlyArray<{ body: string; byDroid: boolean }>,
+  replies: ReadonlyArray<{ body: string; byDroid?: boolean }>,
 ): string | undefined {
   for (let index = replies.length - 1; index >= 0; index--) {
     const reply = replies[index]!;

@@ -333,11 +333,10 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
  */
 function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const items = state.findings.map(persistedItem);
-  let total = state.findings.reduce(
-    (sum, item, index) =>
-      closed(item) ? sum + markerBytes(items[index]) + 1 : sum,
-    0,
+  const bytes = state.findings.map((item, index) =>
+    closed(item) ? markerBytes(items[index]) + 1 : 0,
   );
+  let total = bytes.reduce((sum, size) => sum + size, 0);
   if (total <= MAX_CLOSED_STATE_BYTES) return items;
   const order = state.findings
     .map((item, index) => ({ item, index }))
@@ -346,7 +345,7 @@ function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const dropped = new Set<number>();
   for (const { index } of order) {
     if (total <= MAX_CLOSED_STATE_BYTES) break;
-    total -= markerBytes(items[index]) + 1;
+    total -= bytes[index]!;
     dropped.add(index);
   }
   return items.filter((_, index) => !dropped.has(index));

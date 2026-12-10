@@ -1194,18 +1194,15 @@ export async function finishReviewLifecycle(options: {
       ),
       jobUrl: input.jobUrl,
     };
-    // Each fallback carries less: first without the findings list, then with
-    // no prose in the state. Whatever happens, the check run below
-    // still completes on the smallest failed input.
+    // `input` takes each tier before it renders, so the check run below
+    // still completes on the smallest failed input when none fits.
     for (const candidate of [
       failedInput,
       { ...failedInput, findings: undefined },
       {
-        state: "failed" as const,
-        head: run.head,
-        base: run.base,
-        error: failedInput.error,
-        jobUrl: failedInput.jobUrl,
+        ...failedInput,
+        repositoryUrl: undefined,
+        findings: undefined,
         reviewState: proseFreeState(run.state),
       },
     ]) {
@@ -1225,8 +1222,7 @@ export async function finishReviewLifecycle(options: {
       );
   }
   let terminalWriteAttempted = false;
-  const rendered = summary;
-  if (rendered !== undefined && run.commentId && writesSummaryComment)
+  if (summary !== undefined && writesSummaryComment)
     await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
@@ -1237,11 +1233,11 @@ export async function finishReviewLifecycle(options: {
         owner: run.owner,
         repo: run.repo,
         comment_id: run.commentId,
-        body: body ?? terminalBody(rendered, input),
+        body: body ?? terminalBody(summary, input),
       });
     }, warn);
   if (
-    rendered !== undefined &&
+    summary !== undefined &&
     !run.superseded &&
     config.review_summary === "description"
   )
