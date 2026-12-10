@@ -172,6 +172,8 @@ export type PrepareState = {
   fullReview?: boolean;
   /** The head the reviewed diff started from; absent for the full MR diff. */
   reviewBase?: string;
+  /** Every path in the reviewed diff, ignored paths included. */
+  reviewedPaths?: string[];
   automatic?: boolean;
   summaryBody?: string;
 
@@ -568,6 +570,9 @@ async function run(): Promise<void> {
       warnCapability("incremental compare (using full MR diff)", error);
     }
   }
+  const reviewedPaths = selectedChanges.changes.map(
+    (change) => change.new_path || change.old_path,
+  );
   const filesSkipped = selectedChanges.changes
     .filter((change) =>
       shouldIgnoreReviewPath(change.new_path || change.old_path, config),
@@ -611,12 +616,15 @@ async function run(): Promise<void> {
     command?.security || config.automatic_security_review,
   );
 
-  // A same-head skip does not revalidate or clear retained open findings.
+  // A skip of a reviewed head, or of a head with a reviewed patch, does not
+  // revalidate or clear retained open findings.
   const blocked = Boolean(
     skipReason &&
       previous &&
       (previous.head === mr.diff_refs.head_sha ||
-        previous.securityReviewedHead === mr.diff_refs.head_sha) &&
+        previous.securityReviewedHead === mr.diff_refs.head_sha ||
+        previous.diffHash === diffHash ||
+        previous.securityDiffHash === diffHash) &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)
@@ -911,6 +919,7 @@ async function run(): Promise<void> {
       filesSkipped,
       fullReview,
       ...(reviewBase ? { reviewBase } : {}),
+      reviewedPaths,
       automatic,
       summaryBody: existing?.body,
       reviewGuidelines: reviewGuidelines

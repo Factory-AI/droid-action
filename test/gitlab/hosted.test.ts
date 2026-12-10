@@ -885,6 +885,63 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
+  it("keeps a security-only run's blocking status when a new head has the same patch", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {};
+    fakeGitlab(options);
+    await reviewRun(SECURITY_ONLY, { results: [critical] });
+    expect(lastStatus()).toBe("failed");
+    options.head = NEW;
+    const skipped = await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
+    expect(skipped.state.shouldRunReview).toBe(false);
+    expect(lastStatus()).toBe("failed");
+  });
+
+  it("posts one discussion per id when two in-scope results repeat it", async () => {
+    fakeGitlab();
+    await reviewRun(GENERAL, {
+      results: [critical, { ...critical, title: "Token reaches the log" }],
+    });
+    const posted = server!.requests.filter(
+      (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+    );
+    expect(posted).toHaveLength(1);
+  });
+
+  it("reconciles against the paths prepare reviewed, not the publisher's fallback", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    await reviewRun(GENERAL);
+    options.head = NEW;
+    const posts = () =>
+      server!.requests.filter(
+        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+      ).length;
+    const before = posts();
+    const run = await reviewRun(
+      { ...GENERAL, GITLAB_HEAD_SHA: NEW },
+      {
+        // An optional suggestion on a path this increment did not change.
+        results: [
+          normalizeFinding({
+            id: "f-naming",
+            title: "Name the retry budget",
+            severity: "P2",
+            path: "src/x.ts",
+            line: 10,
+            body: "A named constant reads better.",
+            optionalSuggestion: true,
+          }),
+        ],
+        beforePost: () => (options.compareTimesOut = true),
+      },
+    );
+    expect(run.diff).not.toContain("src/x.ts");
+    expect(posts()).toBe(before);
+  });
+
   it("posts only the security result when a correctness result repeats its id", async () => {
     fakeGitlab();
     await reviewRun(SECURITY_ONLY, {
