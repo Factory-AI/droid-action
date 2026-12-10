@@ -290,7 +290,7 @@ describe("azure-devops-prepare", () => {
     expect(diff).toContain("+line4");
     expect(diff).not.toContain("main-only.ts");
     const comments = JSON.parse(fs.readFileSync(state.commentsPath!, "utf8"));
-    expect(comments[0].comments[0].content).toBe("Why this change?");
+    expect(comments).toEqual([]);
 
     const prompt = fs.readFileSync(state.promptPath!, "utf8");
     expect(prompt).toContain("Azure DevOps");
