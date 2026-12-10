@@ -656,21 +656,25 @@ async function run(): Promise<void> {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   const dropped = [...parsed.dropped];
+  const dropReason = (finding: ReviewFinding) =>
+    shouldIgnoreReviewPath(finding.path, config)
+      ? "Ignored path (generated, lock file, or configured exclusion)"
+      : securityOnly && !finding.security
+        ? "Not a security finding in a security-only review"
+        : Number(finding.severity.slice(1)) >
+            Number(config.review_severity_threshold.slice(1))
+          ? `Below report priority threshold ${config.review_severity_threshold}`
+          : finding.security &&
+              finding.securitySeverity &&
+              SECURITY_SEVERITY_RANK[finding.securitySeverity] >
+                SECURITY_SEVERITY_RANK[config.security_severity_threshold]
+            ? `Below security threshold ${config.security_severity_threshold}`
+            : null;
+  // A run without security review cannot judge a security classification.
+  const keepsSecurity = !securityOnly && !state.securityReviewEnabled;
   const findings = parsed.findings
     .filter((finding, index) => {
-      const reason = shouldIgnoreReviewPath(finding.path, config)
-        ? "Ignored path (generated, lock file, or configured exclusion)"
-        : securityOnly && !finding.security
-          ? "Not a security finding in a security-only review"
-          : Number(finding.severity.slice(1)) >
-              Number(config.review_severity_threshold.slice(1))
-            ? `Below report priority threshold ${config.review_severity_threshold}`
-            : finding.security &&
-                finding.securitySeverity &&
-                SECURITY_SEVERITY_RANK[finding.securitySeverity] >
-                  SECURITY_SEVERITY_RANK[config.security_severity_threshold]
-              ? `Below security threshold ${config.security_severity_threshold}`
-              : null;
+      const reason = dropReason(finding);
       if (reason)
         dropped.push({
           index,
@@ -688,9 +692,17 @@ async function run(): Promise<void> {
             f.title &&
             normalizedTitle(f.title) === normalizedTitle(finding.title)),
       );
+      const prior = known && findingFromState(known);
       return {
         ...finding,
         ...(known ? { id: known.id } : {}),
+        ...(keepsSecurity && prior?.security && !finding.security
+          ? {
+              security: true,
+              securitySeverity: prior.securitySeverity,
+              cwe: prior.cwe,
+            }
+          : {}),
         anchorHead: mr.diff_refs.head_sha,
       };
     });
@@ -729,7 +741,12 @@ async function run(): Promise<void> {
     };
   const commentsToPost = parsed.approved.filter((comment) => {
     const candidate = comment.finding ?? normalizeFinding({ ...comment });
-    return fresh.has(candidate.id) && !candidate.outside_diff;
+    // Approved results can repeat an id, so each is filtered, not only its id.
+    return (
+      fresh.has(candidate.id) &&
+      !candidate.outside_diff &&
+      !dropReason(candidate)
+    );
   });
 
   const result = await postReview({
@@ -783,9 +800,11 @@ async function run(): Promise<void> {
           diffHash: state.reviewState?.diffHash,
         }),
     // An increment covers security only from a head security already covered.
+    // The diff prepare gave the model decides, not this step's own comparison,
+    // which can fall back to the full MR diff.
     ...(securityOnly ||
     (state.securityReviewEnabled &&
-      (reviewChanges === fullChanges || priorSecurityHead === coveredHead))
+      (!state.reviewBase || state.reviewBase === priorSecurityHead))
       ? {
           securityReviewedHead: mr.diff_refs.head_sha,
           securityDiffHash: state.reviewState?.diffHash,

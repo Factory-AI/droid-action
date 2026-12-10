@@ -114,6 +114,8 @@ function fakeGitlab(
     compare?: ReturnType<typeof change>[];
     /** The head the changes endpoint reports, when a push lands between reads. */
     changesHead?: string;
+    /** Whether GitLab gives up on a compare, read per request. */
+    compareTimesOut?: boolean;
   } = {},
 ) {
   // Read per request, so a test can move the head between runs.
@@ -158,7 +160,10 @@ function fakeGitlab(
       });
     }
     if (p.endsWith("/repository/compare"))
-      return json({ compare_timeout: false, diffs: options.compare ?? [] });
+      return json({
+        compare_timeout: options.compareTimesOut ?? false,
+        diffs: options.compare ?? [],
+      });
     if (p.endsWith("/notes/20")) return json(trigger);
     if (p.endsWith("/notes/99") && req.method === "GET")
       return json(
@@ -703,7 +708,10 @@ describe("hosted GitLab review coverage by scope", () => {
   };
 
   /** before, a session that found nothing, and after, as gitlab/run-review.sh runs them. */
-  async function reviewRun(env: Record<string, string>) {
+  async function reviewRun(
+    env: Record<string, string>,
+    run: { results?: unknown[]; beforePost?: () => void } = {},
+  ) {
     delete process.env.DROID_SECURITY_ONLY;
     hostedEnv({
       REVIEW_POST_RESULTS_PATH: path.join(tmp, "results.json"),
@@ -724,8 +732,15 @@ describe("hosted GitLab review coverage by scope", () => {
       )?.[1];
     await fs.writeFile(
       state.validatedPath,
-      JSON.stringify({ meta: { headSha: state.headSha }, results: [] }),
+      JSON.stringify({
+        meta: { headSha: state.headSha },
+        results: (run.results ?? []).map((comment) => ({
+          status: "approved",
+          comment,
+        })),
+      }),
     );
+    run.beforePost?.();
     await postRun();
     await finalizeRun();
     return { state, diff };
@@ -791,5 +806,97 @@ describe("hosted GitLab review coverage by scope", () => {
     });
     expect(security.state.shouldRunReview).toBe(true);
     expect(security.diff).toContain("src/x.ts");
+  });
+
+  it("decides security coverage from the diff prepare reviewed, not the publisher's fallback", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    expect((await reviewRun(GENERAL)).state.shouldRunReview).toBe(true);
+    options.head = NEW;
+    const withSecurity = await reviewRun(
+      {
+        AUTOMATIC_REVIEW: "true",
+        AUTOMATIC_SECURITY_REVIEW: "true",
+        GITLAB_HEAD_SHA: NEW,
+      },
+      { beforePost: () => (options.compareTimesOut = true) },
+    );
+    expect(withSecurity.diff).not.toContain("src/x.ts");
+    options.compareTimesOut = false;
+
+    const security = await reviewRun({
+      ...SECURITY_ONLY,
+      GITLAB_HEAD_SHA: NEW,
+    });
+    expect(security.state.shouldRunReview).toBe(true);
+    expect(security.diff).toContain("src/x.ts");
+  });
+
+  it("counts a push after a review in another scope as a synchronize", async () => {
+    const options: Parameters<typeof fakeGitlab>[0] = {
+      compare: [change("src/y.ts")],
+    };
+    fakeGitlab(options);
+    expect((await reviewRun(GENERAL)).state.shouldRunReview).toBe(true);
+    options.head = NEW;
+    const security = await reviewRun({
+      ...SECURITY_ONLY,
+      GITLAB_HEAD_SHA: NEW,
+      REVIEW_AUTO_TRIGGERS: "synchronize",
+    });
+    expect(security.state.reason).toBeUndefined();
+    expect(security.state.shouldRunReview).toBe(true);
+  });
+
+  const critical = normalizeFinding({
+    id: "f-token",
+    title: "Token logged",
+    severity: "P1",
+    path: "src/x.ts",
+    line: 10,
+    body: "The bearer token reaches the job log.",
+    security: true,
+    securitySeverity: "critical",
+  });
+  const lastStatus = () =>
+    server!.requests.filter((r) => r.path.includes("/statuses/")).at(-1)?.body
+      .state;
+
+  it("keeps a security-only run's blocking status on a same-head skip", async () => {
+    fakeGitlab();
+    await reviewRun(SECURITY_ONLY, { results: [critical] });
+    expect(lastStatus()).toBe("failed");
+    const skipped = await reviewRun(SECURITY_ONLY);
+    expect(skipped.state.reason).toContain("No new changes since");
+    expect(lastStatus()).toBe("failed");
+  });
+
+  it("keeps a security classification through a general review of the same finding", async () => {
+    fakeGitlab();
+    await reviewRun(SECURITY_ONLY, { results: [critical] });
+    expect(lastStatus()).toBe("failed");
+    const general = await reviewRun(GENERAL, {
+      results: [{ ...critical, security: false, securitySeverity: undefined }],
+    });
+    expect(general.state.shouldRunReview).toBe(true);
+    expect(lastStatus()).toBe("failed");
+  });
+
+  it("posts only the security result when a correctness result repeats its id", async () => {
+    fakeGitlab();
+    await reviewRun(SECURITY_ONLY, {
+      results: [
+        critical,
+        { ...critical, title: "Requests stop retrying", security: false },
+      ],
+    });
+    const posted = server!.requests.filter(
+      (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+    );
+    expect(posted).toHaveLength(1);
+    expect(JSON.stringify(posted[0]!.body)).toContain("Token logged");
   });
 });

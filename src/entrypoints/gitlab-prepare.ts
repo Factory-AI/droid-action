@@ -165,6 +165,8 @@ export type PrepareState = {
   reviewState?: ReviewState;
   filesSkipped?: Array<{ path: string; reason: string }>;
   fullReview?: boolean;
+  /** The head the reviewed diff started from; absent for the full MR diff. */
+  reviewBase?: string;
   automatic?: boolean;
   summaryBody?: string;
 
@@ -514,7 +516,10 @@ async function run(): Promise<void> {
       : mr.draft && automatic && !config.review_drafts
         ? "draft MR. Comment @droid review to run anyway."
         : plan.skipReason;
-  const eventAction = covered.head ? "synchronize" : "opened";
+  // Whether this MR was reviewed before, in any scope, not the scope's own
+  // coverage: a scope switch is still a push to a reviewed MR.
+  const eventAction =
+    previous?.head || previous?.securityReviewedHead ? "synchronize" : "opened";
   if (!skipReason)
     skipReason =
       automaticReviewSkipReason({
@@ -537,6 +542,7 @@ async function run(): Promise<void> {
       previousHead: covered.head || undefined,
     });
   let selectedChanges = fullChanges;
+  let reviewBase: string | undefined;
   const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
   if (!skipReason && plan.incrementalBaseSha) {
     try {
@@ -545,6 +551,7 @@ async function run(): Promise<void> {
         changes: comparison.changes,
         diff_refs: fullChanges.diff_refs,
       };
+      reviewBase = plan.incrementalBaseSha;
       skipReason = identicalReviewDiffSkipReason({
         full: fullReview,
         incrementalUsed: true,
@@ -602,7 +609,9 @@ async function run(): Promise<void> {
   // A same-head skip does not revalidate or clear retained open findings.
   const blocked = Boolean(
     skipReason &&
-      previous?.head === mr.diff_refs.head_sha &&
+      previous &&
+      (previous.head === mr.diff_refs.head_sha ||
+        previous.securityReviewedHead === mr.diff_refs.head_sha) &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)
@@ -891,6 +900,7 @@ async function run(): Promise<void> {
       reviewState: { ...reviewState, diffHash },
       filesSkipped,
       fullReview,
+      ...(reviewBase ? { reviewBase } : {}),
       automatic,
       summaryBody: existing?.body,
       reviewGuidelines: reviewGuidelines
