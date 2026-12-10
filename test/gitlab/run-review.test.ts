@@ -52,6 +52,7 @@ case "$*" in
     ;;
   *gitlab-update-comment-link.ts)
     echo "finalize success=$DROID_SUCCESS head=$DROID_REVIEW_HEAD_SHA state=$DROID_STATE_FILE error=$(cat "$DROID_ERROR_FILE" 2>/dev/null)" >> "$STUB_LOG"
+    [ -z "\${STUB_FINALIZE_ERROR:-}" ] || exit 1
     ;;
 esac
 exit 0
@@ -302,6 +303,29 @@ describe("gitlab/run-review.sh before", () => {
     expect(git(m.checkout, "config", "--list")).not.toContain("secret");
   });
 
+  it("refuses a clone whose remote URL holds credentials, before opening a review", () => {
+    const m = machine();
+    git(
+      m.checkout,
+      "remote",
+      "set-url",
+      "origin",
+      "https://oauth2:secret@gitlab.example/group/repo.git",
+    );
+    const r = m.run("before");
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(r.stderr).toContain("remote URL holds credentials");
+    expect(r.stderr).not.toContain("secret");
+  });
+
+  it("reads a zero-padded wait as decimal seconds", () => {
+    const m = machine();
+    const r = m.run("before", { GITLAB_MR_REF_WAIT_SECONDS: "08" });
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+  });
+
   it("retries until the merge request ref reaches the head", () => {
     const m = machine();
     git(m.origin, "update-ref", "refs/merge-requests/1/head", m.base);
@@ -328,6 +352,25 @@ describe("gitlab/run-review.sh before", () => {
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.base);
     // after then has nothing left to close.
     expect(m.run("after").entrypoints).toEqual([]);
+  });
+
+  it("keeps what after needs to close the review when it could not", () => {
+    const m = machine();
+    git(m.origin, "update-ref", "refs/merge-requests/1/head", m.base);
+    const r = m.run("before", { STUB_FINALIZE_ERROR: "1" });
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain("finalize success=false");
+    expect(fs.existsSync(m.beforeDir)).toBe(true);
+    const closed = m.run("after");
+    expect(closed.status).toBe(1);
+    expect(closed.entrypoints).toEqual(["gitlab-update-comment-link.ts"]);
+    expect(closed.calls).toContain(
+      `finalize success=false head=${m.head} state=`,
+    );
+    expect(closed.calls).toContain(
+      `error=refs/merge-requests/1/head did not reach ${m.head}`,
+    );
+    expect(fs.existsSync(m.beforeDir)).toBe(false);
   });
 
   it("fails when the merge request moved on while preparing", () => {
@@ -374,7 +417,15 @@ describe("gitlab/run-review.sh validate", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
     for (const token of [undefined, "leaked-token"]) {
-      const r = m.run("validate", { GITLAB_TOKEN: token });
+      // Nor does it need the GitLab API's variables, or the session's profile.
+      const r = m.run("validate", {
+        GITLAB_TOKEN: token,
+        GITLAB_API_URL: undefined,
+        GITLAB_PROJECT_ID: undefined,
+        GITLAB_MR_IID: undefined,
+        GITLAB_RUN_ID: undefined,
+        SESSION_FACTORY_DIR: undefined,
+      });
       expect(r.stderr).toBe("");
       expect(r.status).toBe(0);
       expect(r.entrypoints).toEqual(["gitlab-prepare-validator.ts"]);

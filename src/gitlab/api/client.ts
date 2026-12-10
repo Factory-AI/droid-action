@@ -248,15 +248,15 @@ export class GitlabClient {
     return this.request<GitlabUser>("/user");
   }
 
+  /** The user, with `bot`, which only the single-user endpoint returns. */
   async findUserByUsername(username: string): Promise<GitlabUser | null> {
     const users = await this.request<GitlabUser[]>(
       `/users?username=${encodeURIComponent(username)}`,
     );
-    return (
-      (Array.isArray(users) ? users : []).find(
-        (user) => user.username === username,
-      ) ?? null
+    const match = (Array.isArray(users) ? users : []).find(
+      (user) => user.username === username,
     );
+    return match ? this.request<GitlabUser>(`/users/${match.id}`) : null;
   }
 
   getNote(

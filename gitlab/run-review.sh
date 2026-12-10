@@ -20,18 +20,19 @@
 # pass. after posts the review with gitlab-post-review.ts and closes it with
 # gitlab-update-comment-link.ts.
 #
-# Every part needs GITLAB_API_URL, GITLAB_PROJECT_ID, GITLAB_MR_IID,
-# GITLAB_RUN_ID and RUNNER_TEMP (an absolute directory only this run uses),
-# the same in each. before and after need GITLAB_TOKEN; validate never gets
-# it, and unsets it if it does. before also needs GITLAB_PROJECT_PATH,
+# Every part needs RUNNER_TEMP (an absolute directory only this run uses),
+# the same in each. before and after need GITLAB_API_URL, GITLAB_PROJECT_ID,
+# GITLAB_MR_IID, GITLAB_RUN_ID and GITLAB_TOKEN; validate never gets the
+# token, and unsets it if it does. before also needs GITLAB_PROJECT_PATH,
 # GITLAB_HEAD_SHA, GITLAB_EVENT_NAME (merge_request or note), GITLAB_ACTOR,
 # SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and DROID_TRIGGER_NOTE_ID for a
 # note. It takes the review settings as the template's variables
 # (AUTOMATIC_REVIEW, REVIEW_DEPTH...), and DROID_BOT_LOGIN, ALLOWED_BOTS,
 # REVIEW_STATUS_NAME, REVIEW_JOB_URL, GITLAB_STATUS_SEND_REF and
-# FACTORY_SKIP_FORK_STATUS when set (after reads the last four too).
-# validate needs FACTORY_API_KEY, SESSION_FACTORY_DIR and SESSION_FACTORY_ENV,
-# and runs the droid on its PATH with FACTORY_ENV=$SESSION_FACTORY_ENV.
+# FACTORY_SKIP_FORK_STATUS when set (after reads the last four too). The
+# session's Factory profile, including any droid settings, is the caller's
+# to set up. validate needs FACTORY_API_KEY and SESSION_FACTORY_ENV, and runs
+# the droid on its PATH with FACTORY_ENV=$SESSION_FACTORY_ENV.
 # after posts a review only with VALIDATE_RESULT=succeeded, which says
 # validate exited 0. When the session failed, set SESSION_ERROR_MESSAGE, why,
 # in validate and after: validate then skips the validator, and after closes
@@ -39,11 +40,13 @@
 # error, set VALIDATE_ERROR_MESSAGE, why, in after.
 #
 # before exits 78 when there is nothing to review (a draft without
-# review_drafts, automatic review off, a command that is not a review, or a
-# command it answered): skip the session then; validate and after do nothing.
+# review_drafts, automatic review off, a command that is not a review, a
+# command it answered, or a merge request that moved on from GITLAB_HEAD_SHA):
+# skip the session then; validate and after do nothing.
 # Any other non-zero exit is a failure; $RUNNER_TEMP/gitlab-review/before-error
 # then holds the reason, unless before failed setting itself up. Run after
-# even when before failed or was stopped: it closes a review before left open.
+# even when before failed or was stopped: it closes a review before left open,
+# and keeps what it needs to try again until it has.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change.
@@ -60,24 +63,27 @@ case "$PART" in
     exit 2
     ;;
 esac
-: "${GITLAB_API_URL:?must be the GitLab API base, e.g. https://gitlab.com/api/v4}" \
-  "${GITLAB_PROJECT_ID:?must be the target project id}" \
-  "${GITLAB_MR_IID:?must be the merge request iid}" \
-  "${GITLAB_RUN_ID:?is required}" \
-  "${RUNNER_TEMP:?must be a directory only this run uses}"
+: "${RUNNER_TEMP:?must be a directory only this run uses}"
+if [ "$PART" != validate ]; then
+  : "${GITLAB_API_URL:?must be the GitLab API base, e.g. https://gitlab.com/api/v4}" \
+    "${GITLAB_PROJECT_ID:?must be the target project id}" \
+    "${GITLAB_MR_IID:?must be the merge request iid}" \
+    "${GITLAB_RUN_ID:?is required}" \
+    "${GITLAB_TOKEN:?is required}"
+fi
 case "$PART" in
   before)
-    : "${GITLAB_TOKEN:?is required}" \
-      "${GITLAB_PROJECT_PATH:?must be the target project path}" \
+    : "${GITLAB_PROJECT_PATH:?must be the target project path}" \
       "${GITLAB_HEAD_SHA:?must be the merge request head sha}" \
       "${GITLAB_EVENT_NAME:?must be merge_request or note}" \
       "${GITLAB_ACTOR:?must be the username that sent the event}" \
       "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
       "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
     ;;
-  after) : "${GITLAB_TOKEN:?is required}" ;;
   validate) unset GITLAB_TOKEN OVERRIDE_GITLAB_TOKEN ;;
 esac
+# validate reads the prepared run as the session user.
+umask 022
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
 . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
@@ -95,8 +101,10 @@ ERROR_FILE="$PROMPTS_DIR/gitlab-review-error"
 MR_REF=refs/droid/mr-head
 VALIDATOR_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
 WORK_DIR=
-REVIEW_OPEN=false
-OPEN_STATE=
+# The prepared state of a review this part opened and has yet to close.
+PENDING_STATE=
+# Removed once the pending review is closed: what after closes it from.
+RECOVERY_DIR=
 
 export GITLAB_HOSTED=true DROID_ACTION_DIR
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
@@ -146,11 +154,18 @@ finalize() {
 }
 
 finish() {
-  local code=$?
-  if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ "$REVIEW_OPEN" = true ]; then
-    finalize false "$OPEN_STATE" || echo "warning: could not close the review" >&2
+  local code=$? keep=false
+  if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
+    if ! finalize false "$PENDING_STATE"; then
+      echo "warning: could not close the review; run after again to retry." >&2
+      keep=true
+    fi
   fi
-  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
+  if [ "$keep" = false ] && [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
+  # before's work directory is what after closes the review from.
+  if [ -n "$WORK_DIR" ] && { [ "$keep" = false ] || [ "$PART" != before ]; }; then
+    rm -rf "$WORK_DIR"
+  fi
   exit "$code"
 }
 trap finish EXIT
@@ -169,23 +184,22 @@ load_prepared() {
   fi
   # shellcheck disable=SC1090
   . "$SHIM_FILE" || exit 1
-  REVIEW_MODEL="$(sed -n 's/^REVIEW_MODEL=//p' "$STATE_FILE" | tail -n 1)"
-  REASONING_EFFORT="$(sed -n 's/^REASONING_EFFORT=//p' "$STATE_FILE" | tail -n 1)"
 }
 
 # Exits after closing the review gitlab-prepare.ts opened, if it got that far,
-# from what it left in $BEFORE_DIR.
+# from what it left in $BEFORE_DIR: before was stopped, or could not close it.
 close_stopped_before() {
+  RECOVERY_DIR="$BEFORE_DIR"
   if grep -q '"shouldRunReview": true' "$BEFORE_DIR/prepare-state.json" 2>/dev/null; then
     cp "$BEFORE_DIR/prepare-state.json" "$WORK_DIR/prepare-state.json" || exit 1
+    # gitlab-prepare.ts writes it as soon as the review has an award to undo.
     # shellcheck disable=SC1091
     if [ -f "$BEFORE_DIR/resolved-env.sh" ]; then . "$BEFORE_DIR/resolved-env.sh"; fi
-    rm -rf "$BEFORE_DIR"
-    OPEN_STATE="$WORK_DIR/prepare-state.json"
-    REVIEW_OPEN=true
-    fail "Droid was stopped while preparing the review; nothing was posted."
+    PENDING_STATE="$WORK_DIR/prepare-state.json"
+    local reason
+    reason="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
+    fail "${reason:-Droid was stopped while preparing the review; nothing was posted.}"
   fi
-  rm -rf "$BEFORE_DIR"
   echo "before was stopped before it opened a review; nothing to do."
   exit 0
 }
@@ -198,11 +212,14 @@ fetch_mr_head() {
   case "$wait" in
     '' | *[!0-9]*) fail "GITLAB_MR_REF_WAIT_SECONDS must be a whole number of seconds." ;;
   esac
-  deadline=$((SECONDS + wait))
+  deadline=$((SECONDS + 10#$wait))
   auth="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
   while :; do
+    remaining=$((deadline - SECONDS))
+    # A stalled connection gets the rest of the wait, and at least one try.
     if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
       GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+      timeout -k 5 "$((remaining > 10 ? remaining : 10))" \
       git fetch -q --no-tags origin "+refs/merge-requests/$GITLAB_MR_IID/head:$MR_REF"; then
       head="$(git rev-parse -q --verify "$MR_REF^{commit}")"
       if [ "$head" = "$GITLAB_HEAD_SHA" ]; then return 0; fi
@@ -240,18 +257,21 @@ before() {
       ;;
     *) fail "gitlab/run-review.sh does not run $GITLAB_EVENT_NAME events." ;;
   esac
+  # The session gets the clone's config, and the token goes in a header.
+  if git config --local --get-regexp '^remote\..*url$' 2>/dev/null | grep -qi 'https\{0,1\}://[^/]*@'; then
+    fail "The clone's remote URL holds credentials; clone without them."
+  fi
 
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint gitlab-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh"
   local status=$?
   if grep -q '"shouldRunReview": true' "$prepared" 2>/dev/null; then
-    REVIEW_OPEN=true
-    OPEN_STATE="$prepared"
+    PENDING_STATE="$prepared"
   fi
   [ "$status" -eq 0 ] ||
     fail "Preparing the review failed with exit status $status; see the run's log."
-  if [ "$REVIEW_OPEN" != true ]; then
+  if [ -z "$PENDING_STATE" ]; then
     echo "Nothing to review: $(json_string reason "$prepared")."
     exit "$NOTHING_TO_REVIEW"
   fi
@@ -294,7 +314,7 @@ validate() {
     exit 0
   fi
   local name
-  for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
+  for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
   install_bun "$WORK_DIR" || fail "Could not install bun."
@@ -308,8 +328,10 @@ validate() {
   fi
   local -a args=(exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS"
     --output-format stream-json --skip-permissions-unsafe)
-  if [ -n "$REVIEW_MODEL" ]; then args+=(--model "$REVIEW_MODEL"); fi
-  if [ -n "$REASONING_EFFORT" ]; then args+=(--reasoning-effort "$REASONING_EFFORT"); fi
+  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
+  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
+    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
+  fi
   if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
   # Only an allowlisted environment reaches the validator, kept out of
   # env(1)'s arguments, which any user can read.
@@ -333,17 +355,8 @@ after() {
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
   load_prepared
-  OPEN_STATE="$PREPARED_FILE"
-  REVIEW_OPEN=true
-  # Copies of what the session and validate wrote, read as SESSION_USER: root
-  # would follow a link they planted to one of its own files.
-  local name
-  for name in review_candidates.json review_validated.json; do
-    read_session_file "$PROMPTS_DIR/$name" "$SESSION_FILE_MAX_BYTES" >"$WORK_DIR/$name" 2>/dev/null ||
-      rm -f "$WORK_DIR/$name"
-  done
-  export REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
-    REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
+  PENDING_STATE="$PREPARED_FILE"
+  export REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
     DROID_PROMPT_FILE="$WORK_DIR/droid-prompt.txt"
   [ -z "${SESSION_ERROR_MESSAGE:-}" ] || fail "$SESSION_ERROR_MESSAGE"
   [ -n "${VALIDATE_RESULT:-}" ] || fail "VALIDATE_RESULT is required to post the review."
@@ -352,10 +365,14 @@ after() {
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
     fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
+  # A copy, read as SESSION_USER: root would follow a link the session
+  # planted to one of its own files.
+  read_session_file "$PROMPTS_DIR/review_validated.json" "$SESSION_FILE_MAX_BYTES" \
+    >"$REVIEW_VALIDATED_PATH" 2>/dev/null || rm -f "$REVIEW_VALIDATED_PATH"
   run_entrypoint gitlab-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
     REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" ||
     fail "Posting the review failed; see the run's log."
-  REVIEW_OPEN=false
+  PENDING_STATE=
   finalize true "$PREPARED_FILE" || {
     echo "Could not update the review's summary and status." >&2
     exit 1
