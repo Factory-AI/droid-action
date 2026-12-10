@@ -26,7 +26,11 @@
 import { spawnSync } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { parseGitlabContext, isMergeRequestContext } from "../gitlab/context";
+import {
+  hostedActorSkipReason,
+  isMergeRequestContext,
+  parseGitlabContext,
+} from "../gitlab/context";
 import {
   setupGitlabToken,
   MissingGitlabTokenError,
@@ -334,6 +338,23 @@ async function run(): Promise<void> {
   const projectId = context.project.id;
   const noteTrust = new GitlabNoteTrust(client, projectId);
 
+  if (context.hosted?.actor) {
+    const username = context.hosted.actor;
+    const actor = await client.findUserByUsername(username).catch((error) => {
+      warnCapability("event actor lookup", error);
+      return null;
+    });
+    const actorSkip = hostedActorSkipReason(
+      context.hosted,
+      actor ?? { username },
+    );
+    if (actorSkip) {
+      console.log(`Not reviewing: ${actorSkip}.`);
+      await writeState({ ...baseState, reason: actorSkip });
+      return;
+    }
+  }
+
   // Anyone who can comment on the MR can paste the tracking marker, so only
   // a note this token's user wrote is reused.
   const [memory, mr, fullChanges] = await Promise.all([
@@ -357,6 +378,7 @@ async function run(): Promise<void> {
       config,
       noteId: Number(triggerNoteId),
       noteTrust,
+      reviewOnly: context.hosted !== null,
     });
     if (command.handled) {
       await writeState({
@@ -564,6 +586,7 @@ async function run(): Promise<void> {
       renderInput,
       config.review_check_run,
       skipReason ? undefined : "queued",
+      mr,
     );
     lifecycleAward = await updateLifecycleAward(
       client,
@@ -592,6 +615,7 @@ async function run(): Promise<void> {
       renderInput,
       config.review_check_run,
       "in_progress",
+      mr,
     );
 
     console.log("Computing review artifacts (diff, notes, description)...");
@@ -640,7 +664,10 @@ async function run(): Promise<void> {
     const resolved = await applyModelPolicyFallback(
       {
         ...reviewConfig,
-        model: downgradeUnsupportedTierAlias(reviewConfig.model),
+        // A hosted session runs a current droid; probing would run root's.
+        model: context.hosted
+          ? reviewConfig.model
+          : downgradeUnsupportedTierAlias(reviewConfig.model),
       },
       { flowLabel: "code review", modelInputName: "review_model" },
     );
@@ -672,7 +699,8 @@ async function run(): Promise<void> {
     // securityReview flag records whether the security-reviewer subagent runs.
     const actionSha = actionCheckoutSha(
       process.env.DROID_ACTION_DIR,
-      process.env.CI_PROJECT_DIR,
+      process.env.CI_PROJECT_DIR ||
+        (context.hosted ? process.cwd() : undefined),
     );
     const sessionTagJson = (pass: ReviewPass): string =>
       JSON.stringify(
@@ -838,6 +866,8 @@ async function run(): Promise<void> {
             preparedHead,
             failed,
             config.review_check_run,
+            undefined,
+            live,
           ),
         );
         // An interrupted creation response supplies no owned ID to adopt.

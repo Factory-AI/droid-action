@@ -248,6 +248,17 @@ export class GitlabClient {
     return this.request<GitlabUser>("/user");
   }
 
+  async findUserByUsername(username: string): Promise<GitlabUser | null> {
+    const users = await this.request<GitlabUser[]>(
+      `/users?username=${encodeURIComponent(username)}`,
+    );
+    return (
+      (Array.isArray(users) ? users : []).find(
+        (user) => user.username === username,
+      ) ?? null
+    );
+  }
+
   getNote(
     projectId: string | number,
     mrIid: number,
@@ -377,6 +388,7 @@ export class GitlabClient {
       name: string;
       description: string;
       target_url?: string;
+      ref?: string;
     },
   ): Promise<unknown> {
     return this.request(

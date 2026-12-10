@@ -398,6 +398,34 @@ An additional trusted source-snapshot integration would be needed for
 automated fork commands; that route is not shipped or claimed here. Do not
 work around this by exposing target-project variables to untrusted forks.
 
+## Hosted runs (Factory GitLab triggers)
+
+Factory's hosted GitLab triggers run reviews outside GitLab CI through
+`gitlab/run-review.sh`, in three parts around a review session that the
+caller runs: `before` (prepare the review and check out the merge request
+head), `validate` (run the validator pass) and `after` (post the review and
+close it). The script's header comment documents the variables each part
+needs and the files they write. Notable differences from the CI template:
+
+- The script sets `GITLAB_HOSTED=true`. In that mode the entrypoints read
+  `GITLAB_*` variables (`GITLAB_API_URL`, `GITLAB_PROJECT_ID`,
+  `GITLAB_MR_IID`, `GITLAB_RUN_ID`, `GITLAB_ACTOR`...) and `REVIEW_JOB_URL`
+  instead of GitLab CI's predefined `CI_*` variables, which they ignore.
+- Fork and same-project merge requests take the same path: `before` fetches
+  `refs/merge-requests/<iid>/head` from the target project, waiting up to
+  `GITLAB_MR_REF_WAIT_SECONDS` (default 60) for it to reach
+  `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that git
+  process sees, never in the clone's config.
+- `validate` never receives `GITLAB_TOKEN`.
+- Only review commands run. `@droid fix`, `@droid fill` and questions get a
+  reply explaining that hosted runs review only.
+- Events from the configured bot (`DROID_BOT_LOGIN`) are skipped, and other
+  bots need to be listed in `ALLOWED_BOTS` (or `*`).
+- `REVIEW_STATUS_NAME` names the commit status (default `Droid Review`).
+  `FACTORY_SKIP_FORK_STATUS=true` skips the status on fork merge requests,
+  and `GITLAB_STATUS_SEND_REF=true` sends the merge request ref with it.
+- `before` exits 78 when there is nothing to review; skip the session then.
+
 ## Platform differences
 
 - GitLab has **commit statuses**, not GitHub check runs. It has no neutral

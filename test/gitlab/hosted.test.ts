@@ -1,0 +1,439 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { GitlabClient } from "../../src/gitlab/api/client";
+import {
+  gitlabVariable,
+  hostedActorSkipReason,
+  parseGitlabContext,
+  parseHostedGitlabSettings,
+} from "../../src/gitlab/context";
+import { resolvePostTarget } from "../../src/gitlab/operations/post-target";
+import { updateReviewStatus } from "../../src/gitlab/operations/review-ux";
+import {
+  dispatchGitlabCommand,
+  type CommandExecution,
+} from "../../src/gitlab/operations/commands";
+import { resolveReviewUxConfig } from "../../src/core/review/config";
+import { run as prepareRun } from "../../src/entrypoints/gitlab-prepare";
+import * as droidSettings from "../../base-action/src/setup-droid-settings";
+import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
+import {
+  json,
+  notFound,
+  startFakeServer,
+  type FakeServer,
+} from "../bitbucket/fake-server";
+
+const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
+const mr: GitlabMr = {
+  id: 70,
+  iid: 7,
+  project_id: 42,
+  title: "Restore connection retries",
+  description: "Restore retries after disconnection.",
+  state: "opened",
+  author: { id: 5, username: "author" },
+  source_branch: "feat/retry",
+  target_branch: "main",
+  source_project_id: 42,
+  target_project_id: 42,
+  draft: false,
+  work_in_progress: false,
+  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: BASE },
+  web_url: "https://gitlab.com/group/repo/-/merge_requests/7",
+  created_at: "2026-10-28T00:00:00Z",
+  updated_at: "2026-10-28T00:00:00Z",
+};
+const note = (id: number, body: string, author = 1): GitlabNote => ({
+  id,
+  body,
+  type: null,
+  author: { id: author, username: author === 1 ? "droid-bot" : "author" },
+  created_at: mr.created_at,
+  updated_at: mr.updated_at,
+  system: false,
+  noteable_id: mr.id,
+  noteable_iid: mr.iid,
+  noteable_type: "MergeRequest",
+  resolvable: false,
+});
+
+let server: FakeServer | undefined;
+let savedEnv: NodeJS.ProcessEnv;
+let tmp: string;
+
+beforeEach(async () => {
+  savedEnv = { ...process.env };
+  for (const key of Object.keys(process.env))
+    if (/^(CI_|GITLAB_|DROID_|REVIEW_|AUTOMATIC_|ALLOWED_)/.test(key))
+      delete process.env[key];
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), "gitlab-hosted-"));
+});
+
+afterEach(async () => {
+  server?.stop();
+  server = undefined;
+  for (const key of Object.keys(process.env))
+    if (!(key in savedEnv)) delete process.env[key];
+  Object.assign(process.env, savedEnv);
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+function fakeGitlab(
+  options: { draft?: boolean; command?: string; actorBot?: boolean } = {},
+) {
+  const trigger = note(20, options.command ?? "@droid review", 5);
+  const notes: GitlabNote[] = [trigger];
+  server = startFakeServer((req, url) => {
+    const p = url.pathname;
+    if (p === "/api/v4/user") return json({ id: 1, username: "droid-bot" });
+    if (p === "/api/v4/users") {
+      const username = url.searchParams.get("username") ?? "";
+      return json([{ id: 9, username, bot: options.actorBot ?? false }]);
+    }
+    if (/\/members\/all\/5$/.test(p))
+      return json({ id: 5, access_level: 30, state: "active" });
+    if (p.endsWith("/merge_requests/7") && req.method === "GET")
+      return json({ ...mr, draft: options.draft ?? false });
+    if (p.endsWith("/merge_requests/7/changes"))
+      return json({
+        changes: [
+          {
+            old_path: "src/x.ts",
+            new_path: "src/x.ts",
+            diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+          },
+        ],
+        diff_refs: mr.diff_refs,
+      });
+    if (p.endsWith("/notes/20")) return json(trigger);
+    if (p.endsWith("/notes") && req.method === "GET") return json(notes);
+    if (p.endsWith("/notes") && req.method === "POST") {
+      const created = note(99, req.body.body);
+      notes.push(created);
+      return json(created);
+    }
+    if (/\/notes\/\d+$/.test(p) && req.method === "PUT")
+      return json(note(99, req.body.body));
+    if (p.endsWith("/discussions") && req.method === "GET") return json([]);
+    if (p.includes("/repository/branches/"))
+      return json({
+        name: "main",
+        protected: false,
+        can_push: false,
+        commit: { id: BASE },
+      });
+    if (p.endsWith("/repository/tree")) return json([]);
+    if (p.includes("/repository/files/")) return notFound();
+    if (p.includes("/statuses/")) return json({ id: 4 });
+    if (p.endsWith("/award_emoji") && req.method === "GET") return json([]);
+    if (p.endsWith("/award_emoji") && req.method === "POST")
+      return json({ id: 3 });
+    return notFound();
+  });
+  return server;
+}
+
+/** The variables a hosted before part receives (see gitlab/run-review.sh). */
+function hostedEnv(extra: Record<string, string> = {}) {
+  Object.assign(process.env, {
+    GITLAB_HOSTED: "true",
+    GITLAB_SERVER_URL: "https://gitlab.example",
+    GITLAB_API_URL: `${server?.url ?? "https://gitlab.example"}/api/v4`,
+    GITLAB_PROJECT_ID: "42",
+    GITLAB_PROJECT_PATH: "group/repo",
+    GITLAB_SOURCE_PROJECT_ID: "42",
+    GITLAB_MR_IID: "7",
+    GITLAB_HEAD_SHA: HEAD,
+    GITLAB_EVENT_NAME: "merge_request",
+    GITLAB_ACTOR: "author",
+    GITLAB_RUN_ID: "run-1",
+    GITLAB_TOKEN: "bot-token",
+    REVIEW_JOB_URL: "https://app.factory.ai/runs/run-1",
+    AUTOMATIC_REVIEW: "true",
+    HOME: tmp,
+    DROID_STATE_FILE: path.join(tmp, "state.json"),
+    DROID_PROMPT_FILE: path.join(tmp, "prompts", "droid-prompt.txt"),
+    DROID_RESOLVED_ENV_FILE: path.join(tmp, "resolved-env.sh"),
+    ...extra,
+  });
+}
+
+async function prepared() {
+  const settings = spyOn(droidSettings, "setupDroidSettings").mockResolvedValue(
+    undefined,
+  );
+  try {
+    await prepareRun();
+  } finally {
+    settings.mockRestore();
+  }
+  return JSON.parse(await fs.readFile(process.env.DROID_STATE_FILE!, "utf8"));
+}
+
+describe("hosted GitLab context", () => {
+  it("reads the hosted environment and ignores GitLab CI's variables", () => {
+    hostedEnv({
+      CI_PROJECT_ID: "666",
+      CI_MERGE_REQUEST_IID: "13",
+      CI_API_V4_URL: "https://ci.example/api/v4",
+      DROID_BOT_LOGIN: "droid-bot",
+      ALLOWED_BOTS: "renovate-bot, project_42_bot_abc",
+    });
+    const context = parseGitlabContext();
+    expect(context.apiUrl).toBe(process.env.GITLAB_API_URL!);
+    expect(context.serverUrl).toBe("https://gitlab.example");
+    expect(context.project).toEqual({
+      id: "42",
+      path: "repo",
+      pathWithNamespace: "group/repo",
+      webUrl: "https://gitlab.example/group/repo",
+    });
+    expect(context.mr?.iid).toBe(7);
+    expect(context.mr?.sourceBranchSha).toBe(HEAD);
+    expect(context.commit.sha).toBe(HEAD);
+    expect(context.jobId).toBe("run-1");
+    expect(context.jobUrl).toBe("https://app.factory.ai/runs/run-1");
+    expect(context.user.login).toBe("author");
+    expect(context.hosted).toEqual({
+      eventName: "merge_request",
+      actor: "author",
+      headSha: HEAD,
+      sourceProjectId: "42",
+      botLogin: "droid-bot",
+      allowedBots: ["renovate-bot", "project_42_bot_abc"],
+    });
+    expect(resolvePostTarget({})).toEqual({ projectId: "42", mrIid: 7 });
+  });
+
+  it("still reads GitLab CI's variables outside hosted mode", () => {
+    Object.assign(process.env, {
+      CI_PROJECT_ID: "12345",
+      CI_PROJECT_PATH: "group/repo",
+      CI_COMMIT_SHA: HEAD,
+      CI_MERGE_REQUEST_IID: "42",
+      CI_API_V4_URL: "https://ci.example/api/v4",
+      CI_JOB_URL: "https://ci.example/job/1",
+      GITLAB_PROJECT_ID: "42",
+      GITLAB_MR_IID: "7",
+      DROID_BOT_LOGIN: "droid-bot",
+    });
+    const context = parseGitlabContext();
+    expect(context.project.id).toBe("12345");
+    expect(context.mr?.iid).toBe(42);
+    expect(context.apiUrl).toBe("https://ci.example/api/v4");
+    expect(context.jobUrl).toBe("https://ci.example/job/1");
+    expect(context.hosted).toBeNull();
+    expect(gitlabVariable("CI_MERGE_REQUEST_IID")).toBe("42");
+    expect(resolvePostTarget({})).toEqual({ projectId: "12345", mrIid: 42 });
+  });
+
+  it("takes allowed bots and Droid's own bot identity from the environment", () => {
+    const settings = parseHostedGitlabSettings({
+      GITLAB_HOSTED: "true",
+      DROID_BOT_LOGIN: "droid-bot",
+      ALLOWED_BOTS: "renovate-bot",
+    })!;
+    expect(
+      hostedActorSkipReason(settings, { username: "droid-bot" }),
+    ).toContain("Droid's own bot");
+    expect(
+      hostedActorSkipReason(settings, { username: "dependabot", bot: true }),
+    ).toContain("not in ALLOWED_BOTS");
+    expect(
+      hostedActorSkipReason(settings, { username: "project_42_bot_1a2b" }),
+    ).toContain("not in ALLOWED_BOTS");
+    expect(
+      hostedActorSkipReason(settings, { username: "renovate-bot", bot: true }),
+    ).toBeNull();
+    expect(hostedActorSkipReason(settings, { username: "author" })).toBeNull();
+    expect(
+      hostedActorSkipReason(
+        parseHostedGitlabSettings({
+          GITLAB_HOSTED: "true",
+          ALLOWED_BOTS: "*",
+        })!,
+        { username: "dependabot", bot: true },
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("hosted GitLab commit status", () => {
+  const input = { platform: "gitlab" as const, state: "in_progress" as const };
+  const statuses = () =>
+    (server?.requests ?? []).filter((r) => r.path.includes("/statuses/"));
+
+  it("names the status from REVIEW_STATUS_NAME, defaulting to Droid Review", async () => {
+    fakeGitlab();
+    const client = new GitlabClient("t", `${server!.url}/api/v4`);
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
+      REVIEW_STATUS_NAME: "Droid Review (Factory)",
+    });
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {});
+    expect(statuses().map((r) => r.body.name)).toEqual([
+      "Droid Review (Factory)",
+      "Droid Review",
+    ]);
+  });
+
+  it("sends the merge request ref only when hosted mode asks for it", async () => {
+    fakeGitlab();
+    const client = new GitlabClient("t", `${server!.url}/api/v4`);
+    const hosted = { GITLAB_HOSTED: "true", GITLAB_STATUS_SEND_REF: "true" };
+    await updateReviewStatus(
+      client,
+      42,
+      HEAD,
+      input,
+      true,
+      "queued",
+      mr,
+      hosted,
+    );
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
+      GITLAB_HOSTED: "true",
+    });
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, {
+      GITLAB_STATUS_SEND_REF: "true",
+    });
+    expect(statuses().map((r) => r.body.ref)).toEqual([
+      "refs/merge-requests/7/head",
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("posts no status on a fork merge request with FACTORY_SKIP_FORK_STATUS", async () => {
+    fakeGitlab();
+    const client = new GitlabClient("t", `${server!.url}/api/v4`);
+    const fork = { ...mr, source_project_id: 99 };
+    const skip = { GITLAB_HOSTED: "true", FACTORY_SKIP_FORK_STATUS: "true" };
+    await updateReviewStatus(
+      client,
+      42,
+      HEAD,
+      input,
+      true,
+      "queued",
+      fork,
+      skip,
+    );
+    expect(statuses()).toHaveLength(0);
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", mr, skip);
+    await updateReviewStatus(client, 42, HEAD, input, true, "queued", fork, {
+      FACTORY_SKIP_FORK_STATUS: "true",
+    });
+    expect(statuses()).toHaveLength(2);
+  });
+});
+
+describe("hosted GitLab commands", () => {
+  it("answers @droid fix that hosted runs review only, without running it", async () => {
+    fakeGitlab({ command: "@droid fix" });
+    const execute = mock<CommandExecution>(async () => "unused");
+    const result = await dispatchGitlabCommand({
+      client: new GitlabClient("t", `${server!.url}/api/v4`),
+      projectId: 42,
+      mr,
+      config: resolveReviewUxConfig(),
+      noteId: 20,
+      execute,
+      reviewOnly: true,
+    });
+    expect(result.handled).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    const reply = server!.requests.find(
+      (r) => r.method === "POST" && r.path.endsWith("/notes"),
+    );
+    expect(reply?.body.body).toContain("review commands only");
+    expect(reply?.body.body).toContain("`@droid fix`");
+  });
+
+  it("prepares no session for a hosted @droid fix note", async () => {
+    fakeGitlab({ command: "@droid fix" });
+    hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toBe("command-handled");
+    expect(
+      server!.requests.find((r) => r.method === "POST")?.body.body,
+    ).toContain("review commands only");
+  });
+});
+
+describe("hosted GitLab drafts", () => {
+  it("skips an automatic run on a draft and says how to run it anyway", async () => {
+    fakeGitlab({ draft: true });
+    hostedEnv();
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toContain("draft MR");
+    const summary = server!.requests.find(
+      (r) => r.method === "POST" && r.path.endsWith("/notes"),
+    );
+    expect(summary?.body.body).toContain("draft MR");
+    expect(summary?.body.body).toContain("@droid review");
+  });
+
+  it("reviews a draft with review_drafts", async () => {
+    fakeGitlab({ draft: true });
+    hostedEnv({
+      REVIEW_DRAFTS: "true",
+      REVIEW_STATUS_NAME: "Droid Review (Factory)",
+      GITLAB_STATUS_SEND_REF: "true",
+    });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(true);
+    const statuses = server!.requests.filter((r) =>
+      r.path.includes("/statuses/"),
+    );
+    expect(
+      statuses.map((r) => [r.body.state, r.body.name, r.body.ref]),
+    ).toEqual([
+      ["pending", "Droid Review (Factory)", "refs/merge-requests/7/head"],
+      ["running", "Droid Review (Factory)", "refs/merge-requests/7/head"],
+    ]);
+    expect(await fs.readFile(process.env.DROID_PROMPT_FILE!, "utf8")).toContain(
+      "group/repo",
+    );
+  });
+
+  it("reviews a draft when a @droid review note asks for it", async () => {
+    fakeGitlab({ draft: true, command: "@droid review" });
+    hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(true);
+    expect(state.automatic).toBe(false);
+  });
+});
+
+describe("hosted GitLab actors", () => {
+  it("does nothing for an event Droid's own bot sent", async () => {
+    fakeGitlab();
+    hostedEnv({ GITLAB_ACTOR: "droid-bot", DROID_BOT_LOGIN: "droid-bot" });
+    const state = await prepared();
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toContain("Droid's own bot");
+    expect(server!.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  it("runs for a bot only when ALLOWED_BOTS names it", async () => {
+    fakeGitlab({ actorBot: true });
+    hostedEnv({ GITLAB_ACTOR: "renovate" });
+    expect((await prepared()).reason).toContain("not in ALLOWED_BOTS");
+    process.env.ALLOWED_BOTS = "renovate";
+    expect((await prepared()).shouldRunReview).toBe(true);
+  });
+});
