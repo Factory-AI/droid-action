@@ -17,6 +17,7 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
+import { fixedReplyBody, lastFixedIn } from "../../core/review/state-retention";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -61,6 +62,29 @@ export function discussionFinding(
   );
   if (!note) return null;
   return { note, marker: decodeFindingMarker(note.body)! };
+}
+
+/**
+ * The state of an owned discussion that is missing from saved state. Droid
+ * posts its fixed reply right before it resolves the discussion, and a kept
+ * resolved record stays resolved whatever happens to the discussion later, so
+ * a resolved discussion with that reply is restored as resolved. GitLab never
+ * keeps `fixedIn` for a kept record, so none is restored here either.
+ */
+export function recoveredDiscussionState(
+  discussion: GitlabDiscussion,
+  note: GitlabDiscussion["notes"][number],
+  userId: number,
+): "open" | "resolved" | "dismissed" {
+  if (!note.resolved) return "open";
+  return lastFixedIn(
+    discussion.notes.map((reply) => ({
+      body: reply.body,
+      byDroid: reply.author?.id === userId,
+    })),
+  )
+    ? "resolved"
+    : "dismissed";
 }
 
 export function reconcileDiscussionState(
@@ -287,7 +311,7 @@ export async function resolveFixedDiscussions(options: {
         projectId,
         mr.iid,
         discussion.id,
-        `✅ Fixed in ${mr.diff_refs.head_sha.slice(0, 7)}.`,
+        fixedReplyBody(mr.diff_refs.head_sha),
       );
       await client.resolveDiscussion(projectId, mr.iid, discussion.id);
       finding.state = "resolved";

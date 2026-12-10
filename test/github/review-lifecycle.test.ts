@@ -355,11 +355,16 @@ describe("review lifecycle production boundaries", () => {
       author = 138933559,
       line = 1,
       side: "LEFT" | "RIGHT" = "RIGHT",
+      extra: {
+        resolvedBy?: Record<string, unknown> | null;
+        replies?: Array<{ body: string; author: Record<string, unknown> }>;
+      } = {},
     ) {
       threads = [
         {
           id: "T81",
           isResolved: resolved,
+          ...("resolvedBy" in extra ? { resolvedBy: extra.resolvedBy } : {}),
           path: "src/x.ts",
           line,
           diffSide: side,
@@ -379,6 +384,12 @@ describe("review lifecycle production boundaries", () => {
                   login: author === 138933559 ? "factory-droid[bot]" : "human",
                 },
               },
+              ...(extra.replies ?? []).map((reply, index) => ({
+                databaseId: 90 + index,
+                body: reply.body,
+                url: `https://github.com/o/r/pull/7#discussion_r${90 + index}`,
+                author: reply.author,
+              })),
             ],
           },
         },
@@ -2021,6 +2032,223 @@ describe("review lifecycle production boundaries", () => {
         .filter((call) => call.method === "reactionCreate")
         .map((call) => call.input.content),
     ).toEqual(["eyes"]);
+  });
+  describe("restoring a resolved finding missing from state", () => {
+    const DROID = {
+      __typename: "User",
+      login: "factory-droid[bot]",
+      databaseId: 138933559,
+    };
+    const HUMAN = { __typename: "User", login: "alice", databaseId: 5 };
+    const fixed = (sha: string, author = DROID) => ({
+      body: `✅ Fixed in ${sha}.`,
+      author,
+    });
+    async function reload(
+      f: ReturnType<typeof fixture>,
+      results: unknown[] = [],
+    ) {
+      await f.prepare();
+      await f.post(results);
+      return decodeReviewState(f.body())?.findings.find(
+        (item) => item.id === "f-known",
+      );
+    }
+    const reopened = (f: ReturnType<typeof fixture>) =>
+      f.calls.some(
+        (call) =>
+          call.method === "graphql" &&
+          call.input.query.includes("DroidReopenThread"),
+      );
+
+    it("marks Droid's replies and a Droid resolution on listed threads", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567"), fixed("7654321", HUMAN)],
+      });
+      const [thread] = await listDroidThreads({
+        octokit: f.octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+      expect(thread?.resolvedByDroid).toBe(true);
+      expect(thread?.comments.map((comment) => comment.byDroid)).toEqual([
+        true,
+        true,
+        false,
+      ]);
+      for (const [resolved, resolvedBy] of [
+        [true, HUMAN],
+        [true, null],
+        [false, DROID],
+      ] as const) {
+        f.setThreads(resolved, 138933559, 1, "RIGHT", { resolvedBy });
+        const [other] = await listDroidThreads({
+          octokit: f.octokit,
+          owner: "o",
+          repo: "r",
+          prNumber: 7,
+        });
+        expect(other?.resolvedByDroid).toBe(false);
+      }
+    });
+
+    it("marks Droid's replies on later comment pages", async () => {
+      const marker = encodeFindingMarker({
+        id: "f-known",
+        sev: "P1",
+        head: OLD,
+      });
+      const queries: string[] = [];
+      const octokit = {
+        graphql: async (query: string) => {
+          if (query.includes("DroidViewer"))
+            return { viewer: { login: "factory-droid[bot]" } };
+          queries.push(query);
+          if (query.includes("DroidReviewThreadComments"))
+            return {
+              node: {
+                comments: {
+                  nodes: [
+                    {
+                      databaseId: 91,
+                      body: "✅ Fixed in 1234567.",
+                      author: DROID,
+                    },
+                    { databaseId: 92, body: "Thanks", author: HUMAN },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            };
+          return {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [
+                    {
+                      id: "T81",
+                      isResolved: true,
+                      resolvedBy: DROID,
+                      path: "src/x.ts",
+                      line: 1,
+                      diffSide: "RIGHT",
+                      startLine: null,
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 81,
+                            body: marker,
+                            url: "https://github.com/o/r/pull/7#discussion_r81",
+                            author: DROID,
+                          },
+                        ],
+                        pageInfo: { hasNextPage: true, endCursor: "c1" },
+                      },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          };
+        },
+      } as unknown as Octokits;
+      const [thread] = await listDroidThreads({
+        octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+      expect(
+        queries.find((query) => query.includes("DroidReviewThreadComments")),
+      ).toContain("author {");
+      expect(thread?.comments).toEqual([
+        { id: 81, body: marker, byDroid: true },
+        { id: 91, body: "✅ Fixed in 1234567.", byDroid: true },
+        { id: 92, body: "Thanks", byDroid: false },
+      ]);
+    });
+
+    it("restores resolved and fixedIn from Droid's fixed reply on a Droid-resolved thread", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("resolved");
+      expect(restored?.finding?.fixedIn).toBe("1234567");
+      expect(reopened(f)).toBe(false);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(
+        false,
+      );
+    });
+
+    it("reopens a restored fixed finding the model raises again, as a kept one would be", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      const restored = await reload(f, [
+        { status: "approved", comment: finding() },
+      ]);
+      expect(restored?.state).toBe("open");
+      expect(reopened(f)).toBe(true);
+    });
+
+    it("takes the last of several fixed replies", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [
+          fixed("1111111"),
+          { body: "Reopened", author: HUMAN },
+          fixed("2222222"),
+        ],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("resolved");
+      expect(restored?.finding?.fixedIn).toBe("2222222");
+    });
+
+    it("keeps a dismissal when the fixed reply was not written by Droid", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567", HUMAN)],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("dismissed");
+      expect(restored?.finding?.fixedIn).toBeUndefined();
+    });
+
+    it("keeps a dismissal when a person resolved a thread Droid had marked fixed", async () => {
+      for (const resolvedBy of [HUMAN, null]) {
+        const f = fixture([]);
+        f.setThreads(true, 138933559, 1, "RIGHT", {
+          resolvedBy,
+          replies: [fixed("1234567")],
+        });
+        const restored = await reload(f);
+        expect(restored?.state).toBe("dismissed");
+        expect(restored?.finding?.fixedIn).toBeUndefined();
+      }
+    });
+
+    it("keeps a dismissal when Droid's reply has more than the fixed line", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [
+          { body: "✅ Fixed in 1234567. Also renamed x.", author: DROID },
+        ],
+      });
+      expect((await reload(f))?.state).toBe("dismissed");
+    });
   });
   it("does not let marker-shaped human thread roots authorize resolution", async () => {
     const f = fixture();

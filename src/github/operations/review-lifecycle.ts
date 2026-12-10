@@ -46,6 +46,7 @@ import {
   reviewConfigFromEnvironment,
 } from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
+import { fixedReplyBody } from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
 import { isPermissionError } from "./review-checks";
@@ -61,7 +62,10 @@ export type DroidReviewThread = {
   resolved: boolean;
   url: string;
   findingId: string;
-  comments: Array<{ id: number; body: string }>;
+  /** `byDroid` marks replies written by the identity this run trusts as Droid. */
+  comments: Array<{ id: number; body: string; byDroid?: boolean }>;
+  /** Whether Droid, not a person, resolved the thread. */
+  resolvedByDroid?: boolean;
 };
 export type ReviewLifecycleRun = {
   owner: string;
@@ -582,9 +586,26 @@ export async function listDroidThreads(options: {
   prNumber: number;
 }): Promise<DroidReviewThread[]> {
   const viewer = await viewerLogin(options.octokit);
+  type Author = {
+    __typename?: string;
+    login: string;
+    databaseId?: number;
+  } | null;
+  const byDroid = (author: Author | undefined) =>
+    trustedAuthor(
+      author
+        ? {
+            id: author.databaseId,
+            login: author.login,
+            type: author.__typename,
+          }
+        : null,
+      viewer,
+    );
   type ThreadNode = {
     id: string;
     isResolved: boolean;
+    resolvedBy?: Author;
     path: string;
     line: number | null;
     diffSide?: "LEFT" | "RIGHT";
@@ -595,11 +616,7 @@ export async function listDroidThreads(options: {
         databaseId: number;
         body: string;
         url: string;
-        author: {
-          __typename?: string;
-          login: string;
-          databaseId?: number;
-        } | null;
+        author: Author;
       }>;
     };
   };
@@ -618,7 +635,7 @@ export async function listDroidThreads(options: {
     } = await options.octokit.graphql(
       `query DroidReviewThreads($owner:String!,$repo:String!,$number:Int!,$cursor:String) {
         repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-          reviewThreads(first:100,after:$cursor) { nodes { id isResolved path line diffSide startLine comments(first:100) {
+          reviewThreads(first:100,after:$cursor) { nodes { id isResolved resolvedBy { __typename login ... on User { databaseId } } path line diffSide startLine comments(first:100) {
             nodes { databaseId body url author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }
             pageInfo { hasNextPage endCursor }
           } } pageInfo { hasNextPage endCursor } }
@@ -634,25 +651,13 @@ export async function listDroidThreads(options: {
     const page = result.repository.pullRequest.reviewThreads;
     for (const node of page.nodes) {
       const root = node.comments.nodes[0];
-      if (
-        !root ||
-        !trustedAuthor(
-          root.author
-            ? {
-                id: root.author.databaseId,
-                login: root.author.login,
-                type: root.author.__typename,
-              }
-            : null,
-          viewer,
-        )
-      )
-        continue;
+      if (!root || !byDroid(root.author)) continue;
       const marker = decodeFindingMarker(root.body);
       if (!marker) continue;
       const comments = node.comments.nodes.map((comment) => ({
         id: comment.databaseId,
         body: comment.body,
+        byDroid: byDroid(comment.author),
       }));
       let commentPage = node.comments.pageInfo;
       const seenCursors = new Set<string>();
@@ -666,14 +671,18 @@ export async function listDroidThreads(options: {
         const next = await options.octokit.graphql<{
           node: {
             comments: {
-              nodes: Array<{ databaseId: number; body: string }>;
+              nodes: Array<{
+                databaseId: number;
+                body: string;
+                author: Author;
+              }>;
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
             };
           };
         }>(
           `query DroidReviewThreadComments($id:ID!,$cursor:String!) {
             node(id:$id) { ... on PullRequestReviewThread { comments(first:100,after:$cursor) {
-              nodes { databaseId body } pageInfo { hasNextPage endCursor }
+              nodes { databaseId body author { __typename login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor }
             } } }
           }`,
           { id: node.id, cursor: after },
@@ -682,6 +691,7 @@ export async function listDroidThreads(options: {
           ...next.node.comments.nodes.map((comment) => ({
             id: comment.databaseId,
             body: comment.body,
+            byDroid: byDroid(comment.author),
           })),
         );
         commentPage = next.node.comments.pageInfo;
@@ -695,6 +705,7 @@ export async function listDroidThreads(options: {
         side: node.diffSide,
         startLine: node.startLine,
         resolved: node.isResolved,
+        resolvedByDroid: node.isResolved && byDroid(node.resolvedBy),
         url: root.url,
         findingId: marker.id,
         comments,
@@ -716,7 +727,7 @@ export async function resolveDroidThread(options: {
   if (options.thread.resolved) return;
   const reply =
     options.reply !== false && options.head
-      ? `✅ Fixed in ${options.head.slice(0, 7)}.`
+      ? fixedReplyBody(options.head)
       : undefined;
   if (
     reply &&
@@ -730,7 +741,11 @@ export async function resolveDroidThread(options: {
         comment_id: options.thread.commentId,
         body: reply,
       });
-    options.thread.comments.push({ id: response.data.id, body: reply });
+    options.thread.comments.push({
+      id: response.data.id,
+      body: reply,
+      byDroid: true,
+    });
   }
   const result = await options.octokit.graphql<{
     resolveReviewThread: { thread: { isResolved: boolean } };

@@ -5,7 +5,8 @@ export function isThreadBackedStateFinding(item: ReviewStateFinding): boolean {
   return (
     item.threadId !== undefined ||
     item.thread !== undefined ||
-    item.commentId !== undefined
+    item.commentId !== undefined ||
+    item.finding?.threadId !== undefined
   );
 }
 
@@ -46,4 +47,20 @@ export function fixedReplyBody(head: string): string {
 /** The short fix commit from a reply written by `fixedReplyBody`. */
 export function fixedInFromReply(body: string): string | undefined {
   return FIXED_REPLY.exec(body)?.[1];
+}
+
+/**
+ * The fix commit from the last fixed reply Droid wrote. A finding fixed,
+ * reopened and fixed again carries one reply per fix, and the last one is
+ * the fix that still stands.
+ */
+export function lastFixedIn(
+  replies: ReadonlyArray<{ body: string; byDroid: boolean }>,
+): string | undefined {
+  for (let index = replies.length - 1; index >= 0; index--) {
+    const reply = replies[index]!;
+    const fixedIn = reply.byDroid ? fixedInFromReply(reply.body) : undefined;
+    if (fixedIn) return fixedIn;
+  }
+  return undefined;
 }

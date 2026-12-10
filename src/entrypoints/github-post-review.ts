@@ -50,6 +50,7 @@ import {
   decodeReviewMarker,
 } from "../core/review/markers";
 import type { ReviewFinding } from "../core/review/validated/types";
+import { lastFixedIn } from "../core/review/state-retention";
 import {
   renderInlineComment,
   renderReviewBody,
@@ -505,6 +506,18 @@ export async function run(
       const remembered = lifecycle.state.findings.find(
         (finding) => finding.id === thread.findingId,
       );
+      // A record dropped from state comes back as resolved only when Droid
+      // both resolved the thread and replied that it was fixed; a person
+      // resolving the thread is a dismissal, as it is for a kept record.
+      const fixedIn =
+        !remembered && thread.resolved && thread.resolvedByDroid
+          ? lastFixedIn(
+              thread.comments.map((comment) => ({
+                body: comment.body,
+                byDroid: comment.byDroid === true,
+              })),
+            )
+          : undefined;
       previous.push({
         ...normalizeFinding({
           id: marker.id,
@@ -521,7 +534,10 @@ export async function run(
         }),
         threadId: thread.nodeId,
         threadUrl: thread.url,
-        state: remembered?.state || (thread.resolved ? "dismissed" : "open"),
+        state:
+          remembered?.state ||
+          (fixedIn ? "resolved" : thread.resolved ? "dismissed" : "open"),
+        ...(fixedIn ? { fixedIn } : {}),
         isNew: false,
       });
     }
