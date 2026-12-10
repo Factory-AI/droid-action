@@ -22,14 +22,15 @@
 #
 # Every part needs RUNNER_TEMP (an absolute directory only this run uses),
 # the same in each. before and after need GITLAB_API_URL, GITLAB_PROJECT_ID,
-# GITLAB_MR_IID, GITLAB_RUN_ID and GITLAB_TOKEN; validate never gets the
-# token, and unsets it if it does. before also needs GITLAB_PROJECT_PATH,
-# GITLAB_HEAD_SHA, GITLAB_EVENT_NAME (merge_request or note), GITLAB_ACTOR,
-# SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and DROID_TRIGGER_NOTE_ID for a
-# note. It takes the review settings as the template's variables
-# (AUTOMATIC_REVIEW, REVIEW_DEPTH...), and DROID_BOT_LOGIN, ALLOWED_BOTS,
-# REVIEW_STATUS_NAME, REVIEW_JOB_URL, GITLAB_STATUS_SEND_REF and
-# FACTORY_SKIP_FORK_STATUS when set (after reads the last four too). The
+# GITLAB_MR_IID and GITLAB_TOKEN; validate never gets the token, and unsets
+# it if it does. before also needs GITLAB_RUN_ID, GITLAB_PROJECT_PATH,
+# GITLAB_HEAD_SHA, GITLAB_EVENT_NAME (merge_request or note), GITLAB_ACTOR and
+# SESSION_FACTORY_DIR, and DROID_TRIGGER_NOTE_ID for a note. before and after
+# take the review settings as the template's variables (AUTOMATIC_REVIEW,
+# REVIEW_DEPTH, REVIEW_SUMMARY...), the same in both, as every job step gets
+# them in GitLab CI. before also reads DROID_BOT_LOGIN, ALLOWED_BOTS and
+# GITLAB_MR_REF_WAIT_SECONDS, and both read REVIEW_STATUS_NAME,
+# REVIEW_JOB_URL, GITLAB_STATUS_SEND_REF and FACTORY_SKIP_FORK_STATUS. The
 # session's Factory profile, including any droid settings, is the caller's
 # to set up. validate needs FACTORY_API_KEY and SESSION_FACTORY_ENV, and runs
 # the droid on its PATH with FACTORY_ENV=$SESSION_FACTORY_ENV.
@@ -68,17 +69,16 @@ if [ "$PART" != validate ]; then
   : "${GITLAB_API_URL:?must be the GitLab API base, e.g. https://gitlab.com/api/v4}" \
     "${GITLAB_PROJECT_ID:?must be the target project id}" \
     "${GITLAB_MR_IID:?must be the merge request iid}" \
-    "${GITLAB_RUN_ID:?is required}" \
     "${GITLAB_TOKEN:?is required}"
 fi
 case "$PART" in
   before)
-    : "${GITLAB_PROJECT_PATH:?must be the target project path}" \
+    : "${GITLAB_RUN_ID:?is required}" \
+      "${GITLAB_PROJECT_PATH:?must be the target project path}" \
       "${GITLAB_HEAD_SHA:?must be the merge request head sha}" \
       "${GITLAB_EVENT_NAME:?must be merge_request or note}" \
       "${GITLAB_ACTOR:?must be the username that sent the event}" \
-      "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
-      "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
+      "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
     ;;
   validate) unset GITLAB_TOKEN OVERRIDE_GITLAB_TOKEN ;;
 esac
@@ -96,6 +96,8 @@ PREPARED_FILE="$STATE_DIR/prepare-state.json"
 SHIM_FILE="$STATE_DIR/resolved-env.sh"
 BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
+# Written by after once the review is posted, so a retry only closes it.
+POSTED_FILE="$STATE_DIR/review_post_results.json"
 # Written by validate, as the session user.
 ERROR_FILE="$PROMPTS_DIR/gitlab-review-error"
 MR_REF=refs/droid/mr-head
@@ -209,9 +211,6 @@ close_stopped_before() {
 # is GITLAB_HEAD_SHA: GitLab updates the ref a little after a push.
 fetch_mr_head() {
   local wait="${GITLAB_MR_REF_WAIT_SECONDS:-60}" deadline head='' auth remaining
-  case "$wait" in
-    '' | *[!0-9]*) fail "GITLAB_MR_REF_WAIT_SECONDS must be a whole number of seconds." ;;
-  esac
   deadline=$((SECONDS + 10#$wait))
   auth="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
   while :; do
@@ -256,6 +255,9 @@ before() {
       [ -n "${DROID_TRIGGER_NOTE_ID:-}" ] || fail "A note event needs DROID_TRIGGER_NOTE_ID."
       ;;
     *) fail "gitlab/run-review.sh does not run $GITLAB_EVENT_NAME events." ;;
+  esac
+  case "${GITLAB_MR_REF_WAIT_SECONDS:-60}" in
+    '' | *[!0-9]*) fail "GITLAB_MR_REF_WAIT_SECONDS must be a whole number of seconds." ;;
   esac
   # The session gets the clone's config, and the token goes in a header.
   if git config --local --get-regexp '^remote\..*url$' 2>/dev/null | grep -qi 'https\{0,1\}://[^/]*@'; then
@@ -355,6 +357,11 @@ after() {
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
   load_prepared
+  if [ -f "$POSTED_FILE" ]; then
+    cp -- "$POSTED_FILE" "$WORK_DIR/review_post_results.json" || exit 1
+    finalize true "$PREPARED_FILE" || exit 1
+    exit 0
+  fi
   PENDING_STATE="$PREPARED_FILE"
   export REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
     DROID_PROMPT_FILE="$WORK_DIR/droid-prompt.txt"
@@ -373,6 +380,11 @@ after() {
     REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" ||
     fail "Posting the review failed; see the run's log."
   PENDING_STATE=
+  if [ -f "$WORK_DIR/review_post_results.json" ]; then
+    cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE"
+  else
+    : >"$POSTED_FILE"
+  fi || echo "warning: could not record that the review was posted." >&2
   finalize true "$PREPARED_FILE" || {
     echo "Could not update the review's summary and status." >&2
     exit 1

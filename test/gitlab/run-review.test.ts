@@ -48,10 +48,11 @@ case "$*" in
     ;;
   *gitlab-post-review.ts)
     echo "post token=$GITLAB_TOKEN state=$DROID_STATE_FILE from=$REVIEW_VALIDATED_PATH validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) git=$(git config --get droid.planted || echo unreadable)" >> "$STUB_LOG"
+    echo posted-results > "$REVIEW_POST_RESULTS_PATH"
     [ -z "\${STUB_POST_ERROR:-}" ] || exit 1
     ;;
   *gitlab-update-comment-link.ts)
-    echo "finalize success=$DROID_SUCCESS head=$DROID_REVIEW_HEAD_SHA state=$DROID_STATE_FILE error=$(cat "$DROID_ERROR_FILE" 2>/dev/null)" >> "$STUB_LOG"
+    echo "finalize success=$DROID_SUCCESS head=$DROID_REVIEW_HEAD_SHA state=$DROID_STATE_FILE error=$(cat "$DROID_ERROR_FILE" 2>/dev/null) results=$(cat "$REVIEW_POST_RESULTS_PATH" 2>/dev/null)" >> "$STUB_LOG"
     [ -z "\${STUB_FINALIZE_ERROR:-}" ] || exit 1
     ;;
 esac
@@ -319,6 +320,14 @@ describe("gitlab/run-review.sh before", () => {
     expect(r.stderr).not.toContain("secret");
   });
 
+  it("refuses a wait that is not whole seconds before opening a review", () => {
+    const m = machine();
+    const r = m.run("before", { GITLAB_MR_REF_WAIT_SECONDS: "1e2" });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(r.stderr).toContain("whole number of seconds");
+  });
+
   it("reads a zero-padded wait as decimal seconds", () => {
     const m = machine();
     const r = m.run("before", { GITLAB_MR_REF_WAIT_SECONDS: "08" });
@@ -512,6 +521,21 @@ describe("gitlab/run-review.sh after", () => {
     expect(r.status).toBe(1);
     expect(r.calls).toContain("error=validate was killed");
     expect(r.calls).not.toContain("post token");
+  });
+
+  it("only closes a review it already posted when run again", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    const first = m.run("after", { STUB_FINALIZE_ERROR: "1" });
+    expect(first.status).toBe(1);
+    expect(first.calls).toContain("finalize success=true");
+    expect(first.calls).not.toContain("finalize success=false");
+    const retry = m.run("after");
+    expect(retry.status).toBe(0);
+    expect(retry.entrypoints).toEqual(["gitlab-update-comment-link.ts"]);
+    expect(retry.calls).toContain(`finalize success=true head=${m.head}`);
+    expect(retry.calls).toContain("results=posted-results");
   });
 
   it("closes the review as failed when posting fails", () => {
