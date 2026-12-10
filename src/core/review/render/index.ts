@@ -117,7 +117,13 @@ function locationUrl(
     !/^[0-9a-f]{7,64}$/i.test(options.head)
   )
     return undefined;
-  const path = loc.path.split("/").map(encodeURIComponent).join("/");
+  let path: string;
+  try {
+    path = loc.path.split("/").map(encodeURIComponent).join("/");
+  } catch {
+    // A lone UTF-16 surrogate cannot be URL-encoded; show the location unlinked.
+    return undefined;
+  }
   const start = loc.startLine ?? loc.line;
   const end = loc.line;
   const gitlab = options.platform === "gitlab";

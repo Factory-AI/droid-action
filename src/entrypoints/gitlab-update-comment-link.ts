@@ -202,8 +202,17 @@ async function run(): Promise<void> {
         target.mrIid,
         descriptionWithReview(mr.description ?? "", rendered),
       );
-    const body =
-      config.review_summary === "comment" ? rendered : stateOnlyNote(input);
+    let body: string | undefined;
+    try {
+      body =
+        config.review_summary === "comment" ? rendered : stateOnlyNote(input);
+    } catch (error) {
+      console.warn(
+        `Droid could not render the review state; the summary note was left unchanged: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     if (body !== undefined) {
       if (noteId === null)
         await client.createNote(target.projectId, target.mrIid, body);

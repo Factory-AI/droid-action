@@ -1119,14 +1119,18 @@ export async function advanceReviewLifecycle(options: {
 function reviewJobUrl(run: ReviewLifecycleRun): string {
   return githubJobUrl(run.owner, run.repo, run.runId);
 }
+/**
+ * Returns false only when no summary, not even the smallest failed one, could
+ * be rendered, so the caller can report findings that only the summary carries.
+ */
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
   run?: ReviewLifecycleRun;
   input?: ReviewRenderInput;
   error?: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
-  if (!run || run.completed) return;
+  if (!run || run.completed) return true;
   const failed = !!options.error;
   const prior = options.input ?? run.renderInput ?? { state: "failed" };
   let input: ReviewRenderInput = {
@@ -1159,7 +1163,22 @@ export async function finishReviewLifecycle(options: {
   )
     run.state.securityReviewedHead = run.head;
   const warn = lifecycleWarning(run);
+  const config = reviewConfigFromEnvironment();
+  const writesSummaryComment =
+    !!run.commentId && !run.superseded && config.review_summary !== "off";
+  const terminalBody = (rendered: string, value: ReviewRenderInput) =>
+    fitReviewOutput(
+      { ...value, reviewState: decodeReviewState(rendered) || run.state },
+      (candidate) =>
+        `${
+          config.review_summary === "description"
+            ? renderReviewStateNote(candidate.reviewState)
+            : redactCredentials(renderReviewSummary(candidate))
+        }\n\n${sessionMarker(run, "completed")}`,
+    );
   let summary: string | undefined;
+  let body: string | undefined;
+  let stepInput: ReviewRenderInput | undefined;
   try {
     summary = redactCredentials(renderReviewSummary(input));
   } catch (error) {
@@ -1178,12 +1197,19 @@ export async function finishReviewLifecycle(options: {
       ),
       jobUrl: input.jobUrl,
     };
+    // The job summary carries no state, so it can keep the findings list
+    // that a smaller comment tier drops.
+    stepInput = { ...failedInput, reviewState: undefined };
     // Whatever happens, the check run below still completes on the
     // smallest failed input.
     for (const candidate of failedSummaryTiers(failedInput)) {
       input = candidate;
       try {
-        summary = redactCredentials(renderReviewSummary(candidate));
+        const rendered = redactCredentials(renderReviewSummary(candidate));
+        // A tier that fits only without the session marker would fail the
+        // comment write below, so choose it by the exact comment body.
+        if (writesSummaryComment) body = terminalBody(rendered, candidate);
+        summary = rendered;
         break;
       } catch {}
     }
@@ -1192,15 +1218,9 @@ export async function finishReviewLifecycle(options: {
         "Droid could not render a failed review summary; the summary comment was left unchanged.",
       );
   }
-  const config = reviewConfigFromEnvironment();
   let terminalWriteAttempted = false;
   const rendered = summary;
-  if (
-    rendered !== undefined &&
-    run.commentId &&
-    !run.superseded &&
-    config.review_summary !== "off"
-  )
+  if (rendered !== undefined && run.commentId && writesSummaryComment)
     await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
@@ -1211,15 +1231,7 @@ export async function finishReviewLifecycle(options: {
         owner: run.owner,
         repo: run.repo,
         comment_id: run.commentId,
-        body: fitReviewOutput(
-          { ...input, reviewState: decodeReviewState(rendered) || run.state },
-          (value) =>
-            `${
-              config.review_summary === "description"
-                ? renderReviewStateNote(value.reviewState)
-                : redactCredentials(renderReviewSummary(value))
-            }\n\n${sessionMarker(run, "completed")}`,
-        ),
+        body: body ?? terminalBody(rendered, input),
       });
     }, warn);
   if (
@@ -1364,7 +1376,7 @@ export async function finishReviewLifecycle(options: {
     try {
       await fs.appendFile(
         process.env.GITHUB_STEP_SUMMARY,
-        `${redactCredentials(renderStepSummary(input))}\n`,
+        `${redactCredentials(stepSummary(stepInput, input))}\n`,
       );
     } catch {
       core.warning("Droid could not write the job step summary.");
@@ -1372,6 +1384,17 @@ export async function finishReviewLifecycle(options: {
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
+  return summary !== undefined;
+}
+function stepSummary(
+  preferred: ReviewRenderInput | undefined,
+  input: ReviewRenderInput,
+): string {
+  if (preferred)
+    try {
+      return renderStepSummary(preferred);
+    } catch {}
+  return renderStepSummary(input);
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
   return state.findings.flatMap((item) => {

@@ -77,13 +77,16 @@ export type SeverityCounts = {
 };
 
 /** Escaping comment terminators prevents payload text from creating visible markup. */
-function jsonMarker(name: string, value: unknown): string {
-  return `<!-- ${name} ${JSON.stringify(value, (_key, item: unknown) =>
+function markerPayload(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
     typeof item === "string" ? redactSecrets(item) : item,
   )
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")} -->`;
+    .replace(/&/g, "\\u0026");
+}
+function jsonMarker(name: string, value: unknown): string {
+  return `<!-- ${name} ${markerPayload(value)} -->`;
 }
 
 /**
@@ -270,14 +273,8 @@ export function summaryMarkerIn(body: string): string | undefined {
  */
 export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
 
-/** Sizes a value as jsonMarker writes it: redacted, with <, > and & as six-byte \u escapes. */
 function markerBytes(value: unknown): number {
-  const json = JSON.stringify(value, (_key, item: unknown) =>
-    typeof item === "string" ? redactSecrets(item) : item,
-  );
-  return (
-    Buffer.byteLength(json, "utf8") + 5 * (json.match(/[<>&]/g)?.length ?? 0)
-  );
+  return Buffer.byteLength(markerPayload(value), "utf8");
 }
 
 /**

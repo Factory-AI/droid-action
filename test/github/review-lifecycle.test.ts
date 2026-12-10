@@ -28,6 +28,7 @@ import { GITHUB_SERVER_URL } from "../../src/github/api/config";
 import type { ReviewRenderInput } from "../../src/core/review/render/types";
 import * as render from "../../src/core/review/render";
 import { ReviewOutputBudgetError } from "../../src/core/review/render";
+import { MAX_REVIEW_OUTPUT_BYTES } from "../../src/core/review/render/budget";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -2192,6 +2193,57 @@ describe("review lifecycle production boundaries", () => {
         conclusion: "neutral",
         output: { title: "Review failed" },
       });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("chooses the failed summary that still fits with the session marker", async () => {
+      const f = fixture([finding()]);
+      await f.prepare();
+      f.calls.length = 0;
+      const original = render.renderReviewSummary;
+      let calls = 0;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (calls++ === 0) throw new ReviewOutputBudgetError();
+        // The tier with findings fits on its own but not with the marker.
+        if (input.findings) return "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10);
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).not.toContain("xxxxxxxxxx");
+      expect(decodeReviewState(body)?.findings[0]?.id).toBe("f-known");
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps the findings list in the job summary when the comment drops it", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const { f } = await finishFailing(2);
+      expect(f.body()).not.toContain("without an inline comment");
+      const step = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(step).toContain("without an inline comment");
+      expect(step).toContain("Retries drop the original request body");
+    });
+
+    it("reports a failed post when no summary renders and findings are only in it", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(render, "renderReviewSummary").mockImplementation(() => {
+        throw new ReviewOutputBudgetError();
+      });
+      await expect(
+        f.post([
+          {
+            status: "approved",
+            comment: finding({ outside_diff: true, line: null }),
+          },
+        ]),
+      ).rejects.toThrow("findings without an inline comment were not posted");
+      expect(checkUpdate(f)?.status).toBe("completed");
       expect((await readReviewLifecycle())?.completed).toBe(true);
     });
 

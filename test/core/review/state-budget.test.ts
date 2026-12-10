@@ -948,6 +948,21 @@ describe("closed titles, kept dismissals, and failed-summary rows", () => {
       expect(summary).toContain(`${60 - rows.length} more not listed`);
     });
 
+  it("keeps every unposted finding listed when one path cannot be linked", () => {
+    const summary = failedSummary([
+      outsideFinding(1, "P1", { path: "src/bad\uD800name.ts" }),
+      outsideFinding(2, "P2", {
+        title: "Retries drop the original request body",
+      }),
+    ]);
+    expect(summary).toContain("2 findings without an inline comment");
+    const rows = rowsOf(summary);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toContain("Retries drop the original request body");
+    expect(rows[1]).toContain("https://github.com/example/repo/blob/");
+    expect(summary).toContain("larger than GitHub allows in one comment");
+  });
+
   it("redacts a whole credential before shortening review text", () => {
     const token = `glpat-${"A".repeat(30)}`;
     // Any cut inside the token leaves a prefix too short to redact.
