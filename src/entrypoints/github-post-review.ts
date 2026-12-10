@@ -44,7 +44,6 @@ import {
 import {
   normalizeFinding,
   SECURITY_SEVERITY_RANK,
-  SEVERITY_RANK,
 } from "../core/review/validated/finding";
 import {
   decodeFindingMarker,
@@ -456,11 +455,11 @@ export async function run(
   }
   let findings = parsed.findings;
   const config = reviewConfigFromEnvironment();
+  const priority = { P0: 0, P1: 1, P2: 2 };
   const excluded = findings.filter(
     (finding) =>
       shouldIgnoreReviewPath(finding.path, config) ||
-      SEVERITY_RANK[finding.severity] >
-        SEVERITY_RANK[config.review_severity_threshold] ||
+      priority[finding.severity] > priority[config.review_severity_threshold] ||
       (finding.security &&
         finding.securitySeverity &&
         SECURITY_SEVERITY_RANK[finding.securitySeverity] >

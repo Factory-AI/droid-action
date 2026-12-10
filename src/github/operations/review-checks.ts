@@ -1,6 +1,8 @@
 import type { Octokits } from "../api/client";
-import type { ReviewFinding } from "../../core/review/validated/types";
-import { SEVERITY_RANK } from "../../core/review/validated/finding";
+import type {
+  ReviewFinding,
+  ReviewSeverity,
+} from "../../core/review/validated/types";
 import { retryWithBackoff } from "../../utils/retry";
 import {
   DEFAULT_REVIEW_CHECK_NAME,
@@ -24,6 +26,7 @@ export function reviewCheckConclusion(
   // github/run-review.sh has no such job, so the check has to show it.
   if (failed)
     return process.env.FACTORY_AUTOMATION === "true" ? "failure" : "neutral";
+  const rank: Record<ReviewSeverity, number> = { P0: 0, P1: 1, P2: 2 };
   const threshold = policy.failOnSeverity?.toUpperCase();
   const open = findings.filter(
     (finding) => finding.state !== "resolved" && finding.state !== "dismissed",
@@ -31,7 +34,7 @@ export function reviewCheckConclusion(
   const blocking = open.some((finding) => {
     if (
       (threshold === "P0" || threshold === "P1" || threshold === "P2") &&
-      SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[threshold]
+      rank[finding.severity] <= rank[threshold]
     )
       return true;
     if (!finding.security) return false;

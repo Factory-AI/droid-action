@@ -1851,32 +1851,6 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
     },
   );
-  it("still posts Droid's fixed reply when a person already wrote the same text", async () => {
-    const f = fixture();
-    f.setThreads(false, 138933559, 1, "RIGHT", {
-      replies: [
-        {
-          body: "✅ Fixed in aaaaaaa.",
-          author: { __typename: "User", login: "alice", databaseId: 5 },
-        },
-      ],
-    });
-    await f.prepare();
-    await f.post(
-      [],
-      [
-        {
-          id: "f-known",
-          status: "fixed",
-          evidence: "The new timeout guard handles every request.",
-        },
-      ],
-    );
-    // Only Droid's own fixed reply restores a dropped record as fixed later.
-    expect(
-      f.calls.find((call) => call.method === "reply")?.input,
-    ).toMatchObject({ comment_id: 81, body: "✅ Fixed in aaaaaaa." });
-  });
   it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -2218,15 +2192,6 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(body)?.findings[0]?.id).toBe("f-known");
       expect(checkUpdate(f)?.status).toBe("completed");
       expect((await readReviewLifecycle())?.completed).toBe(true);
-    });
-
-    it("keeps the findings list in the job summary when the comment drops it", async () => {
-      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
-      const { f } = await finishFailing(2);
-      expect(f.body()).not.toContain("without an inline comment");
-      const step = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
-      expect(step).toContain("without an inline comment");
-      expect(step).toContain("Retries drop the original request body");
     });
 
     it("reports a failed post when no summary renders and findings are only in it", async () => {

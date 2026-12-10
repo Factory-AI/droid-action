@@ -14,7 +14,6 @@ import {
 } from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
-import { SEVERITY_RANK } from "../validated/finding";
 import {
   details,
   duration,
@@ -55,7 +54,6 @@ import {
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
-  outputBytes,
   truncateReviewText,
 } from "./budget";
 
@@ -117,13 +115,7 @@ function locationUrl(
     !/^[0-9a-f]{7,64}$/i.test(options.head)
   )
     return undefined;
-  let path: string;
-  try {
-    path = loc.path.split("/").map(encodeURIComponent).join("/");
-  } catch {
-    // A lone UTF-16 surrogate cannot be URL-encoded; show the location unlinked.
-    return undefined;
-  }
+  const path = loc.path.split("/").map(encodeURIComponent).join("/");
   const start = loc.startLine ?? loc.line;
   const end = loc.line;
   const gitlab = options.platform === "gitlab";
@@ -453,30 +445,26 @@ function previousReview(input: ReviewRenderInput): string {
     : "";
 }
 const MAX_UNPOSTED_ROWS = 50;
-// Each row repeats its path in the label and the link, so long paths need a
-// byte bound too, or the fallback without the list is the only one that fits.
-const MAX_UNPOSTED_BYTES = 16 * 1024;
 /**
  * A failed summary is the only place findings without an inline comment
  * would appear, so list them, most severe first, instead of losing them.
  */
 function unpostedFindings(input: ReviewRenderInput): string {
+  const rank = { P0: 0, P1: 1, P2: 2 };
   const unposted = (input.findings ?? [])
     .filter((f) => (!f.state || f.state === "open") && f.outside_diff)
     .sort(
       (a, b) =>
-        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] ||
+        rank[a.severity] - rank[b.severity] ||
         Number(b.security) - Number(a.security),
     );
   if (!unposted.length) return "";
-  const rows: string[] = [];
-  let bytes = 0;
-  for (const f of unposted.slice(0, MAX_UNPOSTED_ROWS)) {
-    const row = `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`;
-    if (rows.length && bytes + outputBytes(row) + 1 > MAX_UNPOSTED_BYTES) break;
-    rows.push(row);
-    bytes += outputBytes(row) + 1;
-  }
+  const rows = unposted
+    .slice(0, MAX_UNPOSTED_ROWS)
+    .map(
+      (f) =>
+        `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`,
+    );
   const counts = severityCounts(unposted);
   return [
     `#### ${pluralize(unposted.length, "finding")} without an inline comment`,

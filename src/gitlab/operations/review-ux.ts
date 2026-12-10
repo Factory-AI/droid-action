@@ -19,7 +19,7 @@ import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
 import {
   fixedReplyBody,
-  failedSummaryTiers,
+  proseFreeState,
   lastFixedIn,
 } from "../../core/review/state-retention";
 
@@ -165,12 +165,19 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       findings: input.findings,
       reviewState: input.reviewState,
     };
-    const tiers = failedSummaryTiers(failed);
-    for (const candidate of tiers.slice(0, -1))
-      try {
-        return renderReviewSummary(candidate);
-      } catch {}
-    return renderReviewSummary(tiers.at(-1)!);
+    // Each fallback carries less: first without the findings list, then
+    // with no prose in the state, which is the smallest state there is.
+    try {
+      return renderReviewSummary(failed);
+    } catch {}
+    try {
+      return renderReviewSummary({ ...failed, findings: undefined });
+    } catch {}
+    return renderReviewSummary({
+      ...failed,
+      findings: undefined,
+      reviewState: input.reviewState && proseFreeState(input.reviewState),
+    });
   }
 }
 

@@ -325,10 +325,6 @@ describe("QA75 publishing maintenance behavior", () => {
                     {
                       databaseId: 101,
                       body: `✅ Fixed in ${HEAD.slice(0, 7)}.`,
-                      author: {
-                        login: "factory-droid[bot]",
-                        databaseId: 138933559,
-                      },
                     },
                     { databaseId: 102, body: "@droid why?" },
                   ],

@@ -2,15 +2,8 @@ import { createHash } from "node:crypto";
 import type {
   FindingLocation,
   ReviewFinding,
-  ReviewSeverity,
   ReviewSummaryData,
 } from "./types";
-
-export const SEVERITY_RANK: Readonly<Record<ReviewSeverity, number>> = {
-  P0: 0,
-  P1: 1,
-  P2: 2,
-};
 
 export const SECURITY_SEVERITY_RANK: Readonly<
   Record<NonNullable<ReviewFinding["securitySeverity"]>, number>

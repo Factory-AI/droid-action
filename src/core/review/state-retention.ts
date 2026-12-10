@@ -1,5 +1,4 @@
 import type { ReviewState, ReviewStateFinding } from "./markers";
-import type { ReviewRenderInput } from "./render/types";
 import type { ReviewFinding } from "./validated/types";
 import { redactSecrets } from "./render/helpers";
 
@@ -53,25 +52,6 @@ export function proseFreeState(state: ReviewState): ReviewState {
       finding ? { ...item, finding: proseFreeFinding(finding) } : item,
     ),
   };
-}
-
-/**
- * The failed summaries to try, in order, each carrying less: first without
- * the findings list, then with no prose in the state. Callers decide what
- * happens when none of them fits.
- */
-export function failedSummaryTiers(
-  failed: ReviewRenderInput,
-): ReviewRenderInput[] {
-  const withoutList = { ...failed, findings: undefined };
-  return [
-    failed,
-    withoutList,
-    {
-      ...withoutList,
-      reviewState: failed.reviewState && proseFreeState(failed.reviewState),
-    },
-  ];
 }
 
 function proseFreeFinding(finding: ReviewFinding): ReviewFinding {

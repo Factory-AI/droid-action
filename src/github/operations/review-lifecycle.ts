@@ -48,7 +48,7 @@ import {
 import { fitReviewOutput } from "../../core/review/render/budget";
 import {
   fixedReplyBody,
-  failedSummaryTiers,
+  proseFreeState,
 } from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
@@ -734,9 +734,7 @@ export async function resolveDroidThread(options: {
       : undefined;
   if (
     reply &&
-    !options.thread.comments.some(
-      (comment) => comment.byDroid && comment.body === reply,
-    )
+    !options.thread.comments.some((comment) => comment.body === reply)
   ) {
     const response =
       await options.octokit.rest.pulls.createReplyForReviewComment({
@@ -1178,7 +1176,6 @@ export async function finishReviewLifecycle(options: {
     );
   let summary: string | undefined;
   let body: string | undefined;
-  let stepInput: ReviewRenderInput | undefined;
   try {
     summary = redactCredentials(renderReviewSummary(input));
   } catch (error) {
@@ -1197,12 +1194,21 @@ export async function finishReviewLifecycle(options: {
       ),
       jobUrl: input.jobUrl,
     };
-    // The job summary carries no state, so it can keep the findings list
-    // that a smaller comment tier drops.
-    stepInput = { ...failedInput, reviewState: undefined };
-    // Whatever happens, the check run below still completes on the
-    // smallest failed input.
-    for (const candidate of failedSummaryTiers(failedInput)) {
+    // Each fallback carries less: first without the findings list, then with
+    // no prose in the state. Whatever happens, the check run below
+    // still completes on the smallest failed input.
+    for (const candidate of [
+      failedInput,
+      { ...failedInput, findings: undefined },
+      {
+        state: "failed" as const,
+        head: run.head,
+        base: run.base,
+        error: failedInput.error,
+        jobUrl: failedInput.jobUrl,
+        reviewState: proseFreeState(run.state),
+      },
+    ]) {
       input = candidate;
       try {
         const rendered = redactCredentials(renderReviewSummary(candidate));
@@ -1376,7 +1382,7 @@ export async function finishReviewLifecycle(options: {
     try {
       await fs.appendFile(
         process.env.GITHUB_STEP_SUMMARY,
-        `${redactCredentials(stepSummary(stepInput, input))}\n`,
+        `${redactCredentials(renderStepSummary(input))}\n`,
       );
     } catch {
       core.warning("Droid could not write the job step summary.");
@@ -1385,16 +1391,6 @@ export async function finishReviewLifecycle(options: {
   run.renderInput = input;
   await saveReviewLifecycle(run);
   return summary !== undefined;
-}
-function stepSummary(
-  preferred: ReviewRenderInput | undefined,
-  input: ReviewRenderInput,
-): string {
-  if (preferred)
-    try {
-      return renderStepSummary(preferred);
-    } catch {}
-  return renderStepSummary(input);
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
   return state.findings.flatMap((item) => {

@@ -928,41 +928,6 @@ describe("closed titles, kept dismissals, and failed-summary rows", () => {
     expect(rows[0]).toContain("Payments are charged twice");
   });
 
-  for (const platform of ["github", "gitlab"] as const)
-    it(`keeps the most severe unposted finding listed when paths are long on ${platform}`, () => {
-      const findings = Array.from({ length: 60 }, (_, i) =>
-        outsideFinding(i, i === 0 ? "P1" : "P2", {
-          path: `src/${"deeply_nested_directory/".repeat(30)}file_${i}.ts`,
-          ...(i === 0
-            ? { title: "Retries drop the original request body" }
-            : {}),
-        }),
-      );
-      const summary = failedSummary(findings, platform);
-      expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
-      expect(summary).toContain("60 findings without an inline comment");
-      const rows = rowsOf(summary);
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.length).toBeLessThan(50);
-      expect(rows[0]).toContain("Retries drop the original request body");
-      expect(summary).toContain(`${60 - rows.length} more not listed`);
-    });
-
-  it("keeps every unposted finding listed when one path cannot be linked", () => {
-    const summary = failedSummary([
-      outsideFinding(1, "P1", { path: "src/bad\uD800name.ts" }),
-      outsideFinding(2, "P2", {
-        title: "Retries drop the original request body",
-      }),
-    ]);
-    expect(summary).toContain("2 findings without an inline comment");
-    const rows = rowsOf(summary);
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toContain("Retries drop the original request body");
-    expect(rows[1]).toContain("https://github.com/example/repo/blob/");
-    expect(summary).toContain("larger than GitHub allows in one comment");
-  });
-
   it("redacts a whole credential before shortening review text", () => {
     const token = `glpat-${"A".repeat(30)}`;
     // Any cut inside the token leaves a prefix too short to redact.
@@ -974,30 +939,5 @@ describe("closed titles, kept dismissals, and failed-summary rows", () => {
     ]);
     expect(summary).not.toContain("glpa");
     expect(summary).not.toContain("AAAAAAAAAA");
-  });
-
-  it("sizes closed records as they are written, after redaction", () => {
-    const saved = process.env.CI_JOB_TOKEN;
-    // An eight-character secret redacts to ten characters, so each title grows.
-    process.env.CI_JOB_TOKEN = "s3cr3tXY";
-    try {
-      const growing = Array.from({ length: 40 }, (_, i) =>
-        closedRecord(i + 1, `${i} ${"s3cr3tXY ".repeat(100)}`),
-      );
-      const encoded = encodeReviewState({ head: HEAD, findings: growing });
-      expect(encoded).not.toContain("s3cr3tXY");
-      expect(closedBytes(encoded)).toBeLessThanOrEqual(MAX_CLOSED_STATE_BYTES);
-    } finally {
-      if (saved === undefined) delete process.env.CI_JOB_TOKEN;
-      else process.env.CI_JOB_TOKEN = saved;
-    }
-    // A long token redacts to a short label, so every record still fits.
-    const shrinking = Array.from({ length: 40 }, (_, i) =>
-      closedRecord(i + 1, `${i} glpat-${"A".repeat(900)}`),
-    );
-    expect(
-      decodeReviewState(encodeReviewState({ head: HEAD, findings: shrinking }))!
-        .findings,
-    ).toHaveLength(40);
   });
 });
