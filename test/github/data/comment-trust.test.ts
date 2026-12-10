@@ -149,6 +149,49 @@ it("does not request permissions for route-shaped logins", async () => {
   expect(requested).toEqual([]);
 });
 
+it("keeps successful and expected denied permission reads out of retry logs", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const writer = { id: 20, login: "writer" };
+    const requests: string[] = [];
+    const trust = createCommentTrust(
+      {
+        repos: {
+          getCollaboratorPermissionLevel: async ({ username }) => {
+            requests.push(username);
+            if (username === "temporarily-unavailable")
+              throw Object.assign(new Error("unavailable"), { status: 503 });
+            if (username !== writer.login)
+              throw Object.assign(new Error("not found"), { status: 404 });
+            return { data: { permission: "write", user: writer } };
+          },
+        },
+      },
+      "target",
+      "base",
+    );
+    expect(await trust(writer)).toBe(true);
+    expect(await trust({ id: 21, login: "outsider" })).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+    const unavailable = { id: 22, login: "temporarily-unavailable" };
+    expect(await Promise.all([trust(unavailable), trust(unavailable)])).toEqual(
+      [false, false],
+    );
+    expect(
+      requests.filter((login) => login === unavailable.login),
+    ).toHaveLength(3);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+    warn.mockRestore();
+  }
+});
+
 it("retries only the failed comment page and keeps results in order", async () => {
   const pages: number[] = [];
   const comments = await collectCommentPages(async (page) => {

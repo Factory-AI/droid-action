@@ -358,15 +358,24 @@ export async function prepareConversationCommand(options: {
       }
     }
   }
-  const modelThreads = [];
-  for (const thread of threads) {
-    const admitted = await trustedComments(
-      thread.comments,
-      ({ author }) => author,
-      trust,
-    );
+  const admittedComments = await trustedComments(
+    threads.flatMap((thread) =>
+      thread.comments.map((comment) => ({ thread, comment })),
+    ),
+    ({ comment }) => comment.author,
+    trust,
+  );
+  type Thread = (typeof threads)[number];
+  const commentsByThread = new Map<Thread, Thread["comments"]>();
+  for (const { thread, comment } of admittedComments) {
+    const comments = commentsByThread.get(thread);
+    if (comments) comments.push(comment);
+    else commentsByThread.set(thread, [comment]);
+  }
+  const modelThreads = threads.map((thread) => {
+    const admitted = commentsByThread.get(thread) ?? [];
     const root = admitted.find(({ id }) => id === thread.commentId);
-    modelThreads.push({
+    return {
       nodeId: thread.nodeId,
       commentId: thread.commentId,
       path: thread.path,
@@ -379,8 +388,8 @@ export async function prepareConversationCommand(options: {
       // The marker ID was parsed from the root body, not returned by GitHub as thread metadata.
       ...(root ? { findingId: thread.findingId } : {}),
       comments: admitted.map(({ id, body }) => ({ id, body })),
-    });
-  }
+    };
+  });
   const contextPath = path.join(outputDir, "context.json");
   await writeFile(
     contextPath,

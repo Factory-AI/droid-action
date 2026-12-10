@@ -344,6 +344,12 @@ describe("fetchAndStoreComments", () => {
                       state: "COMMENTED",
                       body: "deleted author",
                     },
+                    ...[null, "", " \n\t"].map((body, index) => ({
+                      id: 107 + index,
+                      user: { login: "bodyless", id: 13 },
+                      state: "APPROVED",
+                      body,
+                    })),
                   ],
           }),
         },
@@ -371,6 +377,7 @@ describe("fetchAndStoreComments", () => {
       9,
       tempDir,
     );
+    if (!file) throw new Error("Expected a verified fill artifact");
     expect(JSON.parse(await fsPromises.readFile(file, "utf8"))).toEqual({
       issueComments: [{ id: 101, body: "approved issue" }],
       reviews: [{ id: 105, state: "APPROVED", body: "approved review" }],

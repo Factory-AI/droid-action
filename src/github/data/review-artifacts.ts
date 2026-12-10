@@ -271,7 +271,7 @@ async function storeTrustedCommentContext(
     trustedComments(issueComments, ({ user }) => user, trust),
     trustedComments(reviewComments, ({ user }) => user, trust),
     trustedComments(
-      reviews.filter(({ state }) => state !== "PENDING"),
+      reviews.filter(({ body, state }) => state !== "PENDING" && body?.trim()),
       ({ user }) => user,
       trust,
     ),
@@ -319,21 +319,28 @@ export function fetchAndStoreComments(
   );
 }
 
-export function fetchAndStoreFillComments(
+export async function fetchAndStoreFillComments(
   octokit: Octokits,
   owner: string,
   repo: string,
   prNumber: number,
   tempDir: string,
-) {
-  return storeTrustedCommentContext(
-    octokit,
-    owner,
-    repo,
-    prNumber,
-    tempDir,
-    true,
-  );
+): Promise<string | undefined> {
+  try {
+    return await storeTrustedCommentContext(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      tempDir,
+      true,
+    );
+  } catch {
+    console.warn(
+      "Could not prepare verified PR comments and reviews for fill; continuing without them.",
+    );
+    return undefined;
+  }
 }
 
 export async function storeDescription(

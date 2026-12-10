@@ -73,7 +73,7 @@ export function createCommentTrust(
             repo,
             username: login,
           }),
-        commentReadRetry,
+        { ...commentReadRetry, quiet: true },
       );
       const data = result?.data;
       return (
@@ -83,7 +83,14 @@ export function createCommentTrust(
         typeof data.permission === "string" &&
         ["write", "maintain", "admin"].includes(data.permission)
       );
-    } catch {
+    } catch (error) {
+      const status =
+        error instanceof Error && "status" in error ? error.status : undefined;
+      if (status !== 403 && status !== 404) {
+        console.warn(
+          "Could not verify a comment author's repository access; omitting their comments.",
+        );
+      }
       return false;
     }
   }
