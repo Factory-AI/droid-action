@@ -25,7 +25,7 @@ These steps need a repository admin.
 
 ### 1. Signer identity
 
-GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. Releases are currently signed as `nizar@factory.ai`. To move signing to a shared bot account, create GitHub and GitLab users with one verified email (for example `releases@factory.ai`) and follow the same steps for that account.
+GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. The signer is whichever account's email is listed in [`.github/release-signers`](../.github/release-signers). To move signing to a shared bot account, create GitHub and GitLab users with one verified email (for example `releases@factory.ai`) and follow the same steps for that account.
 
 1. Generate a key used only for release signing, never your login key: `ssh-keygen -t ed25519 -N '' -C "<email> droid-action release signing" -f release-signing`.
 2. Add `release-signing.pub` to the signer's GitHub account as an SSH **Signing Key**, and to the signer's GitLab account as an SSH key with usage **Signing**. Do not enable authentication for it on either site, so the CI copy of the key can sign tags but cannot log in.
@@ -47,7 +47,7 @@ Create an environment named `release` under **Settings → Environments**. Befor
 | -------- | --------------------- | ------------------------------------------- |
 | Secret   | `RELEASE_SIGNING_KEY` | Contents of `release-signing` (private key) |
 | Secret   | `RELEASE_DEPLOY_KEY`  | Contents of `release-push` (private key)    |
-| Variable | `RELEASE_GIT_NAME`    | Tagger name, for example `Nizar Alrifai`    |
+| Variable | `RELEASE_GIT_NAME`    | The signer's name, used as the tagger name  |
 | Variable | `RELEASE_GIT_EMAIL`   | The signer's verified email from step 1     |
 
 Delete the local private key files once they are stored.
