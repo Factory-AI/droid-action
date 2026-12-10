@@ -667,3 +667,4 @@ Exact model IDs are also accepted, but they never upgrade on their own, so revie
 - Verify that the workflow file and repository allow the GitHub App to run (branch protections can block bots).
 - Automatic security reviews are deduplicated per PR to reduce duplicate scans; use `@droid security` explicitly if you need to re-run.
 - Need more detail? Start with the [Setup Guide](./docs/setup.md) or [FAQ](./docs/faq.md).
+- Release tags are signed. [Releasing](./docs/releasing.md) explains how to verify one and how releases are cut.

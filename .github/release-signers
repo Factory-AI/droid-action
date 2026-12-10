@@ -1,0 +1,6 @@
+# Keys allowed to sign release tags, in git's SSH allowed_signers format:
+#   <tagger email> <public key>
+# The email must be verified on the GitHub and GitLab accounts that hold the key
+# as a signing key; otherwise neither site shows the tag as Verified.
+# Changes take effect once merged into the default branch.
+nizar@factory.ai ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM78l+z62IT4IjW7XuOegKjZukf24ZrkLwU7pfxQE8b5
