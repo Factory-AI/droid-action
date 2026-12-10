@@ -375,13 +375,15 @@ async function run(): Promise<void> {
 
   if (context.hosted && context.user.login) {
     const username = context.user.login;
-    // No fallback on failure: only the profile says a custom-named user is a
-    // bot, and a bot ALLOWED_BOTS leaves out must not open a review.
-    const actor = await client.findUserByUsername(username);
-    const actorSkip = hostedActorSkipReason(
-      context.hosted,
-      actor ?? { username },
-    );
+    // The username alone settles Droid's own bot and GitLab's named bots. For
+    // anyone else there is no fallback when the lookup fails: only the
+    // profile says a custom-named user is a bot.
+    const actorSkip =
+      hostedActorSkipReason(context.hosted, { username }) ??
+      hostedActorSkipReason(
+        context.hosted,
+        await client.findUserByUsername(username),
+      );
     if (actorSkip) {
       console.log(`Not reviewing: ${actorSkip}.`);
       await writeState({ ...baseState, reason: actorSkip });

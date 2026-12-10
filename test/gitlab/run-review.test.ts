@@ -538,6 +538,20 @@ describe("gitlab/run-review.sh after", () => {
     expect(retry.calls).toContain("results=posted-results");
   });
 
+  it("does nothing when run again after closing the review", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    expect(m.run("after").status).toBe(0);
+    const replay = m.run("after");
+    expect(replay.status).toBe(0);
+    expect(replay.entrypoints).toEqual([]);
+    const failed = machine();
+    failed.run("before");
+    expect(failed.run("after", { VALIDATE_RESULT: "failed" }).status).toBe(1);
+    expect(failed.run("after").entrypoints).toEqual([]);
+  });
+
   it("closes the review as failed when posting fails", () => {
     const m = machine();
     m.run("before");
