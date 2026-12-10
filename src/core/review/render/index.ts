@@ -374,8 +374,7 @@ export function friendlyReviewError(
   if (/output limit/.test(value))
     return {
       message: `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
-      retry:
-        "Findings that have no inline comment are listed below. Comment `@droid review` to retry.",
+      retry: "Comment `@droid review` to retry.",
     };
   if (/too large|context.*limit|token.*limit/.test(value))
     return {

@@ -687,4 +687,23 @@ describe("failed summaries never hide findings", () => {
     expect(summary).toContain("11 more not listed");
     expect(summary).not.toContain("Split the change");
   });
+
+  it("does not promise a list when every finding has an inline comment", () => {
+    for (const platform of ["github", "gitlab"] as const) {
+      const summary = renderReviewSummary({
+        platform,
+        state: "failed",
+        head: HEAD,
+        error:
+          "The review's essential finding identities and state exceed the output limit; no truncated state was published.",
+        findings: findings().filter((finding) => finding.threadUrl),
+      });
+      expect(summary).toContain(
+        `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
+      );
+      expect(summary).toContain("> Comment `@droid review` to retry.");
+      expect(summary).not.toContain("listed below");
+      expect(summary).not.toContain("without an inline comment");
+    }
+  });
 });
