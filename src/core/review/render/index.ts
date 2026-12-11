@@ -448,7 +448,8 @@ function previousReview(input: ReviewRenderInput): string {
 const MAX_UNPOSTED_ROWS = 50;
 /**
  * A failed summary is the only place findings without an inline comment
- * would appear, so list them, most severe first, instead of losing them.
+ * would appear, so list them, this run's first and then most severe first,
+ * instead of losing them. Only earlier findings are marked `isNew: false`.
  */
 function unpostedFindings(
   input: ReviewRenderInput,
@@ -457,6 +458,7 @@ function unpostedFindings(
   const rank = { P0: 0, P1: 1, P2: 2 };
   const unposted = unpostedOf(input).sort(
     (a, b) =>
+      Number(b.isNew !== false) - Number(a.isNew !== false) ||
       rank[a.severity] - rank[b.severity] ||
       Number(b.security) - Number(a.security),
   );

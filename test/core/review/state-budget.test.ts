@@ -738,6 +738,42 @@ describe("failed summaries never hide findings", () => {
     },
   ];
 
+  it("lists this run's findings first, then the most severe", () => {
+    const older = findings().map((f) => ({ ...f, isNew: false }));
+    const fresh = Array.from({ length: 3 }, (_, i) => ({
+      ...normalizeFinding({
+        id: `f-new-${i}`,
+        title: `Raised in this run ${i}`,
+        severity: i === 2 ? ("P1" as const) : ("P2" as const),
+        path: `src/new/${i}.ts`,
+        line: 1,
+        body: "New.",
+        outside_diff: true,
+      }),
+      state: "open" as const,
+      isNew: true,
+    }));
+    const summary = renderReviewSummary({
+      state: "failed",
+      head: HEAD,
+      error: "The review timed out.",
+      findings: [...older, ...fresh],
+    });
+    const rows = summary.split("\n").filter((line) => line.startsWith("- **"));
+    expect(rows).toHaveLength(50);
+    expect(
+      rows
+        .slice(0, 4)
+        .map((row) => /\*\*(P\d)\*\* (.*?) ·/.exec(row)?.slice(1, 3).join(" ")),
+    ).toEqual([
+      "P1 Raised in this run 2",
+      "P2 Raised in this run 0",
+      "P2 Raised in this run 1",
+      "P1 Retries drop the original request body",
+    ]);
+    expect(summary).toContain("14 more not listed");
+  });
+
   it("lists findings without an inline comment, most severe first, with counts", () => {
     const summary = renderReviewSummary({
       state: "failed",
