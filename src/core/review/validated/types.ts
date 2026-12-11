@@ -37,8 +37,6 @@ export type ReviewFinding = {
   /** Explicit validator classification, never inferred solely from priority. */
   optionalSuggestion?: boolean;
   fixedIn?: string;
-  /** The head whose diff the finding's line coordinates refer to. */
-  anchorHead?: string;
   /** Native thread work is separate from the validator's finding verdict. */
   pendingThreadAction?: "resolve" | "reopen";
 };
