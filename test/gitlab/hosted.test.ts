@@ -165,6 +165,7 @@ function fakeGitlab(
         diffs: options.compare ?? [],
       });
     if (p.endsWith("/notes/20")) return json(trigger);
+    if (p.endsWith("/notes/21")) return json(note(21, "@droid security", 5));
     if (p.endsWith("/notes/99") && req.method === "GET")
       return json(
         notes.find((n) => n.id === 99) ?? note(99, DROID_TRACKING_MARKER),
@@ -603,104 +604,12 @@ describe("hosted GitLab heads", () => {
     expect(await finalize(HEAD)).toHaveLength(1);
   });
 });
-describe("hosted GitLab security-only automatic reviews", () => {
-  const shim = () => fs.readFile(process.env.DROID_RESOLVED_ENV_FILE!, "utf8");
-
-  it("runs a security-only review when only automatic security review is on", async () => {
-    fakeGitlab();
-    hostedEnv({ AUTOMATIC_REVIEW: "false", AUTOMATIC_SECURITY_REVIEW: "true" });
-    const state = await prepared();
-    expect(state.shouldRunReview).toBe(true);
-    expect(state.automatic).toBe(true);
-    expect(state.securityReviewEnabled).toBe(true);
-    // after sources the shim, so this is what makes it drop other findings.
-    expect(await shim()).toContain("export DROID_SECURITY_ONLY='true'");
-    expect(await fs.readFile(process.env.DROID_PROMPT_FILE!, "utf8")).toContain(
-      "This is a security-only automatic review.",
-    );
-  });
-
-  it("keeps the general review when both automatic reviews are on", async () => {
-    fakeGitlab();
-    hostedEnv({ AUTOMATIC_SECURITY_REVIEW: "true" });
-    const state = await prepared();
-    expect(state.shouldRunReview).toBe(true);
-    expect(state.securityReviewEnabled).toBe(true);
-    expect(await shim()).toContain("export DROID_SECURITY_ONLY='false'");
-  });
-
-  it.each([
-    ["off", { AUTOMATIC_SECURITY_REVIEW: "false" }],
-    ["left unset", {}],
-  ])(
-    "skips when automatic review is off and security review is %s",
-    async (_name, security: Record<string, string>) => {
-      fakeGitlab();
-      hostedEnv({ AUTOMATIC_REVIEW: "false", ...security });
-      const state = await prepared();
-      expect(state.shouldRunReview).toBe(false);
-      expect(state.reason).toBe("automatic review is disabled");
-    },
-  );
-
-  it("posts only security findings from a security-only automatic review", async () => {
-    fakeGitlab();
-    hostedEnv({
-      AUTOMATIC_REVIEW: "false",
-      AUTOMATIC_SECURITY_REVIEW: "true",
-      REVIEW_POST_RESULTS_PATH: path.join(tmp, "results.json"),
-    });
-    const state = await prepared();
-    // What gitlab/run-review.sh's after part sources before posting.
-    const securityOnly = /export DROID_SECURITY_ONLY='(\w+)'/.exec(
-      await shim(),
-    )?.[1];
-    process.env.DROID_SECURITY_ONLY = securityOnly;
-    const general = normalizeFinding({
-      id: "f-retry",
-      title: "Requests stop retrying",
-      severity: "P1",
-      path: "src/x.ts",
-      line: 10,
-      body: "A dropped connection remains unusable.",
-    });
-    const security = {
-      ...general,
-      id: "f-token",
-      title: "Token logged",
-      security: true,
-      securitySeverity: "high" as const,
-    };
-    await fs.writeFile(
-      state.validatedPath,
-      JSON.stringify({
-        meta: { headSha: HEAD },
-        results: [general, security].map((comment) => ({
-          status: "approved",
-          comment,
-        })),
-      }),
-    );
-    await postRun();
-    const result = JSON.parse(
-      await fs.readFile(path.join(tmp, "results.json"), "utf8"),
-    );
-    expect(
-      result.renderInput.findings.map((f: { id: string }) => f.id),
-    ).toEqual(["f-token"]);
-    expect(result.renderInput.dropped).toEqual([
-      expect.objectContaining({
-        title: "Requests stop retrying",
-        reason: "Not a security finding in a security-only review",
-      }),
-    ]);
-  });
-});
 describe("hosted GitLab review coverage by scope", () => {
   const NEW = "d".repeat(40);
+  // A security-only review runs only from @droid security (note 21).
   const SECURITY_ONLY = {
-    AUTOMATIC_REVIEW: "false",
-    AUTOMATIC_SECURITY_REVIEW: "true",
+    GITLAB_EVENT_NAME: "note",
+    DROID_TRIGGER_NOTE_ID: "21",
   };
   const GENERAL = {
     AUTOMATIC_REVIEW: "true",
@@ -713,6 +622,7 @@ describe("hosted GitLab review coverage by scope", () => {
     run: { results?: unknown[]; beforePost?: () => void } = {},
   ) {
     delete process.env.DROID_SECURITY_ONLY;
+    delete process.env.DROID_TRIGGER_NOTE_ID;
     hostedEnv({
       REVIEW_POST_RESULTS_PATH: path.join(tmp, "results.json"),
       DROID_PASS1_LOG: path.join(tmp, "none"),
@@ -840,15 +750,15 @@ describe("hosted GitLab review coverage by scope", () => {
       compare: [change("src/y.ts")],
     };
     fakeGitlab(options);
-    expect((await reviewRun(GENERAL)).state.shouldRunReview).toBe(true);
+    expect((await reviewRun(SECURITY_ONLY)).state.shouldRunReview).toBe(true);
     options.head = NEW;
-    const security = await reviewRun({
-      ...SECURITY_ONLY,
+    const general = await reviewRun({
+      ...GENERAL,
       GITLAB_HEAD_SHA: NEW,
       REVIEW_AUTO_TRIGGERS: "synchronize",
     });
-    expect(security.state.reason).toBeUndefined();
-    expect(security.state.shouldRunReview).toBe(true);
+    expect(general.state.reason).toBeUndefined();
+    expect(general.state.shouldRunReview).toBe(true);
   });
 
   const critical = normalizeFinding({
