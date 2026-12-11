@@ -435,6 +435,55 @@ describe("review lifecycle production boundaries", () => {
       },
     };
   }
+  describe("when the state no longer holds every closed finding", () => {
+    const closedDroppedSummary = (closedDropped: boolean) =>
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: OLD,
+        findings: [],
+        ...(closedDropped ? { closedDropped: true } : {}),
+      })}`;
+    const failThreadListing = (f: ReturnType<typeof fixture>) => {
+      const graphql = f.octokit.graphql;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) => {
+        if (query.includes("DroidReviewThreads"))
+          throw Object.assign(new Error("Forbidden"), { status: 403 });
+        return graphql(query, input);
+      }) as typeof graphql);
+    };
+    it("stops before posting when the review threads cannot be listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      failThreadListing(f);
+      await expect(
+        f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]),
+      ).rejects.toThrow("could not list the review threads");
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(
+        false,
+      );
+      expect(f.calls.some((call) => call.method === "reply")).toBe(false);
+    });
+    it("posts and keeps the flag when the review threads are listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(true);
+      expect(decodeReviewState(f.body())?.closedDropped).toBe(true);
+    });
+    it("still posts without the flag when the review threads cannot be listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(false));
+      await f.prepare();
+      failThreadListing(f);
+      await f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(true);
+      expect(decodeReviewState(f.body())?.closedDropped).toBeUndefined();
+    });
+  });
   it("refuses attempt A after attempt B on the same workflow run and keeps B valid", async () => {
     const f = fixture([]);
     process.env.GITHUB_RUN_ATTEMPT = "1";

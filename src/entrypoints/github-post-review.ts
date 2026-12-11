@@ -488,17 +488,23 @@ export async function run(
       run: lifecycle,
       name: "Posting review",
     });
-    threads =
-      (await optionalGitHubOperation(
-        () =>
-          listDroidThreads({
-            octokit,
-            owner: lifecycle.owner,
-            repo: lifecycle.repo,
-            prNumber: lifecycle.prNumber,
-          }),
-        lifecycleWarning(lifecycle),
-      )) ?? [];
+    const listed = await optionalGitHubOperation(
+      () =>
+        listDroidThreads({
+          octokit,
+          owner: lifecycle.owner,
+          repo: lifecycle.repo,
+          prNumber: lifecycle.prNumber,
+        }),
+      lifecycleWarning(lifecycle),
+    );
+    // A dropped closed record comes back only from its thread, so without
+    // the threads a dismissed finding raised again would be posted as new.
+    if (!listed && lifecycle.state.closedDropped)
+      throw new Error(
+        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
+      );
+    threads = listed ?? [];
     const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {
       if (previous.some((finding) => finding.id === thread.findingId)) continue;

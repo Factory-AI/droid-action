@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
 import {
+  decodeReviewState,
   encodeFindingMarker,
   encodeReviewState,
   SUMMARY_MARKER,
@@ -55,7 +56,11 @@ let server: FakeServer | undefined;
 afterEach(() => server?.stop());
 
 /** A GitLab MR whose saved state lost the record of one owned discussion. */
-function setup(replies: GitlabNote[], resolved = true) {
+function setup(
+  replies: GitlabNote[],
+  resolved = true,
+  options: { closedDropped?: boolean; listingFails?: boolean } = {},
+) {
   const discussion = {
     id: "discussion-1",
     individual_note: false,
@@ -79,7 +84,11 @@ function setup(replies: GitlabNote[], resolved = true) {
   const notes = [
     note(
       1,
-      `${SUMMARY_MARKER}\n${encodeReviewState({ head: "", findings: [] })}`,
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: "",
+        findings: [],
+        ...(options.closedDropped ? { closedDropped: true } : {}),
+      })}`,
       DROID,
       { type: null, resolvable: false },
     ),
@@ -116,7 +125,9 @@ function setup(replies: GitlabNote[], resolved = true) {
     if (url.pathname.endsWith("/notes") && req.method === "POST")
       return json(note(99, req.body.body, DROID));
     if (url.pathname.endsWith("/discussions") && req.method === "GET")
-      return json([discussion]);
+      return options.listingFails
+        ? new Response("Forbidden", { status: 403 })
+        : json([discussion]);
     if (url.pathname.endsWith("/discussions") && req.method === "POST")
       return json({
         id: "posted",
@@ -148,7 +159,7 @@ function setup(replies: GitlabNote[], resolved = true) {
       return json({ id: 3 });
     return notFound();
   });
-  return { requests: server.requests };
+  return { requests: server.requests, notes };
 }
 
 async function post(results: unknown[]) {
@@ -238,5 +249,39 @@ describe("GitLab recovery of an owned discussion missing from state", () => {
   it("keeps an unresolved discussion open even with a fixed note", async () => {
     setup([note(11, "✅ Fixed in 1234567.", DROID)], false);
     expect((await post([])).state).toBe("open");
+  });
+
+  describe("when the state no longer holds every closed finding", () => {
+    const postedDiscussion = (t: ReturnType<typeof setup>) =>
+      t.requests.some(
+        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+      );
+    it("stops before posting when the discussions cannot be listed", async () => {
+      const t = setup([note(11, "✅ Fixed in 1234567.", HUMAN)], true, {
+        closedDropped: true,
+        listingFails: true,
+      });
+      await expect(
+        post([{ status: "approved", comment: finding }]),
+      ).rejects.toThrow("could not list the MR discussions");
+      expect(postedDiscussion(t)).toBe(false);
+    });
+    it("keeps the flag when the discussions are listed", async () => {
+      const t = setup([note(11, "✅ Fixed in 1234567.", HUMAN)], true, {
+        closedDropped: true,
+      });
+      expect(
+        (await post([{ status: "approved", comment: finding }])).state,
+      ).toBe("dismissed");
+      expect(postedDiscussion(t)).toBe(false);
+      expect(decodeReviewState(t.notes[0]!.body)?.closedDropped).toBe(true);
+    });
+    it("still posts without the flag when the discussions cannot be listed", async () => {
+      const t = setup([note(11, "✅ Fixed in 1234567.", HUMAN)], true, {
+        listingFails: true,
+      });
+      await post([{ status: "approved", comment: finding }]);
+      expect(postedDiscussion(t)).toBe(true);
+    });
   });
 });

@@ -379,6 +379,35 @@ describe("review state budget", () => {
     expect(ids.at(-1)).toBe("f-399");
     expect(ids.length).toBeGreaterThan(50);
   });
+
+  it("flags a state once closed findings are dropped and keeps the flag", () => {
+    expect(
+      decodeReviewState(encodeReviewState(longPrState()))!.closedDropped,
+    ).toBeUndefined();
+    const state: ReviewState = {
+      head: HEAD,
+      findings: Array.from({ length: 400 }, (_, i) => ({
+        id: `f-${i}`,
+        sev: "P2" as const,
+        state: "dismissed" as const,
+        finding: normalizeFinding({
+          id: `f-${i}`,
+          title: text(140, "Closed"),
+          severity: "P2",
+          path: `src/${i}.ts`,
+          body: "x",
+        }),
+      })),
+    };
+    const decoded = decodeReviewState(encodeReviewState(state))!;
+    expect(decoded.findings.length).toBeLessThan(400);
+    expect(decoded.closedDropped).toBe(true);
+    // A later round that fits keeps the flag.
+    expect(
+      decodeReviewState(encodeReviewState({ ...decoded, findings: [] }))!
+        .closedDropped,
+    ).toBe(true);
+  });
 });
 
 /** A heavy open finding, like a fresh round's: full prose, no compaction yet. */
@@ -492,6 +521,7 @@ describe("adaptive closed-state retention", () => {
     const summary = renderReviewSummary(summaryInput(state, findings));
     const ids = new Set(decodeReviewState(summary)!.findings.map((f) => f.id));
     for (const item of state.findings) expect(ids.has(item.id)).toBe(true);
+    expect(decodeReviewState(summary)!.closedDropped).toBeUndefined();
     expect(summary).not.toContain("shortened to fit the output limit");
   });
 
@@ -518,6 +548,7 @@ describe("adaptive closed-state retention", () => {
     const dropped = closed.length - kept.length;
     expect(dropped).toBeGreaterThan(0);
     expect(kept).toEqual(closed.slice(dropped).map((f) => f.id));
+    expect(decodeReviewState(body)!.closedDropped).toBe(true);
     // Keeping one more record would not fit.
     const oneMore = render({
       ...input,
@@ -662,8 +693,9 @@ describe("adaptive closed-state retention", () => {
     expect(closedBytes(encoded)).toBeLessThanOrEqual(MAX_CLOSED_STATE_BYTES);
     expect(decodeReviewState(encoded)!.findings.length).toBeGreaterThan(90);
     // They are never dropped for room, so they lower the ceiling (75 here
-    // without them), but only as far as the backstop allows.
-    expect(rendersWithin(threadless, 35)).toBe(true);
+    // without them), but only as far as the backstop allows. The flag that
+    // records the backstop's drops costs the 35th open finding here.
+    expect(rendersWithin(threadless, 34)).toBe(true);
   });
 });
 describe("failed summaries never hide findings", () => {

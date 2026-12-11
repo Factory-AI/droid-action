@@ -286,6 +286,7 @@ function withFewestClosedDropped(
       reviewState: {
         ...state,
         findings: state.findings.filter((_, i) => !drop.has(i)),
+        closedDropped: true,
       },
     };
     if (hiddenOnly.has(base)) hiddenOnly.add(next);

@@ -56,6 +56,11 @@ export type ReviewState = {
   diffHash?: string;
   /** Completed security analysis, bound to the reviewed source revision. */
   securityReviewedHead?: string;
+  /**
+   * Set once closed findings have been dropped for room, and kept from then
+   * on: only their threads still hold them.
+   */
+  closedDropped?: boolean;
 };
 export type FindingMarker = {
   id: string;
@@ -348,9 +353,11 @@ function boundedFindings(state: ReviewState): Record<string, unknown>[] {
 }
 
 export function encodeReviewState(state: ReviewState): string {
+  const findings = boundedFindings(state);
   return jsonMarker("droid-review-state:v1", {
     ...state,
-    findings: boundedFindings(state),
+    findings,
+    ...(findings.length < state.findings.length ? { closedDropped: true } : {}),
   });
 }
 /** Only owned persisted state, never validator/model input, carries lifecycle metadata. */
@@ -489,6 +496,7 @@ export function decodeReviewState(body: string): ReviewState | null {
     value.autoRunCount >= 0
       ? { autoRunCount: value.autoRunCount }
       : {}),
+    ...(value.closedDropped === true ? { closedDropped: true } : {}),
   };
 }
 export function encodeFindingMarker(marker: FindingMarker): string {
