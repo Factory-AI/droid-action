@@ -152,6 +152,20 @@ describe.each(variants)(
       });
     });
 
+    // A token the job's environment provides is the caller's. Taken as the
+    // judge's, it would reach pull request code and then be revoked.
+    it("mints the judge's token itself, whatever token the job's environment provides", () => {
+      const token = step("token");
+      if (p) {
+        // The full action starts its script from an empty environment.
+        expect(token.run).toContain("/usr/bin/env -i \\\n");
+        expect(token.run).not.toContain("OVERRIDE_GITHUB_TOKEN");
+      } else {
+        expect(token.env?.OVERRIDE_GITHUB_TOKEN).toBe("");
+        expect(token.env?.GITHUB_TOKEN_FILE).toBe("");
+      }
+    });
+
     it("drops the credentials that could mint a broader token before the judge starts", () => {
       const assess = step("assess");
       if (!p) expect(assess.run).toContain("src/entrypoints/risk-assess.ts");
@@ -171,9 +185,7 @@ describe.each(variants)(
 
     it("gives the judge step the minted read token and never a token of the caller's", () => {
       const env = step("assess").env ?? {};
-      expect(env.GH_TOKEN).toBe(
-        `\${{ steps.${p}token.outputs.github_token || (steps.${p}token.outputs.use_workflow_token == 'true' && github.token) || '' }}`,
-      );
+      expect(env.GH_TOKEN).toBe(`\${{ steps.${p}token.outputs.github_token }}`);
       expect(env.GITHUB_TOKEN).toBeUndefined();
       for (const value of Object.values(env)) {
         expect(value).not.toContain("secrets.");
@@ -322,7 +334,6 @@ describe("risk assessment inside the full action", () => {
     RISK_ASSESSMENT: "${{ inputs.risk_assessment }}",
     RUN_MODE: "${{ inputs.run }}",
     RISK_PR_NUMBER: "${{ inputs.risk_pr_number }}",
-    RISK_DRY_RUN: "${{ inputs.risk_dry_run }}",
   };
 
   it("runs only when prepare's run plan asks for an assessment", () => {

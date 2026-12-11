@@ -6,6 +6,7 @@ import type {
   GitlabDiscussion,
   GitlabPosition,
   GitlabUser,
+  GitlabMember,
   GitlabAward,
   GitlabProject,
   GitlabBranch,
@@ -364,10 +365,7 @@ export class GitlabClient {
     return this.request(this.projectPath(projectId));
   }
 
-  getMember(
-    projectId: string | number,
-    userId: number,
-  ): Promise<{ access_level: number; expires_at?: string | null }> {
+  getMember(projectId: string | number, userId: number): Promise<GitlabMember> {
     return this.request(`${this.projectPath(projectId)}/members/all/${userId}`);
   }
 

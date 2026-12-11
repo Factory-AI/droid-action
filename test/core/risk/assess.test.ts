@@ -83,6 +83,73 @@ describe("assessPullRequest", () => {
     ).not.toContain(seen.cwd ?? "unset");
   });
 
+  it("settles the judge's answer without the credentials its session held", async () => {
+    const factoryKey = "synthetic-factory-key";
+    const readToken = "synthetic-read-token";
+    const assess = (answer: unknown, incremental = false) =>
+      assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          ...(incremental
+            ? {
+                incremental: {
+                  mode: "enforce" as const,
+                  reason: "eligible",
+                  priorHeadSha: baseSha,
+                  priorBaseSha: baseSha,
+                  prior: {
+                    verdict: true,
+                    brief: "- Prior.",
+                    details: "Prior.",
+                  },
+                },
+              }
+            : {}),
+        }),
+        repoDir: checkoutDir,
+        githubToken: readToken,
+        env: { ...env, FACTORY_API_KEY: factoryKey },
+        executeDroid: async () => execSummary(answer),
+      });
+
+    const { result } = await assess({
+      ...validVerdict,
+      brief: `- The key is ${factoryKey}.`,
+      details: `\`gh auth token\` printed ${readToken}.`,
+    });
+    expect(result).toMatchObject({
+      status: "judged",
+      verdict: {
+        ...validVerdict,
+        brief: "- The key is [REDACTED].",
+        details: "`gh auth token` printed [REDACTED].",
+      },
+    });
+
+    // A declined re-check's cited checks are not run again, only reported.
+    const { result: recheck } = await assess(
+      {
+        ...validVerdict,
+        verdict: false,
+        checks: [
+          { command: `echo ${readToken}`, exitCode: 0, covers: ["app.ts"] },
+        ],
+      },
+      true,
+    );
+    expect(recheck).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      verdict: {
+        checks: [
+          { command: "echo [REDACTED]", exitCode: 0, covers: ["app.ts"] },
+        ],
+      },
+    });
+    expect(JSON.stringify([result, recheck])).not.toContain("synthetic-");
+  });
+
   it("lists and counts what the planned commits change, whatever the pull request reported when the run began", async () => {
     const seen: { inventory?: unknown; skill?: string } = {};
 

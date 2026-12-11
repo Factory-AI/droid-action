@@ -30,23 +30,28 @@ export const ID_TOKEN_REPLY =
 export const WORKFLOW_DIFFERS_WARNING_TITLE =
   "Risk assessment skipped: workflow file differs from the default branch";
 
-/** Reads the inputs that decide what runs. An unknown `run` value throws. */
+/**
+ * Reads the inputs that decide what runs. `run` is read only with automatic
+ * risk assessment on, and an unknown value throws there; elsewhere it is
+ * ignored, so a review-only workflow cannot fail on it.
+ */
 export function readRiskRunInputs(
   env: NodeJS.ProcessEnv = process.env,
 ): RiskRunInputs {
   const available = parseFlag(env.RISK_STEPS_AVAILABLE);
   if (!available)
     return { available, automaticRisk: false, run: "auto", riskPrNumber: "" };
-  const run = parseRunMode(env.RUN_MODE);
   const alias = env.RISK_ASSESSMENT?.trim() ?? "";
   if (alias)
     core.warning(
       "risk_assessment is deprecated; use automatic_risk_assessment",
     );
+  const automaticRisk =
+    parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) || parseFlag(alias);
   return {
     available,
-    automaticRisk: parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) || parseFlag(alias),
-    run,
+    automaticRisk,
+    run: parseRunMode(automaticRisk ? env.RUN_MODE : undefined),
     riskPrNumber: env.RISK_PR_NUMBER?.trim() ?? "",
   };
 }
@@ -103,18 +108,15 @@ export type PublishedRunPlan = RunPlan & {
 
 /**
  * Writes the plan as step outputs and returns the plan the risk steps will
- * follow. Without an OIDC token, begin would refuse after the review has
- * finished, so the assessment is skipped here with a warning; the review and
- * the job are unaffected.
+ * follow. Without an OIDC token no read-only token can be minted for the
+ * judge, dry run or not, so the assessment is skipped here with a warning;
+ * the review and the job are unaffected.
  */
 export function publishRunPlan(
   plan: RunPlan,
   env: NodeJS.ProcessEnv = process.env,
 ): PublishedRunPlan {
-  const idTokenMissing =
-    plan.risk &&
-    !env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim() &&
-    !parseFlag(env.RISK_DRY_RUN);
+  const idTokenMissing = plan.risk && !env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
   if (idTokenMissing)
     core.warning(
       'Add "id-token: write" under the job\'s permissions so Factory can verify this run. The review is not affected.',

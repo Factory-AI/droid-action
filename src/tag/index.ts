@@ -6,6 +6,10 @@ import { isEntityContext, type ParsedGitHubContext } from "../github/context";
 import { extractCommandFromContext } from "../github/utils/command-parser";
 import { isRequestedManualReview } from "../github/utils/review-intent";
 import { prepareFillMode } from "./commands/fill";
+import {
+  createCommentTrust,
+  trustedReviewFocus,
+} from "../github/data/comment-trust";
 import { prepareReviewMode } from "./commands/review";
 import { prepareSecurityReviewMode } from "./commands/security-review";
 import { prepareSecurityScanMode } from "./commands/security-scan";
@@ -131,6 +135,19 @@ export async function prepareTagExecution({
   }
 
   let commandContext = extractCommandFromContext(context);
+  const commentTrust = createCommentTrust(
+    octokit.rest,
+    context.repository.owner,
+    context.repository.repo,
+  );
+  if (commandContext?.focus) {
+    const focus = await trustedReviewFocus(
+      context,
+      commandContext,
+      commentTrust,
+    );
+    commandContext = { ...commandContext, focus };
+  }
   const requestedMode =
     commandContext?.command === "security" ||
     commandContext?.command === "security-full"
@@ -268,6 +285,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
@@ -282,6 +300,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
@@ -347,6 +366,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      commentTrust,
     });
   }
 
