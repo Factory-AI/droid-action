@@ -378,8 +378,8 @@ export function friendlyReviewError(
   if (/output limit/.test(value))
     return {
       message: `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
-      // GitLab keeps the failed head as reviewed, so a plain retry is skipped.
-      retry: `Comment \`@droid review${platform === "gitlab" ? " --full" : ""}\` to retry.`,
+      // The failed head can already count as reviewed, so a plain retry may be skipped.
+      retry: "Comment `@droid review --full` to retry.",
     };
   if (/too large|context.*limit|token.*limit/.test(value))
     return {

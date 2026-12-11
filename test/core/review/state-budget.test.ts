@@ -22,7 +22,11 @@ import {
   truncateReviewText,
 } from "../../../src/core/review/render/budget";
 import { normalizeFinding } from "../../../src/core/review/validated/finding";
-import { reconcileFindings } from "../../../src/core/review/incremental";
+import {
+  planIncrementalReview,
+  reconcileFindings,
+} from "../../../src/core/review/incremental";
+import { parseDroidCommand } from "../../../src/core/review/triggers/parse-command";
 import { stateFindings } from "../../../src/github/operations/review-lifecycle";
 import type { ReviewFinding } from "../../../src/core/review/validated/types";
 
@@ -735,9 +739,17 @@ describe("failed summaries never hide findings", () => {
       expect(summary).toContain(
         `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
       );
-      expect(summary).toContain(
-        `> Comment \`@droid review${platform === "gitlab" ? " --full" : ""}\` to retry.`,
-      );
+      // A failed full review can leave the head already reviewed on both
+      // platforms, so the advertised retry must not be skipped on it.
+      const retry = summary.match(/> Comment `(@droid [^`]+)` to retry\./)?.[1];
+      expect(
+        planIncrementalReview({
+          state: { head: HEAD },
+          head: HEAD,
+          full: parseDroidCommand(retry ?? "")?.fullReview,
+          incremental: true,
+        }).skipReason,
+      ).toBeUndefined();
       expect(summary).not.toContain("listed below");
       expect(summary).not.toContain("without an inline comment");
     }

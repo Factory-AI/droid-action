@@ -1118,9 +1118,9 @@ function reviewJobUrl(run: ReviewLifecycleRun): string {
   return githubJobUrl(run.owner, run.repo, run.runId);
 }
 /**
- * Returns false when no summary was rendered or the one written dropped the
- * findings list, so the caller can report findings that only the summary
- * carries.
+ * Returns false when no summary was rendered, the one rendered dropped the
+ * findings list, or no write that carries it succeeded, so the caller can
+ * report findings that only the summary carries.
  */
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1178,7 +1178,9 @@ export async function finishReviewLifecycle(options: {
   let summary: string | undefined;
   let body: string | undefined;
   try {
-    summary = redactCredentials(renderReviewSummary(input));
+    const rendered = redactCredentials(renderReviewSummary(input));
+    if (writesSummaryComment) body = terminalBody(rendered, input);
+    summary = rendered;
   } catch (error) {
     run.state = run.previousState || { head: "", findings: [] };
     const failedInput: ReviewRenderInput = {
@@ -1223,8 +1225,12 @@ export async function finishReviewLifecycle(options: {
       );
   }
   let terminalWriteAttempted = false;
+  // Summary-only findings count as listed only once a write carrying them
+  // succeeds, the job step summary included; a newer run that took over the
+  // summary owns them instead.
+  let listed = false;
   if (summary !== undefined && writesSummaryComment)
-    await optionalGitHubOperation(async () => {
+    listed = !!(await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
       )
@@ -1236,13 +1242,13 @@ export async function finishReviewLifecycle(options: {
         comment_id: run.commentId,
         body: body ?? terminalBody(summary, input),
       });
-    }, warn);
+    }, warn));
   if (
     summary !== undefined &&
     !run.superseded &&
     config.review_summary === "description"
   )
-    await publishDescriptionSummary(options.octokit, run, input);
+    listed = await publishDescriptionSummary(options.octokit, run, input);
   const last = run.steps.at(-1);
   if (last?.status === "running") {
     last.status = failed ? "failed" : "completed";
@@ -1307,12 +1313,13 @@ export async function finishReviewLifecycle(options: {
         (candidate) =>
           `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
       );
+      listed = true;
     } catch {
       core.warning(
         "Droid could not add findings without an inline comment to the review check.",
       );
     }
-  await updateReviewCheck({
+  const checkWritten = await updateReviewCheck({
     octokit: checkClient(options.octokit),
     owner: run.owner,
     repo: run.repo,
@@ -1323,6 +1330,7 @@ export async function finishReviewLifecycle(options: {
     jobUrl: reviewJobUrl(run),
     warn,
   });
+  if (config.review_summary === "off") listed &&= checkWritten;
   if (config.review_reactions && run.reaction && !run.superseded) {
     const { id, targetId, kind } = run.reaction;
     await optionalGitHubOperation(async () => {
@@ -1381,13 +1389,18 @@ export async function finishReviewLifecycle(options: {
         process.env.GITHUB_STEP_SUMMARY,
         `${redactCredentials(renderStepSummary(input))}\n`,
       );
+      listed = true;
     } catch {
       core.warning("Droid could not write the job step summary.");
     }
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
-  return summary !== undefined && input.findings === prior.findings;
+  return (
+    summary !== undefined &&
+    input.findings === prior.findings &&
+    (listed || !!run.superseded)
+  );
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
   return state.findings.flatMap((item) => {
@@ -1430,9 +1443,9 @@ async function publishDescriptionSummary(
   octokit: Octokits,
   run: ReviewLifecycleRun,
   input: ReviewRenderInput,
-): Promise<void> {
-  await optionalGitHubOperation(async () => {
-    if (!(await ownsReviewSummary(octokit, run, true))) return;
+): Promise<boolean> {
+  const written = await optionalGitHubOperation(async () => {
+    if (!(await ownsReviewSummary(octokit, run, true))) return false;
     const body = replaceReviewDescription(
       run.pullRequest!.body,
       renderReviewSummary(input),
@@ -1443,5 +1456,7 @@ async function publishDescriptionSummary(
       pull_number: run.prNumber,
       body,
     });
+    return true;
   }, lifecycleWarning(run));
+  return written === true;
 }

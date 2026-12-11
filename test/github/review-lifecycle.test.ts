@@ -2194,6 +2194,29 @@ describe("review lifecycle production boundaries", () => {
       expect((await readReviewLifecycle())?.completed).toBe(true);
     });
 
+    it("falls back to a failed summary when the normal one fits only without the session marker", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) =>
+        input.state === "failed"
+          ? original(input)
+          : "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10),
+      );
+      await f.post([
+        {
+          status: "approved",
+          comment: finding({ outside_diff: true, line: null }),
+        },
+      ]);
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).toContain("1 finding without an inline comment");
+      expect(body).not.toContain("xxxxxxxxxx");
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
     it("reports a failed post when no summary renders and findings are only in it", async () => {
       const f = fixture([]);
       await f.prepare();
@@ -2234,6 +2257,31 @@ describe("review lifecycle production boundaries", () => {
       expect(saved?.completed).toBe(true);
       expect(checkUpdate(f)?.status).toBe("completed");
     });
+
+    for (const [mode, deny] of [
+      ["comment", (o: Octokits) => spyOn(o.rest.issues, "updateComment")],
+      ["description", (o: Octokits) => spyOn(o.rest.pulls, "update")],
+      ["off", (o: Octokits) => spyOn(o.rest.checks, "update")],
+    ] as const)
+      it(`reports a failed post when the ${mode} write that lists summary-only findings fails and no step summary exists`, async () => {
+        process.env.REVIEW_SUMMARY = mode;
+        const f = fixture([]);
+        await f.prepare();
+        deny(f.octokit).mockRejectedValue(
+          Object.assign(new Error("Resource not accessible by integration"), {
+            status: 403,
+          }),
+        );
+        await expect(
+          f.post([
+            {
+              status: "approved",
+              comment: finding({ outside_diff: true, line: null }),
+            },
+          ]),
+        ).rejects.toThrow("findings without an inline comment were not posted");
+        expect((await readReviewLifecycle())?.completed).toBe(true);
+      });
 
     it("keeps the plain check text when the summary-off findings list cannot render", async () => {
       process.env.REVIEW_SUMMARY = "off";
