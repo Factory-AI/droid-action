@@ -57,21 +57,6 @@ export const GITLAB_COMMAND_HELP = `### Droid commands
 
 GitLab note commands need the authenticated pipeline bridge described in the setup guide. Droid never approves or requests changes.`;
 
-/** Hosted runs reject fix, fill and discussion questions, and need no bridge. */
-export const GITLAB_HOSTED_COMMAND_HELP = `### Droid commands
-
-| Command | Behavior |
-| --- | --- |
-| \`@droid review\` | Review new changes |
-| \`@droid review --full\` | Review the full MR |
-| \`@droid review <focus>\` | Focus the review |
-| \`@droid security\` / \`@droid review security\` | Security-focused MR review |
-| \`@droid resolve\` | Resolve open Droid discussions |
-| \`@droid pause\` / \`@droid resume\` | Pause/resume automatic reviews |
-| \`@droid help\` | Show this table and effective settings |
-
-Hosted GitLab reviews run review commands only. Droid never approves or requests changes.`;
-
 export type CommandExecution = (
   prompt: string,
   mode: "answer" | "fill" | "fix",
@@ -192,12 +177,9 @@ export async function dispatchGitlabCommand(options: {
         parsed.command === "security" || parsed.command === "security-full",
       securityFull: parsed.command === "security-full",
     };
-  const help = options.reviewOnly
-    ? GITLAB_HOSTED_COMMAND_HELP
-    : GITLAB_COMMAND_HELP;
   if (parsed.command === "help" || (parsed.command === "unknown" && !thread)) {
     await respond(
-      `${help}\n\n<details><summary>Effective settings</summary>\n\n${fenced(JSON.stringify(config, null, 2), "json")}\n</details>`,
+      `${GITLAB_COMMAND_HELP}\n\n<details><summary>Effective settings</summary>\n\n${fenced(JSON.stringify(config, null, 2), "json")}\n</details>`,
     );
     return { handled: true };
   }
@@ -310,7 +292,7 @@ export async function dispatchGitlabCommand(options: {
         "answer",
       );
       await respond(answer);
-    } else await respond(help);
+    } else await respond(GITLAB_COMMAND_HELP);
   } catch (error) {
     await respond(
       `⚠️ ${prose(error instanceof Error ? error.message : String(error))}\n\nCheck the job and permissions, then retry the command.`,
