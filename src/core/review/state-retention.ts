@@ -1,6 +1,6 @@
 import type { ReviewState, ReviewStateFinding } from "./markers";
 import type { ReviewFinding } from "./validated/types";
-import { redactSecrets } from "./render/helpers";
+import { redactSecrets, shortSha } from "./render/helpers";
 
 /** Whether the record has a GitHub thread, GitLab discussion, or comment to act on. */
 function isThreadBackedStateFinding(item: ReviewStateFinding): boolean {
@@ -101,7 +101,7 @@ const FIXED_REPLY = /^✅ Fixed in ([a-f0-9]{7})\.$/;
 
 /** The reply Droid posts when it resolves a thread it found fixed. */
 export function fixedReplyBody(head: string): string {
-  return `✅ Fixed in ${head.slice(0, 7)}.`;
+  return `✅ Fixed in ${shortSha(head)}.`;
 }
 
 /** The short fix commit from a reply written by `fixedReplyBody`. */

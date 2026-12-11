@@ -197,8 +197,8 @@ const hiddenOnly = new WeakSet<ReviewRenderInput>();
  * Trims only the hidden state copy of open findings that have an inline
  * thread, which holds their full text. Nothing visible changes.
  */
-function trimHiddenState(input: ReviewRenderInput): ReviewRenderInput | null {
-  if (!input.reviewState) return null;
+function trimHiddenState(input: ReviewRenderInput): ReviewRenderInput {
+  if (!input.reviewState) return input;
   const trimmed: ReviewRenderInput = {
     ...input,
     reviewState: {
@@ -245,9 +245,10 @@ export function fitReviewOutput(
 ): string {
   const initial = render(input);
   if (outputBytes(initial) <= MAX_REVIEW_OUTPUT_BYTES) return initial;
-  const hidden = trimHiddenState(input) ?? input;
+  const hidden = trimHiddenState(input);
   const notice = compactionNotice ? `\n\n${compactionNotice}` : "";
-  for (const stage of [0, 1, 2, 3]) {
+  // Without state, stage 0 would only re-render the input that just failed.
+  for (const stage of input.reviewState ? [0, 1, 2, 3] : [1, 2, 3]) {
     // Compact once per stage so dropping state records cannot change the
     // visible quota; the rendered size then only shrinks as more are dropped.
     const base = stage === 0 ? hidden : compactInput(hidden, stage);

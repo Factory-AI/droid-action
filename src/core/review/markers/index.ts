@@ -2,6 +2,7 @@ import { record } from "../validated/finding";
 import { normalizeFinding } from "../validated/finding";
 import type { ReviewFinding, ReviewSeverity } from "../validated/types";
 import { redactSecrets } from "../render/helpers";
+import { outputBytes } from "../render/budget";
 import { reviewCheckNameFromEnvironment } from "../config";
 import {
   closedTitle,
@@ -273,9 +274,7 @@ export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
 function markerBytes(value: unknown): number {
   // jsonMarker writes <, > and & as six-byte \u escapes.
   const json = JSON.stringify(value);
-  return (
-    Buffer.byteLength(json, "utf8") + 5 * (json.match(/[<>&]/g)?.length ?? 0)
-  );
+  return outputBytes(json) + 5 * (json.match(/[<>&]/g)?.length ?? 0);
 }
 
 /**
@@ -289,12 +288,9 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
   if (closed(item))
     return {
       state: item.state,
-      ...(item.threadId !== undefined
-        ? { threadId: item.threadId }
-        : item.thread !== undefined
-          ? { thread: item.thread }
-          : {}),
-      ...(item.commentId !== undefined ? { commentId: item.commentId } : {}),
+      threadId: item.threadId,
+      thread: item.threadId === undefined ? item.thread : undefined,
+      commentId: item.commentId,
       finding: {
         id: finding.id,
         title: closedTitle(finding.title),

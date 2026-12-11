@@ -79,7 +79,7 @@ export function recoveredDiscussionState(
   discussion: GitlabDiscussion,
   note: GitlabDiscussion["notes"][number],
   userId: number,
-): "open" | "resolved" | "dismissed" {
+): ReviewStateFinding["state"] {
   if (!note.resolved) return "open";
   return lastFixedIn(
     discussion.notes.map((reply) => ({
@@ -166,12 +166,10 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       reviewState: input.reviewState,
     };
     // The last tier has no prose left to drop, so its error propagates.
-    try {
-      return renderReviewSummary(failed);
-    } catch {}
-    try {
-      return renderReviewSummary({ ...failed, findings: undefined });
-    } catch {}
+    for (const tier of [failed, { ...failed, findings: undefined }])
+      try {
+        return renderReviewSummary(tier);
+      } catch {}
     return renderReviewSummary({
       ...failed,
       findings: undefined,

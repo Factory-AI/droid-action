@@ -66,10 +66,10 @@ export type DroidReviewThread = {
   resolved: boolean;
   url: string;
   findingId: string;
-  /** `byDroid` marks replies written by the identity this run trusts as Droid. */
   comments: Array<{
     id: number;
     body: string;
+    /** Written by the identity this run trusts as Droid. */
     byDroid?: boolean;
     author?: { id?: number; login: string };
   }>;
@@ -1136,9 +1136,10 @@ function reviewJobUrl(run: ReviewLifecycleRun): string {
   return githubJobUrl(run.owner, run.repo, run.runId);
 }
 /**
- * Returns false when no summary was rendered, the one rendered dropped the
- * findings list, or no write that carries it succeeded, so the caller can
- * report findings that only the summary carries.
+ * Returns false when no summary was rendered, the one rendered dropped or
+ * capped the findings list, or no write that carries it succeeded, so the
+ * caller can report findings that only the summary carries. A run that a
+ * newer one took over returns true.
  */
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
@@ -1193,12 +1194,12 @@ export async function finishReviewLifecycle(options: {
             : redactCredentials(renderReviewSummary(candidate))
         }\n\n${sessionMarker(run, "completed")}`,
     );
-  let summary: string | undefined;
+  let summarized = false;
   let body: string | undefined;
   try {
     const rendered = redactCredentials(renderReviewSummary(input));
     if (writesSummaryComment) body = terminalBody(rendered, input);
-    summary = rendered;
+    summarized = true;
   } catch (error) {
     run.state = run.previousState || { head: "", findings: [] };
     const failedInput: ReviewRenderInput = {
@@ -1233,11 +1234,11 @@ export async function finishReviewLifecycle(options: {
         // A tier that fits only without the session marker would fail the
         // comment write below, so choose it by the exact comment body.
         if (writesSummaryComment) body = terminalBody(rendered, candidate);
-        summary = rendered;
+        summarized = true;
         break;
       } catch {}
     }
-    if (summary === undefined)
+    if (!summarized)
       core.warning(
         "Droid could not render a failed review summary; the summary comment was left unchanged.",
       );
@@ -1247,7 +1248,7 @@ export async function finishReviewLifecycle(options: {
   // succeeds, the job step summary included; a newer run that took over the
   // summary owns them instead.
   let listed = false;
-  if (summary !== undefined && writesSummaryComment)
+  if (body !== undefined)
     listed = !!(await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
@@ -1258,14 +1259,10 @@ export async function finishReviewLifecycle(options: {
         owner: run.owner,
         repo: run.repo,
         comment_id: run.commentId,
-        body: body ?? terminalBody(summary, input),
+        body,
       });
     }, warn));
-  if (
-    summary !== undefined &&
-    !run.superseded &&
-    config.review_summary === "description"
-  )
+  if (summarized && !run.superseded && config.review_summary === "description")
     listed = await publishDescriptionSummary(options.octokit, run, input);
   const last = run.steps.at(-1);
   if (last?.status === "running") {
@@ -1420,7 +1417,7 @@ export async function finishReviewLifecycle(options: {
   run.renderInput = input;
   await saveReviewLifecycle(run);
   return (
-    summary !== undefined &&
+    summarized &&
     input.findings === prior.findings &&
     (!!run.superseded ||
       (listed &&
@@ -1469,19 +1466,17 @@ async function publishDescriptionSummary(
   run: ReviewLifecycleRun,
   input: ReviewRenderInput,
 ): Promise<boolean> {
-  const written = await optionalGitHubOperation(async () => {
-    if (!(await ownsReviewSummary(octokit, run, true))) return false;
+  return !!(await optionalGitHubOperation(async () => {
+    if (!(await ownsReviewSummary(octokit, run, true))) return;
     const body = replaceReviewDescription(
       run.pullRequest!.body,
       renderReviewSummary(input),
     );
-    await octokit.rest.pulls.update({
+    return octokit.rest.pulls.update({
       owner: run.owner,
       repo: run.repo,
       pull_number: run.prNumber,
       body,
     });
-    return true;
-  }, lifecycleWarning(run));
-  return written === true;
+  }, lifecycleWarning(run)));
 }
