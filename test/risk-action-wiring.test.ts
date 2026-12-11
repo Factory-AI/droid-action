@@ -129,12 +129,16 @@ describe.each(variants)(
       }
     });
 
-    it("reports a failed judge run, and leaves a cancelled one to the run that replaced it", () => {
-      for (const id of ["assess", "settle"]) {
-        expect(step(id).if).toBe(
-          `\${{ !cancelled() && steps.${p}begin.outputs.action == 'judge' }}`,
-        );
-      }
+    it("judges nothing in a cancelled run, and still reports it to Factory as cancelled", () => {
+      expect(step("assess").if).toBe(
+        `\${{ !cancelled() && steps.${p}begin.outputs.action == 'judge' }}`,
+      );
+      const settle = step("settle");
+      expect(settle.if).toBe(
+        `\${{ always() && steps.${p}begin.outputs.action == 'judge' }}`,
+      );
+      expect(settle.env?.RISK_JOB_STATUS).toBe("${{ job.status }}");
+      expect(settle.run).toContain('RISK_JOB_STATUS="${RISK_JOB_STATUS:-}"');
     });
 
     it("revokes the minted token whatever happened, and only that token", () => {

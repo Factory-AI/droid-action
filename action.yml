@@ -2061,14 +2061,15 @@ runs:
         BASH_ENV: ""
         GITHUB_TOKEN: ${{ steps.risk_token.outputs.github_token }}
 
-    # Skipped when the run is cancelled: a superseded run leaves the pull
-    # request to the run that replaced it instead of marking it unavailable
-    # moments before the real answer lands. This is the one step after the
-    # judge that holds the OIDC request credentials, which it needs to prove
-    # to Factory which workflow is reporting.
+    # Runs when the run is cancelled too, so the head is never left showing
+    # an assessment that is still running. A cancelled run reports a failure
+    # whatever the judge left, and Factory publishes nothing for it once the
+    # pull request has moved on or a newer run holds the head. This is the
+    # one step after the judge that holds the OIDC request credentials, which
+    # it needs to prove to Factory which workflow is reporting.
     - name: Report risk result to Factory
       id: risk_settle
-      if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+      if: ${{ always() && steps.risk_begin.outputs.action == 'judge' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -2088,7 +2089,7 @@ runs:
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" RISK_API_BASE_URL="${RISK_API_BASE_URL:-}" \
           RISK_PLAN_PATH="${RISK_PLAN_PATH:-}" RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
-          RISK_LEASE_TOKEN="${RISK_LEASE_TOKEN:-}" \
+          RISK_LEASE_TOKEN="${RISK_LEASE_TOKEN:-}" RISK_JOB_STATUS="${RISK_JOB_STATUS:-}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
@@ -2110,3 +2111,4 @@ runs:
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RISK_LEASE_TOKEN: ${{ steps.risk_begin.outputs.lease_token }}
+        RISK_JOB_STATUS: ${{ job.status }}

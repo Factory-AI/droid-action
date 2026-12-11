@@ -258,6 +258,21 @@ describe("risk action tail steps", () => {
     });
   });
 
+  it("reports a cancelled job as a failure through the cleared environment, whatever the judge left", async () => {
+    answer = () =>
+      Response.json({ status: "published", outcome: "unavailable" });
+    const { env } = await settleEnv(settleBindings);
+
+    const result = await runStep(settleStep(), {
+      ...env,
+      RISK_JOB_STATUS: "cancelled",
+    });
+
+    expect(result.exit).toBe(0);
+    const body = JSON.parse(received[0]?.body ?? "");
+    expect(body.result).toEqual({ status: "failed", reason: "cancelled" });
+  });
+
   for (const tail of ["settle", "revoke"] as const) {
     const step = () => (tail === "settle" ? settleStep() : revokeStep());
     const bindings = () =>
