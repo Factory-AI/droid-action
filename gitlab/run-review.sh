@@ -28,10 +28,7 @@
 # SESSION_FACTORY_DIR, and DROID_TRIGGER_NOTE_ID for a note. before and after
 # take the review settings as the template's variables (AUTOMATIC_REVIEW,
 # REVIEW_DEPTH, REVIEW_SUMMARY...), the same in both, as every job step gets
-# them in GitLab CI. As in the GitHub action, AUTOMATIC_SECURITY_REVIEW=true
-# with AUTOMATIC_REVIEW=false runs a security-only review of a merge_request
-# event; left unset, AUTOMATIC_SECURITY_REVIEW follows AUTOMATIC_REVIEW.
-# before also reads DROID_BOT_LOGIN, ALLOWED_BOTS and
+# them in GitLab CI. before also reads DROID_BOT_LOGIN, ALLOWED_BOTS and
 # GITLAB_MR_REF_WAIT_SECONDS, and both read REVIEW_STATUS_NAME,
 # REVIEW_JOB_URL, GITLAB_STATUS_SEND_REF and FACTORY_SKIP_FORK_STATUS. The
 # session's Factory profile, including any droid settings, is the caller's
@@ -47,7 +44,7 @@
 # anything if that runs out.
 #
 # before exits 78 when there is nothing to review (a draft without
-# review_drafts, both automatic reviews off, a command that is not a review, a
+# review_drafts, automatic review off, a command that is not a review, a
 # command it answered, or a merge request that moved on from GITLAB_HEAD_SHA):
 # skip the session then; validate and after do nothing.
 # Any other non-zero exit is a failure; $RUNNER_TEMP/gitlab-review/before-error

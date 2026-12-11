@@ -6,7 +6,6 @@ import {
   type ReviewUxConfig,
 } from "../../core/review/config";
 import type { GitlabClient } from "../api/client";
-import { isGitlabHosted } from "../context";
 import type { GitlabMr } from "../types";
 import { isMissingFile } from "./review-ux";
 
@@ -47,10 +46,7 @@ export async function loadGitlabReviewConfig(
   return resolveReviewUxConfig({
     fileConfig: {
       automatic_review: true,
-      // Hosted runs start a security-only review from automatic_security_review
-      // alone, as the GitHub action does, so there an unset value follows
-      // automatic_review: turning automatic review off must not start one.
-      ...(isGitlabHosted(env) ? {} : { automatic_security_review: true }),
+      automatic_security_review: true,
       ...fileConfig,
     },
     inputs: reviewInputsFromEnvironment(env),

@@ -421,11 +421,6 @@ needs and the files they write. Notable differences from the CI template:
   time, so overlapping retries post the review once; an attempt waits up to
   `GITLAB_AFTER_LOCK_WAIT_SECONDS` (default 900) for another to finish and
   fails without posting if it does not.
-- As in the GitHub action, `AUTOMATIC_SECURITY_REVIEW=true` with
-  `AUTOMATIC_REVIEW=false` runs a security-only review of each merge request
-  event, posting only security findings. Left unset,
-  `AUTOMATIC_SECURITY_REVIEW` follows `AUTOMATIC_REVIEW`. The CI template
-  still runs security review only alongside an automatic review.
 - Only review commands run. `@droid fix`, `@droid fill` and questions get a
   reply explaining that hosted runs review only.
 - Events from the configured bot (`DROID_BOT_LOGIN`) are skipped, and other
