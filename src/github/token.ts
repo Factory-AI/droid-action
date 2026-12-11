@@ -23,6 +23,11 @@ async function getOidcToken(): Promise<string> {
 export type SetupGitHubTokenOptions = {
   /** Runs just before the action exits on a workflow validation skip. */
   onWorkflowValidationSkip?: () => void;
+  /**
+   * Throws on a failure instead of failing the step and exiting, for a caller
+   * that still has something to do before it reports the failure itself.
+   */
+  throwOnFailure?: boolean;
 };
 
 async function exchangeForAppToken(
@@ -207,9 +212,9 @@ export async function setupGitHubToken(
     return appToken;
   } catch (error) {
     // Only set failed if we get here - workflow validation errors will exit(0) before this
-    core.setFailed(
-      `Failed to setup GitHub token: ${error}\n\nIf you instead wish to use this action with a custom GitHub token or custom GitHub app, provide a \`github_token\` in the \`uses\` section of the app in your workflow yml file.`,
-    );
+    const message = `Failed to setup GitHub token: ${error}\n\nIf you instead wish to use this action with a custom GitHub token or custom GitHub app, provide a \`github_token\` in the \`uses\` section of the app in your workflow yml file.`;
+    if (options.throwOnFailure) throw new Error(message);
+    core.setFailed(message);
     process.exit(1);
   }
 }

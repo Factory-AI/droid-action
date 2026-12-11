@@ -1,0 +1,27 @@
+name: Verify release tag
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      # Check against the default branch's signers file, not the tagged commit's.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Fetch tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+
+      - name: Verify tag signature
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/verify-release-tag.sh "$TAG" .github/release-signers

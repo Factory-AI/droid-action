@@ -426,7 +426,6 @@ runs:
         RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         RUN_MODE: ${{ inputs.run }}
         RISK_PR_NUMBER: ${{ inputs.risk_pr_number }}
-        RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
 
         REVIEW_SUMMARY: ${{ inputs.review_summary }}
         REVIEW_SUMMARY_SECTIONS: ${{ inputs.review_summary_sections }}
@@ -1928,8 +1927,8 @@ runs:
 
     # The judge session's GitHub credential: read-only, so `gh` can read the
     # pull request, its checks and its linked issues, and nothing can be
-    # written with it. A dry run without OIDC cannot mint it and reads with
-    # the workflow token instead. A frozen script or runtime that fails its
+    # written with it. The job's workflow token is never used in its place:
+    # it may write, and the judge runs pull request code. A frozen script or runtime that fails its
     # check fails the step; a token that cannot be minted is a warning, and
     # the assess and settle steps report it.
     - name: Mint judge read token
@@ -1938,15 +1937,6 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        case "${RISK_DRY_RUN:-}" in
-          [Tt][Rr][Uu][Ee])
-            if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-              echo "::notice::Dry run without id-token: write; the judge reads GitHub with the workflow token."
-              echo "use_workflow_token=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            ;;
-        esac
         refuse() { echo "::error::Token: $1"; exit 1; }
         if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
         elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
@@ -1981,7 +1971,6 @@ runs:
         ENV: ""
         BASH_ENV: ""
         APP_TOKEN_PERMISSIONS: '{"contents":"read","pull_requests":"read","issues":"read","checks":"read","statuses":"read"}'
-        RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
 
     # The judge runs pull request code. This step therefore drops the OIDC
     # request credentials (which could mint a token that writes) before
@@ -2024,7 +2013,7 @@ runs:
         ENV: ""
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
-        GH_TOKEN: ${{ steps.risk_token.outputs.github_token || (steps.risk_token.outputs.use_workflow_token == 'true' && github.token) || '' }}
+        GH_TOKEN: ${{ steps.risk_token.outputs.github_token }}
         RISK_DROID_INSTALL_OUTCOME: ${{ steps.risk_droid.outcome }}
         RISK_JUDGE_API_BASE_URL: ${{ inputs.risk_judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json

@@ -49,7 +49,11 @@ export function extractCommandFromContext(
   }
 
   const description = descriptionOf(context);
-  const bodyCommand = description ? parseDroidCommand(description) : null;
+  // A description cannot request a risk assessment, so its `@droid risk`
+  // must not hide a command the description does carry.
+  const bodyCommand = description
+    ? parseDroidCommand(description, { prose: ["risk"] })
+    : null;
   if (bodyCommand) return asBodyCommand(bodyCommand);
 
   if (context.eventName === "issue_comment" && "comment" in context.payload) {

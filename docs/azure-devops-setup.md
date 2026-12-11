@@ -43,6 +43,13 @@ Azure Repos ignores the YAML `pr:` trigger, so PR runs come from a
 5. Posts the approved findings as PR threads through the REST API, then
    updates the tracking comment with the outcome.
 
+Both review passes receive existing comment text only from the verified
+account the posting credential acts as: the build service identity or the
+optional PAT's owner. Comments from other accounts, including repository
+maintainers, are excluded, so their follow-up and corrections won't inform
+either pass. This is not a repository write-permission check. If Azure can't
+verify the posting account, the review continues without existing comments.
+
 The steps that hold the Azure DevOps token run bun from the droid-action
 checkout with `--config=/dev/null --env-file=/dev/null`, so a PR's
 `bunfig.toml` or `.env` never runs with the token. Everything that leaves

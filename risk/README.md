@@ -193,7 +193,7 @@ request of a `workflow_run` event, or from `pr_number`.
 | `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                                        |
 | `api_base_url`       | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests. Must be https on factory.ai or a subdomain of it. |
 | `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only. Must be https on factory.ai or a subdomain of it.                 |
-| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run can also run without `id-token: write`.                             |
+| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                                        |
 | `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                                |
 
 ## Outputs
@@ -262,9 +262,9 @@ present.
 
 ## Dry runs
 
-`dry_run: true` is passed to Factory with every request. A dry run may run in
-a job without `id-token: write`; the judge then reads GitHub with the
-workflow token instead of a minted one.
+`dry_run: true` is passed to Factory with every request. A dry run needs
+`id-token: write` like any other run: the judge only runs with the read-only
+token minted for it, never with the job's workflow token.
 
 ## When no verdict is produced
 
