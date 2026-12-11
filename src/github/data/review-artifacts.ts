@@ -16,6 +16,7 @@ import {
 import {
   fetchImmutableReviewDiff,
   finishReviewLifecycle,
+  type prepareReviewLifecycle,
   readReviewLifecycle,
   saveReviewLifecycle,
   savePreparedPriorDiff,
@@ -29,6 +30,11 @@ import {
 import { record } from "../../core/review/validated/finding";
 import { prepareReviewBaseRef } from "../../core/review/base-ref";
 import { createGitRunner } from "../../utils/git";
+import {
+  collectCommentPages,
+  createCommentTrust,
+  trustedComments,
+} from "./comment-trust";
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
 
@@ -211,69 +217,131 @@ function compactCommentForPrompt(comment: unknown): unknown {
   return result;
 }
 
-export async function fetchAndStoreComments(
+async function storeTrustedCommentContext(
   octokit: Octokits,
   owner: string,
   repo: string,
   prNumber: number,
   tempDir: string,
+  forFill: boolean,
+  trust = createCommentTrust(octokit.rest, owner, repo),
 ): Promise<string> {
   const promptsDir = `${tempDir}/droid-prompts`;
   await mkdir(promptsDir, { recursive: true });
 
-  const [firstIssuePage, firstReviewPage] = await Promise.all([
-    octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: prNumber,
-      per_page: 100,
-    }),
-    octokit.rest.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-    }),
+  const [issueComments, reviewComments, reviews] = await Promise.all([
+    collectCommentPages(
+      (page) =>
+        octokit.rest.issues.listComments({
+          owner,
+          repo,
+          issue_number: prNumber,
+          per_page: 100,
+          page,
+        }),
+      100,
+    ),
+    forFill
+      ? []
+      : collectCommentPages(
+          (page) =>
+            octokit.rest.pulls.listReviewComments({
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+              page,
+            }),
+          100,
+        ),
+    forFill
+      ? collectCommentPages(
+          (page) =>
+            octokit.rest.pulls.listReviews({
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+              page,
+            }),
+          100,
+        )
+      : [],
   ]);
-  const issueComments = [...firstIssuePage.data];
-  const reviewComments = [...firstReviewPage.data];
-  for (let page = 2, count = issueComments.length; count === 100; page++) {
-    const next = await octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: prNumber,
-      per_page: 100,
-      page,
-    });
-    count = next.data.length;
-    issueComments.push(...next.data);
-  }
-  for (let page = 2, count = reviewComments.length; count === 100; page++) {
-    const next = await octokit.rest.pulls.listReviewComments({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-      page,
-    });
-    count = next.data.length;
-    reviewComments.push(...next.data);
-  }
+  const [trustedIssues, trustedInline, trustedReviews] = await Promise.all([
+    trustedComments(issueComments, ({ user }) => user, trust),
+    trustedComments(reviewComments, ({ user }) => user, trust),
+    trustedComments(
+      reviews.filter(({ body, state }) => state !== "PENDING" && body?.trim()),
+      ({ user }) => user,
+      trust,
+    ),
+  ]);
+  const comments = forFill
+    ? {
+        issueComments: trustedIssues.map(({ id, body }) => ({ id, body })),
+        reviews: trustedReviews.map(({ id, body, state }) => ({
+          id,
+          body,
+          state,
+        })),
+      }
+    : {
+        issueComments: trustedIssues.map(compactCommentForPrompt),
+        reviewComments: trustedInline.map(compactCommentForPrompt),
+      };
 
-  const comments = {
-    issueComments: issueComments.map(compactCommentForPrompt),
-    reviewComments: reviewComments.map(compactCommentForPrompt),
-  };
-
-  const commentsPath = `${promptsDir}/existing_comments.json`;
+  const commentsPath = `${promptsDir}/${forFill ? "fill_comments.json" : "existing_comments.json"}`;
   await writeFile(
     commentsPath,
     redactCredentials(JSON.stringify(comments, null, 2)),
+    { mode: 0o600 },
   );
-  console.log(
-    `Stored existing comments (${issueComments.length} issue, ${reviewComments.length} review) at ${commentsPath}`,
-  );
+  console.log(`Stored verified comment context at ${commentsPath}`);
   return commentsPath;
+}
+
+export function fetchAndStoreComments(
+  octokit: Octokits,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  tempDir: string,
+  trust?: ReturnType<typeof createCommentTrust>,
+) {
+  return storeTrustedCommentContext(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    tempDir,
+    false,
+    trust,
+  );
+}
+
+export async function fetchAndStoreFillComments(
+  octokit: Octokits,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  tempDir: string,
+): Promise<string | undefined> {
+  try {
+    return await storeTrustedCommentContext(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      tempDir,
+      true,
+    );
+  } catch {
+    console.warn(
+      "Could not prepare verified PR comments and reviews for fill; continuing without them.",
+    );
+    return undefined;
+  }
 }
 
 export async function storeDescription(
@@ -312,10 +380,18 @@ export async function computeReviewArtifacts(opts: {
   incrementalBaseSha?: string;
   /** The PR's base commit, exported to the review passes as FACTORY_REVIEW_BASE_REF. */
   reviewBaseSha?: string;
+  commentTrust?: ReturnType<typeof createCommentTrust>;
+  priorSummary?: Pick<
+    Awaited<ReturnType<typeof prepareReviewLifecycle>>,
+    "state" | "priorSummaryAuthor"
+  >;
 }): Promise<ReviewArtifacts> {
   let originalDiff: string | undefined;
   let actualBase = "";
   let incrementalUsed = false;
+  const commentTrust =
+    opts.commentTrust ??
+    createCommentTrust(opts.octokit.rest, opts.owner, opts.repo);
   const [diffPath, commentsPath, descriptionPath] = await Promise.all([
     computeAndStoreDiff(opts.baseRef, opts.tempDir, {
       githubToken: opts.githubToken,
@@ -336,6 +412,7 @@ export async function computeReviewArtifacts(opts: {
       opts.repo,
       opts.prNumber,
       opts.tempDir,
+      commentTrust,
     ),
     storeDescription(opts.title, opts.body, opts.tempDir),
   ]);
@@ -436,18 +513,32 @@ export async function computeReviewArtifacts(opts: {
     // Never guess by ID if a future selector stops returning ordered references.
     const canIndexChangedFindings =
       changedFindingIndexes.length === changedFindings.length;
+    const priorSummary = opts.priorSummary;
+    const showPriorFindings =
+      priorSummary &&
+      redactCredentials(JSON.stringify(priorSummary.state)) ===
+        JSON.stringify(lifecycle.state) &&
+      (await commentTrust(priorSummary.priorSummaryAuthor));
     await writeFile(
       `${opts.tempDir}/droid-prompts/review_prior_findings.json`,
       redactCredentials(
         JSON.stringify(
           {
             head: lifecycle.head,
-            reviewedHead: lifecycle.state.head,
-            openFindings,
-            ...(canIndexChangedFindings
-              ? { changedFindingIndexes }
-              : { changedFindings }),
-            eligibleFixedIds: lifecycle.eligibleFixedIds,
+            ...(showPriorFindings
+              ? {
+                  reviewedHead: lifecycle.state.head,
+                  openFindings,
+                  ...(canIndexChangedFindings
+                    ? { changedFindingIndexes }
+                    : { changedFindings }),
+                  eligibleFixedIds: lifecycle.eligibleFixedIds,
+                }
+              : {
+                  openFindings: [],
+                  changedFindingIndexes: [],
+                  eligibleFixedIds: [],
+                }),
           },
           null,
           2,

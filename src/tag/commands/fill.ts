@@ -11,6 +11,7 @@ import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
 import { applyModelPolicyFallback } from "../../utils/model-policy";
 import { assertDroidRunType, DroidRunType } from "../../run-type";
+import { fetchAndStoreFillComments } from "../../github/data/review-artifacts";
 
 type FillCommandOptions = {
   context: GitHubContext;
@@ -51,6 +52,13 @@ export async function prepareFillMode({
     droidBranch: undefined,
     currentBranch: prData.headRefName,
   };
+  const commentsPath = await fetchAndStoreFillComments(
+    octokit,
+    context.repository.owner,
+    context.repository.repo,
+    context.entityNumber,
+    process.env.RUNNER_TEMP || "/tmp",
+  );
 
   await createPrompt({
     githubContext: context,
@@ -61,7 +69,8 @@ export async function prepareFillMode({
       headRefName: prData.headRefName,
       headRefOid: prData.headRefOid,
     },
-    generatePrompt: generateFillPrompt,
+    generatePrompt: (prepared) =>
+      generateFillPrompt(prepared, undefined, commentsPath),
   });
   const rawUserArgs = process.env.DROID_ARGS || "";
   const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);

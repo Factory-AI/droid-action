@@ -94,6 +94,7 @@ describe("review command integration", () => {
     };
     const octokit = {
       rest: {
+        pulls: { listReviews: async () => ({ data: [] }) },
         issues: {
           listComments: () =>
             Promise.resolve({

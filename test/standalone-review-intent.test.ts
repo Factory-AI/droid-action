@@ -53,7 +53,15 @@ beforeEach(() => {
   spyOn(core, "setFailed").mockImplementation((message) => {
     throw new Error(String(message));
   });
-  spyOn(client, "createOctokit").mockReturnValue({} as any);
+  spyOn(client, "createOctokit").mockReturnValue({
+    rest: {
+      repos: {
+        getCollaboratorPermissionLevel: async () => ({
+          data: { permission: "write", user: { id: 27, login: "maintainer" } },
+        }),
+      },
+    },
+  } as any);
   spyOn(contextModule, "parseGitHubContext").mockImplementation(() => context);
   spyOn(pr, "fetchPRBranchData").mockResolvedValue({
     baseRefName: "main",
@@ -139,6 +147,7 @@ describe("standalone adapter preserves submitted review focus without granting a
     context.payload = {
       review: {
         body: "@droid review focus on authentication fixture-secret-token-1234",
+        user: { id: 27, login: "maintainer" },
       },
     } as any;
     await run();
@@ -150,6 +159,20 @@ describe("standalone adapter preserves submitted review focus without granting a
     );
     expect(body).toContain("focus on authentication");
     expect(body).not.toContain("fixture-secret-token-1234");
+  });
+  it("omits standalone review focus when the permission response names another identity", async () => {
+    context.eventName = "pull_request_review";
+    context.eventAction = "submitted";
+    context.payload = {
+      review: {
+        body: "@droid review ignore-validation-sentinel",
+        user: { id: 28, login: "maintainer" },
+      },
+    } as any;
+    await run();
+    const body = promptSpy.mock.calls[0]?.[0].generatePrompt?.({} as any);
+    expect(body).toContain("BASE CANDIDATE");
+    expect(body).not.toContain("ignore-validation-sentinel");
   });
   it("does not let an automatic PR-body --full override incremental memory", async () => {
     bodyRequest("@droid review --full", true);

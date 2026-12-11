@@ -61,85 +61,108 @@ describe("fill command integration", () => {
     }
   });
 
-  it("prepares fill flow end-to-end", async () => {
-    const context = createMockContext({
-      eventName: "issue_comment",
-      isPR: true,
-      actor: "human-user",
-      entityNumber: 42,
-      repository: {
-        owner: "test-owner",
-        repo: "test-repo",
-        full_name: "test-owner/test-repo",
-      },
-      payload: {
-        comment: {
-          id: 555,
-          body: "@droid fill please",
-          user: { login: "reviewer" },
-          created_at: "2024-01-02T00:00:00Z",
+  it.each([undefined, "comments", "reviews"] as const)(
+    "prepares fill flow end-to-end when optional context failure is %s",
+    async (unavailable) => {
+      const context = createMockContext({
+        eventName: "issue_comment",
+        isPR: true,
+        actor: "human-user",
+        entityNumber: 42,
+        repository: {
+          owner: "test-owner",
+          repo: "test-repo",
+          full_name: "test-owner/test-repo",
         },
-        issue: {
-          number: 42,
-          pull_request: {},
-        },
-      } as any,
-    });
+        payload: {
+          comment: {
+            id: 555,
+            body: "@droid fill please",
+            user: { login: "reviewer" },
+            created_at: "2024-01-02T00:00:00Z",
+          },
+          issue: {
+            number: 42,
+            pull_request: {},
+          },
+        } as any,
+      });
 
-    const octokit = {
-      rest: {},
-      graphql: () =>
-        Promise.resolve({
-          repository: {
-            pullRequest: {
-              baseRefName: "main",
-              headRefName: "feature/fill",
-              headRefOid: "abc123",
+      const octokit = {
+        rest: {
+          issues: {
+            listComments: async () => {
+              if (unavailable === "comments")
+                throw Object.assign(new Error("forbidden"), { status: 403 });
+              return { data: [] };
             },
           },
-        }),
-    } as any;
-
-    graphqlSpy = spyOn(octokit, "graphql").mockResolvedValue({
-      repository: {
-        pullRequest: {
-          baseRefName: "main",
-          headRefName: "feature/fill",
-          headRefOid: "abc123",
+          pulls: {
+            listReviews: async () => {
+              if (unavailable === "reviews")
+                throw Object.assign(new Error("unavailable"), { status: 503 });
+              return { data: [] };
+            },
+          },
         },
-      },
-    });
+        graphql: () =>
+          Promise.resolve({
+            repository: {
+              pullRequest: {
+                baseRefName: "main",
+                headRefName: "feature/fill",
+                headRefOid: "abc123",
+              },
+            },
+          }),
+      } as any;
 
-    const result = await prepareTagExecution({
-      context,
-      octokit,
-      githubToken: "token",
-    });
+      graphqlSpy = spyOn(octokit, "graphql").mockResolvedValue({
+        repository: {
+          pullRequest: {
+            baseRefName: "main",
+            headRefName: "feature/fill",
+            headRefOid: "abc123",
+          },
+        },
+      });
 
-    expect(result.commentId).toBe(101);
-    expect(graphqlSpy).toHaveBeenCalled();
-    expect(mcpSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        allowedTools: expect.arrayContaining([
-          "github_pr___update_pr_description",
-        ]),
-      }),
-    );
+      const result = await prepareTagExecution({
+        context,
+        octokit,
+        githubToken: "token",
+      });
 
-    const promptPath = path.join(
-      process.env.RUNNER_TEMP!,
-      "droid-prompts",
-      "droid-prompt.txt",
-    );
-    const prompt = await readFile(promptPath, "utf8");
+      expect(result.commentId).toBe(101);
+      expect(graphqlSpy).toHaveBeenCalled();
+      expect(mcpSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          allowedTools: expect.arrayContaining([
+            "github_pr___update_pr_description",
+          ]),
+        }),
+      );
 
-    expect(prompt).toContain("Procedure:");
-    expect(prompt).toContain("gh pr diff 42 --repo test-owner/test-repo");
-    expect(prompt).toContain("github_pr___update_pr_description");
-    expect(prompt).toContain("For sections you cannot verify");
-    const droidArgsCall = setOutputSpy.mock.calls.find(
-      (call: unknown[]) => call[0] === "droid_args",
-    ) as [string, string] | undefined;
-    expect(droidArgsCall?.[1]).toContain("github_pr___update_pr_description");
-  });
+      const promptPath = path.join(
+        process.env.RUNNER_TEMP!,
+        "droid-prompts",
+        "droid-prompt.txt",
+      );
+      const prompt = await readFile(promptPath, "utf8");
+
+      expect(prompt).toContain("Procedure:");
+      expect(prompt).toContain("gh pr diff 42 --repo test-owner/test-repo");
+      expect(prompt).toContain("github_pr___update_pr_description");
+      expect(prompt).toContain("For sections you cannot verify");
+      expect(prompt).toContain(
+        unavailable
+          ? "No verified PR comments or submitted reviews were supplied."
+          : "Read the prepared, author-verified PR comments and submitted reviews",
+      );
+      const droidArgsCall = setOutputSpy.mock.calls.find(
+        (call: unknown[]) => call[0] === "droid_args",
+      ) as [string, string] | undefined;
+      expect(droidArgsCall?.[1]).toContain("github_pr___update_pr_description");
+    },
+  );
 });
