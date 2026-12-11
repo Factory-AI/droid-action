@@ -87,7 +87,7 @@ describe("full scan preparation freezes provenance and the exact report target b
         },
       ]);
       expect(mcpSpy.mock.calls[0]?.[0].allowedTools).not.toContain(
-        "github_pr__submit_review",
+        "github_pr___submit_review",
       );
       const generated = promptSpy.mock.calls[0]?.[0].generatePrompt?.({
         repository: "o/r",

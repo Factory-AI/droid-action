@@ -99,7 +99,7 @@ describe("buildAllowedToolsString", () => {
     "Glob",
     "Grep",
     "LS",
-    "github_comment__update_droid_comment",
+    "github_comment___update_droid_comment",
   ];
 
   test("returns baseline set", () => {
@@ -114,7 +114,7 @@ describe("buildAllowedToolsString", () => {
 
   test("adds CI tools when requested", () => {
     const result = buildAllowedToolsString([], true);
-    expect(result).toContain("github_ci__get_ci_status");
+    expect(result).toContain("github_ci___get_ci_status");
   });
 });
 

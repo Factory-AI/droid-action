@@ -17,7 +17,7 @@ while true; do
   printf '{"type":"message","role":"assistant","id":"m'
   sleep 0.01
   echo ''"$i"'","text":"again","session_id":"s"}'
-  echo '{"type":"tool_call","id":"c'"$i"'","messageId":"m'"$i"'","toolId":"github_pr__submit_review"}'
+  echo '{"type":"tool_call","id":"c'"$i"'","messageId":"m'"$i"'","toolId":"github_pr___submit_review"}'
   sleep 0.05
 done
 `;

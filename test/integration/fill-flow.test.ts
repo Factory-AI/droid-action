@@ -138,7 +138,7 @@ describe("fill command integration", () => {
       expect(mcpSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           allowedTools: expect.arrayContaining([
-            "github_pr__update_pr_description",
+            "github_pr___update_pr_description",
           ]),
         }),
       );
@@ -152,7 +152,7 @@ describe("fill command integration", () => {
 
       expect(prompt).toContain("Procedure:");
       expect(prompt).toContain("gh pr diff 42 --repo test-owner/test-repo");
-      expect(prompt).toContain("github_pr__update_pr_description");
+      expect(prompt).toContain("github_pr___update_pr_description");
       expect(prompt).toContain("For sections you cannot verify");
       expect(prompt).toContain(
         unavailable
@@ -162,7 +162,7 @@ describe("fill command integration", () => {
       const droidArgsCall = setOutputSpy.mock.calls.find(
         (call: unknown[]) => call[0] === "droid_args",
       ) as [string, string] | undefined;
-      expect(droidArgsCall?.[1]).toContain("github_pr__update_pr_description");
+      expect(droidArgsCall?.[1]).toContain("github_pr___update_pr_description");
     },
   );
 });

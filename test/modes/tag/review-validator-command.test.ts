@@ -35,7 +35,7 @@ describe("prepareReviewValidatorMode", () => {
 
   it("exposes only file-writing tools and strips custom tool flags", async () => {
     process.env.DROID_ARGS =
-      '--enabled-tools "github_pr__submit_review,github_comment__update_droid_comment" --verbose';
+      '--enabled-tools "github_pr___submit_review,github_comment___update_droid_comment" --verbose';
 
     const fetchSpy = spyOn(prFetcher, "fetchPRBranchData").mockResolvedValue({
       baseRefName: "main",
@@ -65,8 +65,8 @@ describe("prepareReviewValidatorMode", () => {
       "Read,Grep,Glob,LS,Execute,ApplyPatch,Create,Edit,Skill",
     );
     expect(args).toContain("--verbose");
-    expect(args).not.toContain("github_pr__submit_review");
-    expect(args).not.toContain("github_comment__update_droid_comment");
+    expect(args).not.toContain("github_pr___submit_review");
+    expect(args).not.toContain("github_comment___update_droid_comment");
     expect(parseSessionTagFromDroidArgs(args)).toEqual({
       name: "code-review",
       metadata: expect.objectContaining({

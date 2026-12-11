@@ -43,12 +43,12 @@ export function buildAllowedToolsString(
   includeActionsTools: boolean = false,
 ): string {
   const tools = new Set<string>(BASE_ALLOWED_TOOLS);
-  tools.add("github_comment__update_droid_comment");
+  tools.add("github_comment___update_droid_comment");
 
   if (includeActionsTools) {
-    tools.add("github_ci__get_ci_status");
-    tools.add("github_ci__get_workflow_run_details");
-    tools.add("github_ci__download_job_log");
+    tools.add("github_ci___get_ci_status");
+    tools.add("github_ci___get_workflow_run_details");
+    tools.add("github_ci___download_job_log");
   }
 
   for (const tool of customAllowedTools) {

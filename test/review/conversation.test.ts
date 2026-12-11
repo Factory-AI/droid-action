@@ -379,7 +379,7 @@ describe("command execution isolation and replies", () => {
       "utf8",
     );
     expect(prompt).toContain(path.basename(output("command_output_path")));
-    expect(prompt).not.toContain("github_pr__update_pr_description");
+    expect(prompt).not.toContain("github_pr___update_pr_description");
     return {
       owner: "org",
       repo: "repo",

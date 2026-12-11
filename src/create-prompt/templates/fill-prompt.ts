@@ -47,7 +47,7 @@ Submission:
 ${
   outputPath
     ? `- With file write tools, write only the generated Markdown content to ${outputPath}, not the author's existing description. Droid then replaces only the <!-- droid-fill:start --> / <!-- droid-fill:end --> region with it and adds provenance, preserving all author text outside that region. Do not include the markers or provenance yourself.`
-    : `- After drafting the generated content, call github_pr__update_pr_description in generated mode with only that Markdown content, not the author's existing description.
+    : `- After drafting the generated content, call github_pr___update_pr_description in generated mode with only that Markdown content, not the author's existing description.
 - The tool replaces only the <!-- droid-fill:start --> / <!-- droid-fill:end --> region and adds provenance. It preserves all author text outside that region. Do not include the markers or provenance yourself.`
 }
 - Do not proceed if required commands fail. Instead, note the failure and provide whatever verified context you have.
