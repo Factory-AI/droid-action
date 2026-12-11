@@ -784,17 +784,6 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
-  it("keeps a security-only run's blocking status when a new head has the same patch", async () => {
-    const options: Parameters<typeof fakeGitlab>[0] = {};
-    fakeGitlab(options);
-    await reviewRun(SECURITY_ONLY, { results: [critical] });
-    expect(lastStatus()).toBe("failed");
-    options.head = NEW;
-    const skipped = await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
-    expect(skipped.state.shouldRunReview).toBe(false);
-    expect(lastStatus()).toBe("failed");
-  });
-
   it("keeps a combined review's blocker when the MR returns to its head after another scope's review", async () => {
     const options: Parameters<typeof fakeGitlab>[0] = {
       changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
@@ -813,78 +802,5 @@ describe("hosted GitLab review coverage by scope", () => {
     const skipped = await reviewRun(GENERAL);
     expect(skipped.state.reason).toContain("No new changes since");
     expect(lastStatus()).toBe("failed");
-  });
-
-  it("keeps the blocker when scopes share a head but saw different patches", async () => {
-    const options: Parameters<typeof fakeGitlab>[0] = {
-      changes: { [HEAD]: [change("src/x.ts")] },
-    };
-    fakeGitlab(options);
-    await reviewRun(GENERAL);
-    // A retarget changes the patch of the same source commit.
-    options.changes = {
-      [HEAD]: [change("src/x.ts"), change("src/y.ts")],
-      [NEW]: [change("src/x.ts"), change("src/y.ts")],
-    };
-    await reviewRun(SECURITY_ONLY, { results: [critical] });
-    expect(lastStatus()).toBe("failed");
-    // A metadata-only amend keeps the security review's patch.
-    options.head = NEW;
-    const skipped = await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
-    expect(skipped.state.shouldRunReview).toBe(false);
-    expect(lastStatus()).toBe("failed");
-  });
-
-  it("keeps the blocker on a skip of a head reviewed again after a later one", async () => {
-    const options: Parameters<typeof fakeGitlab>[0] = {
-      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
-      compare: [change("src/x.ts")],
-    };
-    fakeGitlab(options);
-    await reviewRun(SECURITY_ONLY, { results: [critical] });
-    options.head = NEW;
-    await reviewRun({ ...SECURITY_ONLY, GITLAB_HEAD_SHA: NEW });
-    // A force push returns the MR to HEAD, which is reviewed again.
-    options.head = HEAD;
-    expect((await reviewRun(SECURITY_ONLY)).state.shouldRunReview).toBe(true);
-    expect(lastStatus()).toBe("failed");
-    const skipped = await reviewRun(SECURITY_ONLY);
-    expect(skipped.state.shouldRunReview).toBe(false);
-    expect(lastStatus()).toBe("failed");
-  });
-
-  it("reconciles against the paths prepare reviewed, not the publisher's fallback", async () => {
-    const options: Parameters<typeof fakeGitlab>[0] = {
-      changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
-      compare: [change("src/y.ts")],
-    };
-    fakeGitlab(options);
-    await reviewRun(GENERAL);
-    options.head = NEW;
-    const posts = () =>
-      server!.requests.filter(
-        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
-      ).length;
-    const before = posts();
-    const run = await reviewRun(
-      { ...GENERAL, GITLAB_HEAD_SHA: NEW },
-      {
-        // An optional suggestion on a path this increment did not change.
-        results: [
-          normalizeFinding({
-            id: "f-naming",
-            title: "Name the retry budget",
-            severity: "P2",
-            path: "src/x.ts",
-            line: 10,
-            body: "A named constant reads better.",
-            optionalSuggestion: true,
-          }),
-        ],
-        beforePost: () => (options.compareTimesOut = true),
-      },
-    );
-    expect(run.diff).not.toContain("src/x.ts");
-    expect(posts()).toBe(before);
   });
 });

@@ -613,11 +613,7 @@ async function run(): Promise<void> {
     );
   }
   const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
-  if (
-    !state.reviewedPaths &&
-    coveredHead &&
-    coveredHead !== mr.diff_refs.head_sha
-  ) {
+  if (coveredHead && coveredHead !== mr.diff_refs.head_sha) {
     try {
       actualChanges = await compareToCurrent(coveredHead);
     } catch (error) {
@@ -638,11 +634,9 @@ async function run(): Promise<void> {
     state.fullReview || !config.review_incremental
       ? fullChanges
       : actualChanges;
-  // Prepare's list is the diff the model reviewed; this step's own
-  // comparison can time out and fall back to the full MR diff.
-  const changedPaths =
-    state.reviewedPaths ??
-    reviewChanges.changes.map((c) => c.new_path || c.old_path);
+  const changedPaths = reviewChanges.changes.map(
+    (c) => c.new_path || c.old_path,
+  );
   try {
     const fixed = await resolveFixedDiscussions({
       client,
