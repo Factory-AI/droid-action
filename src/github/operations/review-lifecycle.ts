@@ -1457,12 +1457,18 @@ export async function finishReviewLifecycle(options: {
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
+  // This run's findings are listed first, so one goes unlisted only when
+  // they alone pass the row cap; older findings past it do not fail the step.
+  const unlistedFromThisRun = unlistedFindingCount({
+    ...input,
+    findings: input.findings?.filter((finding) => finding.isNew !== false),
+  });
   return (
     summarized &&
     input.findings === prior.findings &&
     (!!run.superseded ||
       ((listed || stepListed) &&
-        (input.state !== "failed" || unlistedFindingCount(input) === 0)))
+        (input.state !== "failed" || unlistedFromThisRun === 0)))
   );
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {

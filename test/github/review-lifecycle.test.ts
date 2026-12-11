@@ -1425,7 +1425,7 @@ describe("review lifecycle production boundaries", () => {
       })),
     );
     await expect(posting).rejects.toThrow(
-      "does not list every finding without an inline comment",
+      "does not list every finding from this run without an inline comment",
     );
     const body = f.body();
     expect(body).toContain("Droid couldn't finish this review.");
@@ -2344,7 +2344,7 @@ describe("review lifecycle production boundaries", () => {
           })),
         ),
       ).rejects.toThrow(
-        "does not list every finding without an inline comment",
+        "does not list every finding from this run without an inline comment",
       );
       expect(f.body()).toContain("1 more not listed.");
     });
@@ -2359,6 +2359,62 @@ describe("review lifecycle production boundaries", () => {
           line: null,
         }),
       }));
+    const olderUnposted = (count: number) =>
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: OLD,
+        findings: Array.from({ length: count }, (_, i) => {
+          const older = finding({
+            id: `f-old-${i}`,
+            title: `Older unposted finding ${i}`,
+            outside_diff: true,
+            line: null,
+          });
+          return {
+            id: older.id,
+            sev: older.severity,
+            state: "open" as const,
+            finding: older,
+          };
+        }),
+      })}`;
+    const failSummaryRender = () => {
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+    };
+    it("does not fail the post when only older findings pass the failed summary's row cap", async () => {
+      const f = fixture([]);
+      f.setSummary(olderUnposted(50));
+      await f.prepare();
+      failSummaryRender();
+      await f.post(unposted(1));
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      const rows = f
+        .body()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(rows).toHaveLength(50);
+      expect(rows[0]).toContain("Unposted finding number 0");
+      expect(rows.at(-1)).toContain("Older unposted finding 48");
+      expect(f.body()).toContain("1 more not listed.");
+    });
+    it("fails the post when this run's findings alone pass the failed summary's row cap", async () => {
+      const f = fixture([]);
+      f.setSummary(olderUnposted(1));
+      await f.prepare();
+      failSummaryRender();
+      await expect(f.post(unposted(51))).rejects.toThrow(
+        "does not list every finding from this run without an inline comment (51 in this run).",
+      );
+      const rows = f
+        .body()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(rows.join("\n")).not.toContain("Older unposted finding");
+      expect(f.body()).toContain("2 more not listed.");
+    });
     it("lists every finding in the job summary and links the capped failed summary to it", async () => {
       process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
       const f = fixture([]);
@@ -2369,7 +2425,7 @@ describe("review lifecycle production boundaries", () => {
         return original(input);
       });
       await expect(f.post(unposted(51))).rejects.toThrow(
-        "does not list every finding without an inline comment",
+        "does not list every finding from this run without an inline comment",
       );
       expect(f.body()).toContain(
         `1 more in the [job summary](${GITHUB_SERVER_URL}/o/r/actions/runs/123).`,
@@ -2406,7 +2462,7 @@ describe("review lifecycle production boundaries", () => {
           return original(input);
         });
         await expect(f.post(unposted(51))).rejects.toThrow(
-          "does not list every finding without an inline comment",
+          "does not list every finding from this run without an inline comment",
         );
         expect(f.body()).toContain("1 more not listed.");
         expect(f.body()).not.toContain("job summary");
@@ -2433,7 +2489,7 @@ describe("review lifecycle production boundaries", () => {
           },
         ]),
       ).rejects.toThrow(
-        "does not list every finding without an inline comment",
+        "does not list every finding from this run without an inline comment",
       );
       expect(f.body()).not.toContain("Listed only in the job summary");
       expect(await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8")).toContain(
@@ -2505,7 +2561,7 @@ describe("review lifecycle production boundaries", () => {
           },
         ]),
       ).rejects.toThrow(
-        "does not list every finding without an inline comment",
+        "does not list every finding from this run without an inline comment",
       );
       expect(checkUpdate(f)?.status).toBe("completed");
       expect((await readReviewLifecycle())?.completed).toBe(true);
@@ -2527,7 +2583,7 @@ describe("review lifecycle production boundaries", () => {
           },
         ]),
       ).rejects.toThrow(
-        "does not list every finding without an inline comment",
+        "does not list every finding from this run without an inline comment",
       );
       const saved = await readReviewLifecycle();
       expect(saved?.renderInput).toMatchObject({ state: "failed" });
@@ -2558,7 +2614,7 @@ describe("review lifecycle production boundaries", () => {
             },
           ]),
         ).rejects.toThrow(
-          "does not list every finding without an inline comment",
+          "does not list every finding from this run without an inline comment",
         );
         expect((await readReviewLifecycle())?.completed).toBe(true);
       });
