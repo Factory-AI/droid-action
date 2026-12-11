@@ -452,13 +452,11 @@ const MAX_UNPOSTED_ROWS = 50;
  */
 function unpostedFindings(input: ReviewRenderInput): string {
   const rank = { P0: 0, P1: 1, P2: 2 };
-  const unposted = (input.findings ?? [])
-    .filter((f) => (!f.state || f.state === "open") && f.outside_diff)
-    .sort(
-      (a, b) =>
-        rank[a.severity] - rank[b.severity] ||
-        Number(b.security) - Number(a.security),
-    );
+  const unposted = unpostedOf(input).sort(
+    (a, b) =>
+      rank[a.severity] - rank[b.severity] ||
+      Number(b.security) - Number(a.security),
+  );
   if (!unposted.length) return "";
   const rows = unposted
     .slice(0, MAX_UNPOSTED_ROWS)
@@ -477,6 +475,15 @@ function unpostedFindings(input: ReviewRenderInput): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+function unpostedOf(input: ReviewRenderInput): ReviewFinding[] {
+  return (input.findings ?? []).filter(
+    (f) => (!f.state || f.state === "open") && f.outside_diff,
+  );
+}
+/** Findings without an inline comment that a failed summary counts but does not list. */
+export function unlistedFindingCount(input: ReviewRenderInput): number {
+  return Math.max(0, unpostedOf(input).length - MAX_UNPOSTED_ROWS);
 }
 function reviewSummaryBody(
   input: ReviewRenderInput,

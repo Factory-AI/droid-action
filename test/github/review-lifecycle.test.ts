@@ -1355,7 +1355,8 @@ describe("review lifecycle production boundaries", () => {
   it("lists findings that only the summary would have published when the summary cannot fit", async () => {
     const f = fixture();
     await f.prepare();
-    await f.post(
+    // Only 50 of them fit in the list, so the post step reports the rest.
+    const posting = f.post(
       Array.from({ length: 120 }, (_, i) => ({
         status: "approved",
         comment: finding({
@@ -1370,6 +1371,9 @@ describe("review lifecycle production boundaries", () => {
           body: "x".repeat(3000),
         }),
       })),
+    );
+    await expect(posting).rejects.toThrow(
+      "findings without an inline comment were not posted",
     );
     const body = f.body();
     expect(body).toContain("Droid couldn't finish this review.");
@@ -2215,6 +2219,58 @@ describe("review lifecycle production boundaries", () => {
       expect(body).not.toContain("xxxxxxxxxx");
       expect(checkUpdate(f)?.status).toBe("completed");
       expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps the check blocking when only the summary failed", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) =>
+        input.state === "failed"
+          ? original(input)
+          : "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10),
+      );
+      await f.post([
+        {
+          status: "approved",
+          comment: {
+            ...security(),
+            securitySeverity: "critical",
+            outside_diff: true,
+            line: null,
+          },
+        },
+      ]);
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+      });
+    });
+
+    it("reports a failed post when the failed summary cannot list every finding", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(
+        f.post(
+          Array.from({ length: 51 }, (_, i) => ({
+            status: "approved",
+            comment: finding({
+              id: `f-out-${i}`,
+              title: `Unposted finding number ${i}`,
+              outside_diff: true,
+              line: null,
+            }),
+          })),
+        ),
+      ).rejects.toThrow("findings without an inline comment were not posted");
+      expect(f.body()).toContain("1 more not listed.");
     });
 
     it("reports a failed post when no summary renders and findings are only in it", async () => {

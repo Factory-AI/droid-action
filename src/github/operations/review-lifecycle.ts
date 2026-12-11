@@ -24,6 +24,7 @@ import {
   renderReviewSummary,
   renderReviewStateNote,
   renderStepSummary,
+  unlistedFindingCount,
 } from "../../core/review/render";
 import type {
   CheckRunInput,
@@ -1283,11 +1284,16 @@ export async function finishReviewLifecycle(options: {
     securityBlockOnCritical: config.security_block_on_critical,
     securityBlockOnHigh: config.security_block_on_high,
   };
-  let conclusion = reviewCheckConclusion(
-    input.findings || [],
-    policy,
-    failed || input.state === "failed",
-  );
+  // A validated blocking finding still blocks when the review or its summary
+  // failed afterwards.
+  let conclusion =
+    reviewCheckConclusion(prior.findings || [], policy) === "failure"
+      ? "failure"
+      : reviewCheckConclusion(
+          input.findings || [],
+          policy,
+          failed || input.state === "failed",
+        );
   if (input.state === "skipped")
     // A check made before the run knew it would skip must not pass the head
     // over another Droid Review check while the findings it skipped to block.
@@ -1416,6 +1422,7 @@ export async function finishReviewLifecycle(options: {
   return (
     summary !== undefined &&
     input.findings === prior.findings &&
+    (input.state !== "failed" || unlistedFindingCount(input) === 0) &&
     (listed || !!run.superseded)
   );
 }
