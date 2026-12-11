@@ -3440,49 +3440,6 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
-  it("recovers the published security finding, not a current result the run drops", async () => {
-    const t = setup({ noState: true, existingDiscussions: true });
-    t.discussion.notes[0]!.body = `${encodeFindingMarker({ id: finding.id, sev: "P1", head: BASE, security: true })}\n${encodeReviewState(
-      {
-        head: BASE,
-        findings: [
-          stateFinding({
-            ...finding,
-            security: true,
-            securitySeverity: "critical",
-          }),
-        ],
-      },
-    )}`;
-    await environment(async (directory) => {
-      process.env.DROID_SECURITY_ONLY = "true";
-      await fs.writeFile(
-        path.join(directory, "state.json"),
-        JSON.stringify({
-          shouldRunReview: true,
-          projectId: "42",
-          mrIid: 7,
-          reviewConfig: config(),
-          validatedPath: path.join(directory, "validated.json"),
-        }),
-      );
-      await fs.writeFile(
-        path.join(directory, "validated.json"),
-        JSON.stringify({
-          meta: { headSha: HEAD },
-          results: [{ status: "approved", comment: finding }],
-        }),
-      );
-      await postRun();
-      const result = JSON.parse(
-        await fs.readFile(path.join(directory, "results.json"), "utf8"),
-      );
-      const [saved] = result.renderInput.reviewState.findings;
-      expect(saved.finding.securitySeverity).toBe("critical");
-      expect(result.renderInput.blocked).toBe(true);
-    });
-  });
-
   for (const context of ["Large verified context. ", "已验证 🛡️ 安全上下文。"])
     it(`inline recovery metadata stays bounded and never becomes a summary note: ${context}`, async () => {
       const t = setup({ noState: true });

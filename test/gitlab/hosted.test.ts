@@ -784,17 +784,6 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
-  it("keeps a security classification through a general review of the same finding", async () => {
-    fakeGitlab();
-    await reviewRun(SECURITY_ONLY, { results: [critical] });
-    expect(lastStatus()).toBe("failed");
-    const general = await reviewRun(GENERAL, {
-      results: [{ ...critical, security: false, securitySeverity: undefined }],
-    });
-    expect(general.state.shouldRunReview).toBe(true);
-    expect(lastStatus()).toBe("failed");
-  });
-
   it("keeps a security-only run's blocking status when a new head has the same patch", async () => {
     const options: Parameters<typeof fakeGitlab>[0] = {};
     fakeGitlab(options);
@@ -864,17 +853,6 @@ describe("hosted GitLab review coverage by scope", () => {
     expect(lastStatus()).toBe("failed");
   });
 
-  it("posts one discussion per id when two in-scope results repeat it", async () => {
-    fakeGitlab();
-    await reviewRun(GENERAL, {
-      results: [critical, { ...critical, title: "Token reaches the log" }],
-    });
-    const posted = server!.requests.filter(
-      (r) => r.method === "POST" && r.path.endsWith("/discussions"),
-    );
-    expect(posted).toHaveLength(1);
-  });
-
   it("reconciles against the paths prepare reviewed, not the publisher's fallback", async () => {
     const options: Parameters<typeof fakeGitlab>[0] = {
       changes: { [NEW]: [change("src/x.ts"), change("src/y.ts")] },
@@ -908,20 +886,5 @@ describe("hosted GitLab review coverage by scope", () => {
     );
     expect(run.diff).not.toContain("src/x.ts");
     expect(posts()).toBe(before);
-  });
-
-  it("posts only the security result when a correctness result repeats its id", async () => {
-    fakeGitlab();
-    await reviewRun(SECURITY_ONLY, {
-      results: [
-        critical,
-        { ...critical, title: "Requests stop retrying", security: false },
-      ],
-    });
-    const posted = server!.requests.filter(
-      (r) => r.method === "POST" && r.path.endsWith("/discussions"),
-    );
-    expect(posted).toHaveLength(1);
-    expect(JSON.stringify(posted[0]!.body)).toContain("Token logged");
   });
 });
