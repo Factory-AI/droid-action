@@ -94,16 +94,24 @@ export function isGitlabHosted(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.GITLAB_HOSTED === "true";
 }
 
+/** The variable read for `name`: its hosted equivalent (if any) in hosted mode. */
+function variableName(
+  name: GitlabCiVariable,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  if (!isGitlabHosted(env)) return name;
+  return name in HOSTED_EQUIVALENTS
+    ? HOSTED_EQUIVALENTS[name as keyof typeof HOSTED_EQUIVALENTS]
+    : undefined;
+}
+
 /** A GitLab CI variable, or its hosted equivalent (if any) in hosted mode. */
 export function gitlabVariable(
   name: GitlabCiVariable,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const value = isGitlabHosted(env)
-    ? name in HOSTED_EQUIVALENTS
-      ? env[HOSTED_EQUIVALENTS[name as keyof typeof HOSTED_EQUIVALENTS]]
-      : undefined
-    : env[name];
+  const variable = variableName(name, env);
+  const value = variable ? env[variable] : undefined;
   return value ? value : undefined;
 }
 
@@ -160,7 +168,7 @@ function required(name: GitlabCiVariable): string {
   const value = gitlabVariable(name);
   if (!value) {
     const hosted = isGitlabHosted()
-      ? HOSTED_EQUIVALENTS[name as keyof typeof HOSTED_EQUIVALENTS]
+      ? variableName(name, process.env)
       : undefined;
     throw new Error(
       hosted
