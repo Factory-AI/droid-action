@@ -695,13 +695,6 @@ async function run(): Promise<void> {
       });
       return;
     }
-    if (context.hosted)
-      // gitlab/run-review.sh closes a review whose before part was stopped
-      // from this file, and the award's ID exists nowhere else yet.
-      await writeResolvedEnvShim(null, null, {
-        DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
-        DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
-      });
     await updateReviewStatus(
       client,
       projectId,

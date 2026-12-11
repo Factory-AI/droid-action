@@ -46,8 +46,7 @@
 # skip the session then; validate and after do nothing.
 # Any other non-zero exit is a failure; $RUNNER_TEMP/gitlab-review/before-error
 # then holds the reason, unless before failed setting itself up. Run after
-# even when before failed or was stopped: it closes a review before left open,
-# and keeps what it needs to try again until it has.
+# even when before failed or was stopped: it closes a review before left open.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change.
@@ -107,8 +106,6 @@ VALIDATOR_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
 WORK_DIR=
 # The prepared state of a review this part opened and has yet to close.
 PENDING_STATE=
-# Removed once the pending review is closed: what after closes it from.
-RECOVERY_DIR=
 
 export GITLAB_HOSTED=true DROID_ACTION_DIR
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
@@ -158,20 +155,15 @@ finalize() {
 }
 
 finish() {
-  local code=$? keep=false
+  local code=$?
   if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
     if ! finalize false "$PENDING_STATE"; then
-      echo "warning: could not close the review; run after again to retry." >&2
-      keep=true
+      echo "warning: could not close the review" >&2
     elif [ "$PART" = after ]; then
       : >"$CLOSED_FILE"
     fi
   fi
-  if [ "$keep" = false ] && [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
-  # before's work directory is what after closes the review from.
-  if [ -n "$WORK_DIR" ] && { [ "$keep" = false ] || [ "$PART" != before ]; }; then
-    rm -rf "$WORK_DIR"
-  fi
+  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
   exit "$code"
 }
 trap finish EXIT
@@ -193,19 +185,17 @@ load_prepared() {
 }
 
 # Exits after closing the review gitlab-prepare.ts opened, if it got that far,
-# from what it left in $BEFORE_DIR: before was stopped, or could not close it.
+# from what it left in $BEFORE_DIR.
 close_stopped_before() {
-  RECOVERY_DIR="$BEFORE_DIR"
   if grep -q '"shouldRunReview": true' "$BEFORE_DIR/prepare-state.json" 2>/dev/null; then
     cp "$BEFORE_DIR/prepare-state.json" "$WORK_DIR/prepare-state.json" || exit 1
-    # gitlab-prepare.ts writes it as soon as the review has an award to undo.
     # shellcheck disable=SC1091
     if [ -f "$BEFORE_DIR/resolved-env.sh" ]; then . "$BEFORE_DIR/resolved-env.sh"; fi
+    rm -rf "$BEFORE_DIR"
     PENDING_STATE="$WORK_DIR/prepare-state.json"
-    local reason
-    reason="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
-    fail "${reason:-Droid was stopped while preparing the review; nothing was posted.}"
+    fail "Droid was stopped while preparing the review; nothing was posted."
   fi
+  rm -rf "$BEFORE_DIR"
   echo "before was stopped before it opened a review; nothing to do."
   exit 0
 }

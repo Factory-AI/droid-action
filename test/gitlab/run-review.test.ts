@@ -365,25 +365,6 @@ describe("gitlab/run-review.sh before", () => {
     expect(m.run("after").entrypoints).toEqual([]);
   });
 
-  it("keeps what after needs to close the review when it could not", () => {
-    const m = machine();
-    git(m.origin, "update-ref", "refs/merge-requests/1/head", m.base);
-    const r = m.run("before", { STUB_FINALIZE_ERROR: "1" });
-    expect(r.status).toBe(1);
-    expect(r.calls).toContain("finalize success=false");
-    expect(fs.existsSync(m.beforeDir)).toBe(true);
-    const closed = m.run("after");
-    expect(closed.status).toBe(1);
-    expect(closed.entrypoints).toEqual(["gitlab-update-comment-link.ts"]);
-    expect(closed.calls).toContain(
-      `finalize success=false head=${m.head} state=`,
-    );
-    expect(closed.calls).toContain(
-      `error=refs/merge-requests/1/head did not reach ${m.head}`,
-    );
-    expect(fs.existsSync(m.beforeDir)).toBe(false);
-  });
-
   it("fails when the merge request moved on while preparing", () => {
     const m = machine();
     const r = m.run("before", { STUB_PREPARED_HEAD: m.base });
