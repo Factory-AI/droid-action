@@ -120,6 +120,38 @@ describe("setupGitHubToken", () => {
     for (const spy of spies) spy.mockRestore();
   });
 
+  test("throws for a caller that reports the failure itself, and otherwise fails the step and exits", async () => {
+    delete process.env.OVERRIDE_GITHUB_TOKEN;
+
+    const setFailedSpy = spyOn(core, "setFailed").mockImplementation(() => {});
+    const spies = [
+      setFailedSpy,
+      spyOn(core, "getIDToken").mockRejectedValue(new Error("no OIDC")),
+      spyOn(retryModule, "retryWithBackoff").mockImplementation(
+        <T>(operation: () => Promise<T>) => operation(),
+      ),
+      spyOn(console, "log").mockImplementation(() => {}),
+      spyOn(console, "error").mockImplementation(() => {}),
+    ];
+
+    await expect(
+      setupGitHubToken(undefined, { throwOnFailure: true }),
+    ).rejects.toThrow(
+      /^Failed to setup GitHub token: .*id-token: write.*provide a `github_token`/s,
+    );
+    expect(setFailedSpy).not.toHaveBeenCalled();
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    await expect(setupGitHubToken()).rejects.toThrow(
+      "process.exit called with code 1",
+    );
+    expect(setFailedSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Failed to setup GitHub token"),
+    );
+
+    for (const spy of spies) spy.mockRestore();
+  });
+
   test("asks the exchange for the requested permissions", async () => {
     delete process.env.OVERRIDE_GITHUB_TOKEN;
 
