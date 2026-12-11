@@ -237,7 +237,7 @@ describe("prepareReviewMode", () => {
         runType: DroidRunType.Review,
         allowedTools: expect.arrayContaining([
           "Execute",
-          "github_comment___update_droid_comment",
+          "github_comment__update_droid_comment",
           "Task",
           "FetchUrl",
         ]),
@@ -255,13 +255,13 @@ describe("prepareReviewMode", () => {
     expect(droidArgsCall?.[1]).toContain("Task");
     expect(droidArgsCall?.[1]).toContain("FetchUrl");
     expect(droidArgsCall?.[1]).toContain(
-      "github_comment___update_droid_comment",
+      "github_comment__update_droid_comment",
     );
     // Candidate generation phase should NOT have PR mutation tools
     expect(droidArgsCall?.[1]).not.toContain(
-      "github_inline_comment___create_inline_comment",
+      "github_inline_comment__create_inline_comment",
     );
-    expect(droidArgsCall?.[1]).not.toContain("github_pr___submit_review");
+    expect(droidArgsCall?.[1]).not.toContain("github_pr__submit_review");
     expect(parseSessionTagFromDroidArgs(droidArgsCall?.[1] ?? "")).toEqual({
       name: "code-review",
       metadata: expect.objectContaining({

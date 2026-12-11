@@ -75,7 +75,7 @@ export async function prepareFillMode({
   const rawUserArgs = process.env.DROID_ARGS || "";
   const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
   const userAllowedMCPTools = parseAllowedTools(normalizedUserArgs).filter(
-    (tool) => tool.startsWith("github_") && tool.includes("___"),
+    (tool) => tool.startsWith("github_") && tool.includes("__"),
   );
 
   const baseTools = [
@@ -84,8 +84,8 @@ export async function prepareFillMode({
     "Glob",
     "LS",
     "Execute",
-    "github_comment___update_droid_comment",
-    "github_pr___update_pr_description",
+    "github_comment__update_droid_comment",
+    "github_pr__update_pr_description",
   ];
 
   const allowedTools = Array.from(
