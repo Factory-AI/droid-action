@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { run as assess } from "../src/entrypoints/risk-assess";
 import { run as begin } from "../src/entrypoints/risk-begin";
 import { run as settle } from "../src/entrypoints/risk-settle";
+import { RISK_DEFAULT_API_BASE_URL } from "../src/core/risk/types";
 import {
   commit,
   execSummary,
@@ -128,6 +129,19 @@ describe("risk steps, begin to settle", () => {
         );
       },
     });
+    // The risk client only sends to Factory hosts, so its default host is
+    // routed to the stand-in here instead of being pointed at it.
+    const realFetch = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(((input, init) => {
+      const url = String(input);
+      if (!url.startsWith(`${RISK_DEFAULT_API_BASE_URL}/`)) {
+        return realFetch(input, init);
+      }
+      return realFetch(
+        `http://127.0.0.1:${server?.port}${url.slice(RISK_DEFAULT_API_BASE_URL.length)}`,
+        init,
+      );
+    }) as typeof fetch);
   });
 
   afterEach(async () => {
@@ -161,7 +175,6 @@ describe("risk steps, begin to settle", () => {
       GITHUB_RUN_ATTEMPT: "2",
       GITHUB_WORKSPACE: checkoutDir,
       FACTORY_API_KEY: "factory-key",
-      RISK_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
       RISK_DRY_RUN: "true",
       RISK_PR_NUMBER: "123",
       RISK_PLAN_PATH: join(dir, "pr-risk", "plan.json"),

@@ -184,17 +184,17 @@ request of a `workflow_run` event, or from `pr_number`.
 
 ## Inputs
 
-| Input                | Required | Default                       | Description                                                                                             |
-| -------------------- | -------- | ----------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.                       |
-| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                                 |
-| `review_outcome`     | no       |                               | Conclusion of the review step that ran before this one: `success`, `failure`, `cancelled` or `skipped`. |
-| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
-| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
-| `api_base_url`       | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests.                                            |
-| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only.                                                            |
-| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                                 |
-| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                         |
+| Input                | Required | Default                       | Description                                                                                                    |
+| -------------------- | -------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.                              |
+| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                                        |
+| `review_outcome`     | no       |                               | Conclusion of the review step that ran before this one: `success`, `failure`, `cancelled` or `skipped`.        |
+| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                                        |
+| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                                        |
+| `api_base_url`       | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests. Must be https on factory.ai or a subdomain of it. |
+| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only. Must be https on factory.ai or a subdomain of it.                 |
+| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                                        |
+| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                                |
 
 ## Outputs
 
