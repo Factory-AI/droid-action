@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   computeAndStoreDiff,
   fetchAndStoreComments,
+  fetchAndStoreFillComments,
   storeDescription,
   computeReviewArtifacts,
 } from "../../../src/github/data/review-artifacts";
@@ -264,6 +265,26 @@ function mockCommentPages(
     rest: {
       issues: { listComments: listComments(issuePages) },
       pulls: { listReviewComments: listComments(reviewPages) },
+      repos: {
+        getCollaboratorPermissionLevel: async ({
+          username,
+        }: {
+          username: string;
+        }) => ({
+          data: {
+            permission: "write",
+            user: {
+              login: username,
+              id:
+                username === "reviewer"
+                  ? 11
+                  : username === "first-page-author"
+                    ? 12
+                    : 13,
+            },
+          },
+        }),
+      },
     },
   } as unknown as Parameters<typeof fetchAndStoreComments>[0];
 }
@@ -279,6 +300,89 @@ describe("fetchAndStoreComments", () => {
 
   afterEach(async () => {
     await fsPromises.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it("filters paginated fill issue comments and submitted reviews before writing model context", async () => {
+    const denied = { login: "reader", id: 12 };
+    const writer = { login: "reviewer", id: 11 };
+    const calls: string[] = [];
+    const client = {
+      rest: {
+        issues: {
+          listComments: async ({ page }: { page: number }) => ({
+            data:
+              page === 1
+                ? Array.from({ length: 100 }, (_, id) => ({
+                    id,
+                    user: denied,
+                    body: "denied issue",
+                  }))
+                : [{ id: 101, user: writer, body: "approved issue" }],
+          }),
+        },
+        pulls: {
+          listReviews: async ({ page }: { page: number }) => ({
+            data:
+              page === 1
+                ? Array.from({ length: 100 }, (_, id) => ({
+                    id,
+                    user: denied,
+                    state: "COMMENTED",
+                    body: "denied review",
+                  }))
+                : [
+                    { id: 104, user: writer, state: "PENDING", body: "draft" },
+                    {
+                      id: 105,
+                      user: writer,
+                      state: "APPROVED",
+                      body: "approved review",
+                    },
+                    {
+                      id: 106,
+                      user: null,
+                      state: "COMMENTED",
+                      body: "deleted author",
+                    },
+                    ...[null, "", " \n\t"].map((body, index) => ({
+                      id: 107 + index,
+                      user: { login: "bodyless", id: 13 },
+                      state: "APPROVED",
+                      body,
+                    })),
+                  ],
+          }),
+        },
+        repos: {
+          getCollaboratorPermissionLevel: async ({
+            username,
+          }: {
+            username: string;
+          }) => {
+            calls.push(username);
+            return {
+              data: {
+                user: username === "reviewer" ? writer : denied,
+                permission: username === "reviewer" ? "write" : "read",
+              },
+            };
+          },
+        },
+      },
+    } as unknown as Parameters<typeof fetchAndStoreFillComments>[0];
+    const file = await fetchAndStoreFillComments(
+      client,
+      "target",
+      "base",
+      9,
+      tempDir,
+    );
+    if (!file) throw new Error("Expected a verified fill artifact");
+    expect(JSON.parse(await fsPromises.readFile(file, "utf8"))).toEqual({
+      issueComments: [{ id: 101, body: "approved issue" }],
+      reviews: [{ id: 105, state: "APPROVED", body: "approved review" }],
+    });
+    expect(calls.sort()).toEqual(["reader", "reviewer"]);
   });
 
   it("writes only the exact metadata reduction and leaves API data unchanged", async () => {
@@ -384,6 +488,7 @@ describe("fetchAndStoreComments", () => {
       id: 21,
       in_reply_to_id: 20,
       body: "Fixed in the next commit",
+      user: retainedAuthor,
     };
     const raw = { issueComments: [issue], reviewComments: [review, reply] };
     const before = JSON.stringify(raw);
@@ -409,9 +514,9 @@ describe("fetchAndStoreComments", () => {
     expect(JSON.stringify(raw)).toBe(before);
   });
 
-  it("preserves empty or absent objects and comment order across pages", async () => {
+  it("drops absent or invalid authors and retains authorized comments on later pages", async () => {
     const retainedActors = {
-      user: { login: "first-page-author" },
+      user: { login: "first-page-author", id: 12 },
       performed_via_github_app: { id: 9, owner: { login: "page-app-owner" } },
     };
     const decoratedActors = {
@@ -450,7 +555,7 @@ describe("fetchAndStoreComments", () => {
         reactions: [],
       },
     ];
-    const retainedLast = { id: 205, user: { login: "later-author" } };
+    const retainedLast = { id: 205, user: { login: "later-author", id: 13 } };
     const last = {
       ...retainedLast,
       user: { ...retainedLast.user, url: "https://example.invalid/author" },
@@ -470,17 +575,8 @@ describe("fetchAndStoreComments", () => {
     expect(await fsPromises.readFile(path, "utf8")).toBe(
       JSON.stringify(
         {
-          issueComments: [
-            { id: 99, ...retainedActors },
-            ...issueTail,
-            ...untouched,
-            retainedLast,
-          ],
-          reviewComments: [
-            { id: 199, ...retainedActors },
-            ...reviewTail,
-            retainedLast,
-          ],
+          issueComments: [{ id: 99, ...retainedActors }, retainedLast],
+          reviewComments: [{ id: 199, ...retainedActors }, retainedLast],
         },
         null,
         2,
