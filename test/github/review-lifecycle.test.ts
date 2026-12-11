@@ -2273,6 +2273,31 @@ describe("review lifecycle production boundaries", () => {
       expect(f.body()).toContain("1 more not listed.");
     });
 
+    it("does not report unlisted findings when a newer run took over the summary", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-active:v1 head=${HEAD} run=456 -->`;
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        f.setSummary(newer);
+        return original(input);
+      });
+      await f.post(
+        Array.from({ length: 51 }, (_, i) => ({
+          status: "approved",
+          comment: finding({
+            id: `f-out-${i}`,
+            title: `Unposted finding number ${i}`,
+            outside_diff: true,
+            line: null,
+          }),
+        })),
+      );
+      expect(f.body()).toBe(newer);
+      expect((await readReviewLifecycle())?.superseded).toBe(true);
+    });
+
     it("reports a failed post when no summary renders and findings are only in it", async () => {
       const f = fixture([]);
       await f.prepare();

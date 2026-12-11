@@ -1422,8 +1422,9 @@ export async function finishReviewLifecycle(options: {
   return (
     summary !== undefined &&
     input.findings === prior.findings &&
-    (input.state !== "failed" || unlistedFindingCount(input) === 0) &&
-    (listed || !!run.superseded)
+    (!!run.superseded ||
+      (listed &&
+        (input.state !== "failed" || unlistedFindingCount(input) === 0)))
   );
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
