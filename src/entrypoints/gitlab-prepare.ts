@@ -166,8 +166,6 @@ export type PrepareState = {
   fullReview?: boolean;
   /** The head the reviewed diff started from; absent for the full MR diff. */
   reviewBase?: string;
-  /** Every path in the reviewed diff, ignored paths included. */
-  reviewedPaths?: string[];
   automatic?: boolean;
   summaryBody?: string;
 
@@ -552,9 +550,6 @@ async function run(): Promise<void> {
       warnCapability("incremental compare (using full MR diff)", error);
     }
   }
-  const reviewedPaths = selectedChanges.changes.map(
-    (change) => change.new_path || change.old_path,
-  );
   const filesSkipped = selectedChanges.changes
     .filter((change) =>
       shouldIgnoreReviewPath(change.new_path || change.old_path, config),
@@ -598,17 +593,13 @@ async function run(): Promise<void> {
     command?.security || config.automatic_security_review,
   );
 
-  // A skip revalidates nothing, so a head a review covered, or a head with
-  // a reviewed patch, keeps the retained findings' gate. This fails closed:
-  // a finding another scope reported at other code still counts, as it still
-  // does in the summary, until a review revalidates it.
+  // A skip of a head either scope covered does not revalidate or clear
+  // retained open findings.
   const blocked = Boolean(
     skipReason &&
       previous &&
       (previous.head === mr.diff_refs.head_sha ||
-        previous.securityReviewedHead === mr.diff_refs.head_sha ||
-        previous.diffHash === diffHash ||
-        previous.securityDiffHash === diffHash) &&
+        previous.securityReviewedHead === mr.diff_refs.head_sha) &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)
@@ -898,7 +889,6 @@ async function run(): Promise<void> {
       filesSkipped,
       fullReview,
       ...(reviewBase ? { reviewBase } : {}),
-      reviewedPaths,
       automatic,
       summaryBody: existing?.body,
       reviewGuidelines: reviewGuidelines
