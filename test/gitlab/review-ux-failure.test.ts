@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import {
+  identicalReviewDiffSkipReason,
+  planIncrementalReview,
+} from "../../src/core/review/incremental";
 import { decodeReviewState } from "../../src/core/review/markers";
 import * as render from "../../src/core/review/render";
 import { ReviewOutputBudgetError } from "../../src/core/review/render";
+import { parseDroidCommand } from "../../src/core/review/triggers/parse-command";
 import type { ReviewRenderInput } from "../../src/core/review/render/types";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
 import type { ReviewFinding } from "../../src/core/review/validated/types";
@@ -101,6 +106,33 @@ describe("GitLab failed summary when the review does not fit", () => {
       "The review summary is larger than GitLab allows in one comment.",
     );
     expect(body).not.toContain("Split the change into smaller MRs");
+  });
+
+  it("advertises a retry that is not skipped on the head it saved as reviewed", () => {
+    const body = renderGitlabSummary(overflowing());
+    const advertised = [...body.matchAll(/Comment `(@droid [^`]+)` to retry/g)];
+    expect(advertised).toHaveLength(1);
+    const full = parseDroidCommand(advertised[0]![1]!)?.fullReview;
+    const saved = decodeReviewState(body)!;
+    expect(saved.head).toBe(HEAD);
+    expect(
+      planIncrementalReview({
+        state: saved,
+        head: HEAD,
+        full,
+        incremental: true,
+      }).skipReason,
+    ).toBeUndefined();
+    expect(
+      identicalReviewDiffSkipReason({
+        full,
+        incrementalUsed: false,
+        empty: false,
+        hash: "same",
+        previousHash: "same",
+        previousHead: HEAD,
+      }),
+    ).toBeUndefined();
   });
 
   it("rethrows errors that are not about size", () => {

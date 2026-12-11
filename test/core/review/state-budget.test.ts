@@ -735,7 +735,9 @@ describe("failed summaries never hide findings", () => {
       expect(summary).toContain(
         `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
       );
-      expect(summary).toContain("> Comment `@droid review` to retry.");
+      expect(summary).toContain(
+        `> Comment \`@droid review${platform === "gitlab" ? " --full" : ""}\` to retry.`,
+      );
       expect(summary).not.toContain("listed below");
       expect(summary).not.toContain("without an inline comment");
     }

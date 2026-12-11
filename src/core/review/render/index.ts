@@ -378,7 +378,8 @@ export function friendlyReviewError(
   if (/output limit/.test(value))
     return {
       message: `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
-      retry: "Comment `@droid review` to retry.",
+      // GitLab keeps the failed head as reviewed, so a plain retry is skipped.
+      retry: `Comment \`@droid review${platform === "gitlab" ? " --full" : ""}\` to retry.`,
     };
   if (/too large|context.*limit|token.*limit/.test(value))
     return {
@@ -471,7 +472,7 @@ function unpostedFindings(input: ReviewRenderInput): string {
     `P0: ${counts.p0} · P1: ${counts.p1} · P2: ${counts.p2}${counts.security ? ` · security: ${counts.security}` : ""}`,
     rows.join("\n"),
     unposted.length > rows.length
-      ? `${unposted.length - rows.length} more not listed. Comment \`@droid review\` to retry.`
+      ? `${unposted.length - rows.length} more not listed.`
       : "",
   ]
     .filter(Boolean)
