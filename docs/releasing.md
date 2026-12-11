@@ -25,17 +25,17 @@ These steps need a repository admin.
 
 ### 1. Signer identity
 
-GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. Release tags are signed as **Factory Release Bot `<droid@factory.ai>`**, and two bot accounts own that email:
+GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. Release tags are signed as **Factory Droid `<droid@factory.ai>`**, Droid's commit identity, and two bot accounts own that email:
 
-- **GitHub:** a machine account with `droid@factory.ai` as its verified email. It needs no access to the repository.
-- **GitLab:** the `factory-release-bot` service account in the `factory-components` group.
+- **GitHub:** the [`factorydroid`](https://github.com/factorydroid) account. It needs no access to the repository.
+- **GitLab:** the `factory-release-bot` service account (display name Factory Droid) in the `factory-components` group.
 
 Each account holds the public signing key as a signing-only key (a GitHub **Signing Key**, a GitLab key with usage **Signing**), never as a login key, so the CI copy of the key can sign tags but cannot log in. The same key and email are listed in [`.github/release-signers`](../.github/release-signers).
 
 To set up a signer from scratch:
 
 1. Generate a key used only for release signing: `ssh-keygen -t ed25519 -N '' -C droid@factory.ai -f release-signing`.
-2. Add `release-signing.pub` to the GitHub machine account under **Settings → SSH and GPG keys → New SSH key**, key type **Signing Key**.
+2. Add `release-signing.pub` to the `factorydroid` GitHub account under **Settings → SSH and GPG keys → New SSH key**, key type **Signing Key**.
 3. GitLab service accounts have no web login, so a group Owner adds the key through the API: create a short-lived token for the service account (`POST /groups/:id/service_accounts/:user_id/personal_access_tokens` with scope `api`), call `POST /user/keys` with that token and `usage_type=signing`, then revoke the token. The service account's email must be confirmed first.
 4. Add a line to [`.github/release-signers`](../.github/release-signers) and merge it into the default branch:
 
@@ -55,7 +55,7 @@ Create an environment named `release` under **Settings → Environments**. Befor
 | -------- | --------------------- | ------------------------------------------- |
 | Secret   | `RELEASE_SIGNING_KEY` | Contents of `release-signing` (private key) |
 | Secret   | `RELEASE_DEPLOY_KEY`  | Contents of `release-push` (private key)    |
-| Variable | `RELEASE_GIT_NAME`    | `Factory Release Bot`                       |
+| Variable | `RELEASE_GIT_NAME`    | `Factory Droid`                             |
 | Variable | `RELEASE_GIT_EMAIL`   | `droid@factory.ai`                          |
 
 Delete the local private key files once they are stored.
