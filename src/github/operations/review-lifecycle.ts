@@ -66,7 +66,12 @@ export type DroidReviewThread = {
   url: string;
   findingId: string;
   /** `byDroid` marks replies written by the identity this run trusts as Droid. */
-  comments: Array<{ id: number; body: string; byDroid?: boolean }>;
+  comments: Array<{
+    id: number;
+    body: string;
+    byDroid?: boolean;
+    author?: { id?: number; login: string };
+  }>;
   /** Whether Droid, not a person, resolved the thread. */
   resolvedByDroid?: boolean;
 };
@@ -587,6 +592,7 @@ export async function listDroidThreads(options: {
   owner: string;
   repo: string;
   prNumber: number;
+  includeCommentAuthors?: boolean;
 }): Promise<DroidReviewThread[]> {
   const viewer = await viewerLogin(options.octokit);
   type Author = {
@@ -657,11 +663,25 @@ export async function listDroidThreads(options: {
       if (!root || !byDroid(root.author)) continue;
       const marker = decodeFindingMarker(root.body);
       if (!marker) continue;
-      const comments = node.comments.nodes.map((comment) => ({
+      const toComment = (
+        comment: Pick<
+          ThreadNode["comments"]["nodes"][number],
+          "databaseId" | "body" | "author"
+        >,
+      ) => ({
         id: comment.databaseId,
         body: comment.body,
         byDroid: byDroid(comment.author),
-      }));
+        ...(options.includeCommentAuthors && comment.author
+          ? {
+              author: {
+                id: comment.author.databaseId,
+                login: comment.author.login,
+              },
+            }
+          : {}),
+      });
+      const comments = node.comments.nodes.map(toComment);
       let commentPage = node.comments.pageInfo;
       const seenCursors = new Set<string>();
       while (commentPage?.hasNextPage) {
@@ -674,11 +694,12 @@ export async function listDroidThreads(options: {
         const next = await options.octokit.graphql<{
           node: {
             comments: {
-              nodes: Array<{
-                databaseId: number;
-                body: string;
-                author: Author;
-              }>;
+              nodes: Array<
+                Pick<
+                  ThreadNode["comments"]["nodes"][number],
+                  "databaseId" | "body" | "author"
+                >
+              >;
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
             };
           };
@@ -690,13 +711,7 @@ export async function listDroidThreads(options: {
           }`,
           { id: node.id, cursor: after },
         );
-        comments.push(
-          ...next.node.comments.nodes.map((comment) => ({
-            id: comment.databaseId,
-            body: comment.body,
-            byDroid: byDroid(comment.author),
-          })),
-        );
+        comments.push(...next.node.comments.nodes.map(toComment));
         commentPage = next.node.comments.pageInfo;
       }
       threads.push({
@@ -899,6 +914,7 @@ export async function prepareReviewLifecycle(options: {
   incrementalBaseSha?: string;
   skipReason?: string;
   run: ReviewLifecycleRun;
+  priorSummaryAuthor?: { id: number; login: string } | null;
 }> {
   // Capture before any awaited operation, never recover identity from the cache.
   const runAttempt = validatedRunAttempt(
@@ -1064,6 +1080,7 @@ export async function prepareReviewLifecycle(options: {
   return {
     commentId: run.commentId,
     state,
+    priorSummaryAuthor: existing?.user,
     incrementalBaseSha: run.incrementalBaseSha,
     skipReason: run.skipReason,
     run,
