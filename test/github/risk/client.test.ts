@@ -296,6 +296,16 @@ describe("beginRisk", () => {
     ).rejects.toMatchObject({ reason: "http_400" });
     expect(rejection.calls).toHaveLength(1);
   });
+  it("does not retry a begin that Factory failed or rate limited", async () => {
+    for (const status of [500, 429]) {
+      const { calls, fetch } = stubFetch([json(status, { detail: "No." })]);
+
+      await expect(
+        beginRisk(beginRequest, clientOptions(fetch)),
+      ).rejects.toMatchObject({ reason: `http_${status}` });
+      expect(calls).toHaveLength(1);
+    }
+  });
 });
 
 describe("settleRisk", () => {
@@ -358,6 +368,35 @@ describe("settleRisk", () => {
       status: "unknown",
     });
   });
+  it("retries an answer that may not repeat, and reports once Factory takes it", async () => {
+    for (const status of [500, 429]) {
+      const { calls, fetch } = stubFetch([
+        json(status, { detail: "Try again." }),
+        json(200, { status: "published", outcome: "unavailable" }),
+      ]);
+
+      expect(await settleRisk(settleRequest, clientOptions(fetch))).toEqual({
+        status: "published",
+        outcome: "unavailable",
+      });
+      expect(calls.map((call) => call.body)).toEqual([
+        settleRequest,
+        settleRequest,
+      ]);
+    }
+  });
+
+  it("does not retry a refusal that would repeat", async () => {
+    for (const status of [400, 401, 403, 404]) {
+      const { calls, fetch } = stubFetch([json(status, { detail: "No." })]);
+
+      await expect(
+        settleRisk(settleRequest, clientOptions(fetch)),
+      ).rejects.toMatchObject({ reason: `http_${status}` });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it("gives up after three attempts when no answer arrives, without quoting the transport error", async () => {
     const down = new TypeError("fetch failed for https://factory.example");
     const { calls, fetch } = stubFetch([down, down, down]);

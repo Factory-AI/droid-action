@@ -22,6 +22,9 @@ import {
 const BEGIN_TIMEOUT_MS = 60_000;
 const SETTLE_TIMEOUT_MS = 90_000;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+// A settle is safe to repeat: Factory drops a repeat once another run has
+// claimed the head.
+const SETTLE_RETRYABLE_STATUSES = new Set([...RETRYABLE_STATUSES, 429, 500]);
 
 const ErrorBodySchema = z.object({
   detail: z.string().optional(),
@@ -100,6 +103,7 @@ async function post(
   body: unknown,
   timeoutMs: number,
   options: RiskClientOptions,
+  retryableStatuses: ReadonlySet<number> = RETRYABLE_STATUSES,
 ): Promise<unknown> {
   const request: RiskFetch = options.fetch ?? fetch;
   const url = `${options.baseUrl.replace(/\/+$/, "")}${path}`;
@@ -143,7 +147,7 @@ async function post(
       ...options.retry,
       shouldRetry: (error) =>
         error instanceof RiskRequestError &&
-        (error.status === undefined || RETRYABLE_STATUSES.has(error.status)),
+        (error.status === undefined || retryableStatuses.has(error.status)),
     },
   );
 }
@@ -227,6 +231,7 @@ export async function settleRisk(
     request,
     SETTLE_TIMEOUT_MS,
     options,
+    SETTLE_RETRYABLE_STATUSES,
   );
   if (namesUnknownVariant(RiskSettleResponseSchema, body)) {
     return { status: "unknown" };
