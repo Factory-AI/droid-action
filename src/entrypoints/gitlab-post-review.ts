@@ -54,16 +54,17 @@ import {
 } from "../core/review/render";
 import type { ReviewFinding } from "../core/review/validated/types";
 import {
-  changedRetainedFindings,
   discussionFinding,
   findingFromState,
-  headComparer,
   loadReviewMemory,
   resolveFixedDiscussions,
   stateFinding,
   warnCapability,
 } from "../gitlab/operations/review-ux";
-import { reconcileFindings } from "../core/review/incremental";
+import {
+  changedFindingCandidates,
+  reconcileFindings,
+} from "../core/review/incremental";
 import { buildDiffContent } from "../gitlab/data/review-artifacts";
 import { enrichReviewSummary } from "../core/review/validated/metadata";
 import { isMissingFile } from "../gitlab/operations/review-ux";
@@ -557,6 +558,7 @@ async function run(): Promise<void> {
   let resolved: ReviewFinding[] = [];
   const fullChanges = await client.getMrChanges(projectId, mrIid);
   let actualChanges = fullChanges;
+  let eligibleFixedIds = new Set<string>();
   let discussions: Awaited<ReturnType<GitlabClient["listDiscussions"]>> = [];
   try {
     discussions = await client.listDiscussions(projectId, mrIid);
@@ -575,10 +577,9 @@ async function run(): Promise<void> {
         ? saved.findings.find((f) => f.id === owned.marker.id)
         : undefined;
     const position = owned.note.position;
-    const reported = parsed.findings.find((f) => f.id === owned.marker.id);
-    const candidate: ReviewFinding = reported
-      ? { ...reported, anchorHead: mr.diff_refs.head_sha }
-      : entry
+    const candidate =
+      parsed.findings.find((f) => f.id === owned.marker.id) ??
+      (entry
         ? findingFromState(entry)
         : normalizeFinding({
             id: owned.marker.id,
@@ -593,37 +594,41 @@ async function run(): Promise<void> {
             line: position?.new_line ?? position?.old_line ?? null,
             old_path: position?.old_path,
             side: position?.new_line ? "RIGHT" : "LEFT",
-          });
+          }));
     previous.findings.push(
       stateFinding({
         ...candidate,
-        ...(candidate.anchorHead || !owned.marker.head
-          ? {}
-          : { anchorHead: owned.marker.head }),
         state: owned.note.resolved ? "dismissed" : "open",
         threadId: discussion.id,
         threadUrl: `${mr.web_url}#note_${owned.note.id}`,
       }),
     );
   }
-  const compareToCurrent = headComparer(client, projectId, mr.diff_refs);
   if (coveredHead && coveredHead !== mr.diff_refs.head_sha) {
     try {
-      actualChanges = await compareToCurrent(coveredHead);
+      const comparison = await client.compare(
+        projectId,
+        coveredHead,
+        mr.diff_refs.head_sha,
+      );
+      if (comparison.compare_timeout)
+        throw new Error("Incremental comparison timed out");
+      actualChanges = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      eligibleFixedIds = new Set(
+        changedFindingCandidates(
+          previous.findings
+            .filter((f) => f.state === "open")
+            .map(findingFromState),
+          buildDiffContent(actualChanges),
+        ).map((f) => f.id),
+      );
     } catch (error) {
-      warnCapability("incremental comparison (using the full MR diff)", error);
+      warnCapability(
+        "fixed-finding eligibility (auto-resolution skipped)",
+        error,
+      );
     }
   }
-  const eligible = await changedRetainedFindings({
-    findings: previous.findings,
-    discussions,
-    userId: memory.user.id,
-    coveredHead,
-    currentHead: mr.diff_refs.head_sha,
-    diffFrom: (head) => compareToCurrent(head).then(buildDiffContent),
-    isIgnored: (file) => shouldIgnoreReviewPath(file, config),
-  });
-  const eligibleFixedIds = new Set(eligible.map((f) => f.id));
   const reviewChanges =
     state.fullReview || !config.review_incremental
       ? fullChanges
@@ -640,9 +645,7 @@ async function run(): Promise<void> {
       discussions,
       userId: memory.user.id,
       fixed: parsed.fixedFindings.filter((f) => eligibleFixedIds.has(f.id)),
-      // An eligible finding's path changed in its own anchor comparison,
-      // which can differ from this run's review diff.
-      changedPaths: [...changedPaths, ...eligible.map((f) => f.path)],
+      changedPaths,
       enabled: config.review_auto_resolve,
     });
     previous = fixed.state;
@@ -688,11 +691,7 @@ async function run(): Promise<void> {
             f.title &&
             normalizedTitle(f.title) === normalizedTitle(finding.title)),
       );
-      return {
-        ...finding,
-        ...(known ? { id: known.id } : {}),
-        anchorHead: mr.diff_refs.head_sha,
-      };
+      return known ? { ...finding, id: known.id } : finding;
     });
   const reconciled = reconcileFindings({
     previous: previous.findings.map(findingFromState),
@@ -739,19 +738,9 @@ async function run(): Promise<void> {
     comments: commentsToPost,
     renderOptions,
     onPosted: (finding) =>
-      postedFindings.push({
-        ...finding,
-        state: "open",
-        isNew: true,
-        anchorHead: mr.diff_refs.head_sha,
-      }),
+      postedFindings.push({ ...finding, state: "open", isNew: true }),
     onOutsideDiff: (finding) =>
-      outside.push({
-        ...finding,
-        state: "open",
-        isNew: true,
-        anchorHead: mr.diff_refs.head_sha,
-      }),
+      outside.push({ ...finding, state: "open", isNew: true }),
   });
 
   const all = [
