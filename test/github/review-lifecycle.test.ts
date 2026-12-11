@@ -2249,6 +2249,28 @@ describe("review lifecycle production boundaries", () => {
       });
     });
 
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run whose inline post failed under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        await f.prepare();
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+        expect(checkUpdate(f)).toMatchObject({
+          status: "completed",
+          conclusion,
+        });
+      },
+    );
     it("reports a failed post when the failed summary cannot list every finding", async () => {
       const f = fixture([]);
       await f.prepare();
