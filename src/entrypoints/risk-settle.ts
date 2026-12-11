@@ -9,6 +9,7 @@
 
 import * as core from "@actions/core";
 import { getRiskOidcToken, settleRisk } from "../github/risk/client";
+import { assertDroidInstalled, droidRiskCall } from "../github/risk/droid-risk";
 import {
   buildSettleRequest,
   describeFailure,
@@ -16,7 +17,6 @@ import {
   readRiskResult,
   requiredEnv,
 } from "../core/risk/plan";
-import { RISK_DEFAULT_API_BASE_URL } from "../core/risk/types";
 import { riskPlanPath, riskResultPath } from "../github/risk/event";
 
 export const RISK_UNAVAILABLE_WARNING_TITLE = "Risk assessment unavailable";
@@ -24,6 +24,7 @@ export const RISK_UNREPORTED_WARNING_TITLE =
   "Risk assessment failed: the result could not be reported";
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  assertDroidInstalled(env);
   const plan = await readRiskPlan(riskPlanPath(env));
   const request = buildSettleRequest(
     plan,
@@ -31,8 +32,11 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     env.RISK_LEASE_TOKEN?.trim() || undefined,
   );
   const response = await settleRisk(request, {
-    baseUrl: env.RISK_API_BASE_URL?.trim() || RISK_DEFAULT_API_BASE_URL,
-    apiKey: requiredEnv("FACTORY_API_KEY", env),
+    call: droidRiskCall({
+      droidBinary: requiredEnv("RISK_DROID_BIN", env),
+      apiKey: requiredEnv("FACTORY_API_KEY", env),
+      env,
+    }),
     getOidcToken: () => getRiskOidcToken(plan.run.dryRun, env),
   });
 

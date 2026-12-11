@@ -48,6 +48,8 @@ import {
   type RiskResultFile,
 } from "../core/risk/types";
 import { createOctokit } from "../github/api/client";
+import { assertFactoryApiBaseUrl } from "../github/risk/client";
+import { assertDroidInstalled } from "../github/risk/droid-risk";
 import { riskPlanPath, riskResultPath } from "../github/risk/event";
 import { fetchPullRequestRiskSummary } from "../github/data/pr-risk";
 import { z } from "zod";
@@ -81,15 +83,8 @@ type AssessInputs = {
 };
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
-  // Without this run's own install, the `droid` on PATH may be one an earlier
-  // session of the job could have replaced. It is never given the key.
-  const install = env.RISK_DROID_INSTALL_OUTCOME;
-  if (install !== undefined && install !== "success") {
-    throw new RiskError(
-      "droid_cli_unavailable",
-      "The Droid CLI for the judge could not be installed",
-    );
-  }
+  assertDroidInstalled(env);
+  const judgeApiBaseUrl = env.RISK_JUDGE_API_BASE_URL?.trim();
   return {
     plan: await readRiskPlan(riskPlanPath(env)),
     repoDir: requiredEnv("GITHUB_WORKSPACE", env),
@@ -99,7 +94,9 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
     // caller's, which may write.
     githubToken: env.GH_TOKEN?.trim() || undefined,
     droidBinary: env.DROID_BIN?.trim() || undefined,
-    judgeApiBaseUrl: env.RISK_JUDGE_API_BASE_URL?.trim() || undefined,
+    judgeApiBaseUrl: judgeApiBaseUrl
+      ? assertFactoryApiBaseUrl(judgeApiBaseUrl)
+      : undefined,
   };
 }
 

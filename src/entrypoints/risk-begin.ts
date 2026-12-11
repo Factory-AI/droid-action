@@ -11,6 +11,7 @@
 import * as core from "@actions/core";
 import { rm } from "node:fs/promises";
 import { beginRisk, getRiskOidcToken } from "../github/risk/client";
+import { assertDroidInstalled, droidRiskCall } from "../github/risk/droid-risk";
 import {
   describeFailure,
   parseFlag,
@@ -19,7 +20,6 @@ import {
 } from "../core/risk/plan";
 import {
   RISK_CAPABILITIES,
-  RISK_DEFAULT_API_BASE_URL,
   RISK_UNKNOWN_ACTION,
   RISK_WORKFLOW_NOT_TRUSTED,
   type RiskPlan,
@@ -44,8 +44,14 @@ export const RISK_FAILED_WARNING_TITLE =
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
+  assertDroidInstalled(env);
   const dryRun = parseFlag(env.RISK_DRY_RUN);
   const manual = parseFlag(env.RISK_MANUAL);
+  if (env.RISK_API_BASE_URL?.trim()) {
+    core.warning(
+      "The risk API URL input is ignored: the Droid CLI sends the risk requests to the Factory host it uses for everything else. Remove it from the workflow.",
+    );
+  }
 
   // An earlier use of the action in this job must not be settled again as
   // this run's answer.
@@ -89,8 +95,11 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
       run: riskRun,
     },
     {
-      baseUrl: env.RISK_API_BASE_URL?.trim() || RISK_DEFAULT_API_BASE_URL,
-      apiKey,
+      call: droidRiskCall({
+        droidBinary: requiredEnv("RISK_DROID_BIN", env),
+        apiKey,
+        env,
+      }),
       getOidcToken: () => getRiskOidcToken(dryRun, env),
     },
   );
