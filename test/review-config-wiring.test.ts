@@ -7,6 +7,7 @@ import {
   reviewConfigEnvironment,
   resolveReviewUxConfig,
 } from "../src/core/review/config";
+import { UNRESOLVABLE_REVIEW_BASE_REF } from "../src/core/review/base-ref";
 
 type Step = {
   id?: string;
@@ -120,7 +121,9 @@ describe("review configuration action wiring", () => {
     });
     it(`${file} runs every review pass with REVIEW.md from the base commit`, () => {
       const source = file === "action.yml" ? "prepare" : "prompt";
-      const baseRef = `\${{ steps.${source}.outputs.review_base_sha }}`;
+      // A run without a base commit gets one that never resolves, so the CLI
+      // skips REVIEW.md instead of reading the change's copy.
+      const baseRef = `steps.${source}.outputs.review_base_sha || '${UNRESOLVABLE_REVIEW_BASE_REF}'`;
       const candidates = manifest.runs.steps.filter((step) =>
         step.run?.includes("base-action/src/index.ts"),
       );
@@ -135,7 +138,7 @@ describe("review configuration action wiring", () => {
       expect(candidates).toHaveLength(1);
       expect(validators).toHaveLength(1);
       for (const step of [...candidates, ...validators])
-        expect(step.env?.FACTORY_REVIEW_BASE_REF).toBe(baseRef);
+        expect(step.env?.FACTORY_REVIEW_BASE_REF).toContain(baseRef);
       // The validator's droid gets only an allowlisted environment.
       expect(validators[0]!.run).toContain(
         'FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}"',

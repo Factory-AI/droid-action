@@ -605,7 +605,8 @@ runs:
         BASH_ENV: ""
         DROID_COMMAND_MODE: ${{ steps.prepare.outputs.command_mode }}
         # The commit the CLI reads REVIEW.md from, not the checked-out change.
-        FACTORY_REVIEW_BASE_REF: ${{ steps.prepare.outputs.review_base_sha }}
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prepare.outputs.run_code_review == 'true' && (steps.prepare.outputs.review_base_sha || '0000000000000000000000000000000000000000') || steps.prepare.outputs.review_base_sha }}
         # Base-action inputs
         INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
@@ -1083,7 +1084,8 @@ runs:
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         # The commit the CLI reads REVIEW.md from, not the checked-out change.
-        FACTORY_REVIEW_BASE_REF: ${{ steps.prepare.outputs.review_base_sha }}
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prepare.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
         REVIEW_CONFIG_JSON: ${{ steps.prepare.outputs.review_config_json }}
         REVIEW_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         REVIEW_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}

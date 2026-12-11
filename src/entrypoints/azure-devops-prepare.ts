@@ -293,10 +293,13 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
-    [REVIEW_BASE_REF_ENV]:
-      prepareReviewBaseRef(git, iteration.targetRefCommit.commitId, {
+    [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+      git,
+      iteration.targetRefCommit.commitId,
+      {
         branch: state.targetBranch,
-      }) ?? null,
+      },
+    ),
   });
 
   const reviewGuidelines = state.targetBranch

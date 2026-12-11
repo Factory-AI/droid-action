@@ -3,6 +3,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const HEAD = "a".repeat(40);
@@ -67,7 +68,7 @@ case "$*" in
       review | skipped-review)
         out pr_number 7
         out review_head_sha "\${STUB_REVIEW_HEAD-${HEAD}}"
-        out review_base_sha ${BASE}
+        out review_base_sha "\${STUB_REVIEW_BASE-${BASE}}"
         out review_check_id 11
         out review_comment_id 22
         out droid_comment_id 22
@@ -620,6 +621,16 @@ describe("github/run-review.sh validate", () => {
     });
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.errorFile)).toBe(false);
+  });
+
+  it("runs the validator with a base that never resolves when the PR has none", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_REVIEW_BASE: "" }).status).toBe(0);
+    const run = m.run("validate");
+    expect(run.status).toBe(0);
+    expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
+      UNRESOLVABLE_REVIEW_BASE_REF,
+    );
   });
 
   it.each([

@@ -418,17 +418,15 @@ export async function computeReviewArtifacts(opts: {
   ]);
   // After the diff, which may have used the API alone: the passes read
   // REVIEW.md from this commit whichever way the diff was computed.
-  if (opts.reviewBaseSha !== undefined) {
-    const token = opts.githubToken;
-    prepareReviewBaseRef(
-      createGitRunner(
-        process.cwd(),
-        token ? { args: ghAuthenticatedGit([]), env: { GH_TOKEN: token } } : {},
-      ),
-      opts.reviewBaseSha,
-      { branch: opts.baseRef },
-    );
-  }
+  const token = opts.githubToken;
+  prepareReviewBaseRef(
+    createGitRunner(
+      process.cwd(),
+      token ? { args: ghAuthenticatedGit([]), env: { GH_TOKEN: token } } : {},
+    ),
+    opts.reviewBaseSha,
+    { branch: opts.baseRef },
+  );
   // Tests and legacy callers may provide a virtual filesystem writer.
   let rawDiff: string | undefined;
   try {

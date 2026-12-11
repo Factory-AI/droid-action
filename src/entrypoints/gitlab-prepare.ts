@@ -701,12 +701,11 @@ async function run(): Promise<void> {
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
         // start_sha is the target branch's head for this diff version.
-        [REVIEW_BASE_REF_ENV]:
-          prepareReviewBaseRef(
-            createGitRunner(process.env.CI_PROJECT_DIR || process.cwd()),
-            artifacts.mr.diff_refs?.start_sha,
-            { branch: targetBranch },
-          ) ?? null,
+        [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+          createGitRunner(process.env.CI_PROJECT_DIR || process.cwd()),
+          artifacts.mr.diff_refs?.start_sha,
+          { branch: targetBranch },
+        ),
       },
     );
 

@@ -434,13 +434,11 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
-    [REVIEW_BASE_REF_ENV]:
-      prepareReviewBaseRef(
-        deps.git ??
-          createGitRunner(process.env.DROID_WORK_DIR || process.cwd()),
-        pr.baseSha,
-        { branch: pr.targetBranch },
-      ) ?? null,
+    [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+      deps.git ?? createGitRunner(process.env.DROID_WORK_DIR || process.cwd()),
+      pr.baseSha,
+      { branch: pr.targetBranch },
+    ),
   });
 
   const reviewGuidelines = pr.targetBranch

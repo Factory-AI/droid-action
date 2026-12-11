@@ -8,6 +8,13 @@ import { redactCredentials } from "../../utils/redact-credentials";
  */
 export const REVIEW_BASE_REF_ENV = "FACTORY_REVIEW_BASE_REF";
 
+/**
+ * A well-formed commit SHA no repository holds. The CLI cannot resolve it, so
+ * it skips REVIEW.md instead of falling back to the working tree. The GitHub
+ * workflows and github/run-review.sh hard-code the same value.
+ */
+export const UNRESOLVABLE_REVIEW_BASE_REF = "0".repeat(40);
+
 const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // The CLI reads the commit with lazy fetching off, so checks for what is
 // already local do too.
@@ -19,22 +26,24 @@ const LOCAL_ONLY = { GIT_NO_LAZY_FETCH: "1" };
  * FACTORY_REVIEW_BASE_REF. Run it while the job still holds its repository
  * credentials: the review passes run without them.
  *
- * Returns undefined, leaving the variable unset, only when the platform gave
- * no full commit SHA. When the commit or a file cannot be fetched it still
- * returns the SHA: the CLI then skips REVIEW.md rather than read the copy in
- * the change under review. `branch` is the target branch, fetched by name
- * when the server refuses to send a commit by SHA.
+ * Every outcome fails closed: the CLI reads REVIEW.md from the working tree
+ * only when the variable is unset or empty, so this always returns a value.
+ * Without a full commit SHA from the platform it returns
+ * UNRESOLVABLE_REVIEW_BASE_REF. When the commit or a file cannot be fetched
+ * it still returns the SHA. Either way the CLI skips REVIEW.md rather than
+ * read the copy in the change under review. `branch` is the target branch,
+ * fetched by name when the server refuses to send a commit by SHA.
  */
 export function prepareReviewBaseRef(
   git: GitRunner,
   sha: string | null | undefined,
   options: { branch?: string | null } = {},
-): string | undefined {
+): string {
   if (!sha || !COMMIT_SHA.test(sha)) {
     console.warn(
-      `No full base commit SHA for this review; ${REVIEW_BASE_REF_ENV} stays unset.`,
+      `No full base commit SHA for this review, so it skips REVIEW.md files rather than read them from the change under review (${REVIEW_BASE_REF_ENV}=${UNRESOLVABLE_REVIEW_BASE_REF}).`,
     );
-    return undefined;
+    return UNRESOLVABLE_REVIEW_BASE_REF;
   }
   if (!hasObject(git, `${sha}^{commit}`) && !fetchCommit(git, sha, options)) {
     console.warn(

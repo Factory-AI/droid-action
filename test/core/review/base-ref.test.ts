@@ -6,6 +6,7 @@ import * as path from "path";
 import {
   prepareReviewBaseRef,
   REVIEW_BASE_REF_ENV,
+  UNRESOLVABLE_REVIEW_BASE_REF,
 } from "../../../src/core/review/base-ref";
 import { createGitRunner, type GitRunner } from "../../../src/utils/git";
 import { git } from "../../helpers/git";
@@ -84,15 +85,34 @@ afterEach(() => {
 
 describe("prepareReviewBaseRef", () => {
   it.each([undefined, null, "", "0123456789ab", "not-a-sha".padEnd(40, "x")])(
-    "leaves %p unset without running git",
+    "names a commit that never resolves for %p, without running git",
     (sha) => {
       const runner: GitRunner = () => {
         throw new Error("git must not run");
       };
-      expect(prepareReviewBaseRef(runner, sha)).toBeUndefined();
+      expect(prepareReviewBaseRef(runner, sha)).toBe(
+        UNRESOLVABLE_REVIEW_BASE_REF,
+      );
+      expect(warn.mock.calls.join("\n")).toContain("skips REVIEW.md");
       expect(warn.mock.calls.join("\n")).toContain(REVIEW_BASE_REF_ENV);
     },
   );
+
+  it("falls back to a ref the CLI cannot resolve to a commit", () => {
+    const checkout = clone("full");
+    expect(
+      spawnSync(
+        "git",
+        [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${UNRESOLVABLE_REVIEW_BASE_REF}^{commit}`,
+        ],
+        { cwd: checkout },
+      ).status,
+    ).not.toBe(0);
+  });
 
   it("fetches the base commit and its REVIEW.md files into a shallow single-branch checkout of the head", () => {
     const checkout = clone(
