@@ -450,7 +450,10 @@ const MAX_UNPOSTED_ROWS = 50;
  * A failed summary is the only place findings without an inline comment
  * would appear, so list them, most severe first, instead of losing them.
  */
-function unpostedFindings(input: ReviewRenderInput): string {
+function unpostedFindings(
+  input: ReviewRenderInput,
+  maxRows = MAX_UNPOSTED_ROWS,
+): string {
   const rank = { P0: 0, P1: 1, P2: 2 };
   const unposted = unpostedOf(input).sort(
     (a, b) =>
@@ -459,7 +462,7 @@ function unpostedFindings(input: ReviewRenderInput): string {
   );
   if (!unposted.length) return "";
   const rows = unposted
-    .slice(0, MAX_UNPOSTED_ROWS)
+    .slice(0, maxRows)
     .map(
       (f) =>
         `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`,
@@ -470,7 +473,7 @@ function unpostedFindings(input: ReviewRenderInput): string {
     `P0: ${counts.p0} · P1: ${counts.p1} · P2: ${counts.p2}${counts.security ? ` · security: ${counts.security}` : ""}`,
     rows.join("\n"),
     unposted.length > rows.length
-      ? `${unposted.length - rows.length} more not listed.`
+      ? `${unposted.length - rows.length} more ${input.jobSummaryUrl ? `in the ${link("job summary", input.jobSummaryUrl)}` : "not listed"}.`
       : "",
   ]
     .filter(Boolean)
@@ -489,6 +492,7 @@ function reviewSummaryBody(
   input: ReviewRenderInput,
   factoryFixEnabled: boolean,
   compactionNotice = "",
+  maxUnpostedRows?: number,
 ): string {
   const markers = [
     summaryMarker(),
@@ -512,7 +516,7 @@ function reviewSummaryBody(
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
       notice,
-      unpostedFindings(input),
+      unpostedFindings(input, maxUnpostedRows),
       input.error ? details("Error details", fenced(input.error)) : "",
       previousReview(input),
       compactionNotice,
@@ -693,16 +697,31 @@ function checkRunOutput(input: CheckRunInput): {
       .join("\n\n"),
   };
 }
-export function renderStepSummary(input: ReviewRenderInput): string {
+/** Below the 1 MiB GitHub keeps per step summary; it drops a larger one whole. */
+const MAX_STEP_SUMMARY_BYTES = 900 * 1024;
+/**
+ * `uncapped`, for a failed summary, lists every finding without an inline
+ * comment within the step summary budget, and throws when they do not fit.
+ */
+export function renderStepSummary(
+  input: ReviewRenderInput,
+  uncapped = false,
+): string {
+  // The step summary is the list that link points to.
+  const value = input.jobSummaryUrl
+    ? { ...input, jobSummaryUrl: undefined }
+    : input;
   return fitReviewOutput(
-    input,
+    value,
     (compact) =>
       `## Droid Review\n\n${reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
-        contextShortened(compact, input) ? NOTICE : "",
+        contextShortened(compact, value) ? NOTICE : "",
+        uncapped ? Infinity : undefined,
       )}`,
     "",
+    uncapped ? MAX_STEP_SUMMARY_BYTES : undefined,
   );
 }
 function securityReportBody(input: ReviewRenderInput): string {

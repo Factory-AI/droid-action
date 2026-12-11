@@ -917,7 +917,7 @@ export async function run(
     });
     if (!findingsListed && results.fallbackPosted > 0)
       throw new Error(
-        `github-post-review: the review summary could not list them, so ${results.fallbackPosted} findings without an inline comment were not posted.`,
+        `github-post-review: the review summary on the pull request does not list every finding without an inline comment (${results.fallbackPosted} in total).`,
       );
   }
   console.log(

@@ -14,6 +14,8 @@ import {
   outputBytes,
   renderReviewStateNote,
   renderReviewSummary,
+  renderStepSummary,
+  ReviewOutputBudgetError,
   type ReviewRenderInput,
 } from "../../../src/core/review/render";
 import {
@@ -726,6 +728,51 @@ describe("failed summaries never hide findings", () => {
     expect(summary).not.toContain("Split the change");
   });
 
+  it("lists every finding in the uncapped step summary, which the capped list links to", () => {
+    const input: ReviewRenderInput = {
+      state: "failed",
+      head: HEAD,
+      error:
+        "The review's essential finding identities and state exceed the output limit; no truncated state was published.",
+      findings: findings(),
+      jobSummaryUrl: "https://github.com/o/r/actions/runs/1",
+    };
+    expect(renderReviewSummary(input)).toContain(
+      "11 more in the [job summary](https://github.com/o/r/actions/runs/1).",
+    );
+    const step = renderStepSummary(input, true);
+    const rows = step.split("\n").filter((line) => line.startsWith("- **"));
+    expect(rows).toHaveLength(61);
+    expect(rows[0]).toContain("Retries drop the original request body");
+    expect(step).not.toContain("11 more");
+    // The comment-sized step summary is the job summary, so it never links to itself.
+    expect(renderStepSummary(input)).toContain("11 more not listed.");
+  });
+
+  it("throws rather than cut the uncapped step summary list", () => {
+    const many = Array.from({ length: 1500 }, (_, i) => ({
+      ...normalizeFinding({
+        id: `f-long-${i}`,
+        title: `Finding ${i}`,
+        severity: "P2",
+        path: `${"directory/".repeat(60)}${i}.ts`,
+        line: 3,
+        body: "Minor.",
+        outside_diff: true,
+      }),
+      state: "open" as const,
+    }));
+    const input: ReviewRenderInput = {
+      state: "failed",
+      head: HEAD,
+      error: "Posting failed.",
+      findings: many,
+    };
+    expect(() => renderStepSummary(input, true)).toThrow(
+      ReviewOutputBudgetError,
+    );
+    expect(renderStepSummary(input)).toContain("1450 more not listed.");
+  });
   it("does not promise a list when every finding has an inline comment", () => {
     for (const platform of ["github", "gitlab"] as const) {
       const summary = renderReviewSummary({

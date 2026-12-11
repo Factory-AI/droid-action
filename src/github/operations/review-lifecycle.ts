@@ -1172,6 +1172,16 @@ export async function finishReviewLifecycle(options: {
         }
       : {}),
   };
+  // Only the GitHub Actions run page shows the job summary.
+  const jobSummaryUrl =
+    process.env.GITHUB_STEP_SUMMARY &&
+    !process.env.REVIEW_JOB_URL &&
+    run.runId &&
+    unlistedFindingCount(input) > 0
+      ? reviewJobUrl(run)
+      : undefined;
+  if (input.state === "failed") input.jobSummaryUrl = jobSummaryUrl;
+  let stepInput = input;
   if (
     !failed &&
     !run.superseded &&
@@ -1215,7 +1225,10 @@ export async function finishReviewLifecycle(options: {
           : "The rendered review exceeded the platform output limit.",
       ),
       jobUrl: input.jobUrl,
+      jobSummaryUrl,
     };
+    // The job summary has room for the list that a smaller tier drops.
+    stepInput = failedInput;
     // `input` takes each tier before it renders, so the check run below
     // still completes on the smallest failed input when none fits.
     for (const candidate of [
@@ -1242,6 +1255,44 @@ export async function finishReviewLifecycle(options: {
       core.warning(
         "Droid could not render a failed review summary; the summary comment was left unchanged.",
       );
+  }
+  // Written before the comment, which links to it only when it lists every
+  // finding without an inline comment.
+  let stepListed = false;
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    let complete: string | undefined;
+    if (stepInput.state === "failed")
+      try {
+        complete = renderStepSummary(stepInput, true);
+      } catch {}
+    try {
+      await fs.appendFile(
+        process.env.GITHUB_STEP_SUMMARY,
+        `${redactCredentials(complete ?? renderStepSummary(input))}\n`,
+      );
+      stepListed = true;
+    } catch {
+      core.warning("Droid could not write the job step summary.");
+    }
+    if (
+      input.jobSummaryUrl &&
+      unlistedFindingCount(input) > 0 &&
+      !(complete && stepListed)
+    ) {
+      input = { ...input, jobSummaryUrl: undefined };
+      if (body !== undefined)
+        try {
+          body = terminalBody(
+            redactCredentials(renderReviewSummary(input)),
+            input,
+          );
+        } catch {
+          body = undefined;
+          core.warning(
+            "Droid could not render the summary without its job summary link; the summary comment was left unchanged.",
+          );
+        }
+    }
   }
   let terminalWriteAttempted = false;
   // Summary-only findings count as listed only once a write carrying them
@@ -1403,16 +1454,6 @@ export async function finishReviewLifecycle(options: {
               });
       }, warn);
   }
-  if (process.env.GITHUB_STEP_SUMMARY)
-    try {
-      await fs.appendFile(
-        process.env.GITHUB_STEP_SUMMARY,
-        `${redactCredentials(renderStepSummary(input))}\n`,
-      );
-      listed = true;
-    } catch {
-      core.warning("Droid could not write the job step summary.");
-    }
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
@@ -1420,7 +1461,7 @@ export async function finishReviewLifecycle(options: {
     summarized &&
     input.findings === prior.findings &&
     (!!run.superseded ||
-      (listed &&
+      ((listed || stepListed) &&
         (input.state !== "failed" || unlistedFindingCount(input) === 0)))
   );
 }

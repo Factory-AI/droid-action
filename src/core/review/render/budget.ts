@@ -242,9 +242,10 @@ export function fitReviewOutput(
   input: ReviewRenderInput,
   render: (input: ReviewRenderInput) => string,
   compactionNotice = NOTICE,
+  maxBytes = MAX_REVIEW_OUTPUT_BYTES,
 ): string {
   const initial = render(input);
-  if (outputBytes(initial) <= MAX_REVIEW_OUTPUT_BYTES) return initial;
+  if (outputBytes(initial) <= maxBytes) return initial;
   const hidden = trimHiddenState(input);
   const notice = compactionNotice ? `\n\n${compactionNotice}` : "";
   // Without state, stage 0 would only re-render the input that just failed.
@@ -252,8 +253,11 @@ export function fitReviewOutput(
     // Compact once per stage so dropping state records cannot change the
     // visible quota; the rendered size then only shrinks as more are dropped.
     const base = stage === 0 ? hidden : compactInput(hidden, stage);
-    const result = withFewestClosedDropped(base, (candidate) =>
-      stage === 0 ? render(candidate) : `${render(candidate)}${notice}`,
+    const result = withFewestClosedDropped(
+      base,
+      (candidate) =>
+        stage === 0 ? render(candidate) : `${render(candidate)}${notice}`,
+      maxBytes,
     );
     if (result !== undefined) return result;
   }
@@ -264,8 +268,9 @@ export function fitReviewOutput(
 function withFewestClosedDropped(
   base: ReviewRenderInput,
   renderStage: (candidate: ReviewRenderInput) => string,
+  maxBytes: number,
 ): string | undefined {
-  const fits = (value: string) => outputBytes(value) <= MAX_REVIEW_OUTPUT_BYTES;
+  const fits = (value: string) => outputBytes(value) <= maxBytes;
   const state = base.reviewState;
   // State order is oldest first, so slicing from the front drops the oldest.
   const droppable = state
