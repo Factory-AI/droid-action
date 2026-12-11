@@ -38,10 +38,7 @@
 # validate exited 0. When the session failed, set SESSION_ERROR_MESSAGE, why,
 # in validate and after: validate then skips the validator, and after closes
 # the review with that reason. When validate failed without writing its own
-# error, set VALIDATE_ERROR_MESSAGE, why, in after. after attempts for one
-# RUNNER_TEMP run one at a time: one that overlaps another waits for it, up to
-# GITLAB_AFTER_LOCK_WAIT_SECONDS (default 900), and fails without posting
-# anything if that runs out.
+# error, set VALIDATE_ERROR_MESSAGE, why, in after.
 #
 # before exits 78 when there is nothing to review (a draft without
 # review_drafts, automatic review off, a command that is not a review, a
@@ -341,34 +338,12 @@ validate() {
     fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
 }
 
-# Takes the run's after lock, held until this process exits: two attempts
-# that both passed the closed and posted checks would both post the review.
-lock_after() {
-  [ -d "$STATE_DIR" ] || return 0
-  if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
-  local wait="${GITLAB_AFTER_LOCK_WAIT_SECONDS:-900}"
-  case "$wait" in
-    '' | *[!0-9]*) fail "GITLAB_AFTER_LOCK_WAIT_SECONDS must be a whole number of seconds." ;;
-  esac
-  command -v flock >/dev/null 2>&1 || fail "after needs flock(1)."
-  # Private from creation: flock needs only an open file, so a lock the session
-  # user could read would let a process it left behind hold off after.
-  local mask
-  mask="$(umask)"
-  umask 077
-  exec 9>>"$STATE_DIR/after.lock" || fail "Could not open $STATE_DIR/after.lock."
-  umask "$mask"
-  flock -w "$((10#$wait))" 9 ||
-    fail "Another after attempt for this run still held its lock after ${wait}s; nothing was posted."
-}
-
 after() {
   use_work_dir "$(mktemp -d)"
   # The session could have planted git config that runs commands, in the
   # clone or a parent directory, and after needs neither.
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
-  lock_after
   load_prepared
   if [ -f "$CLOSED_FILE" ]; then
     echo "This run's review is already closed; nothing to do."
