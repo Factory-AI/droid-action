@@ -80,7 +80,7 @@ describe("generateReviewValidatorPrompt", () => {
     expect(prompt).toContain("through the GitHub API");
     expect(prompt).toContain("Do **NOT** attempt to post");
     expect(prompt).not.toContain("submit_review");
-    expect(prompt).not.toContain("github_comment__update_droid_comment");
+    expect(prompt).not.toContain("github_comment___update_droid_comment");
   });
 
   it("keeps the summary only in the validated file for the CI step", () => {

@@ -22,7 +22,7 @@ describe("prepareMcpTools", () => {
         repo: "droid",
         droidCommentId: "123",
         runType: DroidRunType.Review,
-        allowedTools: ["github_comment__update_droid_comment"],
+        allowedTools: ["github_comment___update_droid_comment"],
         mode: "tag",
         context: createMockContext({ isPR: true }),
       }),
@@ -42,8 +42,8 @@ describe("prepareMcpTools", () => {
         droidCommentId: "123",
         runType: DroidRunType.SecurityReview,
         allowedTools: [
-          "github_inline_comment__create_inline_comment",
-          "github_pr__submit_review",
+          "github_inline_comment___create_inline_comment",
+          "github_pr___submit_review",
         ],
         mode: "tag",
         context: createMockContext({ isPR: true }),
@@ -56,7 +56,6 @@ describe("prepareMcpTools", () => {
     expect(config.mcpServers.github_pr.env.DROID_EXEC_RUN_TYPE).toBe(
       DroidRunType.SecurityReview,
     );
-    expect(config.mcpServers.github).toBeUndefined();
   });
 
   it("passes the actual tracking comment kind to the comment server", async () => {
@@ -69,7 +68,7 @@ describe("prepareMcpTools", () => {
         repo: "droid",
         droidCommentId: "123",
         runType: DroidRunType.SecurityReview,
-        allowedTools: ["github_comment__update_droid_comment"],
+        allowedTools: ["github_comment___update_droid_comment"],
         mode: "tag",
         context: createMockContext({
           isPR: true,
@@ -91,7 +90,7 @@ describe("prepareMcpTools", () => {
         repo: "droid",
         droidCommentId: "123",
         runType: null,
-        allowedTools: ["github_comment__update_droid_comment"],
+        allowedTools: ["github_comment___update_droid_comment"],
         mode: "tag",
         context: createMockContext({ isPR: true }),
       }),

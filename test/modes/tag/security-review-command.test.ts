@@ -175,7 +175,7 @@ describe("prepareSecurityReviewMode", () => {
           "Execute",
           "Task",
           "Skill",
-          "github_comment__update_droid_comment",
+          "github_comment___update_droid_comment",
         ]),
       }),
     );
@@ -183,9 +183,9 @@ describe("prepareSecurityReviewMode", () => {
     const mcpCall = mcpSpy.mock.calls[0] as any[];
     const allowedTools = mcpCall[0].allowedTools as string[];
     expect(allowedTools).not.toContain(
-      "github_inline_comment__create_inline_comment",
+      "github_inline_comment___create_inline_comment",
     );
-    expect(allowedTools).not.toContain("github_pr__submit_review");
+    expect(allowedTools).not.toContain("github_pr___submit_review");
 
     expect(createInitialSpy).not.toHaveBeenCalled();
     expect(result.commentId).toBe(555);

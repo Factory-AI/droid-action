@@ -95,7 +95,7 @@ describe("generateGitlabReviewValidatorPrompt", () => {
     const prompt = generateGitlabReviewValidatorPrompt(baseCtx());
     expect(prompt).toContain("MR !42");
     expect(prompt).not.toMatch(/\bPR #\d+\b/);
-    expect(prompt).not.toContain("github_pr__submit_review");
+    expect(prompt).not.toContain("github_pr___submit_review");
   });
 
   it("makes the validated file the deliverable instead of a posting tool", () => {
@@ -106,7 +106,7 @@ describe("generateGitlabReviewValidatorPrompt", () => {
     );
     expect(prompt).toContain("through the GitLab API");
     expect(prompt).not.toContain("submit_review");
-    expect(prompt).not.toContain("gitlab_mr__");
+    expect(prompt).not.toContain("gitlab_mr___");
     expect(prompt).not.toContain("update_tracking_note");
     // Approved findings are structured data; valid unanchorable findings
     // remain in the summary rather than being silently discarded.

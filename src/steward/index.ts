@@ -36,12 +36,12 @@ const STEWARD_DIAGNOSIS_TOOLS = [
   "Grep",
   "Glob",
   "LS",
-  "github_comment__update_droid_comment",
-  "github_ci__get_ci_status",
-  "github_ci__get_workflow_run_details",
-  "github_ci__download_job_log",
-  "github_ci__rerun_failed_job",
-  "github_inline_comment__create_inline_comment",
+  "github_comment___update_droid_comment",
+  "github_ci___get_ci_status",
+  "github_ci___get_workflow_run_details",
+  "github_ci___download_job_log",
+  "github_ci___rerun_failed_job",
+  "github_inline_comment___create_inline_comment",
 ];
 
 // Job logs are attacker-influenced input reaching a model that runs with

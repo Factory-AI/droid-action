@@ -88,7 +88,7 @@ export async function prepareSecurityScanMode({
   const rawUserArgs = process.env.DROID_ARGS || "";
   const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
   const userAllowedMCPTools = parseAllowedTools(normalizedUserArgs).filter(
-    (tool) => tool.startsWith("github_") && tool.includes("__"),
+    (tool) => tool.startsWith("github_") && tool.includes("___"),
   );
 
   const baseTools = [
@@ -97,8 +97,8 @@ export async function prepareSecurityScanMode({
     "Glob",
     "LS",
     "Execute",
-    "github_comment__update_droid_comment",
-    "github_pr__update_pr_description",
+    "github_comment___update_droid_comment",
+    "github_pr___update_pr_description",
   ];
 
   const allowedTools = Array.from(

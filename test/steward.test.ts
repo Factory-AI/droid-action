@@ -126,8 +126,8 @@ describe("CI Steward MCP wiring", () => {
     const installed = Object.keys(config.mcpServers ?? {});
     const required = [
       ...new Set(
-        STEWARD_ALLOWED_TOOLS.filter((tool) => tool.includes("__")).map(
-          (tool) => tool.split("__")[0]!,
+        STEWARD_ALLOWED_TOOLS.filter((tool) => tool.includes("___")).map(
+          (tool) => tool.split("___")[0]!,
         ),
       ),
     ];
@@ -499,7 +499,7 @@ describe("CI Steward tool exposure", () => {
     for (const tool of ["Execute", "Edit", "Create", "ApplyPatch"]) {
       expect(tools).not.toContain(tool);
     }
-    expect(tools).toContain("github_ci__download_job_log");
+    expect(tools).toContain("github_ci___download_job_log");
   });
 
   test("grants them once the repository has asked for fixes", () => {
