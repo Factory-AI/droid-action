@@ -110,7 +110,7 @@ describe("prepareFillMode", () => {
       expect.objectContaining({
         runType: DroidRunType.Fill,
         allowedTools: expect.arrayContaining([
-          "github_pr___update_pr_description",
+          "github_pr__update_pr_description",
         ]),
       }),
     );
@@ -121,7 +121,7 @@ describe("prepareFillMode", () => {
     const droidArgsCall = setOutputSpy.mock.calls.find(
       (call: unknown[]) => call[0] === "droid_args",
     ) as [string, string] | undefined;
-    expect(droidArgsCall?.[1]).toContain("github_pr___update_pr_description");
+    expect(droidArgsCall?.[1]).toContain("github_pr__update_pr_description");
     expect(droidArgsCall?.[1]).toContain("Execute");
   });
 

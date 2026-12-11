@@ -36,7 +36,7 @@ describe("generateFillPrompt", () => {
       "gh pr view 42 --repo test-owner/test-repo --json title,body",
     );
     expect(prompt).toContain("gh pr diff 42 --repo test-owner/test-repo");
-    expect(prompt).toContain("github_pr___update_pr_description");
+    expect(prompt).toContain("github_pr__update_pr_description");
     expect(prompt).toContain("/tmp/verified-fill.json");
     expect(prompt).not.toContain("--json comments,reviews");
     expect(prompt).toContain("Do not proceed if required commands fail");

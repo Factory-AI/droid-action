@@ -104,7 +104,7 @@ describe("issue-triggered security report capability is scoped to its new report
         owner: "o",
         repo: "r",
         runType: DroidRunType.SecurityScan,
-        allowedTools: ["github_pr___update_pr_description"],
+        allowedTools: ["github_pr__update_pr_description"],
         mode: "tag",
         context: createMockContext({
           isPR: false,
@@ -135,7 +135,7 @@ describe("issue-triggered security report capability is scoped to its new report
         owner: "o",
         repo: "r",
         runType: DroidRunType.Default,
-        allowedTools: ["github_pr___update_pr_description"],
+        allowedTools: ["github_pr__update_pr_description"],
         mode: "tag",
         context: createMockContext({ isPR: false }),
       }),

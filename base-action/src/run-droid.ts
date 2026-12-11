@@ -3,6 +3,7 @@ import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
+import { normalizeMcpToolList } from "./utils/mcp-tool-names";
 import { retryWithBackoff } from "./utils/retry";
 import {
   condenseInvalidModelError,
@@ -274,6 +275,19 @@ export function prepareRunConfig(
     const customArgs = parsed.filter(
       (arg): arg is string => typeof arg === "string",
     );
+    for (const [index, arg] of customArgs.entries()) {
+      if (arg === "--") break;
+      if (arg === "--enabled-tools" || arg === "--disabled-tools") {
+        const tools = customArgs[index + 1];
+        if (tools && !tools.startsWith("--")) {
+          customArgs[index + 1] = normalizeMcpToolList(tools);
+        }
+      } else if (/^--(?:enabled|disabled)-tools=/.test(arg)) {
+        const valueStart = arg.indexOf("=") + 1;
+        const flag = arg.slice(0, valueStart);
+        customArgs[index] = flag + normalizeMcpToolList(arg.slice(valueStart));
+      }
+    }
     droidArgs.push(...customArgs);
   }
 
@@ -393,7 +407,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
       if (oldStyleTools.length > 0) {
         console.warn(
-          `Warning: Found ${oldStyleTools.length} tools with deprecated mcp__ prefix. Update to new pattern (e.g., github_comment___update_droid_comment)`,
+          `Warning: Found ${oldStyleTools.length} tools with deprecated mcp__ prefix. Update to new pattern (e.g., github_comment__update_droid_comment)`,
         );
       }
     }

@@ -92,15 +92,15 @@ export async function prepareMcpTools(
       : path.resolve(actionPath, "..");
 
     const hasGitHubMcpTools = allowedToolsList.some((tool) =>
-      tool.startsWith("github___"),
+      tool.startsWith("github__"),
     );
 
     const hasInlineCommentTools = allowedToolsList.some((tool) =>
-      tool.startsWith("github_inline_comment___"),
+      tool.startsWith("github_inline_comment__"),
     );
 
     const hasGitHubPRTools = allowedToolsList.some((tool) =>
-      tool.startsWith("github_pr___"),
+      tool.startsWith("github_pr__"),
     );
 
     // CI Steward runs on workflow_run, which is not an entity context, so the

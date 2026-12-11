@@ -48,7 +48,7 @@ describe("GitLab lifecycle prompt protocol", () => {
       expect(prompt).toContain('"securityBlockOnHigh": true');
       expect(prompt).toMatch(/dismissed/i);
       expect(prompt).toMatch(/untrusted/i);
-      expect(prompt).not.toContain("github_pr___submit_review");
+      expect(prompt).not.toContain("github_pr__submit_review");
     });
 
     it(`${pass} accepts first-run absence without inventing prior findings`, () => {

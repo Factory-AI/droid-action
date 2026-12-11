@@ -172,7 +172,7 @@ export async function prepareReviewMode({
   const rawUserArgs = process.env.DROID_ARGS || "";
   const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
   const userAllowedMCPTools = parseAllowedTools(normalizedUserArgs).filter(
-    (tool) => tool.startsWith("github_") && tool.includes("___"),
+    (tool) => tool.startsWith("github_") && tool.includes("__"),
   );
 
   const baseTools = [
@@ -184,7 +184,7 @@ export async function prepareReviewMode({
     "Edit",
     "Create",
     "ApplyPatch",
-    "github_comment___update_droid_comment",
+    "github_comment__update_droid_comment",
   ];
 
   // Task tool is needed for parallel subagent reviews in candidate generation phase.
@@ -194,9 +194,9 @@ export async function prepareReviewMode({
 
   const safeUserAllowedMCPTools = userAllowedMCPTools.filter(
     (tool) =>
-      tool === "github_comment___update_droid_comment" ||
-      (!tool.startsWith("github_pr___") &&
-        tool !== "github_inline_comment___create_inline_comment"),
+      tool === "github_comment__update_droid_comment" ||
+      (!tool.startsWith("github_pr__") &&
+        tool !== "github_inline_comment__create_inline_comment"),
   );
 
   const allowedTools = Array.from(

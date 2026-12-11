@@ -260,7 +260,7 @@ describe("MCP Server Registration", () => {
 
       const options: DroidOptions = {
         droidArgs:
-          '--enabled-tools "github_comment___update_droid_comment,Execute"',
+          '--enabled-tools "github_comment__update_droid_comment,Execute"',
       };
 
       const promptPath = await createPromptFile();
@@ -275,10 +275,10 @@ describe("MCP Server Registration", () => {
       }
     });
 
-    test("should detect MCP tools with triple underscore pattern", () => {
+    test("should pass through double-underscore MCP tools", () => {
       const options: DroidOptions = {
         droidArgs:
-          '--enabled-tools "github_ci___get_ci_status,github_comment___update_droid_comment"',
+          '--enabled-tools "github_ci__get_ci_status,github_comment__update_droid_comment"',
       };
 
       const prepared = prepareRunConfig("/tmp/test-prompt.txt", options);
@@ -286,8 +286,23 @@ describe("MCP Server Registration", () => {
       // The args should be passed through correctly
       expect(prepared.droidArgs).toContain("--enabled-tools");
       expect(prepared.droidArgs).toContain(
-        "github_ci___get_ci_status,github_comment___update_droid_comment",
+        "github_ci__get_ci_status,github_comment__update_droid_comment",
       );
+    });
+
+    test("normalizes legacy MCP names only in tool selection flags", () => {
+      const droidArgs = [
+        '--enabled-tools "custom_server___read,Read"',
+        "--disabled-tools=custom_server___write",
+        '--append-system-prompt "Leave server___tool unchanged"',
+      ].join(" ");
+      const prepared = prepareRunConfig("/tmp/test-prompt.txt", { droidArgs });
+
+      expect(prepared.droidArgs).toContain("custom_server__read,Read");
+      expect(prepared.droidArgs).toContain(
+        "--disabled-tools=custom_server__write",
+      );
+      expect(prepared.droidArgs).toContain("Leave server___tool unchanged");
     });
   });
 
