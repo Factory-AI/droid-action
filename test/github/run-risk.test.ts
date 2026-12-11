@@ -127,6 +127,39 @@ describe("github/run-risk.sh", () => {
     expect(config).not.toContain("extraheader");
   });
 
+  it("judge's repository is a partial clone whose later fetches use the GH_TOKEN of whoever runs git", () => {
+    const { run, runnerTemp, dir } = setup();
+    expect(run("prepare").status).toBe(0);
+    expect(run("judge", JUDGE_ENV).status).toBe(0);
+    const checkout = path.join(runnerTemp, "pr-risk-judge/checkout");
+    const git = (args: string[], env: Record<string, string> = {}) =>
+      spawnSync("git", ["-C", checkout, ...args], {
+        encoding: "utf8",
+        input: "protocol=https\nhost=github.com\n\n",
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          ...env,
+        },
+      });
+    expect(git(["config", "remote.origin.promisor"]).stdout.trim()).toBe(
+      "true",
+    );
+    expect(
+      git(["config", "remote.origin.partialclonefilter"]).stdout.trim(),
+    ).toBe("blob:none");
+    expect(
+      git(["credential", "fill"], { GH_TOKEN: "ghs_judge_token" }).stdout,
+    ).toContain("username=x-access-token\npassword=ghs_judge_token\n");
+    // Without the token git is given nothing, and fails rather than fetch.
+    const without = git(["credential", "fill"]);
+    expect(without.status).not.toBe(0);
+    expect(without.stdout).not.toContain("password=");
+  });
+
   it("judge puts no credential on a command line", () => {
     const { run, read, dir } = setup();
     // Records every env(1) the script starts, then runs it.

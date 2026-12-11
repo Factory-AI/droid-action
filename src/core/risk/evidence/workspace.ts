@@ -15,7 +15,7 @@ import {
   type RiskIncremental,
   type RiskPriorDecline,
 } from "../types";
-import { git } from "./git";
+import { git, GIT_DOWNLOAD_TIMEOUT_MS } from "./git";
 import { readGuidelines, resolveDefaultBranchTip } from "./guidelines";
 import { writeIncrementalEvidence } from "./incremental-evidence";
 import { DIFF_OPTIONS, listChangedFiles } from "./inventory";
@@ -77,6 +77,7 @@ export async function createPrRiskEvidenceWorkspace(
       guidelinesSha,
     ],
     repo,
+    { timeoutMs: GIT_DOWNLOAD_TIMEOUT_MS },
   );
   const resolvedBase = await git(
     ["rev-parse", "--verify", `${baseSha}^{commit}`],
@@ -187,7 +188,9 @@ export async function createPrRiskEvidenceWorkspace(
         );
       }
     }
-    await git(["worktree", "add", "--detach", headTreeDir, headSha], repo);
+    await git(["worktree", "add", "--detach", headTreeDir, headSha], repo, {
+      timeoutMs: GIT_DOWNLOAD_TIMEOUT_MS,
+    });
     const hash = createHash("sha256")
       .update(headSha)
       .update("\0")
