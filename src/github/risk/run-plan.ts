@@ -1,4 +1,4 @@
-import type { ParsedCommand } from "../review/triggers/parse-command";
+import type { ParsedCommand } from "../../core/review/triggers/parse-command";
 
 export const RUN_MODES = ["auto", "review", "risk", "both"] as const;
 export type RunMode = (typeof RUN_MODES)[number];
@@ -53,17 +53,31 @@ const SCORED_PR_ACTIONS = [
  */
 export function resolveRunPlan(input: RunPlanInput): RunPlan {
   const prComment = input.eventName === "issue_comment" && input.isPR;
-  const command = prComment ? input.command?.command : undefined;
+  const written = prComment ? input.command?.command : undefined;
+  // A deleted comment still carries its body, which no longer asks for an
+  // assessment. The review's own trigger rules are left to read it.
+  const deleted = input.eventAction === "deleted";
+  const command = deleted ? undefined : written;
 
-  // Explicit requests run whatever the automatic settings say. Both already
-  // passed a write-access check: dispatch needs write access to start, and a
-  // comment's actor is checked before the plan is made.
-  if (command === "risk")
+  // Explicit requests. Both already passed a write-access check: dispatch
+  // needs write access to start, and a comment's actor is checked before the
+  // plan is made. A comment is honoured only where the workflow opted in to
+  // risk assessment; elsewhere tag mode answers that it is unavailable. A
+  // dispatch names risk_pr_number in the workflow file, which is its opt-in.
+  if (command === "risk" && input.automaticRisk)
     return {
       review: "off",
       risk: true,
       riskManual: true,
       reason: "@droid risk comment: risk assessment only, as a manual request",
+    };
+  if (written === "risk" && input.automaticRisk)
+    // Neither assessed nor answered as unavailable, which it is not.
+    return {
+      review: "off",
+      risk: false,
+      riskManual: false,
+      reason: "deleted @droid risk comment: nothing to do",
     };
   if (input.eventName === "workflow_dispatch" && input.riskPrNumber?.trim())
     return {

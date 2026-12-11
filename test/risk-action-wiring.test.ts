@@ -12,6 +12,7 @@ type Step = {
   shell?: string;
   run?: string;
   env?: Record<string, string>;
+  "continue-on-error"?: boolean;
 };
 
 function load(relativePath: string): Step[] {
@@ -88,6 +89,20 @@ describe.each(variants)(
       });
     });
 
+    // A token the job's environment provides is the caller's. Taken as the
+    // judge's, it would reach pull request code and then be revoked.
+    it("mints the judge's token itself, whatever token the job's environment provides", () => {
+      const token = step("token");
+      if (p) {
+        // The full action starts its script from an empty environment.
+        expect(token.run).toContain("/usr/bin/env -i \\\n");
+        expect(token.run).not.toContain("OVERRIDE_GITHUB_TOKEN");
+      } else {
+        expect(token.env?.OVERRIDE_GITHUB_TOKEN).toBe("");
+        expect(token.env?.GITHUB_TOKEN_FILE).toBe("");
+      }
+    });
+
     it("drops the credentials that could mint a broader token before the judge starts", () => {
       const assess = step("assess");
       if (!p) expect(assess.run).toContain("src/entrypoints/risk-assess.ts");
@@ -107,9 +122,7 @@ describe.each(variants)(
 
     it("gives the judge step the minted read token and never a token of the caller's", () => {
       const env = step("assess").env ?? {};
-      expect(env.GH_TOKEN).toBe(
-        `\${{ steps.${p}token.outputs.github_token || (steps.${p}token.outputs.use_workflow_token == 'true' && github.token) || '' }}`,
-      );
+      expect(env.GH_TOKEN).toBe(`\${{ steps.${p}token.outputs.github_token }}`);
       expect(env.GITHUB_TOKEN).toBeUndefined();
       for (const value of Object.values(env)) {
         expect(value).not.toContain("secrets.");
@@ -205,6 +218,33 @@ describe.each(variants)(
       }
     });
 
+    it("lets no setup step of the judge fail the job: the assess and settle steps report it", () => {
+      const install = steps.find((candidate) =>
+        candidate.name?.startsWith("Install Droid CLI"),
+      );
+      expect(install?.["continue-on-error"]).toBe(true);
+      // The full action's token step also checks its frozen script, which
+      // must stay fatal, so only the mint itself is softened there.
+      if (p) {
+        expect(step("token")["continue-on-error"]).toBeUndefined();
+        expect(step("token").run).toMatch(
+          /run "\$TRUSTED_TAIL_PATH" \\\n\s*\|\| echo "::warning /,
+        );
+      } else {
+        expect(step("token")["continue-on-error"]).toBe(true);
+      }
+    });
+
+    it("tells the assess step whether this run's own Droid CLI was installed", () => {
+      const install = steps.find((candidate) =>
+        candidate.name?.startsWith("Install Droid CLI"),
+      );
+      expect(install?.id).toBe(`${p}droid`);
+      expect(step("assess").env?.RISK_DROID_INSTALL_OUTCOME).toBe(
+        `\${{ steps.${p}droid.outcome }}`,
+      );
+    });
+
     it("installs and runs nothing of the judge unless Factory asked for one", () => {
       const afterBegin = steps.slice(steps.indexOf(step("begin")) + 1);
       expect(afterBegin.length).toBeGreaterThan(0);
@@ -231,7 +271,6 @@ describe("risk assessment inside the full action", () => {
     RISK_ASSESSMENT: "${{ inputs.risk_assessment }}",
     RUN_MODE: "${{ inputs.run }}",
     RISK_PR_NUMBER: "${{ inputs.risk_pr_number }}",
-    RISK_DRY_RUN: "${{ inputs.risk_dry_run }}",
   };
 
   it("runs only when prepare's run plan asks for an assessment", () => {
@@ -346,6 +385,19 @@ describe("risk assessment inside the full action", () => {
     );
   });
 
+  it("gives every risk step the risk key, falling back to the review's", () => {
+    const keyed = risk.filter((candidate) => candidate.env?.FACTORY_API_KEY);
+    expect(keyed.map((candidate) => candidate.name)).toEqual([
+      "Ask Factory whether to assess risk",
+      "Assess PR risk",
+      "Report risk result to Factory",
+    ]);
+    for (const candidate of keyed)
+      expect(candidate.env?.FACTORY_API_KEY).toBe(
+        "${{ inputs.risk_factory_api_key || inputs.factory_api_key }}",
+      );
+  });
+
   it("installs its own Droid CLI instead of reusing the review's", () => {
     const install = risk.find(
       (candidate) => candidate.name === "Install Droid CLI for the risk judge",
@@ -410,47 +462,34 @@ describe("what the review read, passed between two steps", () => {
   );
 });
 
-// Factory reads the risk settings from the workflow file at the commit the
-// OIDC token names, so a default here or a step that reads one would look
-// like it configures the assessment while Factory never sees it.
-describe("risk settings Factory reads from the workflow file", () => {
-  type Declared = {
-    inputs?: Record<string, { required?: boolean; default?: string }>;
-  };
-  const declared = (relativePath: string): Declared =>
+// Factory does not read risk settings from the workflow, so an input for
+// one would look like it configures the assessment while nothing reads it.
+describe("risk settings", () => {
+  const declared = (
+    relativePath: string,
+  ): { inputs?: Record<string, unknown> } =>
     parse(readFileSync(join(import.meta.dir, "..", relativePath), "utf8"));
-  const settings = [
-    "enabled",
-    "approve_pr",
-    "approve_risk_level",
-    "disabled_paths",
-    "shadow_paths",
-    "max_changed_lines",
-    "max_changed_files",
-    "over_size",
-    "skip_when_human_approved",
-    "rules",
-  ];
 
   it.each([
     { file: "risk/action.yml", prefix: "" },
     { file: "action.yml", prefix: "risk_" },
-  ])(
-    "$file declares each one without a default and never reads it",
-    ({ file, prefix }) => {
-      const action = declared(file);
-      const steps = JSON.stringify(load(file));
-      for (const setting of settings) {
-        const name = prefix + setting;
-        expect(action.inputs?.[name]).toMatchObject({
-          required: false,
-          default: "",
-        });
-        expect(steps).not.toContain(`inputs.${name} `);
-        expect(steps).not.toContain(`inputs.${name}}`);
-      }
-    },
-  );
+  ])("$file declares no input for one", ({ file, prefix }) => {
+    const names = Object.keys(declared(file).inputs ?? {});
+    expect(names.length).toBeGreaterThan(0);
+    for (const setting of [
+      "enabled",
+      "approve_pr",
+      "approve_risk_level",
+      "disabled_paths",
+      "shadow_paths",
+      "max_changed_lines",
+      "max_changed_files",
+      "over_size",
+      "skip_when_human_approved",
+      "rules",
+    ])
+      expect(names).not.toContain(prefix + setting);
+  });
 });
 
 describe("inputs that choose what runs", () => {
@@ -470,6 +509,13 @@ describe("inputs that choose what runs", () => {
   });
 
   // An empty default is how prepare tells an unset alias from an explicit one.
+  it("declares risk_factory_api_key as optional, so the review's key is the default", () => {
+    expect(inputs.risk_factory_api_key).toMatchObject({
+      required: false,
+      default: "",
+    });
+  });
+
   it("keeps risk_assessment as a deprecated alias that defaults to unset", () => {
     expect(inputs.risk_assessment).toMatchObject({
       required: false,

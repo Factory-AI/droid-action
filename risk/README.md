@@ -1,8 +1,8 @@
 # Droid PR risk assessment
 
-> Internal and experimental. The inputs, outputs and behavior of this
-> sub-action can change without notice, and Factory only answers it for
-> repositories and workflows it has been set up to trust.
+> Preview. The inputs, outputs and behavior of this sub-action can change
+> without notice, and Factory only answers it for repositories and workflows
+> it has been set up to trust.
 
 This sub-action asks Factory whether a pull request should be risk-assessed,
 runs the judge Factory serves against the pull request's exact head commit,
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: Factory-AI/droid-action/risk@dev-internal
+      - uses: Factory-AI/droid-action/risk@main
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           pr_number: ${{ inputs.pr_number }}
@@ -120,7 +120,7 @@ When the action runs after a review step in the same job, pass that step's
 conclusion so Factory can tell whether the pull request is ready to assess:
 
 ```yaml
-- uses: Factory-AI/droid-action/risk@dev-internal
+- uses: Factory-AI/droid-action/risk@main
   if: ${{ !cancelled() }}
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
@@ -132,41 +132,11 @@ reads them, and ignores them when they are passed.
 
 ## Risk settings
 
-The step's own inputs say whether Factory assesses and approves:
-
-```yaml
-- uses: Factory-AI/droid-action/risk@dev-internal
-  with:
-    factory_api_key: ${{ secrets.FACTORY_API_KEY }}
-    approve_pr: true
-    approve_risk_level: medium
-    disabled_paths: |
-      infra/**
-      **/*.sql
-    shadow_paths: |
-      docs/**
-```
-
-Factory reads these from the workflow file itself, at the commit that
-GitHub's OIDC token names for the run, and never from what the runner passes
-in. A pull request that edits the workflow therefore cannot change the
-settings that judge it; the base branch's copy of the file governs. The
-action does not read the inputs, and they have no defaults: an input not
-written in the file is not set.
-
-- Write each value as a literal. A value holding an expression (`${{ }}`)
-  makes the settings invalid, and Factory does not approve the pull request.
-- Factory also refuses to approve when it cannot read the workflow file, when
-  the file has no risk step, or when the run came from a reusable workflow in
-  another repository.
-- `disabled_paths` and `shadow_paths` take one glob per line. A pull request
-  touching a disabled path is not assessed; one touching a shadow path is
-  assessed but never approved.
-- `rules` takes path rules in the format of the `rules` key of
-  `.factory/review.yaml`, for anything the other inputs cannot express.
-- While a repository still has risk rules in `.factory/review.yaml`, Factory
-  combines them with these inputs and the stricter setting wins. The pull
-  request comment then notes that the `review.yaml` rules are deprecated.
+The action has no inputs for risk settings. Whether Factory assesses a pull
+request, and whether it may approve it, is decided by Factory from the risk
+rules under the `rules` key of `.factory/review.yaml`, which it reads itself.
+A pull request therefore cannot change the settings that judge it by editing
+the workflow.
 
 ## Bundled with the review
 
@@ -174,7 +144,7 @@ The full action runs the same steps after its review when
 `automatic_risk_assessment` is `true`, so one step does both:
 
 ```yaml
-- uses: Factory-AI/droid-action@dev-internal
+- uses: Factory-AI/droid-action@main
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
     automatic_review: true
@@ -182,8 +152,8 @@ The full action runs the same steps after its review when
 ```
 
 Its `run` input chooses, per event, whether the step reviews, assesses or
-both, and an `@droid risk` comment or a dispatch with `risk_pr_number`
-always runs a manual assessment. The root README's "Risk assessment and run
+both; an `@droid risk` comment there, or a dispatch with `risk_pr_number`,
+runs a manual assessment. The root README's "Risk assessment and run
 modes" section has the table. `risk_assessment` is the deprecated name of
 `automatic_risk_assessment`.
 
@@ -200,11 +170,11 @@ request, that pull request is the one assessed.
 
 The inputs are this sub-action's with a `risk_` prefix: `risk_pr_number`,
 `risk_api_base_url`, `risk_judge_api_base_url`, `risk_dry_run`,
-`risk_manual`, and the [risk settings](#risk-settings) (`risk_approve_pr`,
-`risk_disabled_paths` and so on), which Factory reads from the full action's
-step in the same way. They apply whatever `automatic_risk_assessment` says:
-turning automatic runs off still leaves manual ones, which use them too.
-`factory_api_key` is shared with the review and there
+`risk_manual`. They apply whatever `automatic_risk_assessment` says: turning
+automatic runs off still leaves manual ones, which use them too.
+`factory_api_key` is shared with the review unless
+`risk_factory_api_key` is set, which only the risk steps use (for a
+`risk_api_base_url` that does not accept the review's key). There
 is no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs are
 `risk_action`, `risk_outcome` and `risk_head_sha`. Everything else on this
 page applies unchanged.
@@ -214,38 +184,31 @@ request of a `workflow_run` event, or from `pr_number`.
 
 ## Inputs
 
-| Input                      | Required | Default                       | Description                                                                                                     |
-| -------------------------- | -------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `factory_api_key`          | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.                               |
-| `pr_number`                | no       | the event's pull request      | Pull request to assess.                                                                                         |
-| `review_outcome`           | no       |                               | Conclusion of the review step that ran before this one: `success`, `failure`, `cancelled` or `skipped`.         |
-| `review_base_sha`          | no       |                               | Deprecated; Factory no longer reads it.                                                                         |
-| `review_has_rules`         | no       |                               | Deprecated; Factory no longer reads it.                                                                         |
-| `enabled`                  | no       |                               | Risk setting. `false` turns the assessment off.                                                                 |
-| `approve_pr`               | no       |                               | Risk setting. Whether Factory may approve.                                                                      |
-| `approve_risk_level`       | no       |                               | Risk setting. Highest risk level Factory approves: `low` or `medium`.                                           |
-| `disabled_paths`           | no       |                               | Risk setting. Globs, one per line, that turn the assessment off.                                                |
-| `shadow_paths`             | no       |                               | Risk setting. Globs, one per line, that are assessed but never approved.                                        |
-| `max_changed_lines`        | no       |                               | Risk setting. Most changed lines an approved pull request may have.                                             |
-| `max_changed_files`        | no       |                               | Risk setting. Most changed files an approved pull request may have.                                             |
-| `over_size`                | no       |                               | Risk setting. What Factory does with a pull request over either size cap.                                       |
-| `skip_when_human_approved` | no       |                               | Risk setting. Whether Factory skips assessing a pull request a human has approved: `auto`, `always` or `never`. |
-| `rules`                    | no       |                               | Risk setting. Path rules in the format of `.factory/review.yaml`'s `rules` key.                                 |
-| `api_base_url`             | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests.                                                    |
-| `judge_api_base_url`       | no       | the Droid CLI's default       | Factory API host for the judge session only.                                                                    |
-| `dry_run`                  | no       | `false`                       | Tells Factory this is a dry run. A dry run can also run without `id-token: write`.                              |
-| `manual`                   | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                                 |
+| Input                | Required | Default                       | Description                                                                                             |
+| -------------------- | -------- | ----------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.                       |
+| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                                 |
+| `review_outcome`     | no       |                               | Conclusion of the review step that ran before this one: `success`, `failure`, `cancelled` or `skipped`. |
+| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
+| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
+| `api_base_url`       | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests.                                            |
+| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only.                                                            |
+| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                                 |
+| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                         |
 
 ## Outputs
 
-| Output     | Description                                                                                                                                             |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                           |
-| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `stale_head`, `skipped`, `unknown`, or `failed` when the result could not be reported. |
-| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                            |
+| Output     | Description                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                                                         |
+| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `stale_head`, `skipped`, `unknown`, or `failed` when Factory could not be asked or the result could not be reported. |
+| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                                                          |
 
-The step fails when the outcome is `unavailable` or the result could not be
-reported. `stale_head` means the pull request moved on while it was being
+A risk assessment never fails the job. When the outcome is `unavailable`, or
+`failed` because Factory could not be asked or the result could not be
+reported, the step passes with a warning; read `outcome` to act on it. The
+one exception is a frozen script that is missing or was changed, which
+fails the step. `stale_head` means the pull request moved on while it was being
 judged; nothing is published and the run for the newer head owns the result.
 `skipped` means Factory took the report and published nothing; the step
 passes and the job log gives Factory's reason.
@@ -299,9 +262,9 @@ present.
 
 ## Dry runs
 
-`dry_run: true` is passed to Factory with every request. A dry run may run in
-a job without `id-token: write`; the judge then reads GitHub with the
-workflow token instead of a minted one.
+`dry_run: true` is passed to Factory with every request. A dry run needs
+`id-token: write` like any other run: the judge only runs with the read-only
+token minted for it, never with the job's workflow token.
 
 ## When no verdict is produced
 

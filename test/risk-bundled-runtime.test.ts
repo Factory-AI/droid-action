@@ -248,7 +248,7 @@ describe("full action risk steps before the judge", () => {
     });
   }
 
-  it("lets a dry run without OIDC read with the workflow token, running nothing", async () => {
+  it("gives a dry run without OIDC no token of the job's, running nothing", async () => {
     const work = await mkdtemp(join(dir, "work-"));
     const outputPath = join(work, "output");
     await writeFile(outputPath, "");
@@ -258,10 +258,41 @@ describe("full action risk steps before the judge", () => {
       GITHUB_OUTPUT: outputPath,
     });
 
+    expect(result.exit).toBe(1);
+    expect(await readFile(outputPath, "utf8")).toBe("");
+    expect(await exists(sentinel)).toBe(false);
+  });
+
+  it("warns, and passes the step, when the frozen token script runs but mints nothing", async () => {
+    const { env } = await beginEnv(bindingsFor("risk_token"));
+
+    const result = await runStep(step("risk_token"), {
+      ...env,
+      RISK_DRY_RUN: "false",
+    });
+
     expect(result.exit).toBe(0);
-    expect(await readFile(outputPath, "utf8")).toBe(
-      "use_workflow_token=true\n",
+    expect(result.stdout).toContain(
+      "::warning title=Risk assessment: no read token::",
     );
+    // The token script retries before it gives up.
+  }, 60_000);
+
+  it("assesses through the frozen bundle, and leaves a result even when there is no plan", async () => {
+    const { env } = await beginEnv(bindingsFor("risk_assess"));
+
+    const result = await runStep(step("risk_assess"), {
+      ...env,
+      GITHUB_WORKSPACE: dir,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+    });
+
+    expect(result.exit).toBe(0);
+    expect(JSON.parse(await readFile(env.RISK_RESULT_PATH, "utf8"))).toEqual({
+      result: { status: "failed", reason: "plan_unreadable" },
+    });
+    expect(received).toEqual([]);
     expect(await exists(sentinel)).toBe(false);
   });
 });

@@ -375,7 +375,7 @@ jobs:
 
 ## Risk assessment and run modes
 
-On `Factory-AI/droid-action@dev-internal`, the same step can assess the pull request's risk after its review. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+Preview: the same step can assess the pull request's risk after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
 Set `automatic_risk_assessment: true` to assess automatically. The `run` input then chooses what the step does on each event. It defaults to `auto`:
 
@@ -401,10 +401,10 @@ The other values of `run` apply only when `automatic_risk_assessment` is `true`:
 
 Without `automatic_risk_assessment`, the step reviews exactly as it always has and assesses nothing on its own.
 
-**Manual requests always run.** Two requests run a risk assessment, and nothing else, whatever `automatic_risk_assessment` and `run` say:
+**Manual requests.** Two requests run a risk assessment and nothing else, whatever `run` says:
 
-- an `@droid risk` comment on a pull request, from someone with write access;
-- a `workflow_dispatch` that sets `risk_pr_number`.
+- an `@droid risk` comment on a pull request, from someone with write access, where `automatic_risk_assessment` is `true`. Elsewhere the comment gets a one-line reply that risk assessment isn't available in the workflow;
+- a `workflow_dispatch` that sets `risk_pr_number`, whatever `automatic_risk_assessment` says.
 
 Factory treats both as explicit requests to assess. `@droid risk` in a pull request description is not a request.
 
@@ -417,6 +417,10 @@ The step's outputs report what Factory decided: `risk_action`, `risk_outcome` an
 ## Authentication
 
 Droid needs two separate kinds of access: permission to run Droid, and permission to post on your pull requests. You set them up independently.
+
+For built-in GitHub reviews, finding questions and fixes, PR description generation, and the optional PR comment-list tool, Droid only passes comment text to the model when it can verify the author's current write-or-higher access to the target repository or verify the Factory Droid bot's GitHub.com identity. If verification is unavailable, the comment is omitted. This does not change who can trigger Droid, and does not apply to custom prompts or tools that fetch comments separately.
+
+Custom GitHub Apps and GitHub Enterprise Server do not have an automatic own-bot exception. Droid can still associate verified replies with a finding thread when it cannot verify the original comment's author, but it does not pass the original comment text to the model.
 
 ### 1. Factory API key (run Droid)
 
@@ -712,3 +716,4 @@ Exact model IDs are also accepted, but they never upgrade on their own, so revie
 - Verify that the workflow file and repository allow the GitHub App to run (branch protections can block bots).
 - Automatic security reviews are deduplicated per PR to reduce duplicate scans; use `@droid security` explicitly if you need to re-run.
 - Need more detail? Start with the [Setup Guide](./docs/setup.md) or [FAQ](./docs/faq.md).
+- Release tags are signed. [Releasing](./docs/releasing.md) explains how to verify one and how releases are cut.

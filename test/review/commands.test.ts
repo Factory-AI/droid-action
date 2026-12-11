@@ -117,6 +117,26 @@ describe("review UX command grammar", () => {
     });
     expect(appTokenPermissionsFor(comment).contents).toBe("write");
   });
+  test("a description's @droid risk yields to the command beside it, as free text does", () => {
+    const described = (body: string) =>
+      extractCommandFromContext(
+        createMockContext({
+          eventName: "pull_request",
+          isPR: true,
+          payload: { pull_request: { body } } as any,
+        }),
+      )?.command;
+    expect(described("@droid risk\n\n@droid review")).toBe("review");
+    expect(described("@droid\n\n@droid risk")).toBe("default");
+    expect(described("@droid risk\n\n@droid")).toBe("default");
+    expect(described("@droid risk")).toBe("unknown");
+    const comment = createMockContext({
+      eventName: "issue_comment",
+      isPR: true,
+      payload: { comment: { body: "@droid risk\n\n@droid review" } } as any,
+    });
+    expect(extractCommandFromContext(comment)?.command).toBe("risk");
+  });
   test("free text becomes a question only in a review comment", () => {
     const context = createMockContext({
       eventName: "pull_request_review_comment",

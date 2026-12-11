@@ -5,7 +5,7 @@ import {
   RUN_MODES,
   type RunPlan,
   type RunPlanInput,
-} from "../src/core/risk/run-plan";
+} from "../src/github/risk/run-plan";
 import {
   parseDroidCommand,
   type ParsedCommand,
@@ -134,6 +134,17 @@ describe("resolveRunPlan with automatic_risk_assessment and run: auto", () => {
       prComment("@droid risk", { eventName: "pull_request_review_comment" }),
       REVIEW_ONLY,
     ],
+    // A deleted comment asks for no assessment; the review's rules still read it.
+    [
+      "a deleted @droid risk on a PR",
+      prComment("@droid risk", { eventAction: "deleted" }),
+      { review: "off", risk: false, riskManual: false },
+    ],
+    [
+      "a deleted @droid review on a PR",
+      prComment("@droid review", { eventAction: "deleted" }),
+      REVIEW_ONLY,
+    ],
     ["workflow_dispatch with a PR number", dispatch("42"), MANUAL_RISK],
     ["workflow_dispatch without a PR number", dispatch(""), REVIEW_ONLY],
     ["workflow_dispatch with a blank PR number", dispatch("  "), REVIEW_ONLY],
@@ -247,6 +258,12 @@ describe("resolveRunPlan with automatic_risk_assessment and an explicit run", ()
     ],
     [
       "both",
+      "a deleted @droid review",
+      prComment("@droid review", { eventAction: "deleted" }),
+      { review: "manual", risk: false, riskManual: false },
+    ],
+    [
+      "both",
       "@droid review in a review thread",
       prComment("@droid review", { eventName: "pull_request_review_comment" }),
       { review: "manual", risk: false, riskManual: false },
@@ -263,23 +280,53 @@ describe("resolveRunPlan with automatic_risk_assessment and an explicit run", ()
 });
 
 describe("manual requests", () => {
-  const requests: Array<[string, Omit<RunPlanInput, "automaticRisk" | "run">]> =
+  const comments: Array<[string, Omit<RunPlanInput, "automaticRisk" | "run">]> =
     [
       ["@droid risk on a PR", prComment("@droid risk")],
       ["@DROID RISK. on a PR", prComment("@DROID RISK.")],
-      ["workflow_dispatch with a PR number", dispatch("17")],
     ];
-  const cases = requests.flatMap(([name, event]) =>
-    RUN_MODES.flatMap((run) =>
-      [true, false].map(
-        (automaticRisk) => [name, run, automaticRisk, event] as const,
+  const modes = (
+    requests: typeof comments,
+    automatic: boolean[],
+  ): Array<
+    readonly [string, RunPlanInput["run"], boolean, (typeof comments)[0][1]]
+  > =>
+    requests.flatMap(([name, event]) =>
+      RUN_MODES.flatMap((run) =>
+        automatic.map(
+          (automaticRisk) => [name, run, automaticRisk, event] as const,
+        ),
       ),
+    );
+
+  it.each([
+    ...modes(comments, [true]),
+    ...modes(
+      [["workflow_dispatch with a PR number", dispatch("17")]],
+      [true, false],
     ),
-  );
-  it.each(cases)(
+  ])(
     "%s with run: %s and automatic_risk_assessment %p is a manual risk-only run",
     (_name, run, automaticRisk, event) => {
       expect(plan(automaticRisk, run, event)).toMatchObject(MANUAL_RISK);
+    },
+  );
+
+  it.each([...RUN_MODES])(
+    "a deleted @droid risk comment with run: %s is no request, and nothing reviews or answers it",
+    (run) => {
+      expect(
+        plan(true, run, prComment("@droid risk", { eventAction: "deleted" })),
+      ).toMatchObject({ review: "off", risk: false, riskManual: false });
+    },
+  );
+
+  // A workflow that never opted in to risk assessment must not start one
+  // because someone commented.
+  it.each(modes(comments, [false]))(
+    "%s with run: %s is not a request where automatic_risk_assessment is off",
+    (_name, run, automaticRisk, event) => {
+      expect(plan(automaticRisk, run, event)).toMatchObject(REVIEW_ONLY);
     },
   );
 });
@@ -322,6 +369,7 @@ for (const eventName of [
     "closed",
     "edited",
     "created",
+    "deleted",
   ])
     for (const isPR of [true, false])
       for (const isDraft of [true, false])
@@ -348,13 +396,15 @@ describe("properties over every input combination", () => {
     expect(EVENTS.length).toBeGreaterThan(1000);
   });
 
-  it("makes risk manual only for a dispatch with a PR number or an @droid risk comment on a PR", () => {
+  it("makes risk manual only for a dispatch with a PR number or, where risk is opted in, an @droid risk comment on a PR", () => {
     for (const event of EVENTS)
       for (const run of RUN_MODES)
         for (const automaticRisk of [true, false]) {
           const requested =
             (event.eventName === "workflow_dispatch" && !!event.riskPrNumber) ||
-            (event.eventName === "issue_comment" &&
+            (automaticRisk &&
+              event.eventName === "issue_comment" &&
+              event.eventAction !== "deleted" &&
               event.isPR &&
               event.command?.command === "risk");
           const result = plan(automaticRisk, run, event);
@@ -371,10 +421,7 @@ describe("properties over every input combination", () => {
   it("keeps today's review-only behavior without the flag or a manual request", () => {
     for (const event of EVENTS) {
       const requested =
-        (event.eventName === "workflow_dispatch" && !!event.riskPrNumber) ||
-        (event.eventName === "issue_comment" &&
-          event.isPR &&
-          event.command?.command === "risk");
+        event.eventName === "workflow_dispatch" && !!event.riskPrNumber;
       if (requested) continue;
       for (const run of RUN_MODES)
         expect({ event, run, plan: plan(false, run, event) }).toMatchObject({

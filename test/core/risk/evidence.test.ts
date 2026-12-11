@@ -18,12 +18,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { removeCheckoutCredentials } from "../../../src/core/risk/evidence/credentials";
+import { gitEnvironment } from "../../../src/core/risk/evidence/git";
 import {
   createPrRiskEvidenceWorkspace,
-  gitEnvironment,
-  removeCheckoutCredentials,
   removePrRiskEvidenceWorkspace,
-} from "../../../src/core/risk/evidence";
+} from "../../../src/core/risk/evidence/workspace";
 import type { PrRiskEvidenceWorkspace } from "../../../src/core/risk/types";
 import { commit, createOriginAndCheckout, git, pullRequest } from "./fixtures";
 

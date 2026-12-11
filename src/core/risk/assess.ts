@@ -1,10 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pickEnv } from "../../utils/env";
+import {
+  redactDeep,
+  secretValuesFromEnv,
+} from "../../utils/redact-credentials";
+import { removeCheckoutCredentials } from "./evidence/credentials";
 import {
   createPrRiskEvidenceWorkspace,
-  removeCheckoutCredentials,
   removePrRiskEvidenceWorkspace,
-} from "./evidence";
+} from "./evidence/workspace";
 import {
   buildJudgeEnvironment,
   runPrRiskJudge,
@@ -12,6 +17,7 @@ import {
 } from "./judge";
 import { rerunCitedChecks } from "./checks";
 import { describeFailure } from "./plan";
+import type { PrRiskVerdict } from "./verdict";
 import {
   RiskError,
   failureReason,
@@ -221,7 +227,7 @@ async function finishJudgment(
         listedFiles: snapshot.files.length,
         attempts: [first, ...rest],
         durationMs: Date.now() - startedAt,
-        verdict: { ...verdict },
+        verdict: redactVerdict(verdict, { ...env, GH_TOKEN: token }),
         ...(incremental
           ? {
               mode: evidence.incremental ? "incremental" : "full",
@@ -250,6 +256,25 @@ async function finishJudgment(
     };
   }
 }
+
+/**
+ * The judge's answer without the job's credentials. The session holds the
+ * Factory key and the read token and runs pull request code, which can get
+ * them quoted in an answer that Factory then publishes.
+ */
+function redactVerdict(
+  verdict: PrRiskVerdict,
+  env: NodeJS.ProcessEnv,
+): Record<string, unknown> {
+  const secrets = secretValuesFromEnv(undefined, env);
+  return Object.fromEntries(
+    Object.entries(verdict).map(([key, value]) => [
+      key,
+      redactDeep(value, secrets),
+    ]),
+  );
+}
+
 /** The installed CLI's version, or undefined when it cannot be asked. */
 export async function readDroidCliVersion(
   droidBinary = "droid",
@@ -258,10 +283,7 @@ export async function readDroidCliVersion(
   try {
     const { stdout } = await execFileAsync(droidBinary, ["--version"], {
       timeout: 15_000,
-      env: {
-        ...(env.PATH ? { PATH: env.PATH } : {}),
-        ...(env.HOME ? { HOME: env.HOME } : {}),
-      },
+      env: pickEnv(env, ["PATH", "HOME"]),
     });
     return stdout.trim().split("\n")[0]?.trim() || undefined;
   } catch {
