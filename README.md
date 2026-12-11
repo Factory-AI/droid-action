@@ -417,6 +417,10 @@ The step's outputs report what Factory decided: `risk_action`, `risk_outcome` an
 
 Droid needs two separate kinds of access: permission to run Droid, and permission to post on your pull requests. You set them up independently.
 
+For built-in GitHub reviews, finding questions and fixes, PR description generation, and the optional PR comment-list tool, Droid only passes comment text to the model when it can verify the author's current write-or-higher access to the target repository or verify the Factory Droid bot's GitHub.com identity. If verification is unavailable, the comment is omitted. This does not change who can trigger Droid, and does not apply to custom prompts or tools that fetch comments separately.
+
+Custom GitHub Apps and GitHub Enterprise Server do not have an automatic own-bot exception. Droid can still associate verified replies with a finding thread when it cannot verify the original comment's author, but it does not pass the original comment text to the model.
+
 ### 1. Factory API key (run Droid)
 
 Droid runs using your Factory API key. Create one at [app.factory.ai/settings/api-keys](https://app.factory.ai/settings/api-keys) and save it as a `FACTORY_API_KEY` secret in your repository or organization. Pass it to the action on every run:
