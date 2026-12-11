@@ -417,10 +417,6 @@ needs and the files they write. Notable differences from the CI template:
   `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that git
   process sees, never in the clone's config.
 - `validate` never receives `GITLAB_TOKEN`.
-- `after` can be retried. Attempts for one `RUNNER_TEMP` run one at a
-  time, so overlapping retries post the review once; an attempt waits up to
-  `GITLAB_AFTER_LOCK_WAIT_SECONDS` (default 900) for another to finish and
-  fails without posting if it does not.
 - Only review commands run. `@droid fix`, `@droid fill` and questions get a
   reply explaining that hosted runs review only.
 - Events from the configured bot (`DROID_BOT_LOGIN`) are skipped, and other
