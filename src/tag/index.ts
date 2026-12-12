@@ -285,6 +285,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      showme: commandContext?.showme,
       commentTrust,
     });
   }
@@ -300,6 +301,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      showme: commandContext?.showme,
       commentTrust,
     });
   }
@@ -366,6 +368,7 @@ export async function prepareTagExecution({
       runType,
       fullReview: commandContext?.fullReview,
       focus: commandContext?.focus,
+      showme: commandContext?.showme,
       commentTrust,
     });
   }

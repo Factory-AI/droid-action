@@ -321,7 +321,13 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
     line: undefined,
     title: undefined,
     body: undefined,
-    finding: { ...finding, state: item.state },
+    // Only the visible inline comment shows the fix outline.
+    finding: {
+      ...finding,
+      fix_markdown: undefined,
+      fix_lines: undefined,
+      state: item.state,
+    },
   };
 }
 

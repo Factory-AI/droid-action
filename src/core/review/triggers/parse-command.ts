@@ -20,6 +20,8 @@ export interface ParsedCommand {
   location: "body" | "comment";
   timestamp?: string | null;
   fullReview?: boolean;
+  /** `@droid review --showme`: a review with prose findings and fix outlines. */
+  showme?: boolean;
   focus?: string;
   text?: string;
 }
@@ -177,14 +179,16 @@ function parseMentions(text: string): ParsedMention[] {
     }
     if (name === "review") {
       const fullReview = /(?:^|\s)--full(?:$|[\s.!?,;:])/i.test(args);
-      const fullFlags = /(?:^|\s)--full(?=$|[\s.!?,;:])(?:[.!?,;:](?=$))?/gi;
-      if (/(?:^|\s)--\S+/.test(args.replace(fullFlags, " ")))
+      const showme = /(?:^|\s)--showme(?:$|[\s.!?,;:])/i.test(args);
+      const reviewFlags =
+        /(?:^|\s)--(?:full|showme)(?=$|[\s.!?,;:])(?:[.!?,;:](?=$))?/gi;
+      if (/(?:^|\s)--\S+/.test(args.replace(reviewFlags, " ")))
         return {
           fallback: false,
           command: { ...base, command: "unknown", text: originalTail },
         };
       let originalArgs = text.slice(mentionEnd + prefixLength, end);
-      for (const flag of [...args.matchAll(fullFlags)].reverse()) {
+      for (const flag of [...args.matchAll(reviewFlags)].reverse()) {
         originalArgs =
           originalArgs.slice(0, flag.index) +
           " " +
@@ -197,6 +201,7 @@ function parseMentions(text: string): ParsedMention[] {
           ...base,
           raw,
           command: "review",
+          ...(showme ? { showme: true } : {}),
           ...(fullReview ? { fullReview: true } : {}),
           ...(focus ? { focus } : {}),
         },
