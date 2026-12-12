@@ -60,6 +60,7 @@ import {
   reconcileFindings,
 } from "../../src/core/review/incremental";
 import { retryWithBackoff } from "../../src/utils/retry";
+import * as lifecycleOps from "../../src/github/operations/review-lifecycle";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -512,6 +513,89 @@ describe("review lifecycle production boundaries", () => {
         expect(decodeReviewState(f.body())?.closedDropped).toBe(true);
       },
     );
+  });
+  describe("when the post step throws after validation", () => {
+    const lastCheck = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input;
+    // The steps after the post step reload the lifecycle from disk.
+    const finalize = async (
+      f: ReturnType<typeof fixture>,
+      post: Promise<unknown>,
+    ) => {
+      process.env.REVIEW_PHASE = "finalize";
+      process.env.DROID_SUCCESS = "false";
+      process.env.DROID_POST_ERROR_MESSAGE = String(
+        await post.catch((error) => error.message),
+      );
+      await lifecyclePhase({ octokit: f.octokit });
+    };
+    // A directory where the results file goes fails its write after the
+    // inline review was posted and before the review is finished.
+    const failResultsWrite = () => {
+      process.env.REVIEW_POST_RESULTS_PATH = directory;
+    };
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run whose post step threw under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        await f.prepare();
+        failResultsWrite();
+        const post = f.post([
+          { status: "approved", comment: finding({ id: "f-new" }) },
+        ]);
+        await expect(post).rejects.toThrow("EISDIR");
+        await finalize(f, post);
+        expect(lastCheck(f)).toMatchObject({ status: "completed", conclusion });
+        expect(f.body()).toContain("Droid couldn't finish this review.");
+        expect(f.body()).toContain("EISDIR");
+      },
+    );
+    it("leaves a finished review as it is when the post step throws afterwards", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      process.env.FAIL_ON_SEVERITY = "P1";
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(core, "setOutput").mockImplementation((name) => {
+        if (name === "review_posted") throw new Error("output write failed");
+      });
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("output write failed");
+      const body = f.body();
+      await finalize(f, post);
+      expect(f.body()).toBe(body);
+      expect(body).not.toContain("Droid couldn't finish this review.");
+      expect(
+        f.calls.filter(
+          (call) =>
+            call.method === "checkUpdate" && call.input.status === "completed",
+        ),
+      ).toHaveLength(1);
+      expect(lastCheck(f)).toMatchObject({ conclusion: "failure" });
+    });
+    it("still fails with the original error when the failed review cannot be finished", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      failResultsWrite();
+      spyOn(lifecycleOps, "finishReviewLifecycle").mockRejectedValueOnce(
+        new Error("finish failed"),
+      );
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("EISDIR");
+      expect(core.warning).toHaveBeenCalledWith(
+        "Droid could not finish the failed review.",
+      );
+      await finalize(f, post);
+      expect(lastCheck(f)?.status).toBe("completed");
+    });
   });
   it("refuses attempt A after attempt B on the same workflow run and keeps B valid", async () => {
     const f = fixture([]);

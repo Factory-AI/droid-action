@@ -372,12 +372,30 @@ export async function postGitHubReview(options: {
 }
 
 export async function run(
+  options: Parameters<typeof postReview>[0] = {},
+): Promise<ReviewPostResults> {
+  const failed: { finish?: (error: string) => Promise<unknown> } = {};
+  try {
+    return await postReview(options, failed);
+  } catch (error) {
+    // The later steps reload the lifecycle without these findings, so a
+    // validated blocking finding would stop blocking the check. A run that
+    // is already completed is left as it is.
+    await failed.finish?.(errorMessage(error)).catch(() => {
+      core.warning("Droid could not finish the failed review.");
+    });
+    throw error;
+  }
+}
+
+async function postReview(
   options: {
     context?: ParsedGitHubContext;
     client?: GitHubReviewCreateClient;
     octokit?: Octokits;
     reviewSession?: ReviewSessionIdentity;
-  } = {},
+  },
+  failed: { finish?: (error: string) => Promise<unknown> },
 ): Promise<ReviewPostResults> {
   let context = options.context ?? parseGitHubContext();
   const target = options.context ? undefined : authoritativeReviewTarget();
@@ -483,6 +501,13 @@ export async function run(
   let unchangedSuggestions = 0;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
+    failed.finish = (error) =>
+      finishReviewLifecycle({
+        octokit,
+        run: lifecycle,
+        input: { state: "failed", findings },
+        error,
+      });
     await advanceReviewLifecycle({
       octokit,
       run: lifecycle,
@@ -500,19 +525,10 @@ export async function run(
     );
     // A dropped closed record comes back only from its thread, so without
     // the threads a dismissed finding raised again would be posted as new.
-    if (!listed && lifecycle.state.closedDropped) {
-      const error =
-        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.";
-      // Finish here: the finalizer never sees these findings, so a validated
-      // blocking finding would stop blocking the check.
-      await finishReviewLifecycle({
-        octokit,
-        run: lifecycle,
-        input: { state: "failed", findings },
-        error,
-      });
-      throw new Error(error);
-    }
+    if (!listed && lifecycle.state.closedDropped)
+      throw new Error(
+        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
+      );
     threads = listed ?? [];
     const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {
