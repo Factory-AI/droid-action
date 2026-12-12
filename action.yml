@@ -623,7 +623,7 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
 
     - name: Publish Droid command result
-      if: always() && (steps.prepare.outputs.command_mode == 'fix' || steps.prepare.outputs.command_mode == 'question')
+      if: always() && steps.prepare.outcome == 'success' && (steps.prepare.outputs.command_mode == 'fix' || steps.prepare.outputs.command_mode == 'question')
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -968,7 +968,8 @@ runs:
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_CANDIDATES_PATH: ${{ inputs.review_candidates_path }}
         DROID_COMMENT_ID: ${{ steps.prepare.outputs.droid_comment_id }}
-        REVIEW_DEPTH: ${{ fromJSON(steps.prepare.outputs.review_config_json).review_depth }}
+        # The runner evaluates step env even when the step will be skipped.
+        REVIEW_DEPTH: ${{ fromJSON(steps.prepare.outputs.review_config_json || '{}').review_depth }}
         REVIEW_MODEL: ${{ steps.prepare.outputs.review_model }}
         REASONING_EFFORT: ${{ steps.prepare.outputs.review_reasoning_effort != 'default' && steps.prepare.outputs.review_reasoning_effort || '' }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}

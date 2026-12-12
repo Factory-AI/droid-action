@@ -6,7 +6,6 @@
  */
 
 import * as core from "@actions/core";
-import { homedir } from "os";
 import path from "path";
 import {
   collectDebugArtifacts,
@@ -18,17 +17,23 @@ import {
 } from "../utils/redact-credentials";
 
 export function githubDebugArtifactSources(
-  home: string,
+  home: string | undefined,
   runnerTemp: string,
 ): DebugArtifactSource[] {
-  const factoryDir = path.join(home, ".factory");
-  // Only the CLI's logs and sessions: the rest of ~/.factory is configuration,
-  // and its mcp.json holds the GitHub token in each MCP server's env.
-  return [
-    { from: path.join(factoryDir, "logs"), to: "factory/logs" },
-    { from: path.join(factoryDir, "sessions"), to: "factory/sessions" },
-    { from: path.join(runnerTemp, "droid-prompts"), to: "droid-prompts" },
-  ];
+  const sources: DebugArtifactSource[] = [];
+  // A failed CLI setup can leave HOME unset. Do not substitute the account home.
+  if (home && path.isAbsolute(home)) {
+    const factoryDir = path.join(home, ".factory");
+    sources.push(
+      { from: path.join(factoryDir, "logs"), to: "factory/logs" },
+      { from: path.join(factoryDir, "sessions"), to: "factory/sessions" },
+    );
+  }
+  sources.push({
+    from: path.join(runnerTemp, "droid-prompts"),
+    to: "droid-prompts",
+  });
+  return sources;
 }
 
 export async function run(): Promise<void> {
@@ -39,10 +44,7 @@ export async function run(): Promise<void> {
 
   try {
     const result = await collectDebugArtifacts({
-      sources: githubDebugArtifactSources(
-        process.env.HOME || homedir(),
-        runnerTemp,
-      ),
+      sources: githubDebugArtifactSources(process.env.HOME, runnerTemp),
       outputDir,
       secrets: secretValuesFromEnv(GITHUB_CREDENTIAL_ENV_NAMES),
     });
