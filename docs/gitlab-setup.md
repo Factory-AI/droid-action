@@ -255,8 +255,9 @@ Each MR pipeline produces:
   a dismissal, not a claim that code was fixed.
 - **A Droid Review commit status**, pending/running during the review,
   successful for clean or nonblocking outcomes, and failed only when a
-  configured priority/security threshold blocks. Configure GitLab's merge
-  requirements to require this status if you want it to gate merging.
+  configured priority/security threshold blocks (or, in Factory-hosted runs,
+  when the run itself failed; see Platform differences). Configure GitLab's
+  merge requirements to require this status if you want it to gate merging.
 - **Lifecycle awards**: eyes while running and tada (hooray) when clean. A
   failed run gets no award; the review note explains the failure and links
   the job. Droid removes only its own lifecycle awards and
@@ -398,6 +399,37 @@ An additional trusted source-snapshot integration would be needed for
 automated fork commands; that route is not shipped or claimed here. Do not
 work around this by exposing target-project variables to untrusted forks.
 
+## Hosted runs (Factory GitLab triggers)
+
+Factory's hosted GitLab triggers run reviews outside GitLab CI through
+`gitlab/run-review.sh`, in three parts around a review session that the
+caller runs: `before` (prepare the review and check out the merge request
+head), `validate` (run the validator pass) and `after` (post the review and
+close it). The script's header comment documents the variables each part
+needs and the files they write. Notable differences from the CI template:
+
+- The script sets `GITLAB_HOSTED=true`. In that mode the entrypoints read
+  `GITLAB_*` variables (`GITLAB_API_URL`, `GITLAB_PROJECT_ID`,
+  `GITLAB_MR_IID`, `GITLAB_RUN_ID`, `GITLAB_ACTOR`...) and `REVIEW_JOB_URL`
+  instead of GitLab CI's predefined `CI_*` variables, which they ignore.
+- Fork and same-project merge requests take the same path: `before` fetches
+  `refs/merge-requests/<iid>/head` from the target project, waiting up to
+  `GITLAB_MR_REF_WAIT_SECONDS` (default 60) for it to reach
+  `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that git
+  process sees, never in the clone's config.
+- `validate` never receives `GITLAB_TOKEN`.
+- Only review commands run. `@droid fix`, `@droid fill` and questions get a
+  reply explaining that hosted runs review only.
+- Events from the configured bot (`DROID_BOT_LOGIN`) are skipped, and other
+  bots need to be listed in `ALLOWED_BOTS` (or `*`).
+- `REVIEW_STATUS_NAME` names the commit status (default `Droid Review`).
+  `FACTORY_SKIP_FORK_STATUS=true` skips the status on fork merge requests,
+  and `GITLAB_STATUS_SEND_REF=true` sends the merge request ref with it.
+- `before` exits 78 when there is nothing to review, including an event for
+  a head the merge request has moved on from; skip the session then.
+- The session's Factory profile, including any droid settings, is the
+  caller's to set up; hosted runs do not apply `DROID_SETTINGS`.
+
 ## Platform differences
 
 - GitLab has **commit statuses**, not GitHub check runs. It has no neutral
@@ -406,6 +438,10 @@ work around this by exposing target-project variables to untrusted forks.
   description; the rich sticky note carries counts, errors, and evidence.
   A review error is not a clean review. Only configured thresholds fail the
   status. Status/award permission failures warn and degrade.
+  Factory-hosted runs (`GITLAB_HOSTED=true`) have no CI job to show a failed
+  run, so a run that failed after GitLab accepted its first status ends with a
+  failed status; on a project with "Pipelines must succeed", that blocks
+  merging until the review is run again.
 - There is no GitHub review object or empty "reviewed" timeline entry to
   submit or rewrite as stale. GitLab discussions stay attached to their
   original diff versions; the sticky summary carries current/re-review state.

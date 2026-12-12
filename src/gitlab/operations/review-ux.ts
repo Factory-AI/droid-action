@@ -1,3 +1,4 @@
+import * as fs from "fs/promises";
 import { GitlabApiError, type GitlabClient } from "../api/client";
 import type { GitlabDiscussion, GitlabMr } from "../types";
 import {
@@ -17,6 +18,7 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
+import { isGitlabHosted } from "../context";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -167,6 +169,49 @@ export function stateOnlyNote(input: ReviewRenderInput): string {
   return renderReviewStateNote(input.reviewState);
 }
 
+/** The job id in GitLab's response to an accepted status write, else null. */
+function statusJobId(response: unknown): number | null {
+  const id =
+    response && typeof response === "object" && "id" in response
+      ? response.id
+      : undefined;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    ? id
+    : null;
+}
+
+/**
+ * Tells the hosted caller which job this run's statuses are on (see
+ * gitlab/run-review.sh), replacing the file only when the job changed.
+ */
+async function recordStatusWritten(id: number): Promise<void> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  if (!file) return;
+  const content = `${process.env.GITLAB_RUN_ID ?? ""}\n${id}\n`;
+  try {
+    if ((await fs.readFile(file, "utf8").catch(() => null)) === content) return;
+    await fs.writeFile(`${file}.tmp`, content);
+    await fs.rename(`${file}.tmp`, file);
+  } catch (error) {
+    console.warn(
+      `Could not write the status-written marker: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Whether the status-written marker names this run and a job. */
+export async function statusWrittenByThisRun(): Promise<boolean> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  const runId = process.env.GITLAB_RUN_ID;
+  if (!file || !runId) return false;
+  const content = await fs.readFile(file, "utf8").catch(() => "");
+  return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
+}
+
+/**
+ * Resolves the job id when GitLab accepted the status with one, else null.
+ * An accepted status also updates the status-written marker.
+ */
 export async function updateReviewStatus(
   client: GitlabClient,
   projectId: string | number,
@@ -174,32 +219,57 @@ export async function updateReviewStatus(
   input: ReviewRenderInput,
   enabled = true,
   phase?: "queued" | "in_progress",
-): Promise<void> {
-  if (!enabled || !sha) return;
+  mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
+): Promise<number | null> {
+  if (!enabled || !sha) return null;
+  const env = process.env;
+  const hosted = isGitlabHosted();
+  if (
+    hosted &&
+    env.FACTORY_SKIP_FORK_STATUS === "true" &&
+    mr &&
+    String(mr.source_project_id) !== String(mr.target_project_id)
+  ) {
+    console.log(
+      "Skipping the commit status: FACTORY_SKIP_FORK_STATUS is set and this merge request comes from a fork.",
+    );
+    return null;
+  }
+  const ref =
+    hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
+      ? `refs/merge-requests/${mr.iid}/head`
+      : undefined;
   const resolvedPhase =
     phase ?? (input.state === "in_progress" ? "in_progress" : "completed");
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
   // Commit statuses have no neutral result or markdown text. Nonblocking
   // findings/errors are successful statuses; the sticky note carries detail.
+  // In GitLab CI the failed job shows a failed run; a hosted run has no such
+  // job, so the status has to show it.
   const state =
     resolvedPhase === "queued"
       ? "pending"
       : resolvedPhase === "in_progress"
         ? "running"
-        : input.blocked
+        : input.blocked || (hosted && input.state === "failed")
           ? "failed"
           : input.state === "skipped"
             ? "skipped"
             : "success";
   try {
-    await client.setCommitStatus(projectId, sha, {
+    const response = await client.setCommitStatus(projectId, sha, {
       state,
-      name: "Droid Review",
+      name: env.REVIEW_STATUS_NAME?.trim() || "Droid Review",
       description: rendered.title.slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
+      ...(ref ? { ref } : {}),
     });
+    const id = statusJobId(response);
+    if (id !== null) await recordStatusWritten(id);
+    return id;
   } catch (error) {
     warnCapability("commit status", error);
+    return null;
   }
 }
 

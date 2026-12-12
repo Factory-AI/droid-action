@@ -50,6 +50,8 @@ export type ReviewState = {
   diffHash?: string;
   /** Completed security analysis, bound to the reviewed source revision. */
   securityReviewedHead?: string;
+  /** The diffHash of the review that set securityReviewedHead. */
+  securityDiffHash?: string;
 };
 export type FindingMarker = {
   id: string;
@@ -407,6 +409,9 @@ export function decodeReviewState(body: string): ReviewState | null {
     ...(typeof value.securityReviewedHead === "string" &&
     /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.securityReviewedHead)
       ? { securityReviewedHead: value.securityReviewedHead }
+      : {}),
+    ...(typeof value.securityDiffHash === "string"
+      ? { securityDiffHash: value.securityDiffHash }
       : {}),
     ...(typeof value.autoRunCount === "number" &&
     Number.isSafeInteger(value.autoRunCount) &&

@@ -26,13 +26,19 @@
 import { spawnSync } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { parseGitlabContext, isMergeRequestContext } from "../gitlab/context";
+import {
+  hostedActorSkipReason,
+  isGitlabHosted,
+  isMergeRequestContext,
+  parseGitlabContext,
+} from "../gitlab/context";
 import {
   setupGitlabToken,
   MissingGitlabTokenError,
   UnexpandedGitlabTokenError,
 } from "../gitlab/token";
 import { GitlabClient } from "../gitlab/api/client";
+import type { GitlabMr } from "../gitlab/types";
 import { computeReviewArtifacts } from "../gitlab/data/review-artifacts";
 import { GitlabNoteTrust } from "../gitlab/data/note-trust";
 import {
@@ -158,6 +164,8 @@ export type PrepareState = {
   reviewState?: ReviewState;
   filesSkipped?: Array<{ path: string; reason: string }>;
   fullReview?: boolean;
+  /** The head the reviewed diff started from; absent for the full MR diff. */
+  reviewBase?: string;
   automatic?: boolean;
   summaryBody?: string;
 
@@ -243,6 +251,45 @@ async function writeState(state: PrepareState): Promise<void> {
   console.log(`Wrote droid state to ${filePath}`);
 }
 
+function movedOnReason(expected: string, live: string): string {
+  return `the merge request moved on from ${expected} to ${live}, which a newer run reviews`;
+}
+
+/**
+ * Why a hosted run for the event's head `expected` reviews nothing (the
+ * merge request has moved on, and a run for its new head reviews that), with
+ * the merge request it read. Waits up to GITLAB_MR_REF_WAIT_SECONDS for
+ * GitLab to compute a new merge request's diff_refs.
+ */
+async function hostedStaleHeadReason(
+  client: GitlabClient,
+  projectId: string,
+  mrIid: number,
+  expected: string,
+): Promise<{ reason: string | null; mr: GitlabMr }> {
+  // gitlab/run-review.sh validates the wait before it runs prepare; a value
+  // that is not a number waits no longer than zero.
+  const deadline =
+    Date.now() + Number(process.env.GITLAB_MR_REF_WAIT_SECONDS || "60") * 1000;
+  for (;;) {
+    const mr = await client.getMr(projectId, mrIid);
+    const live = mr.diff_refs?.head_sha;
+    if (live)
+      return {
+        reason: live === expected ? null : movedOnReason(expected, live),
+        mr,
+      };
+    const remaining = deadline - Date.now();
+    if (!(remaining > 0))
+      throw new Error(
+        "GitLab has not computed the merge request's diff yet; try again shortly.",
+      );
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(remaining, 5000)),
+    );
+  }
+}
+
 async function run(): Promise<void> {
   const context = parseGitlabContext();
 
@@ -315,13 +362,17 @@ async function run(): Promise<void> {
   // Write ~/.factory/droid/settings.json. Accepts either a raw JSON string
   // or a path to a JSON file (matching the GitHub action's `settings`
   // input).
-  try {
-    await setupDroidSettings(context.inputs.settings || undefined);
-  } catch (err) {
-    console.warn(
-      "Failed to setup droid settings; continuing with defaults:",
-      err,
-    );
+  // A hosted run's passes run as the session user, from a Factory profile
+  // its caller sets up; this process's own profile reaches neither.
+  if (!context.hosted) {
+    try {
+      await setupDroidSettings(context.inputs.settings || undefined);
+    } catch (err) {
+      console.warn(
+        "Failed to setup droid settings; continuing with defaults:",
+        err,
+      );
+    }
   }
 
   const client = new GitlabClient(token, context.apiUrl);
@@ -329,13 +380,58 @@ async function run(): Promise<void> {
   const projectId = context.project.id;
   const noteTrust = new GitlabNoteTrust(client, projectId);
 
+  if (context.hosted && context.user.login) {
+    const username = context.user.login;
+    // The username alone settles Droid's own bot and GitLab's named bots. For
+    // anyone else there is no fallback when the lookup fails: only the
+    // profile says a custom-named user is a bot.
+    const actorSkip =
+      hostedActorSkipReason(context.hosted, { username }) ??
+      hostedActorSkipReason(
+        context.hosted,
+        await client.findUserByUsername(username),
+      );
+    if (actorSkip) {
+      console.log(`Not reviewing: ${actorSkip}.`);
+      await writeState({ ...baseState, reason: actorSkip });
+      return;
+    }
+  }
+  let hostedMr: GitlabMr | undefined;
+  if (context.hosted?.headSha) {
+    const { reason: staleReason, mr: liveMr } = await hostedStaleHeadReason(
+      client,
+      projectId,
+      mrIid,
+      context.hosted.headSha,
+    );
+    if (staleReason) {
+      console.log(`Not reviewing: ${staleReason}.`);
+      await writeState({ ...baseState, reason: staleReason });
+      return;
+    }
+    hostedMr = liveMr;
+  }
+
   // Anyone who can comment on the MR can paste the tracking marker, so only
   // a note this token's user wrote is reused.
   const [memory, mr, fullChanges] = await Promise.all([
     loadReviewMemory(client, projectId, mrIid, noteTrust.currentUser()),
-    client.getMr(projectId, mrIid),
+    hostedMr ?? client.getMr(projectId, mrIid),
     client.getMrChanges(projectId, mrIid),
   ]);
+  // The changes are read after the accepted merge request, so a push in
+  // between pairs that head's metadata with a newer head's diff.
+  const changesHead = fullChanges.diff_refs?.head_sha;
+  if (context.hosted?.headSha && changesHead !== context.hosted.headSha) {
+    const reason = movedOnReason(
+      context.hosted.headSha,
+      changesHead || "an unknown commit",
+    );
+    console.log(`Not reviewing: ${reason}.`);
+    await writeState({ ...baseState, reason });
+    return;
+  }
   const existing = memory.note;
   const config = await loadGitlabReviewConfig(client, projectId, mr);
   const triggerNoteId = process.env.DROID_TRIGGER_NOTE_ID;
@@ -352,6 +448,7 @@ async function run(): Promise<void> {
       config,
       noteId: Number(triggerNoteId),
       noteTrust,
+      reviewOnly: context.hosted !== null,
     });
     if (command.handled) {
       await writeState({
@@ -377,11 +474,21 @@ async function run(): Promise<void> {
     }
   }
   const automatic = !command;
+  const securityOnly = Boolean(command?.security);
   const fullReview = Boolean(
     command?.securityFull || command?.command?.fullReview,
   );
+  // A security-only review reports no correctness findings, so it covers code
+  // only for later security-only reviews; head and diffHash stay the general
+  // review's. A review that includes security covers both.
+  const covered = securityOnly
+    ? {
+        head: previous?.securityReviewedHead ?? "",
+        diffHash: previous?.securityDiffHash,
+      }
+    : { head: previous?.head ?? "", diffHash: previous?.diffHash };
   const plan = planIncrementalReview({
-    state: previous,
+    state: previous && { ...previous, head: covered.head },
     head: mr.diff_refs.head_sha,
     full: fullReview,
     automatic,
@@ -394,7 +501,10 @@ async function run(): Promise<void> {
       : mr.draft && automatic && !config.review_drafts
         ? "draft MR. Comment @droid review to run anyway."
         : plan.skipReason;
-  const eventAction = previous?.head ? "synchronize" : "opened";
+  // Whether this MR was reviewed before, in any scope, not the scope's own
+  // coverage: a scope switch is still a push to a reviewed MR.
+  const eventAction =
+    previous?.head || previous?.securityReviewedHead ? "synchronize" : "opened";
   if (!skipReason)
     skipReason =
       automaticReviewSkipReason({
@@ -413,10 +523,11 @@ async function run(): Promise<void> {
       incrementalUsed: false,
       empty: false,
       hash: diffHash,
-      previousHash: previous?.diffHash,
-      previousHead: previous?.head,
+      previousHash: covered.diffHash,
+      previousHead: covered.head || undefined,
     });
   let selectedChanges = fullChanges;
+  let reviewBase: string | undefined;
   if (!skipReason && plan.incrementalBaseSha) {
     try {
       const comparison = await client.compare(
@@ -430,6 +541,7 @@ async function run(): Promise<void> {
         changes: comparison.diffs,
         diff_refs: fullChanges.diff_refs,
       };
+      reviewBase = plan.incrementalBaseSha;
       skipReason = identicalReviewDiffSkipReason({
         full: fullReview,
         incrementalUsed: true,
@@ -484,10 +596,13 @@ async function run(): Promise<void> {
     command?.security || config.automatic_security_review,
   );
 
-  // A same-head skip does not revalidate or clear retained open findings.
+  // A skip of a head either scope covered does not revalidate or clear
+  // retained open findings.
   const blocked = Boolean(
     skipReason &&
-      previous?.head === mr.diff_refs.head_sha &&
+      previous &&
+      (previous.head === mr.diff_refs.head_sha ||
+        previous.securityReviewedHead === mr.diff_refs.head_sha) &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)
@@ -516,6 +631,7 @@ async function run(): Promise<void> {
   const preparedHead = mr.diff_refs.head_sha;
   let trackingNoteId = existing?.id;
   let lifecycleAward: LifecycleAwardContext | null = null;
+  let statusAccepted = false;
   // The shipped per-MR resource_group owns this whole invocation through EXIT.
   // Compensate here, while the original API target and returned IDs are lexical;
   // a later finalizer must never recover authority from model-writable state.
@@ -552,14 +668,16 @@ async function run(): Promise<void> {
       summaryBody: existing?.body,
       ...(skipReason ? { reason: skipReason } : {}),
     });
-    await updateReviewStatus(
-      client,
-      projectId,
-      mr.diff_refs.head_sha,
-      renderInput,
-      config.review_check_run,
-      skipReason ? undefined : "queued",
-    );
+    statusAccepted =
+      (await updateReviewStatus(
+        client,
+        projectId,
+        mr.diff_refs.head_sha,
+        renderInput,
+        config.review_check_run,
+        skipReason ? undefined : "queued",
+        mr,
+      )) !== null;
     lifecycleAward = await updateLifecycleAward(
       client,
       projectId,
@@ -580,14 +698,16 @@ async function run(): Promise<void> {
       });
       return;
     }
-    await updateReviewStatus(
+    const inProgressId = await updateReviewStatus(
       client,
       projectId,
       mr.diff_refs.head_sha,
       renderInput,
       config.review_check_run,
       "in_progress",
+      mr,
     );
+    if (inProgressId !== null) statusAccepted = true;
 
     console.log("Computing review artifacts (diff, notes, description)...");
     const artifacts = await computeReviewArtifacts({
@@ -635,7 +755,10 @@ async function run(): Promise<void> {
     const resolved = await applyModelPolicyFallback(
       {
         ...reviewConfig,
-        model: downgradeUnsupportedTierAlias(reviewConfig.model),
+        // A hosted session runs a current droid; probing would run root's.
+        model: context.hosted
+          ? reviewConfig.model
+          : downgradeUnsupportedTierAlias(reviewConfig.model),
       },
       { flowLabel: "code review", modelInputName: "review_model" },
     );
@@ -668,7 +791,7 @@ async function run(): Promise<void> {
     // securityReview flag records whether the security-reviewer subagent runs.
     const actionSha = actionCheckoutSha(
       process.env.DROID_ACTION_DIR,
-      process.env.CI_PROJECT_DIR,
+      context.hosted ? process.cwd() : process.env.CI_PROJECT_DIR,
     );
     const sessionTagJson = (pass: ReviewPass): string =>
       JSON.stringify(
@@ -696,6 +819,8 @@ async function run(): Promise<void> {
         DROID_SECURITY_ONLY: command?.security ? "true" : "false",
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
+        // A hosted after part gets no trigger note of its own.
+        ...(triggerNoteId ? { DROID_TRIGGER_NOTE_ID: triggerNoteId } : {}),
       },
     );
 
@@ -759,6 +884,7 @@ async function run(): Promise<void> {
       reviewState: { ...reviewState, diffHash },
       filesSkipped,
       fullReview,
+      ...(reviewBase ? { reviewBase } : {}),
       automatic,
       summaryBody: existing?.body,
       reviewGuidelines: reviewGuidelines
@@ -821,15 +947,20 @@ async function run(): Promise<void> {
             );
           });
         }
-        await attempt("preparation commit-status cleanup", () =>
-          updateReviewStatus(
-            client,
-            projectId,
-            preparedHead,
-            failed,
-            config.review_check_run,
-          ),
-        );
+        // Before this run had a status accepted, the open job under the
+        // status name may be another hosted run's; the caller closes ours.
+        if (statusAccepted || !isGitlabHosted())
+          await attempt("preparation commit-status cleanup", () =>
+            updateReviewStatus(
+              client,
+              projectId,
+              preparedHead,
+              failed,
+              config.review_check_run,
+              undefined,
+              live,
+            ),
+          );
         // An interrupted creation response supplies no owned ID to adopt.
         if (lifecycleAward)
           await attempt("preparation lifecycle-award cleanup", () =>

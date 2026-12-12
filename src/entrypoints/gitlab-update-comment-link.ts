@@ -24,6 +24,11 @@
 
 import * as fs from "fs/promises";
 import { setupGitlabToken } from "../gitlab/token";
+import {
+  factoryFixRunId,
+  gitlabVariable,
+  isGitlabHosted,
+} from "../gitlab/context";
 import { GitlabClient } from "../gitlab/api/client";
 import { buildTrackingNoteBody } from "../gitlab/operations/tracking-note";
 import {
@@ -43,6 +48,7 @@ import {
   descriptionWithReview,
   renderGitlabSummary,
   stateOnlyNote,
+  statusWrittenByThisRun,
   updateLifecycleAward,
   updateReviewStatus,
 } from "../gitlab/operations/review-ux";
@@ -90,7 +96,7 @@ async function run(): Promise<void> {
 
   const token = setupGitlabToken();
   const apiUrl =
-    process.env.CI_API_V4_URL ||
+    gitlabVariable("CI_API_V4_URL") ||
     process.env.GITLAB_API_URL ||
     "https://gitlab.com/api/v4";
 
@@ -111,10 +117,10 @@ async function run(): Promise<void> {
       : null) ?? skippedValidation;
   const securityReviewRan = process.env.AUTOMATIC_SECURITY_REVIEW === "true";
   const triggerUsername =
-    process.env.TRIGGER_USERNAME || process.env.GITLAB_USER_LOGIN || null;
+    process.env.TRIGGER_USERNAME || gitlabVariable("GITLAB_USER_LOGIN") || null;
 
-  const pipelineUrl = process.env.CI_PIPELINE_URL || state.pipelineUrl;
-  const jobUrl = process.env.CI_JOB_URL || state.jobUrl;
+  const pipelineUrl = gitlabVariable("CI_PIPELINE_URL") || state.pipelineUrl;
+  const jobUrl = gitlabVariable("CI_JOB_URL") || state.jobUrl;
 
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
@@ -182,21 +188,41 @@ async function run(): Promise<void> {
             ? mr.web_url
             : `${mr.web_url}#note_${noteId}`,
         head: reviewedHead,
-        runId: process.env.CI_JOB_ID,
+        runId: factoryFixRunId(),
       };
     const rendered = renderGitlabSummary(input);
-    if (config.review_summary === "description")
-      await client.updateMrDescription(
-        target.projectId,
-        target.mrIid,
-        descriptionWithReview(mr.description ?? "", rendered),
+    // Once the merge request has moved on, the summary and the review memory
+    // in it belong to the run for the live head. GitLab CI's per-MR
+    // resource_group runs those one at a time; hosted runs overlap.
+    const superseded = Boolean(
+      isGitlabHosted() &&
+        reviewedHead &&
+        mr.diff_refs.head_sha !== reviewedHead,
+    );
+    if (superseded)
+      console.warn(
+        "Leaving the review summary alone: the merge request moved on from the reviewed head.",
       );
-    const body =
-      config.review_summary === "comment" ? rendered : stateOnlyNote(input);
-    if (noteId === null)
-      await client.createNote(target.projectId, target.mrIid, body);
-    else await client.updateNote(target.projectId, target.mrIid, noteId, body);
-    if (
+    else {
+      if (config.review_summary === "description")
+        await client.updateMrDescription(
+          target.projectId,
+          target.mrIid,
+          descriptionWithReview(mr.description ?? "", rendered),
+        );
+      const body =
+        config.review_summary === "comment" ? rendered : stateOnlyNote(input);
+      if (noteId === null)
+        await client.createNote(target.projectId, target.mrIid, body);
+      else
+        await client.updateNote(target.projectId, target.mrIid, noteId, body);
+    }
+    // See the preparation commit-status cleanup in gitlab-prepare.ts.
+    if (isGitlabHosted() && jobFailed && !(await statusWrittenByThisRun()))
+      console.warn(
+        "Leaving the review status alone: GitLab accepted no status from this run.",
+      );
+    else if (
       reviewedHead &&
       /^[a-f0-9]{40}$/i.test(reviewedHead) &&
       mr.diff_refs.head_sha === reviewedHead &&
@@ -208,6 +234,8 @@ async function run(): Promise<void> {
         reviewedHead,
         input,
         config.review_check_run,
+        undefined,
+        mr,
       );
     else
       console.warn(
