@@ -557,7 +557,7 @@ Additional checks for this codebase:
 
 The action reads this file from the pull request's base branch and places its text in the prompt of both the code review candidate-generation and validation passes, so the guidelines apply to every pull request, including ones opened before the file was merged. No workflow changes needed.
 
-You can also add a `REVIEW.md` file. A root `REVIEW.md` applies to the whole repository; one in a directory, for example `frontend/REVIEW.md`, adds guidance for files in that directory and its descendants. Droid loads these files itself during both passes, alongside the skill above.
+You can also add a `REVIEW.md` file. A root `REVIEW.md` applies to every review. One in a directory, for example `frontend/REVIEW.md`, adds guidance for files in that directory and its descendants, and applies once the review reads or searches files there. Droid loads these files itself during both passes, alongside the skill above.
 
 Droid reads `REVIEW.md` files from the base commit of the pull request (on GitLab, merge request), never from the change under review, so a pull request that adds or edits a `REVIEW.md` does not change the rules for its own review. The action fetches that commit and its `REVIEW.md` files into the checkout before the review starts and passes the commit to Droid in `FACTORY_REVIEW_BASE_REF`. If the platform reports no base commit, or it cannot be fetched, the review runs without `REVIEW.md` guidance rather than read the pull request's copy.
 
