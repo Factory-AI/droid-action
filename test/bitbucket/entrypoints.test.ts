@@ -537,6 +537,31 @@ describe("Bitbucket Cloud review steps", () => {
     );
   });
 
+  it.each([
+    ["Cloud with account lookup", useCloud, false],
+    ["Cloud without account lookup", useCloud, true],
+    ["Data Center", useDataCenter, false],
+  ] as const)(
+    "includes only the posting account's comments on %s",
+    async (_, setup, identityUnknown) => {
+      setup({
+        identityUnknown,
+        comments: [
+          { id: 7, body: "Previous review observation.", parentId: null },
+          { id: 8, body: "Thanks for reviewing.", parentId: 7, author: "ada" },
+        ],
+      });
+
+      const state = await prepare(deps);
+      const comments = JSON.parse(
+        await fs.readFile(state.commentsPath!, "utf8"),
+      );
+      expect(comments.map(({ body }: { body: string }) => body)).toEqual([
+        "Previous review observation.",
+      ]);
+    },
+  );
+
   it("reuses the existing tracking comment instead of posting a new one", async () => {
     const f = useCloud({
       comments: [
