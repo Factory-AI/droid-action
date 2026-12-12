@@ -116,12 +116,19 @@ function fakeGitlab(
     changesHead?: string;
     /** Whether GitLab gives up on a compare, read per request. */
     compareTimesOut?: boolean;
+    /** How many commit status writes GitLab refuses before accepting one. */
+    statusFailures?: number;
+    /** Whether GitLab refuses to create a note. */
+    noteCreateFails?: boolean;
+    /** The merge request's source project, another one for a fork. */
+    sourceProjectId?: number;
   } = {},
 ) {
   // Read per request, so a test can move the head between runs.
   const live = () => ({
     ...mr,
     draft: options.draft ?? false,
+    source_project_id: options.sourceProjectId ?? mr.source_project_id,
     diff_refs: {
       ...mr.diff_refs,
       head_sha: "head" in options ? options.head : HEAD,
@@ -129,6 +136,7 @@ function fakeGitlab(
   });
   const trigger = note(20, options.command ?? "@droid review", 5);
   const notes: GitlabNote[] = [trigger];
+  let statusFailures = options.statusFailures ?? 0;
   server = startFakeServer((req, url) => {
     const p = url.pathname;
     if (p === "/api/v4/user") return json({ id: 1, username: "droid-bot" });
@@ -172,6 +180,8 @@ function fakeGitlab(
       );
     if (p.endsWith("/notes") && req.method === "GET") return json(notes);
     if (p.endsWith("/notes") && req.method === "POST") {
+      if (options.noteCreateFails)
+        return json({ message: "500 Internal Server Error" }, 500);
       const created = note(99, req.body.body);
       notes.push(created);
       return json(created);
@@ -198,6 +208,10 @@ function fakeGitlab(
       });
     if (p.endsWith("/repository/tree")) return json([]);
     if (p.includes("/repository/files/")) return notFound();
+    if (p.includes("/statuses/") && statusFailures > 0) {
+      statusFailures--;
+      return json({ message: "500 Internal Server Error" }, 500);
+    }
     if (p.includes("/statuses/")) return json({ id: 4 });
     if (p.endsWith("/award_emoji") && req.method === "GET") return json([]);
     if (p.endsWith("/award_emoji") && req.method === "POST")
@@ -394,6 +408,89 @@ describe("hosted GitLab commit status", () => {
     await statusWith(skip, mr);
     await statusWith({ FACTORY_SKIP_FORK_STATUS: "true" }, fork);
     expect(statuses()).toHaveLength(2);
+  });
+});
+
+describe("hosted GitLab job-opened marker", () => {
+  const markerPath = () => path.join(tmp, "status-written");
+  const marker = () => fs.readFile(markerPath(), "utf8").catch(() => null);
+  const statusStates = () =>
+    (server?.requests ?? [])
+      .filter((r) => r.path.includes("/statuses/"))
+      .map((r) => r.body.state);
+
+  it("holds the run id once GitLab accepted the run's first status", async () => {
+    fakeGitlab();
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(await marker()).toBe("run-1\n");
+  });
+
+  it("is written by the in-progress status when the queued one failed", async () => {
+    fakeGitlab({ statusFailures: 1 });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running"]);
+    expect(await marker()).toBe("run-1\n");
+  });
+
+  it("is not written when GitLab refused every status, and prepare goes on", async () => {
+    fakeGitlab({ statusFailures: 2 });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running"]);
+    expect(await marker()).toBeNull();
+  });
+
+  it("is not written when the run writes no status", async () => {
+    fakeGitlab();
+    hostedEnv({
+      DROID_STATUS_WRITTEN_FILE: markerPath(),
+      REVIEW_CHECK_RUN: "false",
+    });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual([]);
+    expect(await marker()).toBeNull();
+  });
+
+  it("is not written for a fork with FACTORY_SKIP_FORK_STATUS", async () => {
+    fakeGitlab({ sourceProjectId: 99 });
+    hostedEnv({
+      DROID_STATUS_WRITTEN_FILE: markerPath(),
+      GITLAB_SOURCE_PROJECT_ID: "99",
+      FACTORY_SKIP_FORK_STATUS: "true",
+    });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual([]);
+    expect(await marker()).toBeNull();
+  });
+
+  it("is not written when prepare fails before the first status, even by its cleanup status", async () => {
+    fakeGitlab({ noteCreateFails: true });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    await expect(prepared()).rejects.toThrow();
+    // Only the catch block's cleanup status, which must not count.
+    expect(statusStates()).toHaveLength(1);
+    expect(await marker()).toBeNull();
+  });
+
+  it("is not written anywhere without DROID_STATUS_WRITTEN_FILE", async () => {
+    fakeGitlab();
+    hostedEnv();
+    const before = await fs.readdir(tmp);
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running"]);
+    const added = (await fs.readdir(tmp)).filter((f) => !before.includes(f));
+    expect(added.sort()).toEqual(["prompts", "resolved-env.sh", "state.json"]);
+  });
+
+  it("does not fail the review when the marker cannot be written", async () => {
+    fakeGitlab();
+    hostedEnv({
+      DROID_STATUS_WRITTEN_FILE: path.join(tmp, "missing", "status-written"),
+    });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running"]);
   });
 });
 

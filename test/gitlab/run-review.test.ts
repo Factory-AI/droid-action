@@ -37,6 +37,9 @@ case "$*" in
         printf "export RESOLVED_MODEL='openai-latest-premium'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_REVIEW_HEAD_SHA='%s'\\nexport DROID_SESSION_TAG_VALIDATOR='{\\"pass\\":\\"validator\\"}'\\n" "$STUB_PREPARED_HEAD" > "$DROID_RESOLVED_ENV_FILE"
         ;;
     esac
+    if [ -n "\${STUB_STATUS_WRITTEN:-}" ] && [ -n "\${DROID_STATUS_WRITTEN_FILE:-}" ]; then
+      printf '%s\\n' "$GITLAB_RUN_ID" > "$DROID_STATUS_WRITTEN_FILE"
+    fi
     [ -z "\${STUB_PREPARE_CRASH:-}" ] || exit 3
     ;;
   *gitlab-prepare-validator.ts)
@@ -400,6 +403,19 @@ describe("gitlab/run-review.sh before", () => {
       `finalize success=false head=${m.head} state=`,
     );
     expect(closed.calls).toContain("stopped while preparing the review");
+    expect(fs.existsSync(m.beforeDir)).toBe(false);
+  });
+
+  it("leaves the job-opened marker when preparing fails after the status write", () => {
+    const m = machine();
+    const r = m.run("before", {
+      STUB_STATUS_WRITTEN: "1",
+      STUB_PREPARE_CRASH: "1",
+    });
+    expect(r.status).toBe(1);
+    expect(
+      fs.readFileSync(path.join(m.stateDir, "status-written"), "utf8"),
+    ).toBe("run-1\n");
     expect(fs.existsSync(m.beforeDir)).toBe(false);
   });
 });

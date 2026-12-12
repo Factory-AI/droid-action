@@ -243,6 +243,22 @@ async function writeResolvedEnvShim(
   console.log(`Wrote resolved env shim to ${filePath}`);
 }
 
+/**
+ * Tells the hosted caller that GitLab accepted a status from this run, so the
+ * open status on the head is this run's to settle if the run fails.
+ */
+async function markStatusWritten(): Promise<void> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  if (!file) return;
+  try {
+    await fs.writeFile(file, `${process.env.GITLAB_RUN_ID ?? ""}\n`);
+  } catch (error) {
+    console.warn(
+      `Could not write the status-written marker: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 async function writeState(state: PrepareState): Promise<void> {
   const filePath = stateFilePath();
   await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -666,7 +682,7 @@ async function run(): Promise<void> {
       summaryBody: existing?.body,
       ...(skipReason ? { reason: skipReason } : {}),
     });
-    await updateReviewStatus(
+    let statusWritten = await updateReviewStatus(
       client,
       projectId,
       mr.diff_refs.head_sha,
@@ -675,6 +691,7 @@ async function run(): Promise<void> {
       skipReason ? undefined : "queued",
       mr,
     );
+    if (statusWritten) await markStatusWritten();
     lifecycleAward = await updateLifecycleAward(
       client,
       projectId,
@@ -695,7 +712,7 @@ async function run(): Promise<void> {
       });
       return;
     }
-    await updateReviewStatus(
+    const inProgressWritten = await updateReviewStatus(
       client,
       projectId,
       mr.diff_refs.head_sha,
@@ -704,6 +721,10 @@ async function run(): Promise<void> {
       "in_progress",
       mr,
     );
+    if (inProgressWritten && !statusWritten) {
+      statusWritten = true;
+      await markStatusWritten();
+    }
 
     console.log("Computing review artifacts (diff, notes, description)...");
     const artifacts = await computeReviewArtifacts({

@@ -168,6 +168,7 @@ export function stateOnlyNote(input: ReviewRenderInput): string {
   return renderReviewStateNote(input.reviewState);
 }
 
+/** Resolves true only when GitLab accepted the status. */
 export async function updateReviewStatus(
   client: GitlabClient,
   projectId: string | number,
@@ -176,8 +177,8 @@ export async function updateReviewStatus(
   enabled = true,
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
-): Promise<void> {
-  if (!enabled || !sha) return;
+): Promise<boolean> {
+  if (!enabled || !sha) return false;
   const env = process.env;
   const hosted = isGitlabHosted();
   if (
@@ -189,7 +190,7 @@ export async function updateReviewStatus(
     console.log(
       "Skipping the commit status: FACTORY_SKIP_FORK_STATUS is set and this merge request comes from a fork.",
     );
-    return;
+    return false;
   }
   const ref =
     hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
@@ -218,8 +219,10 @@ export async function updateReviewStatus(
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
       ...(ref ? { ref } : {}),
     });
+    return true;
   } catch (error) {
     warnCapability("commit status", error);
+    return false;
   }
 }
 
