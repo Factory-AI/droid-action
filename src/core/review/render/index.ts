@@ -52,6 +52,7 @@ export {
   truncateReviewText,
 } from "./budget";
 import {
+  contextShortened,
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
@@ -92,7 +93,11 @@ function badges(f: ReviewFinding, options: RenderOptions): string {
   return `${renderBadge(f.severity, options.badges)}${f.security ? ` ${renderBadge("Security", options.badges)}` : ""}`;
 }
 function plainTitle(f: ReviewFinding): string {
-  const value = f.title.replace(/\s+/g, " ").replace(/\.+$/, "").trim();
+  // Redact before the length cut, which could otherwise split a credential.
+  const value = redactSecrets(f.title)
+    .replace(/\s+/g, " ")
+    .replace(/\.+$/, "")
+    .trim();
   return value.length > 70 ? `${value.slice(0, 69)}…` : value;
 }
 function title(f: ReviewFinding): string {
@@ -373,6 +378,12 @@ export function friendlyReviewError(
       retry:
         "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
     };
+  if (/output limit/.test(value))
+    return {
+      message: `The review summary is larger than ${platform === "gitlab" ? "GitLab" : "GitHub"} allows in one comment.`,
+      // The failed head can already count as reviewed, so a plain retry may be skipped.
+      retry: "Comment `@droid review --full` to retry.",
+    };
   if (/too large|context.*limit|token.*limit/.test(value))
     return {
       message: "This change is too large to review in one run.",
@@ -437,10 +448,56 @@ function previousReview(input: ReviewRenderInput): string {
     ? `#### Previous review${input.previousHead ? ` of ${sha(input.previousHead)}` : ""}\n\n${redactSecrets(previous)}`
     : "";
 }
+const MAX_UNPOSTED_ROWS = 50;
+/**
+ * A failed summary is the only place findings without an inline comment
+ * would appear, so list them, this run's first and then most severe first,
+ * instead of losing them. Only earlier findings are marked `isNew: false`.
+ */
+function unpostedFindings(
+  input: ReviewRenderInput,
+  maxRows = MAX_UNPOSTED_ROWS,
+): string {
+  const rank = { P0: 0, P1: 1, P2: 2 };
+  const unposted = unpostedOf(input).sort(
+    (a, b) =>
+      Number(b.isNew !== false) - Number(a.isNew !== false) ||
+      rank[a.severity] - rank[b.severity] ||
+      Number(b.security) - Number(a.security),
+  );
+  if (!unposted.length) return "";
+  const rows = unposted
+    .slice(0, maxRows)
+    .map(
+      (f) =>
+        `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`,
+    );
+  const counts = severityCounts(unposted);
+  return [
+    `#### ${pluralize(unposted.length, "finding")} without an inline comment`,
+    `P0: ${counts.p0} · P1: ${counts.p1} · P2: ${counts.p2}${counts.security ? ` · security: ${counts.security}` : ""}`,
+    rows.join("\n"),
+    unposted.length > rows.length
+      ? `${unposted.length - rows.length} more ${input.jobSummaryUrl ? `in the ${link("job summary", input.jobSummaryUrl)}` : "not listed"}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+function unpostedOf(input: ReviewRenderInput): ReviewFinding[] {
+  return (input.findings ?? []).filter(
+    (f) => (!f.state || f.state === "open") && f.outside_diff,
+  );
+}
+/** Findings without an inline comment that a failed summary counts but does not list. */
+export function unlistedFindingCount(input: ReviewRenderInput): number {
+  return Math.max(0, unpostedOf(input).length - MAX_UNPOSTED_ROWS);
+}
 function reviewSummaryBody(
   input: ReviewRenderInput,
   factoryFixEnabled: boolean,
   compactionNotice = "",
+  maxUnpostedRows?: number,
 ): string {
   const markers = [
     summaryMarker(),
@@ -464,6 +521,7 @@ function reviewSummaryBody(
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
       notice,
+      unpostedFindings(input, maxUnpostedRows),
       input.error ? details("Error details", fenced(input.error)) : "",
       previousReview(input),
       compactionNotice,
@@ -644,16 +702,31 @@ function checkRunOutput(input: CheckRunInput): {
       .join("\n\n"),
   };
 }
-export function renderStepSummary(input: ReviewRenderInput): string {
+/** Below the 1 MiB GitHub keeps per step summary; it drops a larger one whole. */
+const MAX_STEP_SUMMARY_BYTES = 900 * 1024;
+/**
+ * `uncapped`, for a failed summary, lists every finding without an inline
+ * comment within the step summary budget, and throws when they do not fit.
+ */
+export function renderStepSummary(
+  input: ReviewRenderInput,
+  uncapped = false,
+): string {
+  // The step summary is the list that link points to.
+  const value = input.jobSummaryUrl
+    ? { ...input, jobSummaryUrl: undefined }
+    : input;
   return fitReviewOutput(
-    input,
+    value,
     (compact) =>
       `## Droid Review\n\n${reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
-        compact === input ? "" : NOTICE,
+        contextShortened(compact, value) ? NOTICE : "",
+        uncapped ? Infinity : undefined,
       )}`,
     "",
+    uncapped ? MAX_STEP_SUMMARY_BYTES : undefined,
   );
 }
 function securityReportBody(input: ReviewRenderInput): string {
@@ -697,7 +770,7 @@ export function renderReviewSummary(input: ReviewRenderInput): string {
       reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
-        compact === input ? "" : NOTICE,
+        contextShortened(compact, input) ? NOTICE : "",
       ),
     "",
   );

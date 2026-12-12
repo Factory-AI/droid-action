@@ -184,18 +184,41 @@ async function run(): Promise<void> {
         head: reviewedHead,
         runId: process.env.CI_JOB_ID,
       };
-    const rendered = renderGitlabSummary(input);
-    if (config.review_summary === "description")
+    let rendered: string | undefined;
+    try {
+      rendered = renderGitlabSummary(input);
+    } catch (error) {
+      // Leave the previous summary and its state in place; the status and
+      // reaction below must still finish the review.
+      console.warn(
+        `Droid could not render the review summary; it was left unchanged: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    if (rendered !== undefined && config.review_summary === "description")
       await client.updateMrDescription(
         target.projectId,
         target.mrIid,
         descriptionWithReview(mr.description ?? "", rendered),
       );
-    const body =
-      config.review_summary === "comment" ? rendered : stateOnlyNote(input);
-    if (noteId === null)
-      await client.createNote(target.projectId, target.mrIid, body);
-    else await client.updateNote(target.projectId, target.mrIid, noteId, body);
+    let body: string | undefined;
+    try {
+      body =
+        config.review_summary === "comment" ? rendered : stateOnlyNote(input);
+    } catch (error) {
+      console.warn(
+        `Droid could not render the review state; the summary note was left unchanged: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    if (body !== undefined) {
+      if (noteId === null)
+        await client.createNote(target.projectId, target.mrIid, body);
+      else
+        await client.updateNote(target.projectId, target.mrIid, noteId, body);
+    }
     if (
       reviewedHead &&
       /^[a-f0-9]{40}$/i.test(reviewedHead) &&

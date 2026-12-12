@@ -58,6 +58,8 @@ export type ReviewRenderInput = RenderOptions & {
   notice?: string;
   unchangedSuggestions?: number;
   reviewState?: ReviewState;
+  /** The run page whose job summary lists every finding without an inline comment. */
+  jobSummaryUrl?: string;
   /** Full repository scan provenance, separate from ordinary review lifecycle. */
   securityReport?: SecurityReportProvenance;
 };

@@ -389,7 +389,11 @@ describe("QA75 publishing maintenance behavior", () => {
       expect(thread.nodeId).toBe("THREAD");
       expect(thread).not.toHaveProperty("id");
       expect(thread.commentId).toBe(1);
-      expect(thread.comments.at(-1)).toEqual({ id: 102, body: "@droid why?" });
+      expect(thread.comments.at(-1)).toEqual({
+        id: 102,
+        body: "@droid why?",
+        byDroid: false,
+      });
       expect(thread.comments[0]).not.toHaveProperty("author");
       await expect(
         resolveDroidThread({ ...options, thread, head: HEAD }),
