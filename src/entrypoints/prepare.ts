@@ -9,24 +9,63 @@ import * as core from "@actions/core";
 import { setupGitHubToken } from "../github/token";
 import { appTokenPermissionsFor } from "../github/token-permissions";
 import { checkWritePermissions } from "../github/validation/permissions";
+import { checkHumanActor } from "../github/validation/actor";
 import { createOctokit } from "../github/api/client";
-import { parseGitHubContext, isEntityContext } from "../github/context";
+import {
+  parseGitHubContext,
+  isEntityContext,
+  type GitHubContext,
+} from "../github/context";
 import { shouldTriggerTag } from "../tag";
 import { prepare } from "../prepare";
 import { collectActionInputsPresence } from "./collect-inputs";
 import { initializeReviewConfig } from "../prepare/review-config";
-import { freezeReviewRuntime } from "../prepare/review-runtime";
+import {
+  freezeReviewRuntime,
+  RISK_RUNTIME_KINDS,
+} from "../prepare/review-runtime";
+import {
+  acknowledgeRiskRequest,
+  planRun,
+  publishRunPlan,
+  readRiskRunInputs,
+  replyRiskNeedsIdToken,
+  riskRuntimeNeeded,
+  warnRiskSkippedForWorkflow,
+  type RiskRunInputs,
+} from "../prepare/risk-run";
 
-async function run() {
+export async function run() {
+  let context: GitHubContext | undefined;
+  let riskInputs: RiskRunInputs | undefined;
+  let runPlanPublished = false;
   try {
     collectActionInputsPresence();
 
     // Parse GitHub context first to enable mode detection
-    const context = parseGitHubContext();
+    context = parseGitHubContext();
 
     // Cleanup must be available even when authentication is followed by an
     // authorization failure, a missing trigger, or a preparation error.
     await freezeReviewRuntime();
+    riskInputs = readRiskRunInputs();
+    // The risk steps run after the review's model session, so their scripts
+    // are frozen with the review's.
+    if (riskRuntimeNeeded(riskInputs, context.eventName)) {
+      await freezeReviewRuntime(RISK_RUNTIME_KINDS);
+    }
+
+    const plannedRun = planRun(context, riskInputs);
+    if (plannedRun.riskManual && !isEntityContext(context)) {
+      // A dispatch's risk request reviews nothing, has no actor to check and
+      // no comment to answer, and the risk steps mint their own token. So
+      // none is minted here.
+      publishRunPlan(plannedRun);
+      runPlanPublished = true;
+      core.setOutput("contains_trigger", "false");
+      console.log("This run does not review, skipping the review steps");
+      return;
+    }
 
     // Only the full action narrows its token. The prepare sub-action hands the
     // token to the caller's later steps, which may push or merge with it.
@@ -34,6 +73,12 @@ async function run() {
       process.env.SCOPE_APP_TOKEN === "true"
         ? appTokenPermissionsFor(context)
         : undefined,
+      {
+        onWorkflowValidationSkip: () => warnRiskSkippedForWorkflow(plannedRun),
+        // With risk assessment on, the catch below publishes the run plan
+        // before it fails the step.
+        throwOnFailure: riskInputs.automaticRisk,
+      },
     );
     core.setOutput("github_token", githubToken);
     const octokit = createOctokit(githubToken);
@@ -56,6 +101,41 @@ async function run() {
     }
 
     await initializeReviewConfig(context, octokit);
+
+    // After the write check: a comment's risk request is a manual request.
+    const plan = planRun(context, riskInputs);
+    if (plan.riskManual && isEntityContext(context)) {
+      // Tag mode checks this before it acts on any other command.
+      await checkHumanActor(octokit.rest, context);
+    }
+    const published = publishRunPlan(plan);
+    runPlanPublished = true;
+
+    if (plan.review === "off") {
+      // The same exit as a run with no trigger, so every review step skips.
+      core.setOutput("contains_trigger", "false");
+      if (isEntityContext(context) && context.eventName === "issue_comment") {
+        if (published.riskManual)
+          await acknowledgeRiskRequest(octokit, context);
+        else if (plan.riskManual && published.idTokenMissing)
+          await replyRiskNeedsIdToken(octokit, context);
+      }
+      console.log("This run does not review, skipping the review steps");
+      return;
+    }
+    if (plan.review === "manual") {
+      context.inputs.manualReview = true;
+      // run: both reviews a pull request event whatever automatic_review
+      // says. Running it as the automatic review gives it that review's
+      // trigger, run type and handling of a description's old commands.
+      if (
+        context.eventName === "pull_request" &&
+        !context.inputs.automaticReview &&
+        !context.inputs.automaticSecurityReview
+      ) {
+        context.inputs.automaticReview = true;
+      }
+    }
 
     // Check trigger conditions
     const containsTrigger = shouldTriggerTag(context);
@@ -84,6 +164,13 @@ async function run() {
       core.setOutput("mcp_tools", result.mcpTools);
     }
   } catch (error) {
+    if (context && riskInputs && !runPlanPublished) {
+      // The risk steps still run after a failed prepare, so Factory is told
+      // the run failed and holds the assessment instead of leaving an
+      // approval of an older commit standing. No manual request is made: the
+      // failure may be the requester's write check.
+      publishRunPlan(planRun(context, riskInputs, { requests: false }));
+    }
     const errorMessage = error instanceof Error ? error.message : String(error);
     core.setFailed(`Prepare step failed with error: ${errorMessage}`);
     // Also output the clean error message for the action to capture

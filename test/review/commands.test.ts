@@ -29,6 +29,11 @@ describe("review UX command grammar", () => {
     ["@droid resolve.", "resolve"],
     ["@droid pause", "pause"],
     ["@droid resume", "resume"],
+    ["@droid risk", "risk"],
+    ["@DROID: RISK.", "risk"],
+    ["@droid risk please", "risk"],
+    ["@droid riskx", "unknown"],
+    ["@droid risky change?", "unknown"],
     ["@droid remember this", "unknown"],
     ["@droid reviewer", "unknown"],
   ])("%s routes to %s", (text, command) =>
@@ -86,6 +91,26 @@ describe("review UX command grammar", () => {
       payload: { comment: { body: "@droid fix" } } as any,
     });
     expect(appTokenPermissionsFor(comment).contents).toBe("write");
+  });
+  test("a description's @droid risk yields to the command beside it, as free text does", () => {
+    const described = (body: string) =>
+      extractCommandFromContext(
+        createMockContext({
+          eventName: "pull_request",
+          isPR: true,
+          payload: { pull_request: { body } } as any,
+        }),
+      )?.command;
+    expect(described("@droid risk\n\n@droid review")).toBe("review");
+    expect(described("@droid\n\n@droid risk")).toBe("default");
+    expect(described("@droid risk\n\n@droid")).toBe("default");
+    expect(described("@droid risk")).toBe("unknown");
+    const comment = createMockContext({
+      eventName: "issue_comment",
+      isPR: true,
+      payload: { comment: { body: "@droid risk\n\n@droid review" } } as any,
+    });
+    expect(extractCommandFromContext(comment)?.command).toBe("risk");
   });
   test("free text becomes a question only in a review comment", () => {
     const context = createMockContext({
