@@ -118,6 +118,8 @@ function fakeGitlab(
     compareTimesOut?: boolean;
     /** How many commit status writes GitLab refuses before accepting one. */
     statusFailures?: number;
+    /** The job id of each accepted status write in turn (null: none); 4 after. */
+    statusIds?: (number | null)[];
     /** Whether GitLab refuses to create a note. */
     noteCreateFails?: boolean;
     /** The merge request's source project, another one for a fork. */
@@ -137,6 +139,7 @@ function fakeGitlab(
   const trigger = note(20, options.command ?? "@droid review", 5);
   const notes: GitlabNote[] = [trigger];
   let statusFailures = options.statusFailures ?? 0;
+  const statusIds = [...(options.statusIds ?? [])];
   server = startFakeServer((req, url) => {
     const p = url.pathname;
     if (p === "/api/v4/user") return json({ id: 1, username: "droid-bot" });
@@ -212,7 +215,10 @@ function fakeGitlab(
       statusFailures--;
       return json({ message: "500 Internal Server Error" }, 500);
     }
-    if (p.includes("/statuses/")) return json({ id: 4 });
+    if (p.includes("/statuses/")) {
+      const id = statusIds.length ? statusIds.shift() : 4;
+      return json(id === null ? { name: "Droid Review" } : { id });
+    }
     if (p.endsWith("/award_emoji") && req.method === "GET") return json([]);
     if (p.endsWith("/award_emoji") && req.method === "POST")
       return json({ id: 3 });
@@ -482,10 +488,13 @@ describe("hosted GitLab failed run status", () => {
     expect(states()).toEqual(["pending", "running", "failed"]);
   });
 
-  it("ends failed when the hosted run is closed as failed", async () => {
+  /** Closes a hosted run as failed, as the finish trap's `finalize false` does. */
+  async function closeAsFailed(marker: string | null) {
     fakeGitlab();
     const errorFile = path.join(tmp, "error");
     await fs.writeFile(errorFile, "The session timed out.\n");
+    const markerFile = path.join(tmp, "status-written");
+    if (marker !== null) await fs.writeFile(markerFile, marker);
     hostedEnv({
       DROID_SUCCESS: "false",
       DROID_ERROR_FILE: errorFile,
@@ -493,6 +502,7 @@ describe("hosted GitLab failed run status", () => {
       DROID_PASS1_LOG: path.join(tmp, "none"),
       DROID_PASS2_LOG: path.join(tmp, "none"),
       REVIEW_POST_RESULTS_PATH: path.join(tmp, "none.json"),
+      DROID_STATUS_WRITTEN_FILE: markerFile,
     });
     await fs.writeFile(
       process.env.DROID_STATE_FILE!,
@@ -506,7 +516,36 @@ describe("hosted GitLab failed run status", () => {
       }),
     );
     await finalizeRun();
-    expect(states()).toEqual(["failed"]);
+    const noteWrites = server!.requests.filter(
+      (r) => r.method === "PUT" && r.path.endsWith("/notes/99"),
+    );
+    return { states: states(), noteWrites };
+  }
+
+  it("ends failed when the hosted run that wrote a status is closed as failed", async () => {
+    const closed = await closeAsFailed("run-1\n4821\n");
+    expect(closed.states).toEqual(["failed"]);
+  });
+
+  it.each([
+    ["no marker", null],
+    ["another run's marker", "run-2\n4821\n"],
+    ["a marker without a job id", "run-1\n"],
+  ])(
+    "posts no status when a hosted run with %s is closed as failed",
+    async (_name, marker) => {
+      const closed = await closeAsFailed(marker);
+      expect(closed.states).toEqual([]);
+      // The summary note still reports the failure.
+      expect(closed.noteWrites).toHaveLength(1);
+    },
+  );
+
+  it("posts no cleanup status when hosted prepare fails before its first status", async () => {
+    fakeGitlab({ noteCreateFails: true });
+    hostedEnv({ GITLAB_EVENT_NAME: "note", DROID_TRIGGER_NOTE_ID: "20" });
+    await expect(prepared()).rejects.toThrow();
+    expect(states()).toEqual([]);
   });
 });
 
@@ -518,19 +557,47 @@ describe("hosted GitLab job-opened marker", () => {
       .filter((r) => r.path.includes("/statuses/"))
       .map((r) => r.body.state);
 
-  it("holds the run id once GitLab accepted the run's first status", async () => {
-    fakeGitlab();
+  it("holds the run id and the job id once GitLab accepted the run's first status", async () => {
+    fakeGitlab({ statusIds: [4821, 4821] });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    const renames = spyOn(fs, "rename");
+    try {
+      expect((await prepared()).shouldRunReview).toBe(true);
+      // The second write named the same job, so the file was left alone.
+      expect(
+        renames.mock.calls.filter(([, to]) => String(to) === markerPath()),
+      ).toHaveLength(1);
+    } finally {
+      renames.mockRestore();
+    }
+    expect(await marker()).toBe("run-1\n4821\n");
+    expect(await fs.readdir(tmp)).not.toContain("status-written.tmp");
+  });
+
+  it("names the latest job when a later write lands on another job", async () => {
+    fakeGitlab({ statusIds: [4821, 4900] });
     hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
     expect((await prepared()).shouldRunReview).toBe(true);
-    expect(await marker()).toBe("run-1\n");
+    expect(await marker()).toBe("run-1\n4900\n");
   });
 
   it("is written by the in-progress status when the queued one failed", async () => {
-    fakeGitlab({ statusFailures: 1 });
+    fakeGitlab({ statusFailures: 1, statusIds: [4900] });
     hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
     expect((await prepared()).shouldRunReview).toBe(true);
     expect(statusStates()).toEqual(["pending", "running"]);
-    expect(await marker()).toBe("run-1\n");
+    expect(await marker()).toBe("run-1\n4900\n");
+  });
+
+  it("is not written for an accepted status without a job id, and an earlier one is kept", async () => {
+    fakeGitlab({ statusIds: [null, null] });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(await marker()).toBeNull();
+    fakeGitlab({ statusIds: [4821, null] });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(await marker()).toBe("run-1\n4821\n");
   });
 
   it("is not written when GitLab refused every status, and prepare goes on", async () => {
@@ -564,12 +631,10 @@ describe("hosted GitLab job-opened marker", () => {
     expect(await marker()).toBeNull();
   });
 
-  it("is not written when prepare fails before the first status, even by its cleanup status", async () => {
+  it("is not written when prepare fails before the first status", async () => {
     fakeGitlab({ noteCreateFails: true });
     hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
     await expect(prepared()).rejects.toThrow();
-    // Only the catch block's cleanup status, which must not count.
-    expect(statusStates()).toHaveLength(1);
     expect(await marker()).toBeNull();
   });
 

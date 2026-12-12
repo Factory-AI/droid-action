@@ -1,3 +1,4 @@
+import * as fs from "fs/promises";
 import { GitlabApiError, type GitlabClient } from "../api/client";
 import type { GitlabDiscussion, GitlabMr } from "../types";
 import {
@@ -168,7 +169,49 @@ export function stateOnlyNote(input: ReviewRenderInput): string {
   return renderReviewStateNote(input.reviewState);
 }
 
-/** Resolves true only when GitLab accepted the status. */
+/** The job id in GitLab's response to an accepted status write, else null. */
+function statusJobId(response: unknown): number | null {
+  const id =
+    response && typeof response === "object" && "id" in response
+      ? response.id
+      : undefined;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0
+    ? id
+    : null;
+}
+
+/**
+ * Tells the hosted caller which job this run's statuses are on (see
+ * gitlab/run-review.sh), replacing the file only when the job changed.
+ */
+async function recordStatusWritten(id: number): Promise<void> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  if (!file) return;
+  const content = `${process.env.GITLAB_RUN_ID ?? ""}\n${id}\n`;
+  try {
+    if ((await fs.readFile(file, "utf8").catch(() => null)) === content) return;
+    await fs.writeFile(`${file}.tmp`, content);
+    await fs.rename(`${file}.tmp`, file);
+  } catch (error) {
+    console.warn(
+      `Could not write the status-written marker: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Whether the status-written marker names this run and a job. */
+export async function statusWrittenByThisRun(): Promise<boolean> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  const runId = process.env.GITLAB_RUN_ID;
+  if (!file || !runId) return false;
+  const content = await fs.readFile(file, "utf8").catch(() => "");
+  return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
+}
+
+/**
+ * Resolves the job id when GitLab accepted the status with one, else null.
+ * An accepted status also updates the status-written marker.
+ */
 export async function updateReviewStatus(
   client: GitlabClient,
   projectId: string | number,
@@ -177,8 +220,8 @@ export async function updateReviewStatus(
   enabled = true,
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
-): Promise<boolean> {
-  if (!enabled || !sha) return false;
+): Promise<number | null> {
+  if (!enabled || !sha) return null;
   const env = process.env;
   const hosted = isGitlabHosted();
   if (
@@ -190,7 +233,7 @@ export async function updateReviewStatus(
     console.log(
       "Skipping the commit status: FACTORY_SKIP_FORK_STATUS is set and this merge request comes from a fork.",
     );
-    return false;
+    return null;
   }
   const ref =
     hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
@@ -214,17 +257,19 @@ export async function updateReviewStatus(
             ? "skipped"
             : "success";
   try {
-    await client.setCommitStatus(projectId, sha, {
+    const response = await client.setCommitStatus(projectId, sha, {
       state,
       name: env.REVIEW_STATUS_NAME?.trim() || "Droid Review",
       description: rendered.title.slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
       ...(ref ? { ref } : {}),
     });
-    return true;
+    const id = statusJobId(response);
+    if (id !== null) await recordStatusWritten(id);
+    return id;
   } catch (error) {
     warnCapability("commit status", error);
-    return false;
+    return null;
   }
 }
 

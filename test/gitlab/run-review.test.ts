@@ -38,7 +38,7 @@ case "$*" in
         ;;
     esac
     if [ -n "\${STUB_STATUS_WRITTEN:-}" ] && [ -n "\${DROID_STATUS_WRITTEN_FILE:-}" ]; then
-      printf '%s\\n' "$GITLAB_RUN_ID" > "$DROID_STATUS_WRITTEN_FILE"
+      printf '%s\\n4821\\n' "$GITLAB_RUN_ID" > "$DROID_STATUS_WRITTEN_FILE"
     fi
     [ -z "\${STUB_PREPARE_CRASH:-}" ] || exit 3
     ;;
@@ -55,7 +55,7 @@ case "$*" in
     [ -z "\${STUB_POST_ERROR:-}" ] || exit 1
     ;;
   *gitlab-update-comment-link.ts)
-    echo "finalize success=$DROID_SUCCESS head=$DROID_REVIEW_HEAD_SHA state=$DROID_STATE_FILE error=$(cat "$DROID_ERROR_FILE" 2>/dev/null) results=$(cat "$REVIEW_POST_RESULTS_PATH" 2>/dev/null)" >> "$STUB_LOG"
+    echo "finalize success=$DROID_SUCCESS head=$DROID_REVIEW_HEAD_SHA marker=\${DROID_STATUS_WRITTEN_FILE-unset} state=$DROID_STATE_FILE error=$(cat "$DROID_ERROR_FILE" 2>/dev/null) results=$(cat "$REVIEW_POST_RESULTS_PATH" 2>/dev/null)" >> "$STUB_LOG"
     [ -z "\${STUB_FINALIZE_ERROR:-}" ] || exit 1
     ;;
 esac
@@ -400,7 +400,7 @@ describe("gitlab/run-review.sh before", () => {
     const closed = m.run("after");
     expect(closed.status).toBe(1);
     expect(closed.calls).toContain(
-      `finalize success=false head=${m.head} state=`,
+      `finalize success=false head=${m.head} marker=${m.stateDir}/status-written state=`,
     );
     expect(closed.calls).toContain("stopped while preparing the review");
     expect(fs.existsSync(m.beforeDir)).toBe(false);
@@ -415,7 +415,11 @@ describe("gitlab/run-review.sh before", () => {
     expect(r.status).toBe(1);
     expect(
       fs.readFileSync(path.join(m.stateDir, "status-written"), "utf8"),
-    ).toBe("run-1\n");
+    ).toBe("run-1\n4821\n");
+    // The finish trap closes the review knowing where the marker is.
+    expect(r.calls).toContain(
+      `finalize success=false head=${m.head} marker=${m.stateDir}/status-written`,
+    );
     expect(fs.existsSync(m.beforeDir)).toBe(false);
   });
 });

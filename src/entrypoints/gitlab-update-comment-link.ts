@@ -48,6 +48,7 @@ import {
   descriptionWithReview,
   renderGitlabSummary,
   stateOnlyNote,
+  statusWrittenByThisRun,
   updateLifecycleAward,
   updateReviewStatus,
 } from "../gitlab/operations/review-ux";
@@ -216,7 +217,12 @@ async function run(): Promise<void> {
       else
         await client.updateNote(target.projectId, target.mrIid, noteId, body);
     }
-    if (
+    // See the preparation commit-status cleanup in gitlab-prepare.ts.
+    if (isGitlabHosted() && jobFailed && !(await statusWrittenByThisRun()))
+      console.warn(
+        "Leaving the review status alone: GitLab accepted no status from this run.",
+      );
+    else if (
       reviewedHead &&
       /^[a-f0-9]{40}$/i.test(reviewedHead) &&
       mr.diff_refs.head_sha === reviewedHead &&

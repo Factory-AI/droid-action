@@ -28,6 +28,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import {
   hostedActorSkipReason,
+  isGitlabHosted,
   isMergeRequestContext,
   parseGitlabContext,
 } from "../gitlab/context";
@@ -241,22 +242,6 @@ async function writeResolvedEnvShim(
   }
   await fs.writeFile(filePath, lines.join("\n") + "\n");
   console.log(`Wrote resolved env shim to ${filePath}`);
-}
-
-/**
- * Tells the hosted caller that GitLab accepted a status from this run, so the
- * open status on the head is this run's to settle if the run fails.
- */
-async function markStatusWritten(): Promise<void> {
-  const file = process.env.DROID_STATUS_WRITTEN_FILE;
-  if (!file) return;
-  try {
-    await fs.writeFile(file, `${process.env.GITLAB_RUN_ID ?? ""}\n`);
-  } catch (error) {
-    console.warn(
-      `Could not write the status-written marker: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
 }
 
 async function writeState(state: PrepareState): Promise<void> {
@@ -646,6 +631,7 @@ async function run(): Promise<void> {
   const preparedHead = mr.diff_refs.head_sha;
   let trackingNoteId = existing?.id;
   let lifecycleAward: LifecycleAwardContext | null = null;
+  let statusAccepted = false;
   // The shipped per-MR resource_group owns this whole invocation through EXIT.
   // Compensate here, while the original API target and returned IDs are lexical;
   // a later finalizer must never recover authority from model-writable state.
@@ -682,16 +668,16 @@ async function run(): Promise<void> {
       summaryBody: existing?.body,
       ...(skipReason ? { reason: skipReason } : {}),
     });
-    let statusWritten = await updateReviewStatus(
-      client,
-      projectId,
-      mr.diff_refs.head_sha,
-      renderInput,
-      config.review_check_run,
-      skipReason ? undefined : "queued",
-      mr,
-    );
-    if (statusWritten) await markStatusWritten();
+    statusAccepted =
+      (await updateReviewStatus(
+        client,
+        projectId,
+        mr.diff_refs.head_sha,
+        renderInput,
+        config.review_check_run,
+        skipReason ? undefined : "queued",
+        mr,
+      )) !== null;
     lifecycleAward = await updateLifecycleAward(
       client,
       projectId,
@@ -712,7 +698,7 @@ async function run(): Promise<void> {
       });
       return;
     }
-    const inProgressWritten = await updateReviewStatus(
+    const inProgressId = await updateReviewStatus(
       client,
       projectId,
       mr.diff_refs.head_sha,
@@ -721,10 +707,7 @@ async function run(): Promise<void> {
       "in_progress",
       mr,
     );
-    if (inProgressWritten && !statusWritten) {
-      statusWritten = true;
-      await markStatusWritten();
-    }
+    if (inProgressId !== null) statusAccepted = true;
 
     console.log("Computing review artifacts (diff, notes, description)...");
     const artifacts = await computeReviewArtifacts({
@@ -964,17 +947,20 @@ async function run(): Promise<void> {
             );
           });
         }
-        await attempt("preparation commit-status cleanup", () =>
-          updateReviewStatus(
-            client,
-            projectId,
-            preparedHead,
-            failed,
-            config.review_check_run,
-            undefined,
-            live,
-          ),
-        );
+        // Before this run had a status accepted, the open job under the
+        // status name may be another hosted run's; the caller closes ours.
+        if (statusAccepted || !isGitlabHosted())
+          await attempt("preparation commit-status cleanup", () =>
+            updateReviewStatus(
+              client,
+              projectId,
+              preparedHead,
+              failed,
+              config.review_check_run,
+              undefined,
+              live,
+            ),
+          );
         // An interrupted creation response supplies no owned ID to adopt.
         if (lifecycleAward)
           await attempt("preparation lifecycle-award cleanup", () =>
