@@ -481,7 +481,7 @@ describe("prepare's run plan", () => {
       context = build();
       await run();
       expect(riskFrozen()).toBe(false);
-      expect(frozen).toEqual([undefined]);
+      expect(frozen).toEqual([undefined, runtime.RUN_SUMMARY_RUNTIME_KINDS]);
     },
   );
 
@@ -556,18 +556,54 @@ describe("prepare's run plan", () => {
     });
   });
 
-  it("ignores RUN_MODE when risk steps are not available (prepare sub-action)", async () => {
+  it("ignores RUN_MODE and does not freeze run_summary when risk steps are not available (prepare sub-action)", async () => {
     delete process.env.RISK_STEPS_AVAILABLE;
     process.env.RUN_MODE = "both";
     context = pullRequest("opened");
     await run();
     expect(jobFailed()).toBe(false);
+    expect(frozen).not.toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
     expect(outputs).toMatchObject({
       run_review: "auto",
       run_risk: "false",
       run_capabilities: "review",
       contains_trigger: "true",
     });
+  });
+
+  it("isolates optional run_summary freeze failures so mandatory review and risk setup still succeed", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    spies.push(
+      spyOn(runtime, "freezeReviewRuntime").mockImplementation(
+        async (kinds?: readonly string[]) => {
+          frozen.push(kinds);
+          if (kinds === runtime.RUN_SUMMARY_RUNTIME_KINDS) {
+            throw new Error("synthetic summary build failure");
+          }
+          return {};
+        },
+      ),
+    );
+    context = pullRequest("opened");
+    await run();
+    expect(jobFailed()).toBe(false);
+    expect(frozen).toContain(undefined);
+    expect(frozen).toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
+    expect(frozen).toContain(runtime.RISK_RUNTIME_KINDS);
+    expect(
+      events.some((event) =>
+        event.includes(
+          "Could not freeze optional run_summary publisher (non-fatal): synthetic summary build failure",
+        ),
+      ),
+    ).toBe(true);
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_risk: "true",
+      run_capabilities: "review,risk",
+      contains_trigger: "true",
+    });
+    expect(events).toContain("tag");
   });
 
   describe("when the token exchange skips the action for a changed workflow file", () => {

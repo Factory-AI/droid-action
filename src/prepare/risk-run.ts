@@ -2,9 +2,11 @@ import * as core from "@actions/core";
 import { reviewConfigFromEnvironment } from "../core/review/config";
 import { describeFailure, parseFlag } from "../core/risk/plan";
 import {
+  isRiskEnabled,
   parseRunMode,
   resolveRunPlan,
-  runSelectorIncludesCapability,
+  runCapabilitiesFor,
+  type RunCapability,
   type RunPlan,
   type RunSelector,
 } from "../github/risk/run-plan";
@@ -18,7 +20,7 @@ import { replyToPullRequestComment } from "../github/operations/comments/reply";
 export type RiskRunInputs = {
   /** Only the full action has risk steps; the prepare sub-action has none. */
   available: boolean;
-  /** True when automatic_risk_assessment is on OR run explicitly names risk. */
+  /** Configured automatic_risk_assessment (or deprecated risk_assessment). */
   automaticRisk: boolean;
   run: RunSelector;
   riskPrNumber: string;
@@ -34,10 +36,9 @@ export const WORKFLOW_DIFFERS_WARNING_TITLE =
 
 /**
  * Reads the inputs that decide what runs. `run` is parsed whenever risk steps
- * are available (the full action); explicit selectors containing `risk` (`risk`,
- * `review,risk`, `all`) imply `automaticRisk: true` without requiring
- * `automatic_risk_assessment: true`. `run: auto` stays gated by
- * `automatic_risk_assessment`.
+ * are available (the full action); effective risk enablement is computed via
+ * `isRiskEnabled(inputs.automaticRisk, inputs.run)` in runtime selection and
+ * planning.
  */
 export function readRiskRunInputs(
   env: NodeJS.ProcessEnv = process.env,
@@ -57,15 +58,18 @@ export function readRiskRunInputs(
     );
   const run = parseRunMode(env.RUN_MODE);
   const automaticRisk =
-    parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) ||
-    parseFlag(alias) ||
-    runSelectorIncludesCapability(run, "risk");
+    parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) || parseFlag(alias);
   return {
     available,
     automaticRisk,
     run,
     riskPrNumber: env.RISK_PR_NUMBER?.trim() ?? "",
   };
+}
+
+/** Whether risk assessment is enabled via flag or explicit `run:` selector. */
+export function riskEnabledForInputs(inputs: RiskRunInputs): boolean {
+  return inputs.available && isRiskEnabled(inputs.automaticRisk, inputs.run);
 }
 
 /**
@@ -78,7 +82,7 @@ export function riskRuntimeNeeded(
   eventName: string,
 ): boolean {
   return (
-    inputs.automaticRisk ||
+    riskEnabledForInputs(inputs) ||
     (inputs.available &&
       eventName === "workflow_dispatch" &&
       inputs.riskPrNumber !== "")
@@ -114,6 +118,8 @@ export function planRun(
 }
 
 export type PublishedRunPlan = RunPlan & {
+  /** Canonical ordered capabilities published after the OIDC check. */
+  capabilities: readonly RunCapability[];
   /** The plan asked for an assessment the job cannot authenticate. */
   idTokenMissing: boolean;
 };
@@ -136,9 +142,7 @@ export function publishRunPlan(
     );
   const risk = plan.risk && !idTokenMissing;
   const riskManual = risk && plan.riskManual;
-  const capabilities = risk
-    ? plan.capabilities
-    : plan.capabilities.filter((cap) => cap !== "risk");
+  const capabilities = runCapabilitiesFor({ review: plan.review, risk });
   core.setOutput("run_review", plan.review);
   core.setOutput("run_risk", String(risk));
   core.setOutput("risk_manual", String(riskManual));

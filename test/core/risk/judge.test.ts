@@ -8,6 +8,7 @@ import {
 } from "../../../src/core/risk/judge";
 import { buildPrRiskSnapshot } from "../../../src/core/risk/snapshot";
 import {
+  RiskError,
   RiskJudgeSchema,
   type RiskJudgeAttempt,
 } from "../../../src/core/risk/types";
@@ -668,7 +669,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
     ]);
   });
 
-  it("falls back cleanly to standalone when --fork process exits non-zero without JSON summary", async () => {
+  it("falls back cleanly to standalone when --fork process exits non-zero without JSON summary and records both attempts", async () => {
     const brokenForkDroid = join(evidenceRoot, "fork-fails-standalone-ok");
     await writeFile(
       brokenForkDroid,
@@ -683,6 +684,7 @@ printf '%s' '${execSummary(validVerdict, "standalone-after-exit")}'
 `,
       { mode: 0o755 },
     );
+    const attempts: RiskJudgeAttempt[] = [];
     const outcomes: Array<unknown> = [];
 
     const verdict = await runPrRiskJudge(snapshot, {
@@ -691,10 +693,20 @@ printf '%s' '${execSummary(validVerdict, "standalone-after-exit")}'
       env,
       droidBinary: brokenForkDroid,
       resumeSessionId: VALIDATOR_SID,
+      onAttempt: (attempt) => attempts.push(attempt),
       onSessionOutcome: (outcome) => outcomes.push(outcome),
     });
 
     expect(verdict).toEqual(validVerdict);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toMatchObject({
+      valid: false,
+      invalidReason: "exec_error",
+    });
+    expect(attempts[1]).toMatchObject({
+      valid: true,
+      sessionId: "standalone-after-exit",
+    });
     expect(outcomes).toEqual([
       {
         sessionMode: "standalone_fallback",
@@ -730,6 +742,155 @@ wait "$child"
     ).rejects.toMatchObject({ reason: "judge_timeout" });
 
     expect(outcomes).toEqual([
+      {
+        sessionMode: "in_session",
+        resumedFromSessionId: VALIDATOR_SID,
+        fallbackReason: null,
+      },
+    ]);
+  });
+
+  it("does not start standalone when a --fork emits a JSON error envelope and then hangs until timeout", async () => {
+    const callsLog = join(evidenceRoot, "json-timeout-calls.log");
+    const slowJsonDroid = join(evidenceRoot, "slow-json-fork-droid");
+    await writeFile(
+      slowJsonDroid,
+      `#!/bin/sh
+echo call >> ${JSON.stringify(callsLog)}
+printf '%s\n' '{"is_error":true,"result":"partial failure before hang"}'
+sleep 30 &
+child=$!
+trap 'kill "$child"; exit 143' TERM
+wait "$child"
+`,
+      { mode: 0o755 },
+    );
+    const outcomes: Array<unknown> = [];
+
+    await expect(
+      runPrRiskJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        droidBinary: slowJsonDroid,
+        resumeSessionId: VALIDATOR_SID,
+        onSessionOutcome: (outcome) => outcomes.push(outcome),
+      }),
+    ).rejects.toMatchObject({ reason: "judge_timeout" });
+
+    const calls = (await readFile(callsLog, "utf8")).trim().split("\n");
+    expect(calls).toHaveLength(1);
+    expect(outcomes).toEqual([
+      {
+        sessionMode: "in_session",
+        resumedFromSessionId: VALIDATOR_SID,
+        fallbackReason: null,
+      },
+    ]);
+  });
+
+  it("recovers via standalone when a strict re-fork (no session_id on Attempt 1) fails with exec error or nonzero exit", async () => {
+    for (const mode of ["throw_exec_failed", "json_exec_error"] as const) {
+      const invocations: Array<readonly string[]> = [];
+      const attempts: RiskJudgeAttempt[] = [];
+      const outcomes: Array<unknown> = [];
+
+      const verdict = await runPrRiskJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        resumeSessionId: VALIDATOR_SID,
+        onAttempt: (attempt) => attempts.push(attempt),
+        onSessionOutcome: (outcome) => outcomes.push(outcome),
+        executeDroid: async ({ args }) => {
+          invocations.push(args);
+          if (invocations.length === 1) {
+            return JSON.stringify({ is_error: false, result: "Not JSON" });
+          }
+          if (invocations.length === 2) {
+            if (mode === "throw_exec_failed") {
+              throw new RiskError(
+                "judge_exec_failed",
+                "PR risk judge process failed (1)",
+              );
+            }
+            return JSON.stringify({
+              is_error: true,
+              result: "SessionNotFoundError",
+            });
+          }
+          return execSummary(validVerdict, `standalone-after-refork-${mode}`);
+        },
+      });
+
+      expect(verdict).toEqual(validVerdict);
+      expect(invocations).toHaveLength(3);
+      expect(invocations[0]).toContain("--fork");
+      expect(invocations[1]).toContain("--fork");
+      expect(invocations[2]).not.toContain("--fork");
+      expect(invocations[2]!.at(-1)).toBe("/pr-risk-judge");
+      expect(attempts.map((a) => [a.valid, a.invalidReason])).toEqual([
+        [false, "no_json"],
+        [false, "exec_error"],
+        [true, undefined],
+      ]);
+      expect(outcomes).toEqual([
+        {
+          sessionMode: "standalone_fallback",
+          resumedFromSessionId: null,
+          fallbackReason: "fork_failed",
+        },
+      ]);
+    }
+  });
+
+  it("does not fall back to standalone when a strict re-fork fails verdict validation or times out", async () => {
+    // Verdict validation failure on strict re-fork stays invalid_pr_risk_verdict.
+    const schemaCalls: Array<readonly string[]> = [];
+    const schemaOutcomes: Array<unknown> = [];
+    await expect(
+      runPrRiskJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        resumeSessionId: VALIDATOR_SID,
+        onSessionOutcome: (outcome) => schemaOutcomes.push(outcome),
+        executeDroid: async ({ args }) => {
+          schemaCalls.push(args);
+          return JSON.stringify({ is_error: false, result: "Still not JSON" });
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "invalid_pr_risk_verdict" });
+    expect(schemaCalls).toHaveLength(2);
+    expect(schemaOutcomes).toEqual([
+      {
+        sessionMode: "in_session",
+        resumedFromSessionId: VALIDATOR_SID,
+        fallbackReason: null,
+      },
+    ]);
+
+    // Timeout on strict re-fork stays judge_timeout with no standalone call.
+    const timeoutCalls: Array<readonly string[]> = [];
+    const timeoutOutcomes: Array<unknown> = [];
+    await expect(
+      runPrRiskJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        resumeSessionId: VALIDATOR_SID,
+        onSessionOutcome: (outcome) => timeoutOutcomes.push(outcome),
+        executeDroid: async ({ args }) => {
+          timeoutCalls.push(args);
+          if (timeoutCalls.length === 1) {
+            return JSON.stringify({ is_error: false, result: "Not JSON" });
+          }
+          throw new RiskError("judge_timeout", "PR risk judge timed out");
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "judge_timeout" });
+    expect(timeoutCalls).toHaveLength(2);
+    expect(timeoutOutcomes).toEqual([
       {
         sessionMode: "in_session",
         resumedFromSessionId: VALIDATOR_SID,

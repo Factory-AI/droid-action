@@ -181,7 +181,9 @@ describe("risk action entrypoints", () => {
       });
       expect(outputs).toEqual({
         action: "judge",
+        pr_number: String(plan.pr),
         head_sha: plan.headSha,
+        base_sha: plan.baseSha,
         review_settle_publisher_path: expect.stringMatching(/\/settle\.mjs$/),
         review_settle_publisher_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
         review_runtime_path: expect.any(String),

@@ -376,6 +376,15 @@ describe("risk assessment inside the full action", () => {
     expect(assess?.env?.RISK_SUMMARY_META_PATH).toBe(
       "${{ runner.temp }}/pr-risk/summary-meta.json",
     );
+    expect(assess?.env?.REVIEW_PR_NUMBER).toBe(
+      "${{ steps.prepare.outputs.pr_number }}",
+    );
+    expect(assess?.env?.REVIEW_HEAD_SHA).toBe(
+      "${{ steps.prepare.outputs.review_head_sha }}",
+    );
+    expect(assess?.env?.REVIEW_BASE_SHA).toBe(
+      "${{ steps.prepare.outputs.review_base_sha }}",
+    );
     const resumeExpr = assess?.env?.RISK_RESUME_SESSION_ID ?? "";
     for (const fragment of [
       "steps.prepare.outputs.run_code_review == 'true'",
@@ -384,13 +393,27 @@ describe("risk assessment inside the full action", () => {
       "steps.prepare.outputs.review_incremental_base_sha == ''",
       "steps.post_review.outputs.review_posted == 'true'",
       "steps.droid_validator.outputs.conclusion == 'success'",
+      "steps.prepare.outputs.pr_number != ''",
+      "steps.prepare.outputs.pr_number == steps.risk_begin.outputs.pr_number",
       "steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha",
+      "steps.prepare.outputs.review_base_sha != ''",
+      "steps.prepare.outputs.review_base_sha == steps.risk_begin.outputs.base_sha",
       "inputs.risk_factory_api_key == ''",
       "inputs.risk_judge_api_base_url == ''",
       "steps.droid_validator.outputs.session_id",
     ]) {
       expect(resumeExpr).toContain(fragment);
     }
+    const summary = rootSteps.at(-1)!;
+    expect(summary.env?.SUMMARY_REVIEW_HEAD_SHA).toBe(
+      "${{ steps.prepare.outputs.review_head_sha }}",
+    );
+    expect(summary.env?.SUMMARY_REVIEW_BASE_SHA).toBe(
+      "${{ steps.prepare.outputs.review_base_sha }}",
+    );
+    expect(summary.env?.SUMMARY_RISK_BASE_SHA).toBe(
+      "${{ steps.risk_begin.outputs.base_sha }}",
+    );
   });
 
   it("starts only after the review's App token is revoked, and never reads it", () => {

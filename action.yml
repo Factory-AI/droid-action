@@ -2032,7 +2032,10 @@ runs:
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RISK_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
-        RISK_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha && inputs.risk_factory_api_key == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
+        RISK_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.pr_number != '' && steps.prepare.outputs.pr_number == steps.risk_begin.outputs.pr_number && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha && steps.prepare.outputs.review_base_sha != '' && steps.prepare.outputs.review_base_sha == steps.risk_begin.outputs.base_sha && inputs.risk_factory_api_key == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
+        REVIEW_PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
+        REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
+        REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
         REVIEW_CLI_VERSION: ${{ steps.review_cli.outputs.review_cli_version }}
         REVIEW_CLI_CUSTOM: ${{ steps.review_cli.outputs.review_cli_custom }}
         RISK_SESSION_MODE: ${{ inputs.risk_session_mode }}
@@ -2171,6 +2174,8 @@ runs:
           SUMMARY_RISK_MANUAL="${SUMMARY_RISK_MANUAL:-}" \
           SUMMARY_RUN_REASON="${SUMMARY_RUN_REASON:-}" \
           SUMMARY_RUN_CODE_REVIEW="${SUMMARY_RUN_CODE_REVIEW:-}" \
+          SUMMARY_REVIEW_HEAD_SHA="${SUMMARY_REVIEW_HEAD_SHA:-}" \
+          SUMMARY_REVIEW_BASE_SHA="${SUMMARY_REVIEW_BASE_SHA:-}" \
           SUMMARY_REVIEW_SECURITY_ONLY="${SUMMARY_REVIEW_SECURITY_ONLY:-}" \
           SUMMARY_REVIEW_INCREMENTAL_BASE_SHA="${SUMMARY_REVIEW_INCREMENTAL_BASE_SHA:-}" \
           SUMMARY_REVIEW_SKIPPED="${SUMMARY_REVIEW_SKIPPED:-}" \
@@ -2183,6 +2188,7 @@ runs:
           SUMMARY_RISK_BEGIN_ACTION="${SUMMARY_RISK_BEGIN_ACTION:-}" \
           SUMMARY_RISK_OUTCOME="${SUMMARY_RISK_OUTCOME:-}" \
           SUMMARY_RISK_HEAD_SHA="${SUMMARY_RISK_HEAD_SHA:-}" \
+          SUMMARY_RISK_BASE_SHA="${SUMMARY_RISK_BASE_SHA:-}" \
           SUMMARY_RISK_SESSION_MODE="${SUMMARY_RISK_SESSION_MODE:-}" \
           SUMMARY_RISK_DRY_RUN="${SUMMARY_RISK_DRY_RUN:-}" \
           RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
@@ -2208,15 +2214,17 @@ runs:
         GITHUB_EVENT_ACTION: ${{ github.event.action }}
         GITHUB_RUN_ID: ${{ github.run_id }}
         GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        SUMMARY_PR_NUMBER: ${{ steps.prepare.outputs.pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        SUMMARY_PR_NUMBER: ${{ steps.risk_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
         SUMMARY_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha || steps.prepare.outputs.review_head_sha || github.event.pull_request.head.sha || '' }}
-        SUMMARY_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
+        SUMMARY_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
         SUMMARY_RUN_INPUT: ${{ inputs.run }}
         SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
         SUMMARY_AUTOMATIC_RISK: ${{ inputs.automatic_risk_assessment == 'true' || inputs.risk_assessment == 'true' }}
         SUMMARY_RISK_MANUAL: ${{ steps.prepare.outputs.risk_manual == 'true' || inputs.risk_manual == 'true' }}
         SUMMARY_RUN_REASON: ${{ steps.prepare.outputs.run_reason }}
         SUMMARY_RUN_CODE_REVIEW: ${{ steps.prepare.outputs.run_code_review }}
+        SUMMARY_REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
+        SUMMARY_REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
         SUMMARY_REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
         SUMMARY_REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
         SUMMARY_REVIEW_SKIPPED: ${{ steps.prepare.outputs.review_skipped }}
@@ -2229,6 +2237,7 @@ runs:
         SUMMARY_RISK_BEGIN_ACTION: ${{ steps.risk_begin.outputs.action }}
         SUMMARY_RISK_OUTCOME: ${{ steps.risk_settle.outputs.outcome || steps.risk_begin.outputs.outcome }}
         SUMMARY_RISK_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha }}
+        SUMMARY_RISK_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha }}
         SUMMARY_RISK_SESSION_MODE: ${{ steps.risk_assess.outputs.risk_session_mode }}
         SUMMARY_RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

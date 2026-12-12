@@ -766,5 +766,116 @@ describe("assessPullRequest", () => {
         fallbackReason: null,
       });
     });
+
+    it("refuses validator reuse when PR number or base SHA differs despite sharing the same head SHA", async () => {
+      const otherBaseSha = "f".repeat(40);
+      const cases = [
+        {
+          label: "different PR sharing one head and different base",
+          reviewPrNumber: 999,
+          reviewHeadSha: headSha,
+          reviewBaseSha: otherBaseSha,
+        },
+        {
+          label: "different PR sharing one head and same base",
+          reviewPrNumber: 999,
+          reviewHeadSha: headSha,
+          reviewBaseSha: baseSha,
+        },
+        {
+          label: "same PR and head with moved base SHA",
+          reviewPrNumber: 123,
+          reviewHeadSha: headSha,
+          reviewBaseSha: otherBaseSha,
+        },
+      ];
+
+      for (const testCase of cases) {
+        const seenArgs: Array<readonly string[]> = [];
+        let sessionOutcome: unknown;
+        const { result } = await assessPullRequest({
+          plan: planFor({ pr: 123, baseSha, headSha }),
+          repoDir: checkoutDir,
+          githubToken: "read-token",
+          resumeSessionId: VALIDATOR_SID,
+          reviewPrNumber: testCase.reviewPrNumber,
+          reviewHeadSha: testCase.reviewHeadSha,
+          reviewBaseSha: testCase.reviewBaseSha,
+          reviewCliVersion: "1.33.0",
+          riskCliVersion: "1.33.0",
+          riskSessionMode: "auto",
+          onSessionOutcome: (outcome) => {
+            sessionOutcome = outcome;
+          },
+          env,
+          executeDroid: async ({ args }) => {
+            seenArgs.push(args);
+            return execSummary(validVerdict, "sess_standalone_mismatch");
+          },
+        });
+        expect(result.status).toBe("judged");
+        expect(seenArgs[0]).not.toContain("--fork");
+        expect(sessionOutcome).toEqual({
+          sessionMode: "standalone",
+          resumedFromSessionId: null,
+          fallbackReason: "comparison_mismatch",
+        });
+      }
+    });
+
+    it("records a failed initial fork attempt with isolated duration before standalone fallback", async () => {
+      const brokenForkDroid = join(repoDir, "bin-fork-delay-fail");
+      await writeFile(
+        brokenForkDroid,
+        `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--fork" ]; then
+    sleep 0.05
+    echo "SessionNotFoundError" >&2
+    exit 1
+  fi
+done
+printf '%s' '${execSummary(validVerdict, "sess_standalone_after_delay")}'
+`,
+        { mode: 0o755 },
+      );
+
+      let sessionOutcome: unknown;
+      const { result } = await assessPullRequest({
+        plan: planFor({ pr: 123, baseSha, headSha }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        droidBinary: brokenForkDroid,
+        resumeSessionId: VALIDATOR_SID,
+        reviewPrNumber: 123,
+        reviewHeadSha: headSha,
+        reviewBaseSha: baseSha,
+        reviewCliVersion: "1.33.0",
+        riskCliVersion: "1.33.0",
+        onSessionOutcome: (outcome) => {
+          sessionOutcome = outcome;
+        },
+        env,
+      });
+
+      expect(result.status).toBe("judged");
+      if (result.status !== "judged") throw new Error("expected judged");
+      expect(result.attempts).toHaveLength(2);
+      expect(result.attempts[0]).toMatchObject({
+        valid: false,
+        invalidReason: "exec_error",
+      });
+      expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(40);
+      expect(result.attempts[1]).toMatchObject({
+        valid: true,
+        sessionId: "sess_standalone_after_delay",
+      });
+      expect(result.attempts[1]!.durationMs).toBeGreaterThanOrEqual(0);
+      expect(sessionOutcome).toEqual({
+        sessionMode: "standalone_fallback",
+        resumedFromSessionId: null,
+        fallbackReason: "fork_failed",
+      });
+    });
   });
 });

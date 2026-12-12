@@ -62,11 +62,8 @@ export type RiskSessionModeInput = (typeof RISK_SESSION_MODE_INPUTS)[number];
  * run_summary. Never sent to /api/internal/pr-risk/settle.
  */
 export const RiskSummaryMetaSchema = z.object({
-  sessionMode: z.enum(RISK_SESSION_MODES).nullable(),
   resumedFromSessionId: z.string().min(1).nullable(),
   fallbackReason: z.string().min(1).nullable(),
-  cliVersion: z.string().min(1).nullable(),
-  reviewCliVersion: z.string().min(1).nullable(),
 });
 export type RiskSummaryMeta = z.infer<typeof RiskSummaryMetaSchema>;
 

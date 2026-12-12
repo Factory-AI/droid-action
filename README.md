@@ -409,7 +409,7 @@ Without `automatic_risk_assessment: true` and with the default `run: auto`, the 
 
 Factory treats both as explicit requests to assess. `@droid risk` in a pull request description is not a request.
 
-**Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops the risk assessment too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'review' || 'auto' }}`).
+**Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops the risk assessment too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'risk' || 'auto' }}`).
 
 `risk_assessment` is the deprecated name of `automatic_risk_assessment`. `risk_assessment: true` still turns automatic assessment on, with a warning, for one more release.
 

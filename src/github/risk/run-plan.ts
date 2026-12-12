@@ -44,12 +44,17 @@ export function parseRunMode(value: string | undefined): RunSelector {
   return { kind: "explicit", capabilities, all: false };
 }
 
-export function runSelectorIncludesCapability(
-  selector: RunSelector,
-  capability: RunCapability,
+/**
+ * Whether risk assessment is enabled by configuration or explicit `run:`
+ * selection (`risk`, `review,risk`, `all`).
+ */
+export function isRiskEnabled(
+  automaticRisk: boolean,
+  run: RunSelector,
 ): boolean {
   return (
-    selector.kind === "explicit" && selector.capabilities.includes(capability)
+    automaticRisk ||
+    (run.kind === "explicit" && run.capabilities.includes("risk"))
   );
 }
 
@@ -60,7 +65,7 @@ export function formatRunSelector(selector: RunSelector): string {
 }
 
 export type RunPlanInput = {
-  /** automatic_risk_assessment, or its deprecated alias risk_assessment. */
+  /** Configured automatic_risk_assessment, or its deprecated alias risk_assessment. */
   automaticRisk: boolean;
   run: RunSelector;
   eventName: string;
@@ -74,8 +79,6 @@ export type RunPlanInput = {
 };
 
 export type RunPlan = {
-  /** Canonical ordered capabilities planned to run (subset of RUN_CAPABILITIES). */
-  capabilities: readonly RunCapability[];
   /** `auto` keeps today's trigger rules; `manual` skips the event allowlist and draft gate. */
   review: "auto" | "manual" | "off";
   risk: boolean;
@@ -84,16 +87,23 @@ export type RunPlan = {
   reason: string;
 };
 
+/** Derives canonical ordered capabilities from a plan's review and risk decisions. */
+export function runCapabilitiesFor(
+  plan: Pick<RunPlan, "review" | "risk">,
+): RunCapability[] {
+  const capabilities: RunCapability[] = [];
+  if (plan.review !== "off") capabilities.push("review");
+  if (plan.risk) capabilities.push("risk");
+  return capabilities;
+}
+
 function makePlan(
   review: RunPlan["review"],
   risk: boolean,
   riskManual: boolean,
   reason: string,
 ): RunPlan {
-  const capabilities: RunCapability[] = [];
-  if (review !== "off") capabilities.push("review");
-  if (risk) capabilities.push("risk");
-  return { capabilities, review, risk, riskManual, reason };
+  return { review, risk, riskManual, reason };
 }
 
 // The events after which the head Factory scored may no longer be the head.
@@ -117,10 +127,7 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
   const deleted = input.eventAction === "deleted";
   const command = deleted ? undefined : written;
 
-  // Explicit `run:` naming `risk` (`risk`, `review,risk`, `all`) implies risk
-  // enablement without requiring `automatic_risk_assessment: true`.
-  const riskEnabled =
-    input.automaticRisk || runSelectorIncludesCapability(input.run, "risk");
+  const riskEnabled = isRiskEnabled(input.automaticRisk, input.run);
 
   // Explicit requests. Both already passed a write-access check: dispatch
   // needs write access to start, and a comment's actor is checked before the

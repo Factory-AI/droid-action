@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { parseFlag } from "./risk/plan";
 import {
   RISK_SESSION_MODES,
   VALID_DROID_SESSION_ID,
@@ -33,6 +34,8 @@ export const DroidRunOutputV1Schema = z.object({
   }),
   review: z.object({
     ran: z.boolean(),
+    headSha: z.string().min(1).nullable(),
+    baseSha: z.string().min(1).nullable(),
     securityOnly: z.boolean(),
     incremental: z.boolean(),
     incrementalBaseSha: z.string().min(1).nullable(),
@@ -49,6 +52,7 @@ export const DroidRunOutputV1Schema = z.object({
     beginAction: z.string().min(1).nullable(),
     outcome: z.string().min(1).nullable(),
     headSha: z.string().min(1).nullable(),
+    baseSha: z.string().min(1).nullable(),
     cliVersion: z.string().min(1).nullable(),
     sessionMode: z.enum(RISK_SESSION_MODES).nullable(),
     resumedFromSessionId: z.string().min(1).nullable(),
@@ -76,10 +80,6 @@ export type BuildDroidRunOutputInput = {
 function nonEmpty(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-function parseBool(value: string | undefined): boolean {
-  return value?.trim().toLowerCase() === "true";
 }
 
 function parsePositiveInt(value: string | undefined): number | null {
@@ -149,9 +149,11 @@ export function buildDroidRunOutput({
   riskSummaryMeta = null,
   now = () => new Date(),
 }: BuildDroidRunOutputInput): DroidRunOutputV1 {
-  const runCodeReview = parseBool(env.SUMMARY_RUN_CODE_REVIEW);
-  const reviewSkipped = parseBool(env.SUMMARY_REVIEW_SKIPPED);
-  const reviewPosted = parseBool(env.SUMMARY_REVIEW_POSTED);
+  const runCodeReview = parseFlag(env.SUMMARY_RUN_CODE_REVIEW);
+  const reviewSkipped = parseFlag(env.SUMMARY_REVIEW_SKIPPED);
+  const reviewPosted = parseFlag(env.SUMMARY_REVIEW_POSTED);
+  const reviewHeadSha = nonEmpty(env.SUMMARY_REVIEW_HEAD_SHA);
+  const reviewBaseSha = nonEmpty(env.SUMMARY_REVIEW_BASE_SHA);
   const incrementalBaseSha = nonEmpty(env.SUMMARY_REVIEW_INCREMENTAL_BASE_SHA);
   const pass1Conclusion = runCodeReview
     ? nonEmpty(env.SUMMARY_PASS1_CONCLUSION)
@@ -176,10 +178,10 @@ export function buildDroidRunOutput({
   const result = riskResult?.result ?? null;
   const judged = result?.status === "judged" ? result : null;
   const failed = result?.status === "failed" ? result : null;
+  const riskBaseSha =
+    judged?.baseSha ?? nonEmpty(env.SUMMARY_RISK_BASE_SHA) ?? null;
 
-  const sessionMode =
-    riskSummaryMeta?.sessionMode ??
-    parseSessionMode(env.SUMMARY_RISK_SESSION_MODE);
+  const sessionMode = parseSessionMode(env.SUMMARY_RISK_SESSION_MODE);
   const judgeSessionIds =
     result?.attempts
       ?.map((attempt) => attempt.sessionId?.trim())
@@ -205,19 +207,21 @@ export function buildDroidRunOutput({
       eventAction: nonEmpty(env.GITHUB_EVENT_ACTION),
       runId: nonEmpty(env.GITHUB_RUN_ID),
       runAttempt: nonEmpty(env.GITHUB_RUN_ATTEMPT),
-      headSha: nonEmpty(env.SUMMARY_HEAD_SHA) ?? riskHeadSha,
-      baseSha: nonEmpty(env.SUMMARY_BASE_SHA) ?? judged?.baseSha ?? null,
+      headSha: riskHeadSha ?? nonEmpty(env.SUMMARY_HEAD_SHA) ?? reviewHeadSha,
+      baseSha: riskBaseSha ?? nonEmpty(env.SUMMARY_BASE_SHA) ?? reviewBaseSha,
     },
     plan: {
       runInput: nonEmpty(env.SUMMARY_RUN_INPUT) ?? "auto",
       capabilities: parseCapabilities(env.SUMMARY_RUN_CAPABILITIES),
-      automaticRiskAssessment: parseBool(env.SUMMARY_AUTOMATIC_RISK),
-      riskManual: parseBool(env.SUMMARY_RISK_MANUAL),
+      automaticRiskAssessment: parseFlag(env.SUMMARY_AUTOMATIC_RISK),
+      riskManual: parseFlag(env.SUMMARY_RISK_MANUAL),
       reason: nonEmpty(env.SUMMARY_RUN_REASON),
     },
     review: {
       ran: reviewRan,
-      securityOnly: parseBool(env.SUMMARY_REVIEW_SECURITY_ONLY),
+      headSha: reviewHeadSha,
+      baseSha: reviewBaseSha,
+      securityOnly: parseFlag(env.SUMMARY_REVIEW_SECURITY_ONLY),
       incremental: incrementalBaseSha !== null,
       incrementalBaseSha,
       skipped: reviewSkipped,
@@ -233,16 +237,14 @@ export function buildDroidRunOutput({
       beginAction,
       outcome: riskOutcome,
       headSha: riskHeadSha,
-      cliVersion:
-        riskSummaryMeta?.cliVersion ??
-        nonEmpty(riskResult?.droidCliVersion) ??
-        null,
+      baseSha: riskBaseSha,
+      cliVersion: nonEmpty(riskResult?.droidCliVersion),
       sessionMode,
       resumedFromSessionId: parseSessionId(
         riskSummaryMeta?.resumedFromSessionId,
       ),
       fallbackReason: nonEmpty(riskSummaryMeta?.fallbackReason ?? undefined),
-      dryRun: parseBool(env.SUMMARY_RISK_DRY_RUN),
+      dryRun: parseFlag(env.SUMMARY_RISK_DRY_RUN),
       status: result?.status ?? null,
       failureReason: failed?.reason ?? null,
       attemptCount: result?.attempts ? result.attempts.length : null,

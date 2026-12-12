@@ -31,12 +31,24 @@ export const RISK_RUNTIME_KINDS = [
   "risk_token",
   "risk_assess",
 ] as const satisfies readonly RuntimeKind[];
+
+/** Optional full-action end-of-run summary script, frozen in isolation. */
+export const RUN_SUMMARY_RUNTIME_KINDS = [
+  "run_summary",
+] as const satisfies readonly RuntimeKind[];
+
+const NON_DEFAULT_RUNTIME_KINDS: readonly RuntimeKind[] = [
+  ...RISK_RUNTIME_KINDS,
+  ...RUN_SUMMARY_RUNTIME_KINDS,
+];
+
 const sha256 = (value: Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 
 /**
  * Freeze executable code before either review pass can edit action files.
- * Without `kinds`, every review entrypoint is frozen and no risk one is.
+ * Without `kinds`, only mandatory review entrypoints are frozen (no risk
+ * scripts and no optional full-action run summary).
  */
 export async function freezeReviewRuntime(
   kinds?: readonly RuntimeKind[],
@@ -47,7 +59,7 @@ export async function freezeReviewRuntime(
     if (
       kinds
         ? !kinds.some((selected) => selected === kind)
-        : RISK_RUNTIME_KINDS.some((risk) => risk === kind)
+        : NON_DEFAULT_RUNTIME_KINDS.some((excluded) => excluded === kind)
     )
       continue;
     const build = await Bun.build({

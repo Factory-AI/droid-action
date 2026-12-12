@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
+  isRiskEnabled,
   parseRunMode,
   resolveRunPlan,
   RUN_CAPABILITIES,
+  runCapabilitiesFor,
   type RunPlan,
   type RunPlanInput,
   type RunSelector,
@@ -57,43 +59,36 @@ const other = (
 
 type Expected = Omit<RunPlan, "reason">;
 const REVIEW_THEN_RISK: Expected = {
-  capabilities: ["review", "risk"],
   review: "auto",
   risk: true,
   riskManual: false,
 };
 const REVIEW_ONLY: Expected = {
-  capabilities: ["review"],
   review: "auto",
   risk: false,
   riskManual: false,
 };
 const MANUAL_RISK: Expected = {
-  capabilities: ["risk"],
   review: "off",
   risk: true,
   riskManual: true,
 };
 const MANUAL_REVIEW_THEN_RISK: Expected = {
-  capabilities: ["review", "risk"],
   review: "manual",
   risk: true,
   riskManual: false,
 };
 const MANUAL_REVIEW_ONLY: Expected = {
-  capabilities: ["review"],
   review: "manual",
   risk: false,
   riskManual: false,
 };
 const RISK_ONLY: Expected = {
-  capabilities: ["risk"],
   review: "off",
   risk: true,
   riskManual: false,
 };
 const NOTHING: Expected = {
-  capabilities: [],
   review: "off",
   risk: false,
   riskManual: false,
@@ -461,15 +456,21 @@ describe("properties over every input combination", () => {
         }
   });
 
-  it("always keeps capabilities in sync with review and risk flags in canonical order", () => {
+  it("derives canonical capabilities directly from review and risk decisions", () => {
     for (const event of EVENTS.slice(0, 300))
       for (const run of SELECTORS)
         for (const automaticRisk of [true, false]) {
-          const result = plan(automaticRisk, run, event);
+          const selector = parseRunMode(run);
+          const result = plan(automaticRisk, selector, event);
           const expected: ("review" | "risk")[] = [];
           if (result.review !== "off") expected.push("review");
           if (result.risk) expected.push("risk");
-          expect([...result.capabilities]).toEqual(expected);
+          expect(runCapabilitiesFor(result)).toEqual(expected);
+          expect(isRiskEnabled(automaticRisk, selector)).toBe(
+            automaticRisk ||
+              (selector.kind === "explicit" &&
+                selector.capabilities.includes("risk")),
+          );
         }
   });
 

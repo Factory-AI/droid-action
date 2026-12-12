@@ -133,6 +133,8 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     await freezeReviewRuntime(["settle"]);
   }
 
+  core.setOutput("pr_number", String(target.pr));
+  core.setOutput("base_sha", response.baseSha);
   const { action: _action, leaseToken, ...assignment } = response;
   const plan: RiskPlan = { repo, pr: target.pr, run: riskRun, ...assignment };
   await writePrivateJson(riskPlanPath(env), plan);

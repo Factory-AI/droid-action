@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { pickEnv } from "../../utils/env";
 import {
   redactDeep,
   secretValuesFromEnv,
@@ -31,8 +28,6 @@ import {
   type RiskSettleResult,
 } from "./types";
 
-const execFileAsync = promisify(execFile);
-
 export type AssessPullRequestOptions = {
   plan: RiskPlan;
   /** A checkout of the repository; the exact base and head are fetched into it. */
@@ -49,11 +44,17 @@ export type AssessPullRequestOptions = {
   judgeApiBaseUrl?: string;
   droidBinary?: string;
   /**
-   * Eligible Pass 2 validator session ID from the same head's full review run.
-   * Forked only for non-incremental primary judgments when CLI versions match
-   * and `riskSessionMode !== "standalone"`.
+   * Eligible Pass 2 validator session ID from the same PR and comparison's full
+   * review run. Forked only for non-incremental primary judgments when PR
+   * comparison and CLI versions match and `riskSessionMode !== "standalone"`.
    */
   resumeSessionId?: string;
+  /** Pull request number reviewed by the candidate validator session. */
+  reviewPrNumber?: number;
+  /** Head commit SHA reviewed by the candidate validator session. */
+  reviewHeadSha?: string;
+  /** Base commit SHA reviewed by the candidate validator session. */
+  reviewBaseSha?: string;
   /** Frozen review CLI version string from freeze-review-cli. */
   reviewCliVersion?: string;
   /** True when the review pass ran with a custom path_to_droid_executable. */
@@ -76,7 +77,7 @@ type RiskAssessment = {
 
 /**
  * Resolves whether the primary judgment should fork Pass 2 or run standalone,
- * enforcing the incremental/mode/CLI-version-skew guard.
+ * enforcing the incremental/mode/comparison/CLI-version-skew guards.
  */
 function resolvePrimaryForkSelection(
   options: AssessPullRequestOptions,
@@ -94,6 +95,19 @@ function resolvePrimaryForkSelection(
   }
   if (!validCandidate) {
     return {};
+  }
+  if (
+    (options.reviewPrNumber !== undefined &&
+      options.reviewPrNumber !== options.plan.pr) ||
+    (options.reviewHeadSha !== undefined &&
+      options.reviewHeadSha.trim() !== options.plan.headSha) ||
+    (options.reviewBaseSha !== undefined &&
+      options.reviewBaseSha.trim() !== options.plan.baseSha)
+  ) {
+    console.warn(
+      "Skipping in-session risk judge fork because reviewed PR or comparison differs from the risk assignment; running standalone.",
+    );
+    return { preForkFallbackReason: "comparison_mismatch" };
   }
   if (options.reviewCliCustom) {
     console.warn(
@@ -344,20 +358,4 @@ function redactVerdict(
       redactDeep(value, secrets),
     ]),
   );
-}
-
-/** The installed CLI's version, or undefined when it cannot be asked. */
-export async function readDroidCliVersion(
-  droidBinary = "droid",
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(droidBinary, ["--version"], {
-      timeout: 15_000,
-      env: pickEnv(env, ["PATH", "HOME"]),
-    });
-    return stdout.trim().split("\n")[0]?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }

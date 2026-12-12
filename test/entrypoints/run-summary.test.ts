@@ -67,11 +67,8 @@ describe("DroidRunOutputV1 builder", () => {
       },
     };
     const riskSummaryMeta: RiskSummaryMeta = {
-      sessionMode: "in_session",
       resumedFromSessionId: "sess_pass2_999999",
       fallbackReason: null,
-      cliVersion: "1.33.0",
-      reviewCliVersion: "1.33.0",
     };
 
     const output = buildDroidRunOutput({
@@ -91,6 +88,8 @@ describe("DroidRunOutputV1 builder", () => {
         SUMMARY_RUN_REASON:
           "auto, pull_request opened: review per config, then risk",
         SUMMARY_RUN_CODE_REVIEW: "true",
+        SUMMARY_REVIEW_HEAD_SHA: "a".repeat(40),
+        SUMMARY_REVIEW_BASE_SHA: "b".repeat(40),
         SUMMARY_REVIEW_SECURITY_ONLY: "false",
         SUMMARY_REVIEW_INCREMENTAL_BASE_SHA: "",
         SUMMARY_REVIEW_SKIPPED: "false",
@@ -103,6 +102,7 @@ describe("DroidRunOutputV1 builder", () => {
         SUMMARY_RISK_BEGIN_ACTION: "judge",
         SUMMARY_RISK_OUTCOME: "approve",
         SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
+        SUMMARY_RISK_BASE_SHA: "b".repeat(40),
         SUMMARY_RISK_SESSION_MODE: "in_session",
         SUMMARY_RISK_DRY_RUN: "false",
       },
@@ -133,6 +133,8 @@ describe("DroidRunOutputV1 builder", () => {
       },
       review: {
         ran: true,
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
         securityOnly: false,
         incremental: false,
         incrementalBaseSha: null,
@@ -149,6 +151,7 @@ describe("DroidRunOutputV1 builder", () => {
         beginAction: "judge",
         outcome: "approve",
         headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
         cliVersion: "1.33.0",
         sessionMode: "in_session",
         resumedFromSessionId: "sess_pass2_999999",
@@ -166,6 +169,51 @@ describe("DroidRunOutputV1 builder", () => {
     const serialized = JSON.stringify(output);
     expect(serialized).not.toContain("SECRET_PROSE_BRIEF");
     expect(serialized).not.toContain("SECRET_PROSE_DETAILS");
+  });
+
+  it("pairs risk verdict with the judged base SHA when review and risk base SHAs differ", () => {
+    const reviewBase = "1".repeat(40);
+    const judgedBase = "2".repeat(40);
+    const head = "a".repeat(40);
+
+    const output = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_HEAD_SHA: head,
+        SUMMARY_BASE_SHA: reviewBase,
+        SUMMARY_RUN_CODE_REVIEW: "true",
+        SUMMARY_REVIEW_HEAD_SHA: head,
+        SUMMARY_REVIEW_BASE_SHA: reviewBase,
+        SUMMARY_REVIEW_POSTED: "true",
+        SUMMARY_RISK_BEGIN_ACTION: "judge",
+        SUMMARY_RISK_OUTCOME: "approve",
+        SUMMARY_RISK_HEAD_SHA: head,
+        SUMMARY_RISK_SESSION_MODE: "standalone",
+      },
+      riskResult: {
+        droidCliVersion: "1.33.0",
+        result: {
+          status: "judged",
+          baseSha: judgedBase,
+          judgeSha256: "c".repeat(64),
+          snapshotHash: "d".repeat(64),
+          listedFiles: 2,
+          attempts: [{ sessionId: "sess_risk_base_123", valid: true }],
+          durationMs: 2500,
+          verdict: {
+            verdict: true,
+            brief: "ok",
+            details: "ok",
+            scores: { risk: 1 },
+          },
+        },
+      },
+      now: fixedNow,
+    });
+
+    expect(output.risk.baseSha).toBe(judgedBase);
+    expect(output.github.baseSha).toBe(judgedBase);
+    expect(output.review.baseSha).toBe(reviewBase);
   });
 
   it("handles review-only, non-review command, omitted verdict, and failed risk runs", () => {
@@ -293,11 +341,8 @@ describe("run-summary entrypoint", () => {
     await writeFile(
       metaPath,
       JSON.stringify({
-        sessionMode: "in_session",
         resumedFromSessionId: "sess_pass2_123456",
         fallbackReason: null,
-        cliVersion: "1.33.0",
-        reviewCliVersion: "1.33.0",
       }),
     );
 
@@ -314,6 +359,7 @@ describe("run-summary entrypoint", () => {
         SUMMARY_RUN_CAPABILITIES: "review,risk",
         SUMMARY_RISK_BEGIN_ACTION: "judge",
         SUMMARY_RISK_OUTCOME: "approve",
+        SUMMARY_RISK_SESSION_MODE: "in_session",
         RISK_RESULT_PATH: resultPath,
         RISK_SUMMARY_META_PATH: metaPath,
       });
@@ -325,6 +371,8 @@ describe("run-summary entrypoint", () => {
       const written = JSON.parse(await readFile(expectedPath, "utf8"));
       expect(written.schemaVersion).toBe(1);
       expect(written.risk.sessionMode).toBe("in_session");
+      expect(written.risk.cliVersion).toBe("1.33.0");
+      expect(written.risk.resumedFromSessionId).toBe("sess_pass2_123456");
       expect(written.risk.scores).toEqual({ risk: 1 });
       expect(JSON.stringify(written)).not.toContain("NEVER_LEAK");
     } finally {
@@ -360,11 +408,8 @@ describe("run-summary entrypoint", () => {
     await writeFile(
       metaPath,
       JSON.stringify({
-        sessionMode: "in_session",
         resumedFromSessionId: "stale_val_123456",
         fallbackReason: null,
-        cliVersion: "1.33.0",
-        reviewCliVersion: "1.33.0",
       }),
     );
 

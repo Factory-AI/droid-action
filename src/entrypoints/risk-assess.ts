@@ -29,7 +29,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessPullRequest, readDroidCliVersion } from "../core/risk/assess";
+import { assessPullRequest } from "../core/risk/assess";
+import { readDroidCliVersion } from "../utils/droid-cli";
 import type { RiskJudgeSessionOutcome } from "../core/risk/judge";
 import {
   describeFailure,
@@ -88,6 +89,9 @@ type AssessInputs = {
   droidBinary?: string;
   judgeApiBaseUrl?: string;
   resumeSessionId?: string;
+  reviewPrNumber?: number;
+  reviewHeadSha?: string;
+  reviewBaseSha?: string;
   reviewCliVersion?: string;
   reviewCliCustom?: boolean;
   riskSessionMode?: RiskSessionModeInput;
@@ -97,6 +101,13 @@ function parseRiskSessionModeInput(
   value: string | undefined,
 ): RiskSessionModeInput {
   return value?.trim().toLowerCase() === "standalone" ? "standalone" : "auto";
+}
+
+function parseOptionalPrNumber(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  // Fail closed with 0 when the env key is present but empty or malformed.
+  return /^[1-9][0-9]*$/.test(trimmed) ? Number(trimmed) : 0;
 }
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
@@ -121,6 +132,15 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
     droidBinary: env.DROID_BIN?.trim() || undefined,
     judgeApiBaseUrl: env.RISK_JUDGE_API_BASE_URL?.trim() || undefined,
     resumeSessionId: env.RISK_RESUME_SESSION_ID?.trim() || undefined,
+    reviewPrNumber: parseOptionalPrNumber(env.REVIEW_PR_NUMBER),
+    reviewHeadSha:
+      env.REVIEW_HEAD_SHA !== undefined
+        ? env.REVIEW_HEAD_SHA.trim()
+        : undefined,
+    reviewBaseSha:
+      env.REVIEW_BASE_SHA !== undefined
+        ? env.REVIEW_BASE_SHA.trim()
+        : undefined,
     reviewCliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
     reviewCliCustom: parseFlag(env.REVIEW_CLI_CUSTOM),
     riskSessionMode: parseRiskSessionModeInput(env.RISK_SESSION_MODE),
@@ -275,6 +295,9 @@ export async function run(
     judgeApiBaseUrl: inputs.judgeApiBaseUrl,
     droidBinary: inputs.droidBinary,
     resumeSessionId: inputs.resumeSessionId,
+    reviewPrNumber: inputs.reviewPrNumber,
+    reviewHeadSha: inputs.reviewHeadSha,
+    reviewBaseSha: inputs.reviewBaseSha,
     reviewCliVersion: inputs.reviewCliVersion,
     reviewCliCustom: inputs.reviewCliCustom,
     riskCliVersion: droidCliVersion,
@@ -292,11 +315,8 @@ export async function run(
 
   if (!offline && inputs.summaryMetaPath) {
     const meta: RiskSummaryMeta = {
-      sessionMode: sessionOutcome?.sessionMode ?? null,
       resumedFromSessionId: sessionOutcome?.resumedFromSessionId ?? null,
       fallbackReason: sessionOutcome?.fallbackReason ?? null,
-      cliVersion: droidCliVersion ?? null,
-      reviewCliVersion: inputs.reviewCliVersion ?? null,
     };
     await writePrivateJson(inputs.summaryMetaPath, meta);
     if (sessionOutcome?.sessionMode) {

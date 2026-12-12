@@ -23,6 +23,7 @@ import { initializeReviewConfig } from "../prepare/review-config";
 import {
   freezeReviewRuntime,
   RISK_RUNTIME_KINDS,
+  RUN_SUMMARY_RUNTIME_KINDS,
 } from "../prepare/review-runtime";
 import {
   acknowledgeRiskRequest,
@@ -30,6 +31,7 @@ import {
   publishRunPlan,
   readRiskRunInputs,
   replyRiskNeedsIdToken,
+  riskEnabledForInputs,
   riskRuntimeNeeded,
   warnRiskSkippedForWorkflow,
   type RiskRunInputs,
@@ -49,6 +51,18 @@ export async function run() {
     // authorization failure, a missing trigger, or a preparation error.
     await freezeReviewRuntime();
     riskInputs = readRiskRunInputs();
+    // Freeze the optional full-action run_summary publisher in isolation so a
+    // summary-only build/write failure never blocks mandatory review setup.
+    if (riskInputs.available) {
+      try {
+        await freezeReviewRuntime(RUN_SUMMARY_RUNTIME_KINDS);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        core.warning(
+          `Could not freeze optional run_summary publisher (non-fatal): ${message}`,
+        );
+      }
+    }
     // The risk steps run after the review's model session, so their scripts
     // are frozen with the review's.
     if (riskRuntimeNeeded(riskInputs, context.eventName)) {
@@ -77,7 +91,7 @@ export async function run() {
         onWorkflowValidationSkip: () => warnRiskSkippedForWorkflow(plannedRun),
         // With risk assessment on, the catch below publishes the run plan
         // before it fails the step.
-        throwOnFailure: riskInputs.automaticRisk,
+        throwOnFailure: riskEnabledForInputs(riskInputs),
       },
     );
     core.setOutput("github_token", githubToken);

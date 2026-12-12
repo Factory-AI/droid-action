@@ -83,7 +83,6 @@ const roles = [
   "debug",
   "revoke",
   "steward",
-  "run_summary",
 ] as const;
 const credentialNames = [
   "GITHUB_TOKEN",
@@ -172,7 +171,9 @@ beforeAll(async () => {
     .split("\n")
     .find((line) => line.startsWith("__TAIL_OUTPUTS__"));
   if (!line)
-    throw new Error(`Real nine-role freeze did not complete: ${result.stderr}`);
+    throw new Error(
+      `Real eight-role freeze did not complete: ${result.stderr}`,
+    );
   frozen = JSON.parse(line.slice("__TAIL_OUTPUTS__".length));
   cleanup.add(dirname(frozen.review_debug_publisher_path!));
 });
@@ -573,7 +574,7 @@ async function runPreparation(
   const mocks = new Map<string, string>([
     [
       "src/prepare/review-runtime.ts",
-      `${shared}import * as core from "@actions/core";export const RISK_RUNTIME_KINDS=[];export async function freezeReviewRuntime(){state.events.push("freeze");save();${failFreeze ? 'throw Error("synthetic freeze failure");' : `const outputs=${JSON.stringify(bound)};for(const [key,value]of Object.entries(outputs))core.setOutput(key,value);return outputs;`}}`,
+      `${shared}import * as core from "@actions/core";export const RISK_RUNTIME_KINDS=[];export const RUN_SUMMARY_RUNTIME_KINDS=[];export async function freezeReviewRuntime(){state.events.push("freeze");save();${failFreeze ? 'throw Error("synthetic freeze failure");' : `const outputs=${JSON.stringify(bound)};for(const [key,value]of Object.entries(outputs))core.setOutput(key,value);return outputs;`}}`,
     ],
     [
       "src/github/token.ts",
