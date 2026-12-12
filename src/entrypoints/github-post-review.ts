@@ -500,10 +500,19 @@ export async function run(
     );
     // A dropped closed record comes back only from its thread, so without
     // the threads a dismissed finding raised again would be posted as new.
-    if (!listed && lifecycle.state.closedDropped)
-      throw new Error(
-        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
-      );
+    if (!listed && lifecycle.state.closedDropped) {
+      const error =
+        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.";
+      // Finish here: the finalizer never sees these findings, so a validated
+      // blocking finding would stop blocking the check.
+      await finishReviewLifecycle({
+        octokit,
+        run: lifecycle,
+        input: { state: "failed", findings },
+        error,
+      });
+      throw new Error(error);
+    }
     threads = listed ?? [];
     const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {

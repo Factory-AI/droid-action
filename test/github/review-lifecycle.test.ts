@@ -483,6 +483,35 @@ describe("review lifecycle production boundaries", () => {
       expect(f.calls.some((call) => call.method === "createReview")).toBe(true);
       expect(decodeReviewState(f.body())?.closedDropped).toBeUndefined();
     });
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run that stopped before posting under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        f.setSummary(closedDroppedSummary(true));
+        await f.prepare();
+        failThreadListing(f);
+        const stop = f.post([
+          { status: "approved", comment: finding({ id: "f-new" }) },
+        ]);
+        await expect(stop).rejects.toThrow("could not list the review threads");
+        process.env.REVIEW_PHASE = "finalize";
+        process.env.DROID_SUCCESS = "false";
+        process.env.DROID_POST_ERROR_MESSAGE = String(
+          await stop.catch((error) => error.message),
+        );
+        await lifecyclePhase({ octokit: f.octokit });
+        expect(
+          f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+        ).toMatchObject({ status: "completed", conclusion });
+        expect(f.body()).toContain("could not list the review threads");
+        expect(decodeReviewState(f.body())?.closedDropped).toBe(true);
+      },
+    );
   });
   it("refuses attempt A after attempt B on the same workflow run and keeps B valid", async () => {
     const f = fixture([]);
