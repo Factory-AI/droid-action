@@ -8,6 +8,7 @@ import { isManualReviewRequest } from "../github/utils/review-intent";
 import { prepareFillMode } from "./commands/fill";
 import {
   createCommentTrust,
+  iterateCommentPages,
   trustedReviewFocus,
 } from "../github/data/comment-trust";
 import { prepareReviewMode } from "./commands/review";
@@ -62,13 +63,6 @@ async function hasExistingSecurityReview(
       repository: context.repository,
       prNumber: context.entityNumber,
     });
-    const comments = await octokit.rest.issues.listComments({
-      owner,
-      repo,
-      issue_number: context.entityNumber,
-      per_page: 100,
-    });
-
     let viewer: string | undefined;
     try {
       viewer = (
@@ -79,23 +73,35 @@ async function hasExistingSecurityReview(
     } catch {
       /* The known Droid App id remains a safe identity fallback. */
     }
-    const hasSecurityReview = comments.data.some((comment) => {
-      const isOurBot =
-        comment.user?.id === DROID_APP_BOT_ID ||
-        (!!viewer &&
-          comment.user?.type === "Bot" &&
-          comment.user.login === viewer);
-      const body = comment.body ?? "";
-      const state = decodeReviewState(body);
-      return (
-        isOurBot &&
-        hasSummaryMarker(body) &&
-        state?.head === pr.headRefOid &&
-        state.securityReviewedHead === pr.headRefOid
-      );
-    });
-
-    return hasSecurityReview;
+    const perPage = 100;
+    for await (const comments of iterateCommentPages(
+      (page) =>
+        octokit.rest.issues.listComments({
+          owner,
+          repo,
+          issue_number: context.entityNumber,
+          per_page: perPage,
+          page,
+        }),
+      perPage,
+    )) {
+      const hasSecurityReview = comments.some((comment) => {
+        const isOurBot =
+          comment.user?.id === DROID_APP_BOT_ID ||
+          (!!viewer &&
+            comment.user?.type === "Bot" &&
+            comment.user.login === viewer);
+        const body = comment.body ?? "";
+        if (!isOurBot || !hasSummaryMarker(body)) return false;
+        const state = decodeReviewState(body);
+        return (
+          state?.head === pr.headRefOid &&
+          state.securityReviewedHead === pr.headRefOid
+        );
+      });
+      if (hasSecurityReview) return true;
+    }
+    return false;
   } catch (error) {
     console.warn("Failed to check for existing security review:", error);
     return false;

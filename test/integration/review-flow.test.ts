@@ -81,6 +81,7 @@ describe("review command integration", () => {
     hasExistingSecurityReview: boolean,
     botId = 138933559,
     receiptBody = securityReceipt(),
+    receiptPage = 1,
   ) {
     const branchData = {
       viewer: { login: "factory-droid[bot]" },
@@ -96,35 +97,41 @@ describe("review command integration", () => {
       rest: {
         pulls: { listReviews: async () => ({ data: [] }) },
         issues: {
-          listComments: () =>
+          listComments: ({ page = 1 }: { page?: number }) =>
             Promise.resolve({
-              data: hasExistingSecurityReview
-                ? [
-                    // Prior code-review memory must not become a same-head
-                    // incremental skip in this security-input wiring fixture.
-                    {
-                      id: 202,
-                      user: {
-                        id: 138933559,
-                        login: "factory-droid[bot]",
-                        type: "Bot",
-                      },
-                      body: `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
-                    },
-                    {
-                      id: 101,
-                      user: {
-                        id: botId,
-                        login:
-                          botId === 138933559
-                            ? "factory-droid[bot]"
-                            : "claude[bot]",
-                        type: "Bot",
-                      },
-                      body: receiptBody,
-                    },
-                  ]
-                : [],
+              data:
+                page < receiptPage
+                  ? Array.from({ length: 100 }, (_, index) => ({
+                      id: 1000 + index,
+                      body: "Review discussion",
+                    }))
+                  : hasExistingSecurityReview && page === receiptPage
+                    ? [
+                        // Prior code-review memory must not become a same-head
+                        // incremental skip in this security-input wiring fixture.
+                        {
+                          id: 202,
+                          user: {
+                            id: 138933559,
+                            login: "factory-droid[bot]",
+                            type: "Bot",
+                          },
+                          body: `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+                        },
+                        {
+                          id: 101,
+                          user: {
+                            id: botId,
+                            login:
+                              botId === 138933559
+                                ? "factory-droid[bot]"
+                                : "claude[bot]",
+                            type: "Bot",
+                          },
+                          body: receiptBody,
+                        },
+                      ]
+                    : [],
             }),
         },
       },
@@ -606,29 +613,37 @@ describe("review command integration", () => {
     });
   }
 
-  it("renders the skipped lifecycle when automatic security review already exists", async () => {
-    const context = createAutomaticReviewContext(false, "true");
-    const octokit = createAutomaticReviewOctokit(true);
+  it.each([1, 2])(
+    "renders the skipped lifecycle when the security review receipt is on page %i",
+    async (page) => {
+      const context = createAutomaticReviewContext(false, "true");
+      const octokit = createAutomaticReviewOctokit(
+        true,
+        undefined,
+        undefined,
+        page,
+      );
 
-    const result = await prepareTagExecution({
-      context,
-      octokit,
-      githubToken: "token",
-    });
+      const result = await prepareTagExecution({
+        context,
+        octokit,
+        githubToken: "token",
+      });
 
-    expect(result.skipped).toBe(true);
-    expect(result.reason).toBe("Security review already exists on this PR.");
-    expect(
-      stickyBodies.some(
-        (body) =>
-          body.includes(SUMMARY_MARKER) && body.includes("[!IMPORTANT]"),
-      ),
-    ).toBe(true);
-    expect(promptSpy).not.toHaveBeenCalled();
-    expect(createCommentSpy).not.toHaveBeenCalled();
-    expect(setOutputSpy).toHaveBeenCalledWith("run_code_review", "false");
-    expect(setOutputSpy).toHaveBeenCalledWith("run_security_review", "false");
-  });
+      expect(result.skipped).toBe(true);
+      expect(result.reason).toBe("Security review already exists on this PR.");
+      expect(
+        stickyBodies.some(
+          (body) =>
+            body.includes(SUMMARY_MARKER) && body.includes("[!IMPORTANT]"),
+        ),
+      ).toBe(true);
+      expect(promptSpy).not.toHaveBeenCalled();
+      expect(createCommentSpy).not.toHaveBeenCalled();
+      expect(setOutputSpy).toHaveBeenCalledWith("run_code_review", "false");
+      expect(setOutputSpy).toHaveBeenCalledWith("run_security_review", "false");
+    },
+  );
 
   it("does not let Claude's security summary suppress Droid's review", async () => {
     const context = createAutomaticReviewContext(false, "true");
