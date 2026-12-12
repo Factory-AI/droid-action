@@ -2480,6 +2480,19 @@ describe("review lifecycle production boundaries", () => {
           process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
         },
       ],
+      [
+        "the full job summary cannot render",
+        () => {
+          process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+          const original = render.renderStepSummary;
+          spyOn(render, "renderStepSummary").mockImplementation(
+            (input, uncapped) => {
+              if (uncapped) throw new ReviewOutputBudgetError();
+              return original(input);
+            },
+          );
+        },
+      ],
     ] as const)
       it(`does not link the capped failed summary to a job summary when ${name}`, async () => {
         setup();
@@ -2496,6 +2509,32 @@ describe("review lifecycle production boundaries", () => {
         expect(f.body()).toContain("1 more not listed.");
         expect(f.body()).not.toContain("job summary");
       });
+
+    it("does not link the capped failed summary to a job summary when the run id is unknown", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      // Without a run id only the review check carries the summary.
+      process.env.REVIEW_SUMMARY = "off";
+      const f = fixture([]);
+      const { run } = await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: { ...run, runId: undefined },
+        input: {
+          state: "findings",
+          findings: unposted(51).map((result) => result.comment),
+        },
+      });
+      const text = f.calls
+        .filter((call) => call.method === "checkUpdate")
+        .at(-1)?.input.output.text;
+      expect(text).toContain("1 more not listed.");
+      expect(text).not.toContain("job summary");
+    });
 
     it("keeps the findings list in the job summary when the failed summary fits only without it", async () => {
       process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
