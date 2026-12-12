@@ -85,11 +85,9 @@ export const MAX_REVIEW_CONFIG_BYTES = 64 * 1024;
 export const REVIEW_CONFIG_KEYS = Object.keys(configSchema.shape);
 
 export class ReviewConfigError extends Error {
-  readonly reason: string;
-  constructor(message: string, source = REVIEW_CONFIG_PATH) {
-    super(`Invalid ${source}: ${message}`);
+  constructor(message: string) {
+    super(`Invalid ${REVIEW_CONFIG_PATH}: ${message}`);
     this.name = "ReviewConfigError";
-    this.reason = message;
   }
 }
 
@@ -228,25 +226,7 @@ function inputValue(key: string, raw: string): unknown {
   return raw;
 }
 
-/** Factory-supplied defaults: JSON with review.yaml's keys, checked as review.yaml is. */
-function reviewDefaults(): Record<string, unknown> {
-  const raw = process.env.REVIEW_DEFAULTS?.trim();
-  if (!raw) return {};
-  try {
-    JSON.parse(raw);
-    return parseReviewConfigYaml(raw);
-  } catch (error) {
-    throw new ReviewConfigError(
-      error instanceof ReviewConfigError ? error.reason : "not valid JSON",
-      "REVIEW_DEFAULTS",
-    );
-  }
-}
-
-/**
- * Precedence: built-in defaults < REVIEW_DEFAULTS < base-branch file <
- * nonempty action inputs.
- */
+/** Precedence: built-in defaults < base-branch file < nonempty action inputs. */
 export function resolveReviewUxConfig(
   options: {
     fileConfig?: Record<string, unknown>;
@@ -259,7 +239,6 @@ export function resolveReviewUxConfig(
     if (raw) overrides[key] = inputValue(key, raw);
   }
   const parsed = configSchema.safeParse({
-    ...reviewDefaults(),
     ...options.fileConfig,
     ...overrides,
   });

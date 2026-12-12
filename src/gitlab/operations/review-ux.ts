@@ -42,9 +42,10 @@ export async function loadReviewMemory(
   client: GitlabClient,
   projectId: string | number,
   mrIid: number,
+  currentUser = client.getCurrentUser(),
 ) {
   const [user, notes] = await Promise.all([
-    client.getCurrentUser(),
+    currentUser,
     client.listNotes(projectId, mrIid),
   ]);
   const note = findOwnTrackingNote(notes, user.id);

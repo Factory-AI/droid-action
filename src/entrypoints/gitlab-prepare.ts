@@ -34,6 +34,7 @@ import {
 } from "../gitlab/token";
 import { GitlabClient } from "../gitlab/api/client";
 import { computeReviewArtifacts } from "../gitlab/data/review-artifacts";
+import { GitlabNoteTrust } from "../gitlab/data/note-trust";
 import {
   prepareReviewGuidelines,
   type StoredReviewGuidelines,
@@ -326,11 +327,12 @@ async function run(): Promise<void> {
   const client = new GitlabClient(token, context.apiUrl);
   const mrIid = context.mr.iid;
   const projectId = context.project.id;
+  const noteTrust = new GitlabNoteTrust(client, projectId);
 
   // Anyone who can comment on the MR can paste the tracking marker, so only
   // a note this token's user wrote is reused.
   const [memory, mr, fullChanges] = await Promise.all([
-    loadReviewMemory(client, projectId, mrIid),
+    loadReviewMemory(client, projectId, mrIid, noteTrust.currentUser()),
     client.getMr(projectId, mrIid),
     client.getMrChanges(projectId, mrIid),
   ]);
@@ -349,6 +351,7 @@ async function run(): Promise<void> {
       mr,
       config,
       noteId: Number(triggerNoteId),
+      noteTrust,
     });
     if (command.handled) {
       await writeState({
@@ -594,6 +597,7 @@ async function run(): Promise<void> {
       outDir: promptsDir(),
       mr,
       changes: selectedChanges,
+      noteTrust,
     });
     if (previous) {
       const eligible = changedFindingCandidates(

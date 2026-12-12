@@ -375,6 +375,10 @@ jobs:
 
 Droid needs two separate kinds of access: permission to run Droid, and permission to post on your pull requests. You set them up independently.
 
+For built-in GitHub reviews, finding questions and fixes, PR description generation, and the optional PR comment-list tool, Droid only passes comment text to the model when it can verify the author's current write-or-higher access to the target repository or verify the Factory Droid bot's GitHub.com identity. If verification is unavailable, the comment is omitted. This does not change who can trigger Droid, and does not apply to custom prompts or tools that fetch comments separately.
+
+Custom GitHub Apps and GitHub Enterprise Server do not have an automatic own-bot exception. Droid can still associate verified replies with a finding thread when it cannot verify the original comment's author, but it does not pass the original comment text to the model.
+
 ### 1. Factory API key (run Droid)
 
 Droid runs using your Factory API key. Create one at [app.factory.ai/settings/api-keys](https://app.factory.ai/settings/api-keys) and save it as a `FACTORY_API_KEY` secret in your repository or organization. Pass it to the action on every run:
@@ -464,7 +468,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 
 ### Base-branch repository configuration
 
-Precedence is built-in defaults, then Factory-supplied defaults in the `REVIEW_DEFAULTS` environment variable (JSON with the same keys and rules as `.factory/review.yaml`), then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
+Precedence is built-in defaults, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
 
 ```yaml
 # .factory/review.yaml, merged to the base branch
@@ -667,3 +671,4 @@ Exact model IDs are also accepted, but they never upgrade on their own, so revie
 - Verify that the workflow file and repository allow the GitHub App to run (branch protections can block bots).
 - Automatic security reviews are deduplicated per PR to reduce duplicate scans; use `@droid security` explicitly if you need to re-run.
 - Need more detail? Start with the [Setup Guide](./docs/setup.md) or [FAQ](./docs/faq.md).
+- Release tags are signed. [Releasing](./docs/releasing.md) explains how to verify one and how releases are cut.

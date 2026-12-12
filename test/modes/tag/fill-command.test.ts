@@ -6,6 +6,7 @@ import * as prFetcher from "../../../src/github/data/pr-fetcher";
 import * as promptModule from "../../../src/create-prompt";
 import * as mcpInstaller from "../../../src/mcp/install-mcp-server";
 import { DroidRunType } from "../../../src/run-type";
+import * as artifacts from "../../../src/github/data/review-artifacts";
 
 const MOCK_PR_DATA = {
   title: "Test PR",
@@ -32,6 +33,7 @@ describe("prepareFillMode", () => {
   let mcpSpy: ReturnType<typeof spyOn>;
   let setOutputSpy: ReturnType<typeof spyOn>;
   let exportVariableSpy: ReturnType<typeof spyOn>;
+  let commentsSpy: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
     process.env.DROID_ARGS = "";
@@ -47,6 +49,10 @@ describe("prepareFillMode", () => {
     });
 
     promptSpy = spyOn(promptModule, "createPrompt").mockResolvedValue();
+    commentsSpy = spyOn(
+      artifacts,
+      "fetchAndStoreFillComments",
+    ).mockResolvedValue("/tmp/filtered-fill.json");
     mcpSpy = spyOn(mcpInstaller, "prepareMcpTools").mockResolvedValue(
       "mock-config",
     );
@@ -59,6 +65,7 @@ describe("prepareFillMode", () => {
   afterEach(() => {
     fetchPRSpy.mockRestore();
     promptSpy.mockRestore();
+    commentsSpy.mockRestore();
     mcpSpy.mockRestore();
     setOutputSpy.mockRestore();
     exportVariableSpy.mockRestore();
@@ -98,6 +105,7 @@ describe("prepareFillMode", () => {
       prNumber: 42,
     });
     expect(promptSpy).toHaveBeenCalled();
+    expect(commentsSpy).toHaveBeenCalled();
     expect(mcpSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         runType: DroidRunType.Fill,
