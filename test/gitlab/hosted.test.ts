@@ -411,6 +411,105 @@ describe("hosted GitLab commit status", () => {
   });
 });
 
+describe("hosted GitLab failed run status", () => {
+  const states = () =>
+    (server?.requests ?? [])
+      .filter((r) => r.path.includes("/statuses/"))
+      .map((r) => r.body.state);
+  const nonblocking = normalizeFinding({
+    id: "f-name",
+    title: "Unclear name",
+    severity: "P2",
+    path: "src/x.ts",
+    line: 10,
+    body: "The name hides what the value holds.",
+  });
+  const status = (input: Parameters<typeof updateReviewStatus>[3]) =>
+    updateReviewStatus(
+      new GitlabClient("t", `${server!.url}/api/v4`),
+      42,
+      HEAD,
+      { head: HEAD, ...input },
+    );
+
+  it("fails the status of a failed run in hosted mode only", async () => {
+    fakeGitlab();
+    process.env.GITLAB_HOSTED = "true";
+    await status({ platform: "gitlab", state: "failed", error: "timeout" });
+    delete process.env.GITLAB_HOSTED;
+    await status({ platform: "gitlab", state: "failed", error: "timeout" });
+    expect(states()).toEqual(["failed", "success"]);
+  });
+
+  it("maps a finished review's outcome as GitLab CI does", async () => {
+    fakeGitlab();
+    process.env.GITLAB_HOSTED = "true";
+    await status({ platform: "gitlab", state: "clean" });
+    await status({
+      platform: "gitlab",
+      state: "findings",
+      findings: [nonblocking],
+    });
+    await status({
+      platform: "gitlab",
+      state: "skipped",
+      skipReason: "draft MR",
+    });
+    await status({
+      platform: "gitlab",
+      state: "findings",
+      findings: [nonblocking],
+      blocked: true,
+    });
+    expect(states()).toEqual(["success", "success", "skipped", "failed"]);
+  });
+
+  it("ends failed when hosted prepare fails after its first status", async () => {
+    fakeGitlab();
+    hostedEnv();
+    const write = fs.writeFile;
+    const writes = spyOn(fs, "writeFile").mockImplementation(
+      async (file, data, options) => {
+        if (String(file).endsWith("mr.diff")) throw new Error("disk full");
+        return write(file, data, options);
+      },
+    );
+    try {
+      await expect(prepared()).rejects.toThrow("disk full");
+    } finally {
+      writes.mockRestore();
+    }
+    expect(states()).toEqual(["pending", "running", "failed"]);
+  });
+
+  it("ends failed when the hosted run is closed as failed", async () => {
+    fakeGitlab();
+    const errorFile = path.join(tmp, "error");
+    await fs.writeFile(errorFile, "The session timed out.\n");
+    hostedEnv({
+      DROID_SUCCESS: "false",
+      DROID_ERROR_FILE: errorFile,
+      DROID_REVIEW_HEAD_SHA: HEAD,
+      DROID_PASS1_LOG: path.join(tmp, "none"),
+      DROID_PASS2_LOG: path.join(tmp, "none"),
+      REVIEW_POST_RESULTS_PATH: path.join(tmp, "none.json"),
+    });
+    await fs.writeFile(
+      process.env.DROID_STATE_FILE!,
+      JSON.stringify({
+        shouldRunReview: true,
+        projectId: "42",
+        mrIid: 7,
+        trackingNoteId: 99,
+        headSha: HEAD,
+        reviewConfig: resolveReviewUxConfig(),
+      }),
+    );
+    await finalizeRun();
+    expect(states()).toEqual(["failed"]);
+  });
+});
+
 describe("hosted GitLab job-opened marker", () => {
   const markerPath = () => path.join(tmp, "status-written");
   const marker = () => fs.readFile(markerPath(), "utf8").catch(() => null);

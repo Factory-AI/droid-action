@@ -201,12 +201,14 @@ export async function updateReviewStatus(
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
   // Commit statuses have no neutral result or markdown text. Nonblocking
   // findings/errors are successful statuses; the sticky note carries detail.
+  // In GitLab CI the failed job shows a failed run; a hosted run has no such
+  // job, so the status has to show it.
   const state =
     resolvedPhase === "queued"
       ? "pending"
       : resolvedPhase === "in_progress"
         ? "running"
-        : input.blocked
+        : input.blocked || (hosted && input.state === "failed")
           ? "failed"
           : input.state === "skipped"
             ? "skipped"
