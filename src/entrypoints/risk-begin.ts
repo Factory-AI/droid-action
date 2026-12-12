@@ -32,6 +32,7 @@ import {
   resolveTarget,
   riskPlanPath,
   riskResultPath,
+  riskSummaryMetaPath,
 } from "../github/risk/event";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
 
@@ -51,6 +52,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // this run's answer.
   await rm(riskPlanPath(env), { force: true });
   await rm(riskResultPath(env), { force: true });
+  await rm(riskSummaryMetaPath(env), { force: true });
 
   const target = resolveTarget(
     env.RISK_PR_NUMBER,
@@ -131,6 +133,8 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     await freezeReviewRuntime(["settle"]);
   }
 
+  core.setOutput("pr_number", String(target.pr));
+  core.setOutput("base_sha", response.baseSha);
   const { action: _action, leaseToken, ...assignment } = response;
   const plan: RiskPlan = { repo, pr: target.pr, run: riskRun, ...assignment };
   await writePrivateJson(riskPlanPath(env), plan);

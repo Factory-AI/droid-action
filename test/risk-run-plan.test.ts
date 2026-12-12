@@ -1,10 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
+  isRiskEnabled,
   parseRunMode,
   resolveRunPlan,
-  RUN_MODES,
+  RUN_CAPABILITIES,
+  runCapabilitiesFor,
   type RunPlan,
   type RunPlanInput,
+  type RunSelector,
 } from "../src/github/risk/run-plan";
 import {
   parseDroidCommand,
@@ -65,19 +68,41 @@ const REVIEW_ONLY: Expected = {
   risk: false,
   riskManual: false,
 };
-const MANUAL_RISK: Expected = { review: "off", risk: true, riskManual: true };
+const MANUAL_RISK: Expected = {
+  review: "off",
+  risk: true,
+  riskManual: true,
+};
 const MANUAL_REVIEW_THEN_RISK: Expected = {
   review: "manual",
   risk: true,
   riskManual: false,
 };
+const MANUAL_REVIEW_ONLY: Expected = {
+  review: "manual",
+  risk: false,
+  riskManual: false,
+};
+const RISK_ONLY: Expected = {
+  review: "off",
+  risk: true,
+  riskManual: false,
+};
+const NOTHING: Expected = {
+  review: "off",
+  risk: false,
+  riskManual: false,
+};
+
+const SELECTORS = ["auto", "review", "risk", "review,risk", "all"] as const;
 
 function plan(
   automaticRisk: boolean,
-  run: RunPlanInput["run"],
+  run: string | RunSelector,
   event: Omit<RunPlanInput, "automaticRisk" | "run">,
 ): RunPlan {
-  return resolveRunPlan({ automaticRisk, run, ...event });
+  const selector = typeof run === "string" ? parseRunMode(run) : run;
+  return resolveRunPlan({ automaticRisk, run: selector, ...event });
 }
 
 describe("resolveRunPlan with automatic_risk_assessment and run: auto", () => {
@@ -138,7 +163,7 @@ describe("resolveRunPlan with automatic_risk_assessment and run: auto", () => {
     [
       "a deleted @droid risk on a PR",
       prComment("@droid risk", { eventAction: "deleted" }),
-      { review: "off", risk: false, riskManual: false },
+      NOTHING,
     ],
     [
       "a deleted @droid review on a PR",
@@ -155,128 +180,111 @@ describe("resolveRunPlan with automatic_risk_assessment and run: auto", () => {
   });
 });
 
-describe("resolveRunPlan with automatic_risk_assessment and an explicit run", () => {
+describe("resolveRunPlan with explicit capability selectors", () => {
   it.each<
     [
-      RunPlanInput["run"],
+      string,
+      boolean,
       string,
       Omit<RunPlanInput, "automaticRisk" | "run">,
       Expected,
     ]
   >([
-    ["review", "opened", pr("opened"), REVIEW_ONLY],
-    ["review", "synchronize", pr("synchronize"), REVIEW_ONLY],
-    ["review", "@droid review", prComment("@droid review"), REVIEW_ONLY],
+    ["review", true, "opened", pr("opened"), REVIEW_ONLY],
+    ["review", false, "opened", pr("opened"), REVIEW_ONLY],
+    ["review", true, "synchronize", pr("synchronize"), REVIEW_ONLY],
+    ["review", true, "@droid review", prComment("@droid review"), REVIEW_ONLY],
+    ["risk", true, "opened", pr("opened"), RISK_ONLY],
+    ["risk", false, "opened (implies risk)", pr("opened"), RISK_ONLY],
     [
       "risk",
-      "opened",
-      pr("opened"),
-      { review: "off", risk: true, riskManual: false },
-    ],
-    [
-      "risk",
-      "draft synchronize",
+      false,
+      "draft synchronize (implies risk)",
       pr("synchronize", { isDraft: true }),
-      { review: "off", risk: true, riskManual: false },
+      RISK_ONLY,
     ],
+    ["risk", false, "closed", pr("closed"), NOTHING],
+    ["risk", false, "@droid review", prComment("@droid review"), NOTHING],
+    ["all", true, "opened", pr("opened"), MANUAL_REVIEW_THEN_RISK],
     [
-      "risk",
-      "closed",
-      pr("closed"),
-      { review: "off", risk: false, riskManual: false },
+      "all",
+      false,
+      "opened (implies risk)",
+      pr("opened"),
+      MANUAL_REVIEW_THEN_RISK,
     ],
+    ["review,risk", false, "opened", pr("opened"), MANUAL_REVIEW_THEN_RISK],
+    ["risk,review", false, "reopened", pr("reopened"), MANUAL_REVIEW_THEN_RISK],
     [
-      "risk",
-      "@droid review",
-      prComment("@droid review"),
-      { review: "off", risk: false, riskManual: false },
-    ],
-    ["both", "opened", pr("opened"), MANUAL_REVIEW_THEN_RISK],
-    ["both", "reopened", pr("reopened"), MANUAL_REVIEW_THEN_RISK],
-    [
-      "both",
+      "review,risk",
+      false,
       "ready_for_review",
       pr("ready_for_review"),
       MANUAL_REVIEW_THEN_RISK,
     ],
-    ["both", "synchronize", pr("synchronize"), MANUAL_REVIEW_THEN_RISK],
+    ["all", false, "synchronize", pr("synchronize"), MANUAL_REVIEW_THEN_RISK],
     [
-      "both",
+      "all",
+      false,
       "draft synchronize",
       pr("synchronize", { isDraft: true }),
       MANUAL_REVIEW_THEN_RISK,
     ],
     [
-      "both",
+      "review,risk",
+      false,
       "@droid review",
       prComment("@droid review"),
       MANUAL_REVIEW_THEN_RISK,
     ],
-    ["both", "bare @droid", prComment("@droid"), MANUAL_REVIEW_THEN_RISK],
+    ["all", false, "bare @droid", prComment("@droid"), MANUAL_REVIEW_THEN_RISK],
     // A conversation doesn't change the code.
+    ["all", false, "closed", pr("closed"), MANUAL_REVIEW_ONLY],
+    ["review,risk", false, "edited", pr("edited"), MANUAL_REVIEW_ONLY],
+    ["all", false, "@droid fix", prComment("@droid fix"), MANUAL_REVIEW_ONLY],
     [
-      "both",
-      "closed",
-      pr("closed"),
-      { review: "manual", risk: false, riskManual: false },
-    ],
-    [
-      "both",
-      "edited",
-      pr("edited"),
-      { review: "manual", risk: false, riskManual: false },
-    ],
-    [
-      "both",
-      "@droid fix",
-      prComment("@droid fix"),
-      { review: "manual", risk: false, riskManual: false },
-    ],
-    [
-      "both",
+      "all",
+      false,
       "a question",
       prComment("@droid why is this here"),
-      { review: "manual", risk: false, riskManual: false },
+      MANUAL_REVIEW_ONLY,
     ],
+    ["all", false, "@droid fill", prComment("@droid fill"), MANUAL_REVIEW_ONLY],
     [
-      "both",
-      "@droid fill",
-      prComment("@droid fill"),
-      { review: "manual", risk: false, riskManual: false },
-    ],
-    [
-      "both",
+      "all",
+      false,
       "@droid pause",
       prComment("@droid pause"),
-      { review: "manual", risk: false, riskManual: false },
+      MANUAL_REVIEW_ONLY,
     ],
     [
-      "both",
+      "all",
+      false,
       "@droid resume",
       prComment("@droid resume"),
-      { review: "manual", risk: false, riskManual: false },
+      MANUAL_REVIEW_ONLY,
     ],
     [
-      "both",
+      "all",
+      false,
       "a deleted @droid review",
       prComment("@droid review", { eventAction: "deleted" }),
-      { review: "manual", risk: false, riskManual: false },
+      MANUAL_REVIEW_ONLY,
     ],
     [
-      "both",
+      "all",
+      false,
       "@droid review in a review thread",
       prComment("@droid review", { eventName: "pull_request_review_comment" }),
-      { review: "manual", risk: false, riskManual: false },
+      MANUAL_REVIEW_ONLY,
     ],
-    [
-      "both",
-      "schedule",
-      other("schedule"),
-      { review: "manual", risk: false, riskManual: false },
-    ],
-  ])("run: %s on %s", (run, _name, event, expected) => {
-    expect(plan(true, run, event)).toMatchObject(expected);
-  });
+    ["all", false, "schedule", other("schedule"), MANUAL_REVIEW_ONLY],
+  ])(
+    "run: %s (automaticRisk=%p) on %s",
+    (run, automaticRisk, _name, event, expected) => {
+      expect(plan(automaticRisk, run, event)).toMatchObject(expected);
+    },
+  );
 });
 
 describe("manual requests", () => {
@@ -287,12 +295,11 @@ describe("manual requests", () => {
     ];
   const modes = (
     requests: typeof comments,
+    selectors: readonly string[],
     automatic: boolean[],
-  ): Array<
-    readonly [string, RunPlanInput["run"], boolean, (typeof comments)[0][1]]
-  > =>
+  ): Array<readonly [string, string, boolean, (typeof comments)[0][1]]> =>
     requests.flatMap(([name, event]) =>
-      RUN_MODES.flatMap((run) =>
+      selectors.flatMap((run) =>
         automatic.map(
           (automaticRisk) => [name, run, automaticRisk, event] as const,
         ),
@@ -300,9 +307,12 @@ describe("manual requests", () => {
     );
 
   it.each([
-    ...modes(comments, [true]),
+    ...modes(comments, SELECTORS, [true]),
+    // Explicit run selectors naming risk also opt into @droid risk comments.
+    ...modes(comments, ["risk", "review,risk", "all"], [false]),
     ...modes(
       [["workflow_dispatch with a PR number", dispatch("17")]],
+      SELECTORS,
       [true, false],
     ),
   ])(
@@ -312,18 +322,18 @@ describe("manual requests", () => {
     },
   );
 
-  it.each([...RUN_MODES])(
+  it.each([...SELECTORS])(
     "a deleted @droid risk comment with run: %s is no request, and nothing reviews or answers it",
     (run) => {
       expect(
         plan(true, run, prComment("@droid risk", { eventAction: "deleted" })),
-      ).toMatchObject({ review: "off", risk: false, riskManual: false });
+      ).toMatchObject(NOTHING);
     },
   );
 
   // A workflow that never opted in to risk assessment must not start one
   // because someone commented.
-  it.each(modes(comments, [false]))(
+  it.each(modes(comments, ["auto", "review"], [false]))(
     "%s with run: %s is not a request where automatic_risk_assessment is off",
     (_name, run, automaticRisk, event) => {
       expect(plan(automaticRisk, run, event)).toMatchObject(REVIEW_ONLY);
@@ -332,7 +342,7 @@ describe("manual requests", () => {
 });
 
 describe("without automatic_risk_assessment", () => {
-  it.each([...RUN_MODES])(
+  it.each(["auto", "review"])(
     "run: %s reviews by today's rules and assesses nothing",
     (run) => {
       for (const event of [
@@ -398,16 +408,21 @@ describe("properties over every input combination", () => {
 
   it("makes risk manual only for a dispatch with a PR number or, where risk is opted in, an @droid risk comment on a PR", () => {
     for (const event of EVENTS)
-      for (const run of RUN_MODES)
+      for (const run of SELECTORS)
         for (const automaticRisk of [true, false]) {
+          const selector = parseRunMode(run);
+          const riskOptedIn =
+            automaticRisk ||
+            (selector.kind === "explicit" &&
+              selector.capabilities.includes("risk"));
           const requested =
             (event.eventName === "workflow_dispatch" && !!event.riskPrNumber) ||
-            (automaticRisk &&
+            (riskOptedIn &&
               event.eventName === "issue_comment" &&
               event.eventAction !== "deleted" &&
               event.isPR &&
               event.command?.command === "risk");
-          const result = plan(automaticRisk, run, event);
+          const result = plan(automaticRisk, selector, event);
           expect({
             event,
             run,
@@ -418,12 +433,12 @@ describe("properties over every input combination", () => {
         }
   });
 
-  it("keeps today's review-only behavior without the flag or a manual request", () => {
+  it("keeps today's review-only behavior for auto and review without the flag or a manual request", () => {
     for (const event of EVENTS) {
       const requested =
         event.eventName === "workflow_dispatch" && !!event.riskPrNumber;
       if (requested) continue;
-      for (const run of RUN_MODES)
+      for (const run of ["auto", "review"])
         expect({ event, run, plan: plan(false, run, event) }).toMatchObject({
           event,
           run,
@@ -434,10 +449,28 @@ describe("properties over every input combination", () => {
 
   it("never reviews on a manual risk request", () => {
     for (const event of EVENTS)
-      for (const run of RUN_MODES)
+      for (const run of SELECTORS)
         for (const automaticRisk of [true, false]) {
           const result = plan(automaticRisk, run, event);
           if (result.riskManual) expect(result.review).toBe("off");
+        }
+  });
+
+  it("derives canonical capabilities directly from review and risk decisions", () => {
+    for (const event of EVENTS.slice(0, 300))
+      for (const run of SELECTORS)
+        for (const automaticRisk of [true, false]) {
+          const selector = parseRunMode(run);
+          const result = plan(automaticRisk, selector, event);
+          const expected: ("review" | "risk")[] = [];
+          if (result.review !== "off") expected.push("review");
+          if (result.risk) expected.push("risk");
+          expect(runCapabilitiesFor(result)).toEqual(expected);
+          expect(isRiskEnabled(automaticRisk, selector)).toBe(
+            automaticRisk ||
+              (selector.kind === "explicit" &&
+                selector.capabilities.includes("risk")),
+          );
         }
   });
 
@@ -448,21 +481,54 @@ describe("properties over every input combination", () => {
 });
 
 describe("parseRunMode", () => {
-  it.each([
-    [undefined, "auto"],
-    ["", "auto"],
-    ["  ", "auto"],
-    ["auto", "auto"],
-    ["review", "review"],
-    ["Risk", "risk"],
-    [" BOTH ", "both"],
-  ])("reads %p as %s", (value, mode) => {
-    expect(parseRunMode(value)).toBe(mode as RunPlanInput["run"]);
+  it.each<[string | undefined, RunSelector]>([
+    [undefined, { kind: "auto" }],
+    ["", { kind: "auto" }],
+    ["  ", { kind: "auto" }],
+    ["auto", { kind: "auto" }],
+    [" AUTO ", { kind: "auto" }],
+    [
+      "all",
+      { kind: "explicit", capabilities: [...RUN_CAPABILITIES], all: true },
+    ],
+    [
+      " ALL ",
+      { kind: "explicit", capabilities: [...RUN_CAPABILITIES], all: true },
+    ],
+    ["review", { kind: "explicit", capabilities: ["review"], all: false }],
+    ["Risk", { kind: "explicit", capabilities: ["risk"], all: false }],
+    [
+      "review,risk",
+      { kind: "explicit", capabilities: ["review", "risk"], all: false },
+    ],
+    [
+      " risk , REVIEW ",
+      { kind: "explicit", capabilities: ["review", "risk"], all: false },
+    ],
+    [
+      "review,review,risk",
+      { kind: "explicit", capabilities: ["review", "risk"], all: false },
+    ],
+  ])("reads %p as %o", (value, expected) => {
+    expect(parseRunMode(value)).toEqual(expected);
   });
 
-  it.each(["risks", "true", "review,risk"])("refuses %p", (value) => {
+  it.each([
+    "both",
+    " BOTH ",
+    "security",
+    "risks",
+    "true",
+    ",",
+    "review,",
+    ",risk",
+    "review,,risk",
+    "auto,risk",
+    "all,review",
+    "review,both",
+  ])("refuses %p", (value) => {
     expect(() => parseRunMode(value)).toThrow(
-      "The run input must be auto, review, risk or both",
+      "The run input must be auto, all, or a comma-separated list of review, risk",
     );
   });
 });

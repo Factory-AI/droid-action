@@ -328,12 +328,92 @@ describe("risk assessment inside the full action", () => {
   });
 
   // A missing id-token: write skips the assessment in prepare; it must not
-  // turn the review's job red.
-  it("ends with the report step, and has no step that fails the job when the assessment is skipped", () => {
-    expect(rootSteps.at(-1)?.id).toBe("risk_settle");
-    expect(rootSteps.length).toBe(rootRiskEnd);
+  // turn the review's job red. The local run_summary tail step runs last and
+  // is strictly non-fatal.
+  it("ends with the non-fatal run_summary step right after risk_settle, and has no risk_setup_error step", () => {
+    expect(rootSteps.at(-2)?.id).toBe("risk_settle");
+    expect(rootSteps.at(-1)?.id).toBe("run_summary");
+    expect(rootSteps.length).toBe(rootRiskEnd + 1);
+    const summary = rootSteps.at(-1)!;
+    expect(summary["continue-on-error"]).toBe(true);
+    expect(summary.if).toBe(
+      "always() && !cancelled() && steps.prepare.outputs.review_run_summary_publisher_path != ''",
+    );
+    expect(summary.shell).toBe(HARDENED_SHELL);
+    expect(summary.run).toContain("/usr/bin/env -i");
+    expect(summary.run).toContain(
+      '"$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"',
+    );
+    expect(summary.run).toContain("exit 0");
+    // run_summary is strictly local-only and holds zero credentials or OIDC tokens.
+    const summarySerialized = JSON.stringify(summary);
+    for (const secret of [
+      "FACTORY_API_KEY",
+      "GITHUB_TOKEN",
+      "GH_TOKEN",
+      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+      "ACTIONS_ID_TOKEN_REQUEST_URL",
+      "ACTIONS_RUNTIME_TOKEN",
+      "RISK_LEASE_TOKEN",
+    ]) {
+      expect(summarySerialized).not.toContain(secret);
+    }
     for (const candidate of rootSteps)
       expect(JSON.stringify(candidate)).not.toContain("risk_setup_error");
+  });
+
+  it("wires Pass 2 --fork eligibility, CLI version-skew inputs, and summary-meta path into risk_assess", () => {
+    const assess = risk.find((candidate) => candidate.id === "risk_assess");
+    expect(assess?.env?.RISK_SESSION_MODE).toBe(
+      "${{ inputs.risk_session_mode }}",
+    );
+    expect(assess?.env?.REVIEW_CLI_VERSION).toBe(
+      "${{ steps.review_cli.outputs.review_cli_version }}",
+    );
+    expect(assess?.env?.REVIEW_CLI_CUSTOM).toBe(
+      "${{ steps.review_cli.outputs.review_cli_custom }}",
+    );
+    expect(assess?.env?.RISK_SUMMARY_META_PATH).toBe(
+      "${{ runner.temp }}/pr-risk/summary-meta.json",
+    );
+    expect(assess?.env?.REVIEW_PR_NUMBER).toBe(
+      "${{ steps.prepare.outputs.pr_number }}",
+    );
+    expect(assess?.env?.REVIEW_HEAD_SHA).toBe(
+      "${{ steps.prepare.outputs.review_head_sha }}",
+    );
+    expect(assess?.env?.REVIEW_BASE_SHA).toBe(
+      "${{ steps.prepare.outputs.review_base_sha }}",
+    );
+    const resumeExpr = assess?.env?.RISK_RESUME_SESSION_ID ?? "";
+    for (const fragment of [
+      "steps.prepare.outputs.run_code_review == 'true'",
+      "steps.prepare.outputs.review_security_only != 'true'",
+      "steps.prepare.outputs.review_skipped != 'true'",
+      "steps.prepare.outputs.review_incremental_base_sha == ''",
+      "steps.post_review.outputs.review_posted == 'true'",
+      "steps.droid_validator.outputs.conclusion == 'success'",
+      "steps.prepare.outputs.pr_number != ''",
+      "steps.prepare.outputs.pr_number == steps.risk_begin.outputs.pr_number",
+      "steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha",
+      "steps.prepare.outputs.review_base_sha != ''",
+      "steps.prepare.outputs.review_base_sha == steps.risk_begin.outputs.base_sha",
+      "inputs.risk_factory_api_key == ''",
+      "inputs.risk_judge_api_base_url == ''",
+      "steps.droid_validator.outputs.session_id",
+    ]) {
+      expect(resumeExpr).toContain(fragment);
+    }
+    const summary = rootSteps.at(-1)!;
+    expect(summary.env?.SUMMARY_REVIEW_HEAD_SHA).toBe(
+      "${{ steps.prepare.outputs.review_head_sha }}",
+    );
+    expect(summary.env?.SUMMARY_REVIEW_BASE_SHA).toBe(
+      "${{ steps.prepare.outputs.review_base_sha }}",
+    );
+    expect(summary.env?.SUMMARY_RISK_BASE_SHA).toBe(
+      "${{ steps.risk_begin.outputs.base_sha }}",
+    );
   });
 
   it("starts only after the review's App token is revoked, and never reads it", () => {
@@ -524,6 +604,26 @@ describe("inputs that choose what runs", () => {
     expect(inputs.risk_assessment?.description).toMatch(/^Deprecated/);
     expect(inputs.risk_assessment?.description).toContain(
       "automatic_risk_assessment",
+    );
+  });
+
+  it("declares risk_session_mode with auto default and exposes run_capabilities, risk_session_mode, and run_output_path outputs", () => {
+    const rootManifest: {
+      inputs: Record<string, { required?: boolean; default?: string }>;
+      outputs: Record<string, { value?: string }>;
+    } = parse(readFileSync(join(import.meta.dir, "..", "action.yml"), "utf8"));
+    expect(rootManifest.inputs.risk_session_mode).toMatchObject({
+      required: false,
+      default: "auto",
+    });
+    expect(rootManifest.outputs.run_capabilities?.value).toBe(
+      "${{ steps.prepare.outputs.run_capabilities }}",
+    );
+    expect(rootManifest.outputs.risk_session_mode?.value).toBe(
+      "${{ steps.risk_assess.outputs.risk_session_mode }}",
+    );
+    expect(rootManifest.outputs.run_output_path?.value).toBe(
+      "${{ steps.run_summary.outputs.run_output_path }}",
     );
   });
 });

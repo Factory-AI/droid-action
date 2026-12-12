@@ -2,10 +2,13 @@ import * as core from "@actions/core";
 import { reviewConfigFromEnvironment } from "../core/review/config";
 import { describeFailure, parseFlag } from "../core/risk/plan";
 import {
+  isRiskEnabled,
   parseRunMode,
   resolveRunPlan,
-  type RunMode,
+  runCapabilitiesFor,
+  type RunCapability,
   type RunPlan,
+  type RunSelector,
 } from "../github/risk/run-plan";
 import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
@@ -17,8 +20,9 @@ import { replyToPullRequestComment } from "../github/operations/comments/reply";
 export type RiskRunInputs = {
   /** Only the full action has risk steps; the prepare sub-action has none. */
   available: boolean;
+  /** Configured automatic_risk_assessment (or deprecated risk_assessment). */
   automaticRisk: boolean;
-  run: RunMode;
+  run: RunSelector;
   riskPrNumber: string;
 };
 
@@ -31,29 +35,41 @@ export const WORKFLOW_DIFFERS_WARNING_TITLE =
   "Risk assessment skipped: workflow file differs from the default branch";
 
 /**
- * Reads the inputs that decide what runs. `run` is read only with automatic
- * risk assessment on, and an unknown value throws there; elsewhere it is
- * ignored, so a review-only workflow cannot fail on it.
+ * Reads the inputs that decide what runs. `run` is parsed whenever risk steps
+ * are available (the full action); effective risk enablement is computed via
+ * `isRiskEnabled(inputs.automaticRisk, inputs.run)` in runtime selection and
+ * planning.
  */
 export function readRiskRunInputs(
   env: NodeJS.ProcessEnv = process.env,
 ): RiskRunInputs {
   const available = parseFlag(env.RISK_STEPS_AVAILABLE);
   if (!available)
-    return { available, automaticRisk: false, run: "auto", riskPrNumber: "" };
+    return {
+      available,
+      automaticRisk: false,
+      run: { kind: "auto" },
+      riskPrNumber: "",
+    };
   const alias = env.RISK_ASSESSMENT?.trim() ?? "";
   if (alias)
     core.warning(
       "risk_assessment is deprecated; use automatic_risk_assessment",
     );
+  const run = parseRunMode(env.RUN_MODE);
   const automaticRisk =
     parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) || parseFlag(alias);
   return {
     available,
     automaticRisk,
-    run: parseRunMode(automaticRisk ? env.RUN_MODE : undefined),
+    run,
     riskPrNumber: env.RISK_PR_NUMBER?.trim() ?? "",
   };
+}
+
+/** Whether risk assessment is enabled via flag or explicit `run:` selector. */
+export function riskEnabledForInputs(inputs: RiskRunInputs): boolean {
+  return inputs.available && isRiskEnabled(inputs.automaticRisk, inputs.run);
 }
 
 /**
@@ -66,7 +82,7 @@ export function riskRuntimeNeeded(
   eventName: string,
 ): boolean {
   return (
-    inputs.automaticRisk ||
+    riskEnabledForInputs(inputs) ||
     (inputs.available &&
       eventName === "workflow_dispatch" &&
       inputs.riskPrNumber !== "")
@@ -102,6 +118,8 @@ export function planRun(
 }
 
 export type PublishedRunPlan = RunPlan & {
+  /** Canonical ordered capabilities published after the OIDC check. */
+  capabilities: readonly RunCapability[];
   /** The plan asked for an assessment the job cannot authenticate. */
   idTokenMissing: boolean;
 };
@@ -124,12 +142,14 @@ export function publishRunPlan(
     );
   const risk = plan.risk && !idTokenMissing;
   const riskManual = risk && plan.riskManual;
+  const capabilities = runCapabilitiesFor({ review: plan.review, risk });
   core.setOutput("run_review", plan.review);
   core.setOutput("run_risk", String(risk));
   core.setOutput("risk_manual", String(riskManual));
   core.setOutput("run_reason", plan.reason);
+  core.setOutput("run_capabilities", capabilities.join(","));
   console.log(`Run plan: ${plan.reason}`);
-  return { ...plan, risk, riskManual, idTokenMissing };
+  return { ...plan, capabilities, risk, riskManual, idTokenMissing };
 }
 
 /**

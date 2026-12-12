@@ -294,7 +294,7 @@ async function capture(file: Fixture): Promise<Record<string, string>> {
 }
 
 describe("all privileged executable roles are frozen before model execution", () => {
-  it("compiles, hashes and imports all eight real bundles without running entrypoints", async () => {
+  it("compiles, hashes and imports all nine real bundles without running entrypoints", async () => {
     for (const role of roles) {
       const path = frozen[`review_${role}_publisher_path`]!;
       expect(path.startsWith("/")).toBe(true);
@@ -312,13 +312,13 @@ describe("all privileged executable roles are frozen before model execution", ()
         "--config=/dev/null",
         "--env-file=/dev/null",
         "--eval",
-        `globalThis.fetch=()=>{throw Error("NETWORK_FORBIDDEN")};for(const path of ${JSON.stringify(roles.map((role) => frozen[`review_${role}_publisher_path`]))})await import(path);console.log("all-eight-imported");`,
+        `globalThis.fetch=()=>{throw Error("NETWORK_FORBIDDEN")};for(const path of ${JSON.stringify(roles.map((role) => frozen[`review_${role}_publisher_path`]))})await import(path);console.log("all-nine-imported");`,
       ],
       directory,
       { PATH: "/usr/bin:/bin" },
     );
     expect(result.exit).toBe(0);
-    expect(result.stdout).toContain("all-eight-imported");
+    expect(result.stdout).toContain("all-nine-imported");
     expect(result.stderr).not.toContain("NETWORK_FORBIDDEN");
   }, 120000);
 });
@@ -574,7 +574,7 @@ async function runPreparation(
   const mocks = new Map<string, string>([
     [
       "src/prepare/review-runtime.ts",
-      `${shared}import * as core from "@actions/core";export const RISK_RUNTIME_KINDS=[];export async function freezeReviewRuntime(){state.events.push("freeze");save();${failFreeze ? 'throw Error("synthetic freeze failure");' : `const outputs=${JSON.stringify(bound)};for(const [key,value]of Object.entries(outputs))core.setOutput(key,value);return outputs;`}}`,
+      `${shared}import * as core from "@actions/core";export const RISK_RUNTIME_KINDS=[];export const RUN_SUMMARY_RUNTIME_KINDS=[];export async function freezeReviewRuntime(){state.events.push("freeze");save();${failFreeze ? 'throw Error("synthetic freeze failure");' : `const outputs=${JSON.stringify(bound)};for(const [key,value]of Object.entries(outputs))core.setOutput(key,value);return outputs;`}}`,
     ],
     [
       "src/github/token.ts",

@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
   CommitShaSchema,
@@ -64,6 +64,15 @@ export function riskPlanPath(env: NodeJS.ProcessEnv = process.env): string {
 
 export function riskResultPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.RISK_RESULT_PATH?.trim() || join(workDir(env), "result.json");
+}
+
+export function riskSummaryMetaPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return (
+    env.RISK_SUMMARY_META_PATH?.trim() ||
+    join(dirname(riskResultPath(env)), "summary-meta.json")
+  );
 }
 export async function readEvent(path: string | undefined): Promise<unknown> {
   if (!path) return {};
