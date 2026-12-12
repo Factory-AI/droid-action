@@ -136,7 +136,8 @@ describe("review guidelines scripts", () => {
       [
         `echo "$* GITHUB_TOKEN=\${GITHUB_TOKEN:-}" >> "${path.join(dir, "bun-calls")}"`,
         `case "$*" in *get-token.ts*) ${
-          token ? `printf '%s' '${token}' > "$GITHUB_TOKEN_FILE"` : "exit 0"
+          `printf '%s' "\${APP_TOKEN_PERMISSIONS:-null}" > "${path.join(dir, "requested-permissions")}"\n` +
+          (token ? `printf '%s' '${token}' > "$GITHUB_TOKEN_FILE"` : "exit 0")
         } ;; esac`,
       ].join("\n"),
     );
@@ -144,6 +145,8 @@ describe("review guidelines scripts", () => {
     const file = path.join(dir, "bun-calls");
     return existsSync(file) ? readFileSync(file, "utf8") : "";
   };
+  const requestedPermissions = () =>
+    JSON.parse(readFileSync(path.join(dir, "requested-permissions"), "utf8"));
 
   const writeGuidelines = (body: string) => {
     const target = path.join(repo, ".factory/skills/review-guidelines");
@@ -204,6 +207,10 @@ describe("review guidelines scripts", () => {
       const outcome = await run("mine.sh", { INCLUDE_BOT_COMMENTS: "false" });
 
       expect(outcome.exitCode).toBe(0);
+      expect(requestedPermissions()).toEqual({
+        contents: "read",
+        pull_requests: "read",
+      });
       expect(
         JSON.parse(readFileSync(path.join(dir, "args.json"), "utf8")),
       ).toEqual({
@@ -343,6 +350,10 @@ describe("review guidelines scripts", () => {
       const outcome = await run("publish.sh", { FACTORY_API_KEY: "fk-test" });
 
       expect(outcome.exitCode).toBe(0);
+      expect(requestedPermissions()).toEqual({
+        contents: "write",
+        pull_requests: "write",
+      });
       expect(await remoteHeads()).toContain(
         "refs/heads/droid/review-guidelines",
       );
