@@ -7,7 +7,7 @@ import { pathToFileURL } from "url";
 import { privateStartupEnvironment } from "../helpers/controlled-runtime";
 
 describe("trusted review publisher artifacts", () => {
-  it("bundles all eight real entrypoints and binds their exact executable bytes", async () => {
+  it("bundles all nine non-risk real entrypoints and binds their exact executable bytes", async () => {
     const fixture = await mkdtemp(join(tmpdir(), "review-runtime-test-"));
     try {
       // The real action runs outside Bun's test-module/mock resolver.
@@ -58,6 +58,7 @@ describe("trusted review publisher artifacts", () => {
           "debug",
           "revoke",
           "steward",
+          "run_summary",
         ]) {
           const file = outputs[`review_${kind}_publisher_path`]!;
           const bytes = await readFile(file);
@@ -66,7 +67,7 @@ describe("trusted review publisher artifacts", () => {
           );
           // Importing the frozen artifact must not execute its CLI entrypoint.
           const module = await import(pathToFileURL(file).href);
-          if (["lifecycle", "post", "tracking"].includes(kind))
+          if (["lifecycle", "post", "tracking", "run_summary"].includes(kind))
             expect(typeof module.run).toBe("function");
         }
         expect(

@@ -1,0 +1,576 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  spyOn,
+} from "bun:test";
+import * as core from "@actions/core";
+import {
+  access,
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parse } from "yaml";
+import {
+  buildDroidRunOutput,
+  DroidRunOutputV1Schema,
+} from "../../src/core/run-output";
+import {
+  main as runSummaryMain,
+  run as runSummary,
+} from "../../src/entrypoints/run-summary";
+import type {
+  RiskResultFile,
+  RiskSummaryMeta,
+} from "../../src/core/risk/types";
+
+const root = join(import.meta.dir, "../..");
+const exists = (path: string) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+describe("DroidRunOutputV1 builder", () => {
+  const fixedNow = () => new Date("2026-12-12T04:00:00.000Z");
+
+  it("builds a full review + in-session risk summary with zero prose leakage", () => {
+    const riskResult: RiskResultFile = {
+      droidCliVersion: "1.33.0",
+      result: {
+        status: "judged",
+        baseSha: "b".repeat(40),
+        judgeSha256: "c".repeat(64),
+        snapshotHash: "d".repeat(64),
+        listedFiles: 4,
+        attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+        durationMs: 42150,
+        verdict: {
+          verdict: true,
+          brief: "SECRET_PROSE_BRIEF_SHOULD_NOT_APPEAR",
+          details: "SECRET_PROSE_DETAILS_SHOULD_NOT_APPEAR",
+          scores: { risk: 2, confidence: 4 },
+        },
+      },
+    };
+    const riskSummaryMeta: RiskSummaryMeta = {
+      sessionMode: "in_session",
+      resumedFromSessionId: "sess_pass2_999999",
+      fallbackReason: null,
+      cliVersion: "1.33.0",
+      reviewCliVersion: "1.33.0",
+    };
+
+    const output = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_ACTION: "opened",
+        GITHUB_RUN_ID: "1234567890",
+        GITHUB_RUN_ATTEMPT: "1",
+        SUMMARY_PR_NUMBER: "123",
+        SUMMARY_HEAD_SHA: "a".repeat(40),
+        SUMMARY_BASE_SHA: "b".repeat(40),
+        SUMMARY_RUN_INPUT: "auto",
+        SUMMARY_RUN_CAPABILITIES: "review,risk",
+        SUMMARY_AUTOMATIC_RISK: "true",
+        SUMMARY_RISK_MANUAL: "false",
+        SUMMARY_RUN_REASON:
+          "auto, pull_request opened: review per config, then risk",
+        SUMMARY_RUN_CODE_REVIEW: "true",
+        SUMMARY_REVIEW_SECURITY_ONLY: "false",
+        SUMMARY_REVIEW_INCREMENTAL_BASE_SHA: "",
+        SUMMARY_REVIEW_SKIPPED: "false",
+        SUMMARY_REVIEW_POSTED: "true",
+        SUMMARY_REVIEW_CLI_VERSION: "1.33.0",
+        SUMMARY_PASS1_CONCLUSION: "success",
+        SUMMARY_PASS1_SESSION_ID: "sess_pass1_111111",
+        SUMMARY_VALIDATOR_CONCLUSION: "success",
+        SUMMARY_VALIDATOR_SESSION_ID: "sess_pass2_999999",
+        SUMMARY_RISK_BEGIN_ACTION: "judge",
+        SUMMARY_RISK_OUTCOME: "approve",
+        SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
+        SUMMARY_RISK_SESSION_MODE: "in_session",
+        SUMMARY_RISK_DRY_RUN: "false",
+      },
+      riskResult,
+      riskSummaryMeta,
+      now: fixedNow,
+    });
+
+    expect(DroidRunOutputV1Schema.parse(output)).toEqual({
+      schemaVersion: 1,
+      recordedAt: "2026-12-12T04:00:00.000Z",
+      github: {
+        repository: "owner/repo",
+        prNumber: 123,
+        eventName: "pull_request",
+        eventAction: "opened",
+        runId: "1234567890",
+        runAttempt: "1",
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+      },
+      plan: {
+        runInput: "auto",
+        capabilities: ["review", "risk"],
+        automaticRiskAssessment: true,
+        riskManual: false,
+        reason: "auto, pull_request opened: review per config, then risk",
+      },
+      review: {
+        ran: true,
+        securityOnly: false,
+        incremental: false,
+        incrementalBaseSha: null,
+        skipped: false,
+        posted: true,
+        cliVersion: "1.33.0",
+        pass1Conclusion: "success",
+        pass1SessionId: "sess_pass1_111111",
+        validatorConclusion: "success",
+        validatorSessionId: "sess_pass2_999999",
+      },
+      risk: {
+        ran: true,
+        beginAction: "judge",
+        outcome: "approve",
+        headSha: "a".repeat(40),
+        cliVersion: "1.33.0",
+        sessionMode: "in_session",
+        resumedFromSessionId: "sess_pass2_999999",
+        fallbackReason: null,
+        dryRun: false,
+        status: "judged",
+        failureReason: null,
+        attemptCount: 1,
+        judgeSessionIds: ["sess_fork_123456"],
+        durationMs: 42150,
+        verdictApproved: true,
+        scores: { risk: 2, confidence: 4 },
+      },
+    });
+    const serialized = JSON.stringify(output);
+    expect(serialized).not.toContain("SECRET_PROSE_BRIEF");
+    expect(serialized).not.toContain("SECRET_PROSE_DETAILS");
+  });
+
+  it("handles review-only, non-review command, omitted verdict, and failed risk runs", () => {
+    const reviewOnly = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_RUN_INPUT: "review",
+        SUMMARY_RUN_CAPABILITIES: "review",
+        SUMMARY_RUN_CODE_REVIEW: "true",
+        SUMMARY_REVIEW_INCREMENTAL_BASE_SHA: "e".repeat(40),
+        SUMMARY_PASS1_CONCLUSION: "success",
+        SUMMARY_PASS1_SESSION_ID: "not valid id!",
+      },
+      now: fixedNow,
+    });
+    expect(reviewOnly.review).toMatchObject({
+      ran: true,
+      incremental: true,
+      incrementalBaseSha: "e".repeat(40),
+      pass1SessionId: null,
+    });
+    expect(reviewOnly.risk).toMatchObject({
+      ran: false,
+      sessionMode: null,
+      status: null,
+      scores: {},
+    });
+
+    const nonReviewCommand = buildDroidRunOutput({
+      env: {
+        SUMMARY_RUN_CODE_REVIEW: "false",
+        SUMMARY_PASS1_CONCLUSION: "success",
+        SUMMARY_PASS1_SESSION_ID: "sess_fix_12345678",
+      },
+      now: fixedNow,
+    });
+    expect(nonReviewCommand.review.ran).toBe(false);
+    expect(nonReviewCommand.review.pass1Conclusion).toBeNull();
+    expect(nonReviewCommand.review.pass1SessionId).toBeNull();
+
+    const omittedVerdict = buildDroidRunOutput({
+      env: { SUMMARY_RISK_BEGIN_ACTION: "judge" },
+      riskResult: {
+        result: {
+          status: "judged",
+          baseSha: "b".repeat(40),
+          judgeSha256: "c".repeat(64),
+          snapshotHash: "d".repeat(64),
+          listedFiles: 1,
+          attempts: [{ sessionId: "sess_risk_123456", valid: true }],
+          durationMs: 1000,
+          verdict: { brief: "- Ok", details: "Ok", scores: { risk: 1 } },
+        },
+      },
+      now: fixedNow,
+    });
+    expect(omittedVerdict.risk.verdictApproved).toBeNull();
+    expect(omittedVerdict.risk.scores).toEqual({ risk: 1 });
+
+    const failedRisk = buildDroidRunOutput({
+      env: {
+        SUMMARY_RISK_BEGIN_ACTION: "judge",
+        SUMMARY_RISK_OUTCOME: "unavailable",
+      },
+      riskResult: {
+        result: {
+          status: "failed",
+          reason: "judge_timeout",
+          attempts: [{ sessionId: "sess_timeout_123", valid: false }],
+          durationMs: 90000,
+        },
+      },
+      now: fixedNow,
+    });
+    expect(failedRisk.risk).toMatchObject({
+      ran: true,
+      status: "failed",
+      failureReason: "judge_timeout",
+      attemptCount: 1,
+      judgeSessionIds: ["sess_timeout_123"],
+      verdictApproved: null,
+      scores: {},
+    });
+  });
+});
+
+describe("run-summary entrypoint", () => {
+  let workDir = "";
+  const spies: Array<{ mockRestore(): void }> = [];
+
+  afterEach(async () => {
+    while (spies.length > 0) spies.pop()?.mockRestore();
+    if (workDir) {
+      await rm(workDir, { recursive: true, force: true });
+      workDir = "";
+    }
+  });
+
+  it("writes 0600 droid-run-output.json, sets run_output_path, and never calls fetch", async () => {
+    workDir = await mkdtemp(join(tmpdir(), "run-summary-entry-"));
+    const resultPath = join(workDir, "pr-risk", "result.json");
+    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
+    await mkdir(dirname(resultPath), { recursive: true });
+    await writeFile(
+      resultPath,
+      JSON.stringify({
+        droidCliVersion: "1.33.0",
+        result: {
+          status: "judged",
+          baseSha: "b".repeat(40),
+          judgeSha256: "c".repeat(64),
+          snapshotHash: "d".repeat(64),
+          listedFiles: 1,
+          attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+          durationMs: 500,
+          verdict: {
+            verdict: true,
+            brief: "NEVER_LEAK",
+            details: "NEVER_LEAK",
+            scores: { risk: 1 },
+          },
+        },
+      }),
+    );
+    await writeFile(
+      metaPath,
+      JSON.stringify({
+        sessionMode: "in_session",
+        resumedFromSessionId: "sess_pass2_123456",
+        fallbackReason: null,
+        cliVersion: "1.33.0",
+        reviewCliVersion: "1.33.0",
+      }),
+    );
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (() => {
+      throw new Error("NETWORK_FORBIDDEN");
+    }) as unknown as typeof fetch;
+    const setOutput = spyOn(core, "setOutput").mockImplementation(() => {});
+    spies.push(setOutput);
+    try {
+      const res = await runSummary({
+        RUNNER_TEMP: workDir,
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_RUN_CAPABILITIES: "review,risk",
+        SUMMARY_RISK_BEGIN_ACTION: "judge",
+        SUMMARY_RISK_OUTCOME: "approve",
+        RISK_RESULT_PATH: resultPath,
+        RISK_SUMMARY_META_PATH: metaPath,
+      });
+      expect(res).not.toBeNull();
+      const expectedPath = join(workDir, "droid-run-output.json");
+      expect(res!.path).toBe(expectedPath);
+      expect(setOutput).toHaveBeenCalledWith("run_output_path", expectedPath);
+      expect((await stat(expectedPath)).mode & 0o777).toBe(0o600);
+      const written = JSON.parse(await readFile(expectedPath, "utf8"));
+      expect(written.schemaVersion).toBe(1);
+      expect(written.risk.sessionMode).toBe("in_session");
+      expect(written.risk.scores).toEqual({ risk: 1 });
+      expect(JSON.stringify(written)).not.toContain("NEVER_LEAK");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("ignores stale risk files on review-only or skipped-risk runs", async () => {
+    workDir = await mkdtemp(join(tmpdir(), "run-summary-stale-"));
+    const resultPath = join(workDir, "pr-risk", "result.json");
+    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
+    await mkdir(dirname(resultPath), { recursive: true });
+    await writeFile(
+      resultPath,
+      JSON.stringify({
+        result: {
+          status: "judged",
+          baseSha: "b".repeat(40),
+          judgeSha256: "c".repeat(64),
+          snapshotHash: "d".repeat(64),
+          listedFiles: 1,
+          attempts: [{ sessionId: "stale_sess_12345", valid: true }],
+          durationMs: 500,
+          verdict: {
+            verdict: true,
+            brief: "x",
+            details: "y",
+            scores: { risk: 5 },
+          },
+        },
+      }),
+    );
+    await writeFile(
+      metaPath,
+      JSON.stringify({
+        sessionMode: "in_session",
+        resumedFromSessionId: "stale_val_123456",
+        fallbackReason: null,
+        cliVersion: "1.33.0",
+        reviewCliVersion: "1.33.0",
+      }),
+    );
+
+    const setOutput = spyOn(core, "setOutput").mockImplementation(() => {});
+    spies.push(setOutput);
+    const res = await runSummary({
+      RUNNER_TEMP: workDir,
+      SUMMARY_RUN_CAPABILITIES: "review",
+      SUMMARY_RISK_BEGIN_ACTION: "",
+      RISK_RESULT_PATH: resultPath,
+      RISK_SUMMARY_META_PATH: metaPath,
+    });
+    expect(res!.output.risk.ran).toBe(false);
+    expect(res!.output.risk.sessionMode).toBeNull();
+    expect(res!.output.risk.judgeSessionIds).toEqual([]);
+    expect(res!.output.risk.scores).toEqual({});
+  });
+
+  it("warns and succeeds non-fatally when RUNNER_TEMP is missing or target path fails", async () => {
+    const warnings: string[] = [];
+    spies.push(
+      spyOn(core, "warning").mockImplementation((msg) => {
+        warnings.push(String(msg));
+      }),
+    );
+    spies.push(spyOn(core, "setOutput").mockImplementation(() => {}));
+
+    await runSummaryMain({});
+    expect(warnings.some((msg) => msg.includes("RUNNER_TEMP"))).toBe(true);
+
+    workDir = await mkdtemp(join(tmpdir(), "run-summary-err-"));
+    const blocker = join(workDir, "not-a-dir");
+    await writeFile(blocker, "file");
+    await runSummaryMain({
+      RUN_OUTPUT_PATH: join(blocker, "child", "droid-run-output.json"),
+    });
+    expect(warnings.some((msg) => msg.includes("non-fatal"))).toBe(true);
+  });
+});
+
+describe("action.yml frozen run_summary step wrapper", () => {
+  type Step = {
+    id?: string;
+    shell: string;
+    run: string;
+    env: Record<string, string>;
+  };
+  let dir = "";
+  let poisonedPath = "";
+  let sentinel = "";
+  let step: Step;
+  let bindings: Record<string, string> = {};
+  let frozenDir = "";
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "run-summary-wrapper-"));
+    const steps: Step[] = parse(
+      await readFile(join(root, "action.yml"), "utf8"),
+    ).runs.steps;
+    const found = steps.find((candidate) => candidate.id === "run_summary");
+    if (!found) throw new Error("action.yml has no step with id run_summary");
+    step = found;
+
+    sentinel = join(dir, "untrusted-ran");
+    poisonedPath = join(dir, "poisoned-bin");
+    await mkdir(poisonedPath);
+    for (const name of ["bun", "env", "sha256sum", "shasum"]) {
+      const path = join(poisonedPath, name);
+      await writeFile(
+        path,
+        `#!/bin/sh\necho ${name} > '${sentinel}'\nexit 98\n`,
+      );
+      await chmod(path, 0o700);
+    }
+
+    const helper = pathToFileURL(
+      join(root, "src", "prepare", "review-runtime.ts"),
+    ).href;
+    const freeze = Bun.spawn(
+      [
+        process.execPath,
+        "--config=/dev/null",
+        "--env-file=/dev/null",
+        "--eval",
+        `const { freezeReviewRuntime } = await import(${JSON.stringify(helper)}); console.log("__FROZEN__" + JSON.stringify(await freezeReviewRuntime(["run_summary"])));`,
+      ],
+      { cwd: dir, env: { PATH: "/usr/bin:/bin" }, stdout: "pipe" },
+    );
+    const line = (await new Response(freeze.stdout).text())
+      .split("\n")
+      .find((candidate) => candidate.startsWith("__FROZEN__"));
+    if (!line) throw new Error("Could not freeze run_summary");
+    const frozen: Record<string, string> = JSON.parse(
+      line.slice("__FROZEN__".length),
+    );
+    frozenDir = dirname(frozen.review_run_summary_publisher_path!);
+    bindings = {
+      TRUSTED_TAIL_PATH: frozen.review_run_summary_publisher_path!,
+      TRUSTED_TAIL_SHA256: frozen.review_run_summary_publisher_sha256!,
+      TRUSTED_RUNTIME_PATH: frozen.review_runtime_path!,
+      TRUSTED_RUNTIME_SHA256: frozen.review_runtime_sha256!,
+    };
+  });
+
+  afterEach(async () => {
+    await rm(sentinel, { force: true });
+  });
+
+  afterAll(async () => {
+    for (const path of [dir, frozenDir]) {
+      if (path) await rm(path, { recursive: true, force: true });
+    }
+  });
+
+  async function runWrapper(env: Record<string, string>) {
+    const script = join(await mkdtemp(join(dir, "step-")), "step.sh");
+    await writeFile(script, step.run);
+    const cleared = Object.fromEntries(
+      Object.entries(step.env).filter(([, value]) => value === ""),
+    );
+    const child = Bun.spawn([...step.shell.split(" ").slice(0, -1), script], {
+      cwd: dir,
+      env: { ...cleared, PATH: poisonedPath, ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { stdout, stderr, exit };
+  }
+
+  it("writes droid-run-output.json through the frozen bundle under a poisoned PATH", async () => {
+    const work = await mkdtemp(join(dir, "work-"));
+    const outputFile = join(work, "github-output");
+    await writeFile(outputFile, "");
+
+    const result = await runWrapper({
+      ...bindings,
+      RUNNER_TEMP: work,
+      GITHUB_OUTPUT: outputFile,
+      GITHUB_REPOSITORY: "acme/app",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_ACTION: "opened",
+      SUMMARY_PR_NUMBER: "42",
+      SUMMARY_RUN_INPUT: "all",
+      SUMMARY_RUN_CAPABILITIES: "review,risk",
+      // Ambient secrets must never leak into droid-run-output.json.
+      FACTORY_API_KEY: "super-secret-factory-key",
+      GITHUB_TOKEN: "super-secret-gh-token",
+    });
+
+    expect({ exit: result.exit, stderr: result.stderr }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(await exists(sentinel)).toBe(false);
+    const runOutputPath = join(work, "droid-run-output.json");
+    expect(await exists(runOutputPath)).toBe(true);
+    expect((await stat(runOutputPath)).mode & 0o777).toBe(0o600);
+    const raw = await readFile(runOutputPath, "utf8");
+    expect(raw).not.toContain("super-secret-factory-key");
+    expect(raw).not.toContain("super-secret-gh-token");
+    const parsed = DroidRunOutputV1Schema.parse(JSON.parse(raw));
+    expect(parsed.github.prNumber).toBe(42);
+    expect(parsed.plan.capabilities).toEqual(["review", "risk"]);
+    expect(await readFile(outputFile, "utf8")).toContain(runOutputPath);
+  });
+
+  it("refuses tampered, symlinked, or missing frozen bindings without running untrusted code and exits 0", async () => {
+    const work = await mkdtemp(join(dir, "tamper-"));
+    const outputFile = join(work, "github-output");
+    await writeFile(outputFile, "");
+
+    const tampered = join(work, "tampered.mjs");
+    await writeFile(tampered, await readFile(bindings.TRUSTED_TAIL_PATH!));
+    await appendFile(
+      tampered,
+      `\nawait Bun.write(${JSON.stringify(sentinel)}, "tampered");\n`,
+    );
+    const link = join(work, "link.mjs");
+    await symlink(bindings.TRUSTED_TAIL_PATH!, link);
+
+    const cases: Record<string, string>[] = [
+      { ...bindings, TRUSTED_TAIL_PATH: tampered },
+      { ...bindings, TRUSTED_RUNTIME_SHA256: "0".repeat(64) },
+      { ...bindings, TRUSTED_TAIL_PATH: link },
+      {
+        TRUSTED_TAIL_PATH: "",
+        TRUSTED_TAIL_SHA256: "",
+        TRUSTED_RUNTIME_PATH: "",
+        TRUSTED_RUNTIME_SHA256: "",
+      },
+    ];
+    for (const overrides of cases) {
+      const res = await runWrapper({
+        ...overrides,
+        RUNNER_TEMP: work,
+        GITHUB_OUTPUT: outputFile,
+      });
+      expect(res.exit).toBe(0);
+      expect(res.stdout).toContain("::warning::Run summary:");
+      expect(await exists(sentinel)).toBe(false);
+      expect(await exists(join(work, "droid-run-output.json"))).toBe(false);
+    }
+  });
+});

@@ -45,6 +45,31 @@ const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const RISK_VERDICT_FIELD_MODES = ["required", "omitted"] as const;
 
+export const VALID_DROID_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+export const RISK_SESSION_MODES = [
+  "in_session",
+  "standalone",
+  "standalone_fallback",
+] as const;
+export type RiskSessionMode = (typeof RISK_SESSION_MODES)[number];
+
+export const RISK_SESSION_MODE_INPUTS = ["auto", "standalone"] as const;
+export type RiskSessionModeInput = (typeof RISK_SESSION_MODE_INPUTS)[number];
+
+/**
+ * Local-only sibling metadata written next to result.json by risk_assess for
+ * run_summary. Never sent to /api/internal/pr-risk/settle.
+ */
+export const RiskSummaryMetaSchema = z.object({
+  sessionMode: z.enum(RISK_SESSION_MODES).nullable(),
+  resumedFromSessionId: z.string().min(1).nullable(),
+  fallbackReason: z.string().min(1).nullable(),
+  cliVersion: z.string().min(1).nullable(),
+  reviewCliVersion: z.string().min(1).nullable(),
+});
+export type RiskSummaryMeta = z.infer<typeof RiskSummaryMetaSchema>;
+
 export const RiskRunSchema = z.object({
   runner: z.string().min(1),
   trigger: z.string().min(1).optional(),

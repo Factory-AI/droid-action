@@ -15,12 +15,14 @@ const digest = (value: Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 
 describe("frozen review executable workflow boundary", () => {
-  it("binds the selected CLI to an absolute pre-model executable and digest", async () => {
+  it("binds the selected CLI to an absolute pre-model executable, digest, and version", async () => {
     const output = await freezeReviewCli(process.execPath);
     expect(output.review_cli_path).toStartWith("/");
     expect(digest(await readFile(output.review_cli_path!))).toBe(
       output.review_cli_sha256,
     );
+    expect(output.review_cli_version.length).toBeGreaterThan(0);
+    expect(output.review_cli_custom).toBe("true");
   });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));

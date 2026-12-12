@@ -30,8 +30,10 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { assessPullRequest, readDroidCliVersion } from "../core/risk/assess";
+import type { RiskJudgeSessionOutcome } from "../core/risk/judge";
 import {
   describeFailure,
+  parseFlag,
   readRiskPlan,
   requiredEnv,
   writePrivateJson,
@@ -46,9 +48,15 @@ import {
   type RiskIncremental,
   type RiskPlan,
   type RiskResultFile,
+  type RiskSessionModeInput,
+  type RiskSummaryMeta,
 } from "../core/risk/types";
 import { createOctokit } from "../github/api/client";
-import { riskPlanPath, riskResultPath } from "../github/risk/event";
+import {
+  riskPlanPath,
+  riskResultPath,
+  riskSummaryMetaPath,
+} from "../github/risk/event";
 import { fetchPullRequestRiskSummary } from "../github/data/pr-risk";
 import { z } from "zod";
 
@@ -74,11 +82,22 @@ type AssessInputs = {
   plan: RiskPlan;
   repoDir: string;
   resultPath: string;
+  summaryMetaPath?: string;
   githubToken: string | undefined;
   keepCheckoutCredentials?: boolean;
   droidBinary?: string;
   judgeApiBaseUrl?: string;
+  resumeSessionId?: string;
+  reviewCliVersion?: string;
+  reviewCliCustom?: boolean;
+  riskSessionMode?: RiskSessionModeInput;
 };
+
+function parseRiskSessionModeInput(
+  value: string | undefined,
+): RiskSessionModeInput {
+  return value?.trim().toLowerCase() === "standalone" ? "standalone" : "auto";
+}
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   // Without this run's own install, the `droid` on PATH may be one an earlier
@@ -94,12 +113,17 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
     plan: await readRiskPlan(riskPlanPath(env)),
     repoDir: requiredEnv("GITHUB_WORKSPACE", env),
     resultPath: riskResultPath(env),
+    summaryMetaPath: riskSummaryMetaPath(env),
     // Only the token the action passes in. The judge is handed whatever is
     // read here, and a `GITHUB_TOKEN` in the job's environment is the
     // caller's, which may write.
     githubToken: env.GH_TOKEN?.trim() || undefined,
     droidBinary: env.DROID_BIN?.trim() || undefined,
     judgeApiBaseUrl: env.RISK_JUDGE_API_BASE_URL?.trim() || undefined,
+    resumeSessionId: env.RISK_RESUME_SESSION_ID?.trim() || undefined,
+    reviewCliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
+    reviewCliCustom: parseFlag(env.REVIEW_CLI_CUSTOM),
+    riskSessionMode: parseRiskSessionModeInput(env.RISK_SESSION_MODE),
   };
 }
 
@@ -241,6 +265,8 @@ export async function run(
     return;
   }
 
+  const droidCliVersion = await readDroidCliVersion(inputs.droidBinary, env);
+  let sessionOutcome: RiskJudgeSessionOutcome | undefined;
   const { result, shadow } = await assessPullRequest({
     plan: inputs.plan,
     repoDir: inputs.repoDir,
@@ -248,20 +274,41 @@ export async function run(
     keepCheckoutCredentials: inputs.keepCheckoutCredentials,
     judgeApiBaseUrl: inputs.judgeApiBaseUrl,
     droidBinary: inputs.droidBinary,
+    resumeSessionId: inputs.resumeSessionId,
+    reviewCliVersion: inputs.reviewCliVersion,
+    reviewCliCustom: inputs.reviewCliCustom,
+    riskCliVersion: droidCliVersion,
+    riskSessionMode: inputs.riskSessionMode,
+    onSessionOutcome: (outcome) => {
+      sessionOutcome = outcome;
+    },
     env,
   });
-  const droidCliVersion = await readDroidCliVersion(inputs.droidBinary, env);
   await writePrivateJson(inputs.resultPath, {
     ...(droidCliVersion ? { droidCliVersion } : {}),
     result,
     ...(shadow ? { shadow } : {}),
   } satisfies RiskResultFile);
 
+  if (!offline && inputs.summaryMetaPath) {
+    const meta: RiskSummaryMeta = {
+      sessionMode: sessionOutcome?.sessionMode ?? null,
+      resumedFromSessionId: sessionOutcome?.resumedFromSessionId ?? null,
+      fallbackReason: sessionOutcome?.fallbackReason ?? null,
+      cliVersion: droidCliVersion ?? null,
+      reviewCliVersion: inputs.reviewCliVersion ?? null,
+    };
+    await writePrivateJson(inputs.summaryMetaPath, meta);
+    if (sessionOutcome?.sessionMode) {
+      core.setOutput("risk_session_mode", sessionOutcome.sessionMode);
+    }
+  }
+
   // The verdict itself stays in the result file; the log only says whether
   // there is one.
   console.log(
     result.status === "judged"
-      ? `The PR risk judge answered for ${inputs.plan.headSha} after ${result.attempts.length} attempt(s).`
+      ? `The PR risk judge answered for ${inputs.plan.headSha} after ${result.attempts.length} attempt(s)${sessionOutcome ? ` (${sessionOutcome.sessionMode})` : ""}.`
       : `No PR risk verdict for ${inputs.plan.headSha} (${result.reason}).`,
   );
   if (shadow) {

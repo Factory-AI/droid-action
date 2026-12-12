@@ -448,6 +448,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // `{type:"error",source:"agent_loop",message}` before the process exits
   // non-zero; there is no result event carrying it.
   let lastAgentLoopError: string | null = null;
+  let lastSessionId: string | undefined;
   // Indirection defeats TS control-flow narrowing: the variables are only
   // assigned inside stream handler closures, so direct reads after the
   // retry loop would otherwise be narrowed to their initial values.
@@ -455,11 +456,13 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getStderrTail = (): string => stderrTail;
   const getInvalidModelSeen = (): boolean => invalidModelSeen;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
+  const getLastSessionId = (): string | undefined => lastSessionId;
 
   const runDroidOnce = (): Promise<number> => {
     stderrTail = "";
     invalidModelSeen = false;
     lastAgentLoopError = null;
+    lastSessionId = undefined;
     const turns = createTurnCounter();
     let turnLimitHit = false;
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
@@ -531,7 +534,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             typeof detectedSessionId === "string" &&
             detectedSessionId.trim()
           ) {
-            sessionId = detectedSessionId;
+            sessionId = detectedSessionId.trim();
+            lastSessionId = sessionId;
             console.log(`Detected Droid session: ${sessionId}`);
           }
         }
@@ -703,6 +707,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       },
     );
     await unregisterMcpServers(registeredMcpServers);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     core.setOutput("conclusion", "success");
     return;
   } catch (_) {
@@ -739,6 +747,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         ? `${redactedErrorMessage.slice(0, 2000)}…`
         : redactedErrorMessage;
     console.error(`Droid Exec failed: ${errorMessage}`);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     core.setOutput("error_message", errorMessage);
     core.setOutput("conclusion", "failure");
     if (options.isolatedProfile)

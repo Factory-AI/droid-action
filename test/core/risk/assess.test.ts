@@ -561,4 +561,210 @@ describe("assessPullRequest", () => {
       reason: "unexpected",
     });
   });
+
+  describe("in-session fork eligibility and CLI version-skew guard", () => {
+    const VALIDATOR_SID = "sess_pass2_validator_67890";
+
+    it("forks when review and risk CLI versions match", async () => {
+      const seenArgs: Array<readonly string[]> = [];
+      let sessionOutcome: unknown;
+
+      const { result } = await assessPullRequest({
+        plan: planFor({ baseSha, headSha }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        resumeSessionId: VALIDATOR_SID,
+        reviewCliVersion: "1.33.0",
+        riskCliVersion: "1.33.0",
+        riskSessionMode: "auto",
+        onSessionOutcome: (outcome) => {
+          sessionOutcome = outcome;
+        },
+        env,
+        executeDroid: async ({ args }) => {
+          seenArgs.push(args);
+          return execSummary(validVerdict, "sess_forked_ok");
+        },
+      });
+
+      expect(result.status).toBe("judged");
+      expect(seenArgs[0]).toContain("--fork");
+      expect(seenArgs[0]![seenArgs[0]!.indexOf("--fork") + 1]).toBe(
+        VALIDATOR_SID,
+      );
+      expect(sessionOutcome).toEqual({
+        sessionMode: "in_session",
+        resumedFromSessionId: VALIDATOR_SID,
+        fallbackReason: null,
+      });
+    });
+
+    it.each([
+      ["version mismatch", "1.32.0", "1.33.0"],
+      ["missing review version", "", "1.33.0"],
+      ["missing risk version", "1.33.0", ""],
+    ])(
+      "skips --fork and runs standalone on CLI version skew (%s)",
+      async (_name, reviewCliVersion, riskCliVersion) => {
+        const seenArgs: Array<readonly string[]> = [];
+        let sessionOutcome: unknown;
+
+        const { result } = await assessPullRequest({
+          plan: planFor({ baseSha, headSha }),
+          repoDir: checkoutDir,
+          githubToken: "read-token",
+          resumeSessionId: VALIDATOR_SID,
+          reviewCliVersion,
+          riskCliVersion,
+          riskSessionMode: "auto",
+          onSessionOutcome: (outcome) => {
+            sessionOutcome = outcome;
+          },
+          env,
+          executeDroid: async ({ args }) => {
+            seenArgs.push(args);
+            return execSummary(validVerdict, "sess_standalone_skew");
+          },
+        });
+
+        expect(result.status).toBe("judged");
+        expect(seenArgs[0]).not.toContain("--fork");
+        expect(seenArgs[0]!.at(-1)).toBe("/pr-risk-judge");
+        expect(sessionOutcome).toEqual({
+          sessionMode: "standalone",
+          resumedFromSessionId: null,
+          fallbackReason: "cli_version_skew",
+        });
+      },
+    );
+
+    it("skips --fork with cli_version_skew when review used a custom CLI even if version strings match", async () => {
+      const seenArgs: Array<readonly string[]> = [];
+      let sessionOutcome: unknown;
+
+      const { result } = await assessPullRequest({
+        plan: planFor({ baseSha, headSha }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        resumeSessionId: VALIDATOR_SID,
+        reviewCliVersion: "1.33.0",
+        reviewCliCustom: true,
+        riskCliVersion: "1.33.0",
+        riskSessionMode: "auto",
+        onSessionOutcome: (outcome) => {
+          sessionOutcome = outcome;
+        },
+        env,
+        executeDroid: async ({ args }) => {
+          seenArgs.push(args);
+          return execSummary(validVerdict, "sess_standalone_custom");
+        },
+      });
+
+      expect(result.status).toBe("judged");
+      expect(seenArgs[0]).not.toContain("--fork");
+      expect(sessionOutcome).toEqual({
+        sessionMode: "standalone",
+        resumedFromSessionId: null,
+        fallbackReason: "cli_version_skew",
+      });
+    });
+
+    it("forces standalone when riskSessionMode is standalone", async () => {
+      const seenArgs: Array<readonly string[]> = [];
+      let sessionOutcome: unknown;
+
+      await assessPullRequest({
+        plan: planFor({ baseSha, headSha }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        resumeSessionId: VALIDATOR_SID,
+        reviewCliVersion: "1.33.0",
+        riskCliVersion: "1.33.0",
+        riskSessionMode: "standalone",
+        onSessionOutcome: (outcome) => {
+          sessionOutcome = outcome;
+        },
+        env,
+        executeDroid: async ({ args }) => {
+          seenArgs.push(args);
+          return execSummary(validVerdict, "sess_standalone_forced");
+        },
+      });
+
+      expect(seenArgs[0]).not.toContain("--fork");
+      expect(sessionOutcome).toEqual({
+        sessionMode: "standalone",
+        resumedFromSessionId: null,
+        fallbackReason: "mode_standalone",
+      });
+    });
+
+    it("keeps enforced incremental re-checks standalone and keeps shadowed re-checks standalone while primary forks", async () => {
+      const priorHeadSha = headSha;
+      const incremental = {
+        mode: "enforce" as const,
+        reason: "eligible",
+        priorHeadSha,
+        priorBaseSha: baseSha,
+        prior: { verdict: true, brief: "- Prior.", details: "Prior details." },
+      };
+
+      const enforcedArgs: Array<readonly string[]> = [];
+      let enforcedOutcome: unknown;
+      await assessPullRequest({
+        plan: planFor({ baseSha, headSha, incremental }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        resumeSessionId: VALIDATOR_SID,
+        reviewCliVersion: "1.33.0",
+        riskCliVersion: "1.33.0",
+        onSessionOutcome: (outcome) => {
+          enforcedOutcome = outcome;
+        },
+        env,
+        executeDroid: async ({ args }) => {
+          enforcedArgs.push(args);
+          return execSummary(validVerdict, "sess_inc_standalone");
+        },
+      });
+      expect(enforcedArgs[0]).not.toContain("--fork");
+      expect(enforcedOutcome).toEqual({
+        sessionMode: "standalone",
+        resumedFromSessionId: null,
+        fallbackReason: "incremental_judge",
+      });
+
+      const shadowArgs: Array<readonly string[]> = [];
+      let shadowPrimaryOutcome: unknown;
+      await assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          incremental: { ...incremental, mode: "shadow" },
+        }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        resumeSessionId: VALIDATOR_SID,
+        reviewCliVersion: "1.33.0",
+        riskCliVersion: "1.33.0",
+        onSessionOutcome: (outcome) => {
+          shadowPrimaryOutcome = outcome;
+        },
+        env,
+        executeDroid: async ({ args }) => {
+          shadowArgs.push(args);
+          return execSummary(validVerdict, "sess_shadow_test");
+        },
+      });
+      expect(shadowArgs).toHaveLength(2);
+      expect(shadowArgs.filter((a) => a.includes("--fork"))).toHaveLength(1);
+      expect(shadowArgs.filter((a) => !a.includes("--fork"))).toHaveLength(1);
+      expect(shadowPrimaryOutcome).toEqual({
+        sessionMode: "in_session",
+        resumedFromSessionId: VALIDATOR_SID,
+        fallbackReason: null,
+      });
+    });
+  });
 });

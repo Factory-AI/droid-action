@@ -4,8 +4,9 @@ import { describeFailure, parseFlag } from "../core/risk/plan";
 import {
   parseRunMode,
   resolveRunPlan,
-  type RunMode,
+  runSelectorIncludesCapability,
   type RunPlan,
+  type RunSelector,
 } from "../github/risk/run-plan";
 import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
@@ -17,8 +18,9 @@ import { replyToPullRequestComment } from "../github/operations/comments/reply";
 export type RiskRunInputs = {
   /** Only the full action has risk steps; the prepare sub-action has none. */
   available: boolean;
+  /** True when automatic_risk_assessment is on OR run explicitly names risk. */
   automaticRisk: boolean;
-  run: RunMode;
+  run: RunSelector;
   riskPrNumber: string;
 };
 
@@ -31,27 +33,37 @@ export const WORKFLOW_DIFFERS_WARNING_TITLE =
   "Risk assessment skipped: workflow file differs from the default branch";
 
 /**
- * Reads the inputs that decide what runs. `run` is read only with automatic
- * risk assessment on, and an unknown value throws there; elsewhere it is
- * ignored, so a review-only workflow cannot fail on it.
+ * Reads the inputs that decide what runs. `run` is parsed whenever risk steps
+ * are available (the full action); explicit selectors containing `risk` (`risk`,
+ * `review,risk`, `all`) imply `automaticRisk: true` without requiring
+ * `automatic_risk_assessment: true`. `run: auto` stays gated by
+ * `automatic_risk_assessment`.
  */
 export function readRiskRunInputs(
   env: NodeJS.ProcessEnv = process.env,
 ): RiskRunInputs {
   const available = parseFlag(env.RISK_STEPS_AVAILABLE);
   if (!available)
-    return { available, automaticRisk: false, run: "auto", riskPrNumber: "" };
+    return {
+      available,
+      automaticRisk: false,
+      run: { kind: "auto" },
+      riskPrNumber: "",
+    };
   const alias = env.RISK_ASSESSMENT?.trim() ?? "";
   if (alias)
     core.warning(
       "risk_assessment is deprecated; use automatic_risk_assessment",
     );
+  const run = parseRunMode(env.RUN_MODE);
   const automaticRisk =
-    parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) || parseFlag(alias);
+    parseFlag(env.AUTOMATIC_RISK_ASSESSMENT) ||
+    parseFlag(alias) ||
+    runSelectorIncludesCapability(run, "risk");
   return {
     available,
     automaticRisk,
-    run: parseRunMode(automaticRisk ? env.RUN_MODE : undefined),
+    run,
     riskPrNumber: env.RISK_PR_NUMBER?.trim() ?? "",
   };
 }
@@ -124,12 +136,16 @@ export function publishRunPlan(
     );
   const risk = plan.risk && !idTokenMissing;
   const riskManual = risk && plan.riskManual;
+  const capabilities = risk
+    ? plan.capabilities
+    : plan.capabilities.filter((cap) => cap !== "risk");
   core.setOutput("run_review", plan.review);
   core.setOutput("run_risk", String(risk));
   core.setOutput("risk_manual", String(riskManual));
   core.setOutput("run_reason", plan.reason);
+  core.setOutput("run_capabilities", capabilities.join(","));
   console.log(`Run plan: ${plan.reason}`);
-  return { ...plan, risk, riskManual, idTokenMissing };
+  return { ...plan, capabilities, risk, riskManual, idTokenMissing };
 }
 
 /**

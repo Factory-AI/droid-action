@@ -376,42 +376,44 @@ jobs:
 
 Preview: the same step can assess the pull request's risk after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`risk_dry_run: true`). Without it, the step skips the assessment with a warning, still reviews, and the job stays green; an `@droid risk` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
-Set `automatic_risk_assessment: true` to assess automatically. The `run` input then chooses what the step does on each event. It defaults to `auto`:
+Set `automatic_risk_assessment: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
 
-| Event                                                                    | Review                                              | Risk assessment       |
-| ------------------------------------------------------------------------ | --------------------------------------------------- | --------------------- |
-| `pull_request` opened, reopened, ready_for_review, synchronize           | by the usual rules (`review_auto_triggers`, drafts) | yes                   |
-| a draft pull request, on any of those actions                            | no, unless `review_drafts` is on                    | yes                   |
-| `pull_request` closed, edited or another action                          | by the usual rules                                  | no                    |
-| `@droid review` or `@droid` comment on a pull request                    | yes, as a manual review                             | yes, after the review |
-| other `@droid` comments (`fix`, `pause`, questions, ...)                 | the usual command handling                          | no                    |
-| `workflow_dispatch` without `risk_pr_number`, `schedule`, `workflow_run` | by the usual rules                                  | no                    |
+| Event                                                                    | Review (`run: auto`, `automatic_risk_assessment: true`) | Risk assessment       |
+| ------------------------------------------------------------------------ | ------------------------------------------------------- | --------------------- |
+| `pull_request` opened, reopened, ready_for_review, synchronize           | by the usual rules (`review_auto_triggers`, drafts)     | yes                   |
+| a draft pull request, on any of those actions                            | no, unless `review_drafts` is on                        | yes                   |
+| `pull_request` closed, edited or another action                          | by the usual rules                                      | no                    |
+| `@droid review` or `@droid` comment on a pull request                    | yes, as a manual review                                 | yes, after the review |
+| other `@droid` comments (`fix`, `pause`, questions, ...)                 | the usual command handling                              | no                    |
+| `workflow_dispatch` without `risk_pr_number`, `schedule`, `workflow_run` | by the usual rules                                      | no                    |
 
 Factory does not score drafts on an automatic run, whatever `review_drafts` says, but assessing a draft lets it withdraw approvals of older commits.
 
-The other values of `run` apply only when `automatic_risk_assessment` is `true`:
+The `run` input accepts `auto`, `all`, or any comma-separated list of capabilities (`review`, `risk`; case-insensitive, whitespace-trimmed, order-insensitive). Naming `risk` explicitly (`risk`, `review,risk`, or `all`) enables risk assessment without also setting `automatic_risk_assessment: true`:
 
-| `run`    | Review                                                          | Automatic risk assessment                                                                                                   |
-| -------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `auto`   | see the table above                                             | see the table above                                                                                                         |
-| `review` | by the usual rules                                              | never                                                                                                                       |
-| `risk`   | never                                                           | on opened, reopened, ready_for_review and synchronize                                                                       |
-| `both`   | as a manual review, past the event allowlist and the draft gate | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` comment |
+| `run`                 | Review                                                          | Risk assessment                                                                                                             |
+| --------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `auto`                | by the usual rules                                              | see the table above when `automatic_risk_assessment: true`; off otherwise                                                   |
+| `review`              | by the usual rules                                              | never automatic (manual `@droid risk` still works when `automatic_risk_assessment: true`)                                   |
+| `risk`                | never                                                           | on opened, reopened, ready_for_review and synchronize (implies risk enablement)                                             |
+| `all` / `review,risk` | as a manual review, past the event allowlist and the draft gate | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` comment |
 
-Without `automatic_risk_assessment`, the step reviews exactly as it always has and assesses nothing on its own.
+Without `automatic_risk_assessment: true` and with the default `run: auto`, the step reviews as before and does not run risk assessment on its own.
+
+**In-session risk assessment (`risk_session_mode`).** When a full (non-incremental, non-security-only) code review posts on the current PR head and the review and risk Droid CLI versions match, the risk judge forks the Pass 2 validator session by default (`risk_session_mode: auto`) and falls back to a standalone session if forking fails or eligibility does not hold (for example incremental reviews on `synchronize`, skipped reviews, custom CLI paths, or CLI version skew). Set `risk_session_mode: standalone` to always start a fresh judge session.
 
 **Manual requests.** Two requests run a risk assessment and nothing else, whatever `run` says:
 
-- an `@droid risk` comment on a pull request, from someone with write access, where `automatic_risk_assessment` is `true`. Elsewhere the comment gets a one-line reply that risk assessment isn't available in the workflow;
+- an `@droid risk` comment on a pull request, from someone with write access, where `automatic_risk_assessment` is `true` (or `run` explicitly names `risk`). Elsewhere the comment gets a one-line reply that risk assessment isn't available in the workflow;
 - a `workflow_dispatch` that sets `risk_pr_number`, whatever `automatic_risk_assessment` says.
 
 Factory treats both as explicit requests to assess. `@droid risk` in a pull request description is not a request.
 
-**Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops the risk assessment too, and approvals of older commits are then not withdrawn after a push. Set `run` instead.
+**Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops the risk assessment too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'review' || 'auto' }}`).
 
 `risk_assessment` is the deprecated name of `automatic_risk_assessment`. `risk_assessment: true` still turns automatic assessment on, with a warning, for one more release.
 
-The step's outputs report what Factory decided: `risk_action`, `risk_outcome` and `risk_head_sha`. [`risk/README.md`](risk/README.md) describes the assessment itself and its standalone sub-action.
+The step's outputs report what was planned and what Factory decided: `run_capabilities`, `risk_action`, `risk_outcome`, `risk_head_sha`, `risk_session_mode`, and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`risk/README.md`](risk/README.md) describes the assessment itself and its standalone sub-action.
 
 ## Authentication
 

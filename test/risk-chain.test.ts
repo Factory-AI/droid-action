@@ -230,6 +230,7 @@ describe("risk steps, begin to settle", () => {
       head_sha: headSha,
       lease_token: "lease-1",
       outcome: "approve",
+      risk_session_mode: "standalone",
     });
     expect(failed).toEqual([]);
   }, 30_000);

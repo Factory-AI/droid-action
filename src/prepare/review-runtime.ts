@@ -14,6 +14,7 @@ const entrypoints = {
   debug: "../entrypoints/collect-debug-artifacts.ts",
   revoke: "../entrypoints/revoke-github-token.ts",
   steward: "../steward/postrun.ts",
+  run_summary: "../entrypoints/run-summary.ts",
   // The risk action's last step, which no review action runs.
   settle: "../entrypoints/risk-settle.ts",
   // The full action's risk steps, which run after its review.
