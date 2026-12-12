@@ -85,7 +85,6 @@ beforeEach(() => {
     diffPath: "/tmp/diff",
     commentsPath: "/tmp/comments",
     descriptionPath: "/tmp/description",
-    selectedPaths: { paths: [], hasChanges: false },
   });
   spyOn(guidelines, "fetchAndStoreReviewGuidelines").mockResolvedValue(
     undefined,

@@ -113,6 +113,12 @@ export class BitbucketCloudClient implements BitbucketClient {
   async getPullRequest(): Promise<BitbucketPullRequest> {
     const pr = await this.http.json<CloudPullRequest>(this.prUrl);
     const shortHead = pr.source?.commit?.hash ?? null;
+    const shortBase = pr.destination?.commit?.hash ?? null;
+    const [headSha, baseSha] = await Promise.all(
+      [shortHead, shortBase].map((hash) =>
+        hash ? this.resolveCommitOrKeep(hash) : null,
+      ),
+    );
     return {
       id: pr.id,
       title: pr.title ?? "",
@@ -120,15 +126,16 @@ export class BitbucketCloudClient implements BitbucketClient {
       draft: pr.draft === true,
       sourceBranch: pr.source?.branch?.name ?? "",
       targetBranch: pr.destination?.branch?.name ?? "",
-      headSha: shortHead ? await this.resolveCommitOrKeep(shortHead) : null,
-      baseSha: pr.destination?.commit?.hash ?? null,
+      headSha: headSha ?? null,
+      baseSha: baseSha ?? null,
       webUrl: pr.links?.html?.href ?? null,
     };
   }
 
   /**
    * The PR payload abbreviates commit hashes to 12 characters, which the
-   * build status endpoint does not accept reliably; look the full hash up.
+   * build status endpoint does not accept reliably and git cannot be asked to
+   * fetch; look the full hash up.
    */
   private async resolveCommit(hash: string): Promise<string> {
     if (hash.length >= 40) return hash;

@@ -302,6 +302,7 @@ describe("azure-devops-prepare", () => {
       "utf8",
     );
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-premium'");
+    expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${repo.target}'`);
     expect(shim).toContain('"platform":"azure-devops"');
     expect(shim).toContain('"runId":"4521"');
     const [candidates, validator] = reviewPassTagsFromShim(shim);
@@ -332,16 +333,18 @@ describe("azure-devops-prepare", () => {
       "review_guidelines.md",
     );
     expect(state.reviewGuidelines).toEqual({
-      source: "repository review guidelines@main",
+      source: ".factory/skills/review-guidelines/SKILL.md@main",
       path: stored,
     });
-    const body = fs.readFileSync(stored, "utf8");
-    expect(body).toContain("# Web rules\n- Flag swallowed errors.");
-    expect(body).toContain(
-      "Scope: entire repository (root REVIEW.md)\n\nRoot review rule.",
+    expect(fs.readFileSync(stored, "utf8")).toBe(
+      "# Web rules\n- Flag swallowed errors.",
     );
-    const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
-    expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(block);
+    const block =
+      '<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n# Web rules\n- Flag swallowed errors.\n</review-guidelines>';
+    const candidatesPrompt = fs.readFileSync(state.promptPath!, "utf8");
+    expect(candidatesPrompt).toContain(block);
+    // The CLI loads REVIEW.md from the base commit; the action never inlines it.
+    expect(candidatesPrompt).not.toContain("Root review rule.");
 
     fs.writeFileSync(
       state.candidatesPath!,

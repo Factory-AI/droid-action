@@ -423,6 +423,9 @@ runs:
         ENV: ""
         BASH_ENV: ""
         DROID_COMMAND_MODE: ""
+        # The commit the CLI reads REVIEW.md from, not the checked-out change.
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prompt.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
         INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_DROID_ARGS: ${{ steps.prompt.outputs.droid_args }}
         INPUT_MCP_TOOLS: ${{ steps.prompt.outputs.mcp_tools }}
@@ -715,6 +718,7 @@ runs:
           REVIEW_AUTOMATIC="${REVIEW_AUTOMATIC:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_HEAD_SHA="${REVIEW_HEAD_SHA:-}" \
+          FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
           REVIEW_RUNTIME_SHA256="${REVIEW_RUNTIME_SHA256:-}" \
           REVIEW_RUNTIME_PATH="${REVIEW_RUNTIME_PATH:-}" \
@@ -749,6 +753,9 @@ runs:
         REVIEW_AUTOMATIC: ${{ steps.prompt.outputs.review_automatic }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_HEAD_SHA: ${{ steps.prompt.outputs.review_head_sha }}
+        # The commit the CLI reads REVIEW.md from, not the checked-out change.
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prompt.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
         REVIEW_RUNTIME_SHA256: ${{ steps.prompt.outputs.review_runtime_sha256 }}
         REVIEW_RUNTIME_PATH: ${{ steps.prompt.outputs.review_runtime_path }}

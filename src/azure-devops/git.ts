@@ -1,22 +1,4 @@
-import { spawnSync } from "child_process";
-
-export type GitResult = { status: number; stdout: string; stderr: string };
-export type GitRunner = (args: string[]) => GitResult;
-
-export function createGitRunner(cwd: string): GitRunner {
-  return (args) => {
-    const result = spawnSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      maxBuffer: 512 * 1024 * 1024,
-    });
-    return {
-      status: result.status ?? 1,
-      stdout: result.stdout ?? "",
-      stderr: result.stderr ?? (result.error ? String(result.error) : ""),
-    };
-  };
-}
+import type { GitRunner } from "../utils/git";
 
 export class CommitNotAvailableError extends Error {
   constructor(sha: string) {

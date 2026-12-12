@@ -10,8 +10,8 @@ import {
 import {
   CommitNotAvailableError,
   checkoutDetached,
-  createGitRunner,
 } from "../../src/azure-devops/git";
+import { createGitRunner } from "../../src/utils/git";
 import { buildUnifiedDiffIndex } from "../../src/core/review/validated/diff";
 import { createPrRepo, git, tempDir } from "./helpers";
 
@@ -30,6 +30,14 @@ describe("selectIteration", () => {
   it("picks the iteration matching the build's source commit", () => {
     const its = [iteration(2, "bbb"), iteration(1, "AAA"), iteration(3, "ccc")];
     expect(selectIteration(its, "aaa").id).toBe(1);
+  });
+  it("picks the latest iteration for a source commit, as after a retarget", () => {
+    const retargeted = {
+      ...iteration(4, "aaa"),
+      targetRefCommit: { commitId: "ddd" },
+    };
+    const its = [retargeted, iteration(2, "bbb"), iteration(1, "aaa")];
+    expect(selectIteration(its, "aaa")).toBe(retargeted);
   });
   it("falls back to the latest iteration when the build has no source commit", () => {
     const its = [iteration(2, "bbb"), iteration(3, "ccc"), iteration(1, "aaa")];

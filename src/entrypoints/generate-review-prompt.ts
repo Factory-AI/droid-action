@@ -136,6 +136,7 @@ export async function run() {
       githubToken,
       headRevision,
       incrementalBaseSha: lifecycle.incrementalBaseSha,
+      reviewBaseSha: process.env.REVIEW_BASE_SHA,
       priorSummary: lifecycle,
       commentTrust,
     });
@@ -153,8 +154,6 @@ export async function run() {
             repo: context.repository.repo,
             baseRef: prData.baseRefName,
             tempDir,
-            diffPath: reviewArtifacts.diffPath,
-            selectedPaths: reviewArtifacts.selectedPaths,
           });
 
     // Select prompt generator based on review type

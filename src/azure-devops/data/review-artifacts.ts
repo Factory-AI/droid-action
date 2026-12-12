@@ -16,7 +16,8 @@ import type {
   AdoPullRequest,
   AdoThread,
 } from "../types";
-import { diffCommits, ensureCommit, mergeBase, type GitRunner } from "../git";
+import type { GitRunner } from "../../utils/git";
+import { diffCommits, ensureCommit, mergeBase } from "../git";
 
 export type ExistingComment = {
   threadId: number;
@@ -100,7 +101,9 @@ export function selectIteration(
   }
   const sorted = [...iterations].sort((a, b) => a.id - b.id);
   if (sourceCommitId) {
-    const match = sorted.find(
+    // Retargeting adds an iteration with the same source commit and the new
+    // target, so the latest match is the PR as the build sees it.
+    const match = sorted.findLast(
       (it) =>
         it.sourceRefCommit?.commitId?.toLowerCase() ===
         sourceCommitId.toLowerCase(),
