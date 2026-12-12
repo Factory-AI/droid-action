@@ -501,13 +501,17 @@ async function postReview(
   let unchangedSuggestions = 0;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
-    failed.finish = (error) =>
-      finishReviewLifecycle({
+    failed.finish = (error) => {
+      // As in the failed summary tiers: a failed review keeps the previous
+      // state, so a retry on the same head is not skipped as unchanged.
+      lifecycle.state = lifecycle.previousState || { head: "", findings: [] };
+      return finishReviewLifecycle({
         octokit,
         run: lifecycle,
         input: { state: "failed", findings },
         error,
       });
+    };
     await advanceReviewLifecycle({
       octokit,
       run: lifecycle,

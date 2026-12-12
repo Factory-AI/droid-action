@@ -61,6 +61,7 @@ import {
 } from "../../src/core/review/incremental";
 import { retryWithBackoff } from "../../src/utils/retry";
 import * as lifecycleOps from "../../src/github/operations/review-lifecycle";
+import * as metadata from "../../src/core/review/validated/metadata";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -578,6 +579,24 @@ describe("review lifecycle production boundaries", () => {
         ),
       ).toHaveLength(1);
       expect(lastCheck(f)).toMatchObject({ conclusion: "failure" });
+    });
+    it("keeps the previous state so a retry on the same head is not skipped", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const enrich = spyOn(metadata, "enrichReviewSummary").mockImplementation(
+        () => {
+          throw new Error("summary enrichment failed");
+        },
+      );
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("summary enrichment failed");
+      await finalize(f, post);
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      expect(decodeReviewState(f.body())?.head).toBe(OLD);
+      enrich.mockRestore();
+      expect((await f.prepare("2")).skipReason).toBeUndefined();
     });
     it("still fails with the original error when the failed review cannot be finished", async () => {
       const f = fixture([]);
