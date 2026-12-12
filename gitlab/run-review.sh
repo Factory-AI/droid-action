@@ -47,6 +47,9 @@
 # Any other non-zero exit is a failure; $RUNNER_TEMP/gitlab-review/before-error
 # then holds the reason, unless before failed setting itself up. Run after
 # even when before failed or was stopped: it closes a review before left open.
+# $RUNNER_TEMP/gitlab-review/status-written holds GITLAB_RUN_ID and a newline
+# once GitLab accepted this run's first commit status, whatever the exit; no
+# part removes it, and it is absent when the run wrote no status.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change.
@@ -95,6 +98,7 @@ PREPARED_FILE="$STATE_DIR/prepare-state.json"
 SHIM_FILE="$STATE_DIR/resolved-env.sh"
 BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
+STATUS_WRITTEN_FILE="$STATE_DIR/status-written"
 # Written by after once the review is posted, so a retry only closes it.
 POSTED_FILE="$STATE_DIR/review_post_results.json"
 # Written by after once the review is closed, so a replay changes nothing.
@@ -260,7 +264,8 @@ before() {
 
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint gitlab-prepare.ts DROID_STATE_FILE="$prepared" \
-    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh"
+    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
+    DROID_STATUS_WRITTEN_FILE="$STATUS_WRITTEN_FILE" GITLAB_RUN_ID="$GITLAB_RUN_ID"
   local status=$?
   if grep -q '"shouldRunReview": true' "$prepared" 2>/dev/null; then
     PENDING_STATE="$prepared"
