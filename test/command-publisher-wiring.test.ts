@@ -91,6 +91,11 @@ async function executeGuard(tamper: "none" | "publisher" | "runtime") {
 }
 
 describe("command publisher immutable workflow boundary", () => {
+  it("requires successful preparation but still handles later failures", () => {
+    expect(post.if).toBe(
+      "always() && steps.prepare.outcome == 'success' && (steps.prepare.outputs.command_mode == 'fix' || steps.prepare.outputs.command_mode == 'question')",
+    );
+  });
   it("does not expose unused publisher outputs or retain a dead step ID", () => {
     expect(post.id).toBeUndefined();
     expect(post.run).not.toContain("GITHUB_OUTPUT");
