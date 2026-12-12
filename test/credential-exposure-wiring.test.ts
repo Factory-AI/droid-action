@@ -92,6 +92,11 @@ describe("credential exposure wiring", () => {
       expect(last.name).toBe("Revoke GitHub App token");
       expect(last.if).toContain("always()");
       expect(last.if).toContain("inputs.github_token == ''");
+      if (relativePath === "action.yml") {
+        expect(last.if).toBe(
+          "always() && inputs.github_token == '' && steps.prepare.outputs.github_token != ''",
+        );
+      }
       expect(last.run).not.toContain("revoke-github-token.ts");
       expect(last.run).toContain("/usr/bin/env -i");
       expect(last.run).toContain('"$TRUSTED_TAIL_PATH"');
@@ -111,6 +116,17 @@ describe("credential exposure wiring", () => {
     const prepare = stepById(loadAction("action.yml"), "prepare");
     expect(prepare.run).toContain("src/entrypoints/prepare.ts");
     expect(prepare.env.SCOPE_APP_TOKEN).toBe("true");
+  });
+
+  it("opts only the full action into early trigger skips", () => {
+    expect(
+      stepById(loadAction("action.yml"), "prepare").env
+        .DROID_SKIP_UNRELATED_EVENTS,
+    ).toBe("true");
+    expect(
+      stepById(loadAction("prepare/action.yml"), "prepare").env
+        .DROID_SKIP_UNRELATED_EVENTS,
+    ).toBeUndefined();
   });
 
   for (const relativePath of ["review/action.yml", "security/action.yml"]) {

@@ -405,7 +405,7 @@ To leave comments and reviews on your PRs, Droid needs a GitHub token. Droid nev
     id-token: write # required for GitHub App auth
   ```
 
-  The app token only carries what the run needs. Review posting can read code and write to pull requests; fix publishing separately requires contents write. Check runs use the caller workflow token with `checks: write`, not a broadened Factory App token. Missing check permission produces one warning and does not fail the review. The action revokes its App token when it finishes, so later steps cannot use its `github_token` output.
+  The app token only carries what the run needs. Review posting can read code and write to pull requests; fix publishing separately requires contents write. Check runs use the caller workflow token with `checks: write`, not a broadened Factory App token. Missing check permission produces one warning and does not fail the review. When the full action can rule out a trigger without reading repository policy, it skips authentication and leaves the `github_token` output empty unless you supplied a token. The action revokes any App token it mints when it finishes, so later steps cannot use that token.
 
 - **Your own token (override).** If you'd rather use a personal access token or your own GitHub App — for example on GitHub Enterprise, or to control which account posts comments — pass it as `github_token`. When set, Droid uses it directly and skips the app. The token needs write access to pull requests and repository contents.
 
