@@ -1003,6 +1003,64 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
     await prepareValidator();
     expect(await fs.readFile(state.promptPath!, "utf8")).toContain(block);
   });
+  it("fetches the base commit with the server-scoped credential in the environment", async () => {
+    const f = useDataCenter();
+    // A stand-in git that records each call and fails, like a fetch from a
+    // Jenkins clone that kept no credentials.
+    const bin = path.join(tmp, "bin");
+    const log = path.join(tmp, "git-calls.log");
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, "git"),
+      `#!/bin/sh\n{ echo "--"; for a in "$@"; do echo "arg:$a"; done; env | grep '^GIT_CONFIG_'; } >> '${log}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+    let state;
+    try {
+      state = await prepare(deps);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+
+    const calls = (await fs.readFile(log, "utf8"))
+      .split("--\n")
+      .filter(Boolean)
+      .map((call) => {
+        const lines = call.trim().split("\n");
+        return {
+          args: lines
+            .filter((l) => l.startsWith("arg:"))
+            .map((l) => l.slice(4)),
+          env: lines.filter((l) => l.startsWith("GIT_CONFIG_")),
+        };
+      });
+    const fetches = calls.filter((c) => c.args[0] === "fetch");
+    expect(fetches.map((c) => c.args.at(-1))).toEqual([
+      "d".repeat(40),
+      "refs/heads/main",
+    ]);
+    for (const fetch of fetches) {
+      expect(fetch.args.join(" ")).not.toContain("bb-secret");
+      expect(fetch.env).toEqual(
+        expect.arrayContaining([
+          "GIT_CONFIG_COUNT=1",
+          `GIT_CONFIG_KEY_0=http.${f.server.url}/bitbucket/.extraHeader`,
+          "GIT_CONFIG_VALUE_0=Authorization: Bearer bb-secret",
+        ]),
+      );
+    }
+
+    expect(state.shouldRunReview).toBe(true);
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain(
+      `export FACTORY_REVIEW_BASE_REF='${"d".repeat(40)}'`,
+    );
+    expect(shim).not.toContain("bb-secret");
+    expect(shim).not.toContain("GIT_CONFIG");
+  });
+
   it("runs the full flow from CHANGE_URL with DC anchors and versioned updates", async () => {
     const f = useDataCenter();
     process.env.BUILD_STATUS = "true";

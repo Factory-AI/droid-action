@@ -55,6 +55,7 @@ import {
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
+const START = "5".repeat(40);
 const FIX = "c".repeat(40);
 const finding = normalizeFinding({
   id: "f-retry",
@@ -81,7 +82,7 @@ const mr: GitlabMr = {
   target_project_id: 42,
   draft: false,
   work_in_progress: false,
-  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: BASE },
+  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: START },
   web_url: "https://gitlab.com/group/repo/-/merge_requests/7",
   created_at: "2026-10-28T00:00:00Z",
   updated_at: "2026-10-28T00:00:00Z",
@@ -1120,7 +1121,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(shim).toContain(
         'DROID_LIFECYCLE_AWARD_CONTEXT=\'{"projectId":"42","mrIid":7,"id":3}\'',
       );
-      expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${BASE}'`);
+      expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${START}'`);
       const [candidates, validator] = reviewPassTagsFromShim(shim);
       for (const [tag, pass] of [
         [candidates, "candidates"],

@@ -21,6 +21,7 @@ import {
   type ParsedBitbucketContext,
 } from "../bitbucket/context";
 import {
+  bitbucketGitAuthEnv,
   isUnexpandedReference,
   resolveBitbucketAuth,
   withoutBitbucketCredentials,
@@ -432,8 +433,15 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
+    // Jenkins and Bamboo clones keep no credentials, so the fetch of a base
+    // commit that is not local needs the API credential.
     [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
-      createGitRunner(process.env.DROID_WORK_DIR || process.cwd()),
+      createGitRunner(
+        process.env.DROID_WORK_DIR || process.cwd(),
+        target.variant === "datacenter"
+          ? { env: bitbucketGitAuthEnv(target.serverUrl, auth) }
+          : {},
+      ),
       pr.baseSha,
       { branch: pr.targetBranch },
     ),
