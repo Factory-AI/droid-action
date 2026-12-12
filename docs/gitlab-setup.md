@@ -255,8 +255,9 @@ Each MR pipeline produces:
   a dismissal, not a claim that code was fixed.
 - **A Droid Review commit status**, pending/running during the review,
   successful for clean or nonblocking outcomes, and failed only when a
-  configured priority/security threshold blocks. Configure GitLab's merge
-  requirements to require this status if you want it to gate merging.
+  configured priority/security threshold blocks (or, in Factory-hosted runs,
+  when the run itself failed; see Platform differences). Configure GitLab's
+  merge requirements to require this status if you want it to gate merging.
 - **Lifecycle awards**: eyes while running and tada (hooray) when clean. A
   failed run gets no award; the review note explains the failure and links
   the job. Droid removes only its own lifecycle awards and
@@ -437,6 +438,9 @@ needs and the files they write. Notable differences from the CI template:
   description; the rich sticky note carries counts, errors, and evidence.
   A review error is not a clean review. Only configured thresholds fail the
   status. Status/award permission failures warn and degrade.
+  Factory-hosted runs (`GITLAB_HOSTED=true`) have no CI job to show a failed
+  run, so a run that failed ends with a failed status; on a project with
+  "Pipelines must succeed", that blocks merging until the review is run again.
 - There is no GitHub review object or empty "reviewed" timeline entry to
   submit or rewrite as stale. GitLab discussions stay attached to their
   original diff versions; the sticky summary carries current/re-review state.
