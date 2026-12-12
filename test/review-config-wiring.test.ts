@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import {
   REVIEW_CONFIG_KEYS,
+  REVIEW_INPUT_KEYS,
   reviewConfigEnvironment,
   resolveReviewUxConfig,
 } from "../src/core/review/config";
@@ -31,7 +32,7 @@ describe("review configuration action wiring", () => {
       readFileSync(join(import.meta.dir, "..", file), "utf8"),
     );
     it(`${file} documents effective defaults and keeps omission separate from explicit values`, () => {
-      for (const key of REVIEW_CONFIG_KEYS) {
+      for (const key of REVIEW_INPUT_KEYS) {
         expect(manifest.inputs[key]?.default).toBe("");
         expect(manifest.inputs[key]?.description.length).toBeGreaterThan(15);
       }
@@ -42,7 +43,7 @@ describe("review configuration action wiring", () => {
             ? "prepare"
             : "prompt"),
       );
-      for (const key of REVIEW_CONFIG_KEYS)
+      for (const key of REVIEW_INPUT_KEYS)
         expect(initial?.env?.[key.toUpperCase()]).toBe(`\${{ inputs.${key} }}`);
     });
     it(`${file} does not overwrite resolved base config with a later blank input`, () => {
