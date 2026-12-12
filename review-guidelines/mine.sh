@@ -10,7 +10,7 @@ work="$RUNNER_TEMP/review-guidelines"
 guidelines=".factory/skills/review-guidelines/SKILL.md"
 branch="droid/review-guidelines"
 
-GH_TOKEN=$(github_token)
+GH_TOKEN=$(github_token '{"contents":"read","pull_requests":"read"}')
 if [ -z "$GH_TOKEN" ]; then
   echo "No GitHub token for this run, so there is nothing to mine."
   exit 0
