@@ -15,6 +15,7 @@ let dir: string;
 let origin: string;
 let base: string;
 let warn: ReturnType<typeof spyOn>;
+let log: ReturnType<typeof spyOn>;
 
 function commit(cwd: string, files: Record<string, string>, message: string) {
   for (const [file, content] of Object.entries(files)) {
@@ -53,7 +54,7 @@ function recording(cwd: string) {
 
 beforeEach(() => {
   warn = spyOn(console, "warn").mockImplementation(() => {});
-  spyOn(console, "log").mockImplementation(() => {});
+  log = spyOn(console, "log").mockImplementation(() => {});
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "droid-base-ref-"));
   origin = path.join(dir, "origin");
   fs.mkdirSync(origin);
@@ -80,6 +81,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  warn.mockRestore();
+  log.mockRestore();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

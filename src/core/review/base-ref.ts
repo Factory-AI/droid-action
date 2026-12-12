@@ -1,4 +1,4 @@
-import type { GitRunner } from "../../utils/git";
+import { FULL_COMMIT_SHA, type GitRunner } from "../../utils/git";
 import { redactCredentials } from "../../utils/redact-credentials";
 
 /**
@@ -15,7 +15,6 @@ export const REVIEW_BASE_REF_ENV = "FACTORY_REVIEW_BASE_REF";
  */
 export const UNRESOLVABLE_REVIEW_BASE_REF = "0".repeat(40);
 
-const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 // The CLI reads the commit with lazy fetching off, so checks for what is
 // already local do too.
 const LOCAL_ONLY = { GIT_NO_LAZY_FETCH: "1" };
@@ -39,7 +38,7 @@ export function prepareReviewBaseRef(
   sha: string | null | undefined,
   options: { branch?: string | null } = {},
 ): string {
-  if (!sha || !COMMIT_SHA.test(sha)) {
+  if (!sha || !FULL_COMMIT_SHA.test(sha)) {
     console.warn(
       `No full base commit SHA for this review, so it skips REVIEW.md files rather than read them from the change under review (${REVIEW_BASE_REF_ENV}=${UNRESOLVABLE_REVIEW_BASE_REF}).`,
     );
@@ -59,7 +58,7 @@ export function prepareReviewBaseRef(
     );
     return sha;
   }
-  const blobs = reviewMdBlobs(tree.stdout);
+  const blobs = [...new Set(reviewMdBlobs(tree.stdout))];
   // Partial clones fetch a missing blob on first read.
   const missing = blobs.filter(
     (oid) => !hasObject(git, oid) && git(["cat-file", "-e", oid]).status !== 0,

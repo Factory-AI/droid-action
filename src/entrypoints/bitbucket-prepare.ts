@@ -41,7 +41,7 @@ import {
   prepareReviewBaseRef,
   REVIEW_BASE_REF_ENV,
 } from "../core/review/base-ref";
-import { createGitRunner, type GitRunner } from "../utils/git";
+import { createGitRunner } from "../utils/git";
 import {
   generateBitbucketCandidatesPrompt,
   type BitbucketReviewPromptContext,
@@ -241,8 +241,6 @@ export type PrepareDeps = {
   /** Swap a tier alias the installed CLI does not know. */
   downgradeModel?: (model: string | undefined) => string | undefined;
   retryDelayMs?: number;
-  /** Runs git in the pull request's checkout. */
-  git?: GitRunner;
 };
 
 function defaultDowngrade(model: string | undefined): string | undefined {
@@ -435,7 +433,7 @@ export async function run(
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
     [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
-      deps.git ?? createGitRunner(process.env.DROID_WORK_DIR || process.cwd()),
+      createGitRunner(process.env.DROID_WORK_DIR || process.cwd()),
       pr.baseSha,
       { branch: pr.targetBranch },
     ),
