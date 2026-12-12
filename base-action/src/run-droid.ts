@@ -3,6 +3,7 @@ import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
+import { prepareMcpToolNames } from "./utils/mcp-tool-names";
 import { retryWithBackoff } from "./utils/retry";
 import {
   condenseInvalidModelError,
@@ -293,7 +294,27 @@ export function prepareRunConfig(
 }
 
 export async function runDroid(promptPath: string, options: DroidOptions) {
+  const config = prepareRunConfig(promptPath, options);
+  const maxTurns = parseMaxTurns(options.maxTurns);
+  const droidExecutable = options.pathToDroidExecutable || "droid";
+  const launch = {
+    env: options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env),
+    cwd: options.isolatedProfile?.cwd,
+  };
+  const compatible = await prepareMcpToolNames(
+    droidExecutable,
+    config.droidArgs,
+    config.promptPath,
+    launch,
+  );
+  // prepareRunConfig appends the action's prompt as the final -f argument.
+  const execArgs = [...compatible.args.slice(0, -1), compatible.promptPath];
   const registeredMcpServers: string[] = [];
+  const cleanup = async () => {
+    await compatible.cleanup?.();
+    await unregisterMcpServers(registeredMcpServers);
+  };
+
   // If MCP tools config is provided, register servers via `droid mcp add` before running exec
   if (options.mcpTools && options.mcpTools.trim()) {
     try {
@@ -352,18 +373,16 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       }
     } catch (e) {
       console.error("Failed to register MCP servers:", e);
-      await unregisterMcpServers(registeredMcpServers);
+      await cleanup();
       // Don't continue without MCP if we were expecting it
       throw new Error(`MCP server registration failed: ${e}`);
     }
   }
 
-  const config = prepareRunConfig(promptPath, options);
-
   // Log prompt file size
   let promptSize = "unknown";
   try {
-    const stats = await stat(config.promptPath);
+    const stats = await stat(compatible.promptPath);
     promptSize = stats.size.toString();
   } catch (e) {
     // Ignore error
@@ -400,11 +419,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   }
 
   // Output to console
-  console.log(`Running Droid Exec with prompt from file: ${config.promptPath}`);
-  console.log(`Full command: droid ${config.droidArgs.join(" ")}`);
-
-  // Use custom executable path if provided, otherwise default to "droid"
-  const droidExecutable = options.pathToDroidExecutable || "droid";
+  console.log(
+    `Running Droid Exec with prompt from file: ${compatible.promptPath}`,
+  );
+  console.log(`Full command: droid ${execArgs.join(" ")}`);
 
   // Determine if full output should be shown
   // Show full output if explicitly set to "true" OR if GitHub Actions debug mode is enabled
@@ -421,7 +439,6 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     );
   }
 
-  const maxTurns = parseMaxTurns(options.maxTurns);
   if (maxTurns !== null) {
     console.log(`Turn limit: ${maxTurns}`);
   }
@@ -430,8 +447,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // retryWithBackoff so backoff timing lives in one place (3 total attempts,
   // 5s then 10s delays).
   let lastExitCode = 1;
-  let currentDroidArgs = config.droidArgs;
-  const requestedModel = getModelArg(config.droidArgs);
+  let currentDroidArgs = execArgs;
+  const requestedModel = getModelArg(execArgs);
   let modelArgsStripped = false;
   type ResultEvent = { is_error?: boolean; result?: string };
   let lastResultEvent: ResultEvent | null = null;
@@ -464,9 +481,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     let turnLimitHit = false;
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
       stdio: ["ignore", "pipe", "pipe"],
-      env:
-        options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env),
-      ...(options.isolatedProfile ? { cwd: options.isolatedProfile.cwd } : {}),
+      ...launch,
     });
 
     const stopForTurnLimit = () => {
@@ -702,11 +717,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           ),
       },
     );
-    await unregisterMcpServers(registeredMcpServers);
+    await cleanup();
     core.setOutput("conclusion", "success");
     return;
   } catch (_) {
-    await unregisterMcpServers(registeredMcpServers);
+    await cleanup();
     const capError = getTurnCapError();
     const limitError = getUsageLimitError();
     if (!capError && !limitError) {

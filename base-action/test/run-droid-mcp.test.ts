@@ -12,7 +12,8 @@ import {
 } from "bun:test";
 import * as childProcess from "child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DroidOptions } from "../src/run-droid";
@@ -57,8 +58,24 @@ const mockExecAsync = mock(async (cmd: string) => {
   };
 });
 
+let versionOutput = "1.31.0";
+let launchedPrompt: string | undefined;
+const mockExecFile = mock(
+  (
+    _executable: string,
+    _args: string[],
+    _options: Record<string, unknown>,
+    callback: (error: Error | null, stdout: string) => void,
+  ) => {
+    callback(null, versionOutput);
+  },
+);
+
 const mockSpawn = mock(
-  (_command: string, _args: string[], _options: Record<string, unknown>) => {
+  (_command: string, args: string[], _options: Record<string, unknown>) => {
+    if (args.at(-2) === "-f") {
+      launchedPrompt = readFileSync(args.at(-1)!, "utf8");
+    }
     const proc = new EventEmitter() as any;
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();
@@ -101,6 +118,7 @@ mock.module("child_process", () => ({
     });
   },
   spawn: mockSpawn,
+  execFile: mockExecFile,
   execSync: (_cmd: string) => "",
 }));
 
@@ -135,6 +153,9 @@ describe("MCP Server Registration", () => {
   beforeEach(() => {
     mockExecAsync.mockClear();
     mockSpawn.mockClear();
+    mockExecFile.mockClear();
+    versionOutput = "1.31.0";
+    launchedPrompt = undefined;
   });
 
   afterEach(() => {
@@ -179,6 +200,7 @@ describe("MCP Server Registration", () => {
       try {
         await runDroid(promptPath, options);
 
+        expect(mockExecFile.mock.calls).toHaveLength(0);
         const addCommands = mockExecAsync.mock.calls
           .map((call) => call[0])
           .filter((cmd) => cmd.includes("droid mcp add"));
@@ -223,6 +245,54 @@ describe("MCP Server Registration", () => {
   });
 
   describe("Tool Name Detection", () => {
+    const versionCases: [string, string, boolean][] = [
+      ["1.31.0", "___", false],
+      ["1.32.0", "__", false],
+      ["1.32.1", "__", false],
+      ["unknown", "___", true],
+    ];
+    test.each(versionCases)(
+      "uses the pinned CLI for %s",
+      async (version, separator, warns) => {
+        versionOutput = version;
+        const executable = "/test/cli pin/droid";
+        const promptPath = await createPromptFile();
+        const originalPrompt = "Call github_pr___submit_review.";
+        const warn = console.warn;
+        const warning = mock(() => {});
+        console.warn = warning;
+        try {
+          await writeFile(promptPath, originalPrompt);
+          await runDroid(promptPath, {
+            pathToDroidExecutable: executable,
+            droidArgs: "--enabled-tools github_pr___submit_review",
+          });
+          expect(mockExecFile.mock.calls).toHaveLength(1);
+          expect(mockExecFile.mock.calls[0]?.slice(0, 2)).toEqual([
+            executable,
+            ["--version"],
+          ]);
+          expect(mockSpawn.mock.calls).toHaveLength(1);
+          const [command, args] = mockSpawn.mock.calls[0]!;
+          const tool = `github_pr${separator}submit_review`;
+          expect(command).toBe(executable);
+          expect(args).toContain(tool);
+          expect(launchedPrompt).toBe(`Call ${tool}.`);
+          expect(await readFile(promptPath, "utf8")).toBe(originalPrompt);
+          if (separator === "__") {
+            expect(args.at(-1)).not.toBe(promptPath);
+            expect(await Bun.file(args.at(-1)!).exists()).toBe(false);
+          } else {
+            expect(args.at(-1)).toBe(promptPath);
+          }
+          expect(warning.mock.calls).toHaveLength(warns ? 1 : 0);
+        } finally {
+          console.warn = warn;
+          await cleanupTempDir(path.dirname(promptPath));
+        }
+      },
+    );
+
     test("should detect deprecated mcp__ prefix in enabled tools", async () => {
       const originalWarn = console.warn;
       const warnSpy = mock<typeof console.warn>((..._args) => {});
