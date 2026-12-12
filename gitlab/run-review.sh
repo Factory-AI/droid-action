@@ -47,9 +47,12 @@
 # Any other non-zero exit is a failure; $RUNNER_TEMP/gitlab-review/before-error
 # then holds the reason, unless before failed setting itself up. Run after
 # even when before failed or was stopped: it closes a review before left open.
-# $RUNNER_TEMP/gitlab-review/status-written holds GITLAB_RUN_ID and a newline
-# once GitLab accepted this run's first commit status, whatever the exit; no
-# part removes it, and it is absent when the run wrote no status.
+# $RUNNER_TEMP/gitlab-review/status-written holds two lines, GITLAB_RUN_ID and
+# the id of the job GitLab put this run's latest accepted commit status on,
+# whatever the exit; no part removes it, and it is absent when GitLab accepted
+# no status from the run. A failed run closes its status only when this marker
+# names it; otherwise the open status may be another run's, and the caller
+# closes this run's.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change.
@@ -153,7 +156,7 @@ finalize() {
   if [ -z "$head" ]; then head="$(json_string headSha "$2")"; fi
   run_entrypoint gitlab-update-comment-link.ts DROID_STATE_FILE="$2" \
     DROID_SUCCESS="$1" DROID_ERROR_FILE="$WORK_DIR/error" \
-    DROID_REVIEW_HEAD_SHA="$head" \
+    DROID_REVIEW_HEAD_SHA="$head" DROID_STATUS_WRITTEN_FILE="$STATUS_WRITTEN_FILE" \
     REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" \
     DROID_PASS1_LOG="$WORK_DIR/no-pass-log" DROID_PASS2_LOG="$WORK_DIR/no-pass-log"
 }

@@ -439,8 +439,9 @@ needs and the files they write. Notable differences from the CI template:
   A review error is not a clean review. Only configured thresholds fail the
   status. Status/award permission failures warn and degrade.
   Factory-hosted runs (`GITLAB_HOSTED=true`) have no CI job to show a failed
-  run, so a run that failed ends with a failed status; on a project with
-  "Pipelines must succeed", that blocks merging until the review is run again.
+  run, so a run that failed after GitLab accepted its first status ends with a
+  failed status; on a project with "Pipelines must succeed", that blocks
+  merging until the review is run again.
 - There is no GitHub review object or empty "reviewed" timeline entry to
   submit or rewrite as stale. GitLab discussions stay attached to their
   original diff versions; the sticky summary carries current/re-review state.
