@@ -10,12 +10,32 @@ import { setupGitHubToken } from "../github/token";
 import { appTokenPermissionsFor } from "../github/token-permissions";
 import { checkWritePermissions } from "../github/validation/permissions";
 import { createOctokit } from "../github/api/client";
-import { parseGitHubContext, isEntityContext } from "../github/context";
+import {
+  parseGitHubContext,
+  isEntityContext,
+  type GitHubContext,
+} from "../github/context";
+import { reviewInputsFromEnvironment } from "../core/review/config";
 import { shouldTriggerTag } from "../tag";
 import { prepare } from "../prepare";
 import { collectActionInputsPresence } from "./collect-inputs";
 import { initializeReviewConfig } from "../prepare/review-config";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
+
+function isDefiniteSkip(context: GitHubContext): boolean {
+  if (isEntityContext(context) && context.isPR) {
+    // Omitted flags can enable a review through the PR's trusted base config.
+    const { automatic_review, automatic_security_review } =
+      reviewInputsFromEnvironment();
+    if (
+      automatic_review?.trim() !== "false" ||
+      automatic_security_review?.trim() !== "false"
+    ) {
+      return false;
+    }
+  }
+  return !shouldTriggerTag(context);
+}
 
 async function run() {
   try {
@@ -23,6 +43,22 @@ async function run() {
 
     // Parse GitHub context first to enable mode detection
     const context = parseGitHubContext();
+
+    if (
+      process.env.DROID_SKIP_UNRELATED_EVENTS === "true" &&
+      isDefiniteSkip(context)
+    ) {
+      const override = process.env.OVERRIDE_GITHUB_TOKEN;
+      if (override) {
+        core.setSecret(override);
+        core.setOutput("github_token", override);
+      }
+      // GitHub can evaluate step environment expressions even on skipped steps.
+      core.setOutput("review_config_json", "{}");
+      core.setOutput("contains_trigger", "false");
+      console.log("No trigger found, skipping preparation");
+      return;
+    }
 
     // Cleanup must be available even when authentication is followed by an
     // authorization failure, a missing trigger, or a preparation error.

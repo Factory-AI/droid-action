@@ -277,7 +277,7 @@ inputs:
 
 outputs:
   github_token:
-    description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
+    description: "The GitHub token used by the action, empty when no App token is needed and none was provided. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
     value: ${{ steps.prepare.outputs.github_token }}
 
 runs:
@@ -331,6 +331,7 @@ runs:
         LABEL_TRIGGER: ${{ inputs.label_trigger }}
         OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token }}
         SCOPE_APP_TOKEN: "true"
+        DROID_SKIP_UNRELATED_EVENTS: "true"
         ALLOWED_BOTS: ${{ inputs.allowed_bots }}
         ALLOWED_NON_WRITE_USERS: ${{ inputs.allowed_non_write_users }}
         GITHUB_RUN_ID: ${{ github.run_id }}
@@ -1697,7 +1698,7 @@ runs:
     # Must stay the last step: everything above may still call GitHub with the
     # token. A provided github_token belongs to the caller and is left alone.
     - name: Revoke GitHub App token
-      if: always() && inputs.github_token == ''
+      if: always() && inputs.github_token == '' && steps.prepare.outputs.github_token != ''
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
