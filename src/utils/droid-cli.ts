@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 
 /**
  * Best-effort restricted version probe for a Droid CLI binary.
- * Runs with only PATH and HOME so review and risk compare one canonical probe.
+ * Runs with only PATH and HOME so review and autoapprove compare one canonical probe.
  */
 export async function readDroidCliVersion(
   droidBinary = "droid",

@@ -22,25 +22,26 @@ import { collectActionInputsPresence } from "./collect-inputs";
 import { classifyActionErrorCode } from "../github/operations/review-checks";
 import { initializeReviewConfig } from "../prepare/review-config";
 import {
+  AUTOAPPROVE_RUNTIME_KINDS,
   freezeReviewRuntime,
-  RISK_RUNTIME_KINDS,
   RUN_SUMMARY_RUNTIME_KINDS,
 } from "../prepare/review-runtime";
 import {
-  acknowledgeRiskRequest,
+  acknowledgeAutoapproveRequest,
+  autoapproveEnabledForInputs,
+  autoapproveRuntimeNeeded,
   planRun,
   publishRunPlan,
-  readRiskRunInputs,
-  replyRiskNeedsIdToken,
-  riskEnabledForInputs,
-  riskRuntimeNeeded,
-  warnRiskSkippedForWorkflow,
-  type RiskRunInputs,
-} from "../prepare/risk-run";
+  readAutoapproveRunInputs,
+  replyAutoapproveNeedsIdToken,
+  warnAutoapproveSkippedForWorkflow,
+  warnDeprecatedAutoapproveCommand,
+  type AutoapproveRunInputs,
+} from "../prepare/autoapprove-run";
 
 export async function run() {
   let context: GitHubContext | undefined;
-  let riskInputs: RiskRunInputs | undefined;
+  let autoapproveInputs: AutoapproveRunInputs | undefined;
   let runPlanPublished = false;
   try {
     collectActionInputsPresence();
@@ -51,10 +52,10 @@ export async function run() {
     // Cleanup must be available even when authentication is followed by an
     // authorization failure, a missing trigger, or a preparation error.
     await freezeReviewRuntime();
-    riskInputs = readRiskRunInputs();
+    autoapproveInputs = readAutoapproveRunInputs();
     // Freeze the optional full-action run_summary publisher in isolation so a
     // summary-only build/write failure never blocks mandatory review setup.
-    if (riskInputs.available) {
+    if (autoapproveInputs.available) {
       try {
         await freezeReviewRuntime(RUN_SUMMARY_RUNTIME_KINDS);
       } catch (error) {
@@ -64,17 +65,17 @@ export async function run() {
         );
       }
     }
-    // The risk steps run after the review's model session, so their scripts
-    // are frozen with the review's.
-    if (riskRuntimeNeeded(riskInputs, context.eventName)) {
-      await freezeReviewRuntime(RISK_RUNTIME_KINDS);
+    // The autoapprove steps run after the review's model session, so their
+    // scripts are frozen with the review's.
+    if (autoapproveRuntimeNeeded(autoapproveInputs, context.eventName)) {
+      await freezeReviewRuntime(AUTOAPPROVE_RUNTIME_KINDS);
     }
 
-    const plannedRun = planRun(context, riskInputs);
-    if (plannedRun.riskManual && !isEntityContext(context)) {
-      // A dispatch's risk request reviews nothing, has no actor to check and
-      // no comment to answer, and the risk steps mint their own token. So
-      // none is minted here.
+    const plannedRun = planRun(context, autoapproveInputs);
+    if (plannedRun.autoapproveManual && !isEntityContext(context)) {
+      // A dispatch's autoapprove request reviews nothing, has no actor to
+      // check and no comment to answer, and the autoapprove steps mint their
+      // own token. So none is minted here.
       publishRunPlan(plannedRun);
       runPlanPublished = true;
       core.setOutput("contains_trigger", "false");
@@ -89,10 +90,11 @@ export async function run() {
         ? appTokenPermissionsFor(context)
         : undefined,
       {
-        onWorkflowValidationSkip: () => warnRiskSkippedForWorkflow(plannedRun),
-        // With risk assessment on, the catch below publishes the run plan
-        // before it fails the step.
-        throwOnFailure: riskEnabledForInputs(riskInputs),
+        onWorkflowValidationSkip: () =>
+          warnAutoapproveSkippedForWorkflow(plannedRun),
+        // With autoapprove on, the catch below publishes the run plan before
+        // it fails the step.
+        throwOnFailure: autoapproveEnabledForInputs(autoapproveInputs),
       },
     );
     core.setOutput("github_token", githubToken);
@@ -118,11 +120,12 @@ export async function run() {
 
     await initializeReviewConfig(context, octokit);
 
-    // After the write check: a comment's risk request is a manual request.
-    const plan = planRun(context, riskInputs);
-    if (plan.riskManual && isEntityContext(context)) {
+    // After the write check: a comment's autoapprove request is a manual request.
+    const plan = planRun(context, autoapproveInputs);
+    if (plan.autoapproveManual && isEntityContext(context)) {
       // Tag mode checks this before it acts on any other command.
       await checkHumanActor(octokit.rest, context);
+      warnDeprecatedAutoapproveCommand(context);
     }
     const published = publishRunPlan(plan);
     runPlanPublished = true;
@@ -131,19 +134,20 @@ export async function run() {
       // The same exit as a run with no trigger, so every review step skips.
       core.setOutput("contains_trigger", "false");
       if (isEntityContext(context) && context.eventName === "issue_comment") {
-        if (published.riskManual)
-          await acknowledgeRiskRequest(octokit, context);
-        else if (plan.riskManual && published.idTokenMissing)
-          await replyRiskNeedsIdToken(octokit, context);
+        if (published.autoapproveManual)
+          await acknowledgeAutoapproveRequest(octokit, context);
+        else if (plan.autoapproveManual && published.idTokenMissing)
+          await replyAutoapproveNeedsIdToken(octokit, context);
       }
       console.log("This run does not review, skipping the review steps");
       return;
     }
     if (plan.review === "manual") {
       context.inputs.manualReview = true;
-      // run: all / review,risk reviews a pull request event whatever automatic_review
-      // says. Running it as the automatic review gives it that review's
-      // trigger, run type and handling of a description's old commands.
+      // run: all / review,autoapprove reviews a pull request event whatever
+      // automatic_review says. Running it as the automatic review gives it
+      // that review's trigger, run type and handling of a description's old
+      // commands.
       if (
         context.eventName === "pull_request" &&
         !context.inputs.automaticReview &&
@@ -180,12 +184,12 @@ export async function run() {
       core.setOutput("mcp_tools", result.mcpTools);
     }
   } catch (error) {
-    if (context && riskInputs && !runPlanPublished) {
-      // The risk steps still run after a failed prepare, so Factory is told
-      // the run failed and holds the assessment instead of leaving an
+    if (context && autoapproveInputs && !runPlanPublished) {
+      // The autoapprove steps still run after a failed prepare, so Factory is
+      // told the run failed and holds the assessment instead of leaving an
       // approval of an older commit standing. No manual request is made: the
       // failure may be the requester's write check.
-      publishRunPlan(planRun(context, riskInputs, { requests: false }));
+      publishRunPlan(planRun(context, autoapproveInputs, { requests: false }));
     }
     const errorMessage = error instanceof Error ? error.message : String(error);
     const errorCode = classifyActionErrorCode(error);

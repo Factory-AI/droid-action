@@ -8,8 +8,7 @@ import { readDroidCliVersion } from "../utils/droid-cli";
 export async function freezeReviewCli(
   input = process.env.INPUT_PATH_TO_DROID_EXECUTABLE,
 ) {
-  const customInput = input?.trim() ?? "";
-  const candidate = customInput || Bun.which("droid");
+  const candidate = input?.trim() || Bun.which("droid");
   if (!candidate)
     throw new Error("Could not locate the trusted Droid executable");
   const executable = await realpath(candidate);
@@ -24,7 +23,6 @@ export async function freezeReviewCli(
     review_cli_path: executable,
     review_cli_sha256: createHash("sha256").update(bytes).digest("hex"),
     review_cli_version: reviewCliVersion,
-    review_cli_custom: customInput ? "true" : "false",
     review_path: process.env.PATH || "/usr/bin:/bin",
     review_home: process.env.HOME || "",
   };

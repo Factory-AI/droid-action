@@ -13,7 +13,7 @@ import { freezeReviewRuntime } from "../prepare/review-runtime";
 async function run() {
   try {
     // Bind cleanup before minting: later prompt preparation can fail or skip.
-    // The full action's risk steps run this from a copy frozen before its
+    // The full action's autoapprove steps run this from a copy frozen before its
     // review, along with the cleanup.
     if (process.env.TRUSTED_TAIL_PREFROZEN !== "true") {
       await freezeReviewRuntime(["revoke"]);

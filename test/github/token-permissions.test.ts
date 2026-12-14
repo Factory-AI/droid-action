@@ -136,7 +136,7 @@ describe("parseAppTokenPermissions", () => {
     ).toEqual({ contents: "read", pull_requests: "write" });
   });
 
-  test("reads the read-only set the risk sub-action asks for", () => {
+  test("reads the read-only set the autoapprove sub-action asks for", () => {
     expect(
       parseAppTokenPermissions(
         '{"contents":"read","pull_requests":"read","issues":"read","checks":"read","statuses":"read"}',

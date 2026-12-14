@@ -26,16 +26,13 @@ import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import {
   buildDroidRunOutput,
-  DroidRunOutputV1Schema,
+  DroidRunOutputV2Schema,
 } from "../../src/core/run-output";
 import {
   main as runSummaryMain,
   run as runSummary,
 } from "../../src/entrypoints/run-summary";
-import type {
-  RiskResultFile,
-  RiskSummaryMeta,
-} from "../../src/core/risk/types";
+import type { AutoapproveResultFile } from "../../src/core/autoapprove/types";
 
 const root = join(import.meta.dir, "../..");
 const exists = (path: string) =>
@@ -44,11 +41,11 @@ const exists = (path: string) =>
     () => false,
   );
 
-describe("DroidRunOutputV1 builder", () => {
+describe("DroidRunOutputV2 builder", () => {
   const fixedNow = () => new Date("2026-12-12T04:00:00.000Z");
 
-  it("builds a full review + in-session risk summary with zero prose leakage", () => {
-    const riskResult: RiskResultFile = {
+  it("builds a full review + standalone autoapprove summary with zero prose leakage", () => {
+    const autoapproveResult: AutoapproveResultFile = {
       droidCliVersion: "1.33.0",
       result: {
         status: "judged",
@@ -56,7 +53,7 @@ describe("DroidRunOutputV1 builder", () => {
         judgeSha256: "c".repeat(64),
         snapshotHash: "d".repeat(64),
         listedFiles: 4,
-        attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+        attempts: [{ sessionId: "sess_judge_123456", valid: true }],
         durationMs: 42150,
         verdict: {
           verdict: true,
@@ -65,10 +62,6 @@ describe("DroidRunOutputV1 builder", () => {
           scores: { risk: 2, confidence: 4 },
         },
       },
-    };
-    const riskSummaryMeta: RiskSummaryMeta = {
-      resumedFromSessionId: "sess_pass2_999999",
-      fallbackReason: null,
     };
 
     const output = buildDroidRunOutput({
@@ -82,11 +75,11 @@ describe("DroidRunOutputV1 builder", () => {
         SUMMARY_HEAD_SHA: "a".repeat(40),
         SUMMARY_BASE_SHA: "b".repeat(40),
         SUMMARY_RUN_INPUT: "auto",
-        SUMMARY_RUN_CAPABILITIES: "review,risk",
-        SUMMARY_AUTOMATIC_RISK: "true",
-        SUMMARY_RISK_MANUAL: "false",
+        SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
+        SUMMARY_AUTOMATIC_APPROVE: "true",
+        SUMMARY_AUTOAPPROVE_MANUAL: "false",
         SUMMARY_RUN_REASON:
-          "auto, pull_request opened: review per config, then risk",
+          "auto, pull_request opened: review per config, then autoapprove",
         SUMMARY_RUN_CODE_REVIEW: "true",
         SUMMARY_REVIEW_HEAD_SHA: "a".repeat(40),
         SUMMARY_REVIEW_BASE_SHA: "b".repeat(40),
@@ -99,20 +92,18 @@ describe("DroidRunOutputV1 builder", () => {
         SUMMARY_PASS1_SESSION_ID: "sess_pass1_111111",
         SUMMARY_VALIDATOR_CONCLUSION: "success",
         SUMMARY_VALIDATOR_SESSION_ID: "sess_pass2_999999",
-        SUMMARY_RISK_BEGIN_ACTION: "judge",
-        SUMMARY_RISK_OUTCOME: "approve",
-        SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
-        SUMMARY_RISK_BASE_SHA: "b".repeat(40),
-        SUMMARY_RISK_SESSION_MODE: "in_session",
-        SUMMARY_RISK_DRY_RUN: "false",
+        SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
+        SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
+        SUMMARY_AUTOAPPROVE_HEAD_SHA: "a".repeat(40),
+        SUMMARY_AUTOAPPROVE_BASE_SHA: "b".repeat(40),
+        SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
       },
-      riskResult,
-      riskSummaryMeta,
+      autoapproveResult,
       now: fixedNow,
     });
 
-    expect(DroidRunOutputV1Schema.parse(output)).toEqual({
-      schemaVersion: 1,
+    expect(DroidRunOutputV2Schema.parse(output)).toEqual({
+      schemaVersion: 2,
       recordedAt: "2026-12-12T04:00:00.000Z",
       github: {
         repository: "owner/repo",
@@ -126,10 +117,11 @@ describe("DroidRunOutputV1 builder", () => {
       },
       plan: {
         runInput: "auto",
-        capabilities: ["review", "risk"],
-        automaticRiskAssessment: true,
-        riskManual: false,
-        reason: "auto, pull_request opened: review per config, then risk",
+        capabilities: ["review", "autoapprove"],
+        automaticApprove: true,
+        autoapproveManual: false,
+        reason:
+          "auto, pull_request opened: review per config, then autoapprove",
       },
       review: {
         ran: true,
@@ -146,21 +138,18 @@ describe("DroidRunOutputV1 builder", () => {
         validatorConclusion: "success",
         validatorSessionId: "sess_pass2_999999",
       },
-      risk: {
+      autoapprove: {
         ran: true,
         beginAction: "judge",
         outcome: "approve",
         headSha: "a".repeat(40),
         baseSha: "b".repeat(40),
         cliVersion: "1.33.0",
-        sessionMode: "in_session",
-        resumedFromSessionId: "sess_pass2_999999",
-        fallbackReason: null,
         dryRun: false,
         status: "judged",
         failureReason: null,
         attemptCount: 1,
-        judgeSessionIds: ["sess_fork_123456"],
+        judgeSessionIds: ["sess_judge_123456"],
         durationMs: 42150,
         verdictApproved: true,
         scores: { risk: 2, confidence: 4 },
@@ -171,7 +160,63 @@ describe("DroidRunOutputV1 builder", () => {
     expect(serialized).not.toContain("SECRET_PROSE_DETAILS");
   });
 
-  it("pairs risk verdict with the judged base SHA when review and risk base SHAs differ", () => {
+  it("accepts deprecated SUMMARY_RISK_* env vars and maps legacy risk capability to autoapprove", () => {
+    const output = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_RUN_CAPABILITIES: "review,risk",
+        SUMMARY_AUTOMATIC_RISK: "true",
+        SUMMARY_RISK_MANUAL: "true",
+        SUMMARY_RISK_BEGIN_ACTION: "judge",
+        SUMMARY_RISK_OUTCOME: "approve",
+        SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
+        SUMMARY_RISK_BASE_SHA: "b".repeat(40),
+        SUMMARY_RISK_DRY_RUN: "true",
+      },
+      now: fixedNow,
+    });
+
+    expect(output.plan).toMatchObject({
+      capabilities: ["review", "autoapprove"],
+      automaticApprove: true,
+      autoapproveManual: true,
+    });
+    expect(output.autoapprove).toMatchObject({
+      ran: true,
+      beginAction: "judge",
+      outcome: "approve",
+      headSha: "a".repeat(40),
+      baseSha: "b".repeat(40),
+      dryRun: true,
+    });
+  });
+
+  it("handles whitespace-padded legacy flags and rejects prototype-key capabilities", () => {
+    const output = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_RUN_CAPABILITIES: "review,constructor,__proto__,risk",
+        SUMMARY_RISK_ASSESSMENT: " true ",
+        SUMMARY_RISK_MANUAL: " TRUE ",
+        SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
+        SUMMARY_RISK_DRY_RUN: " true ",
+      },
+      now: fixedNow,
+    });
+
+    expect(output.schemaVersion).toBe(2);
+    expect(output.plan).toMatchObject({
+      capabilities: ["review", "autoapprove"],
+      automaticApprove: true,
+      autoapproveManual: true,
+    });
+    expect(output.autoapprove.dryRun).toBe(true);
+    expect(
+      DroidRunOutputV2Schema.safeParse({ ...output, schemaVersion: 1 }).success,
+    ).toBe(false);
+  });
+
+  it("pairs autoapprove verdict with the judged base SHA when review and autoapprove base SHAs differ", () => {
     const reviewBase = "1".repeat(40);
     const judgedBase = "2".repeat(40);
     const head = "a".repeat(40);
@@ -185,12 +230,11 @@ describe("DroidRunOutputV1 builder", () => {
         SUMMARY_REVIEW_HEAD_SHA: head,
         SUMMARY_REVIEW_BASE_SHA: reviewBase,
         SUMMARY_REVIEW_POSTED: "true",
-        SUMMARY_RISK_BEGIN_ACTION: "judge",
-        SUMMARY_RISK_OUTCOME: "approve",
-        SUMMARY_RISK_HEAD_SHA: head,
-        SUMMARY_RISK_SESSION_MODE: "standalone",
+        SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
+        SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
+        SUMMARY_AUTOAPPROVE_HEAD_SHA: head,
       },
-      riskResult: {
+      autoapproveResult: {
         droidCliVersion: "1.33.0",
         result: {
           status: "judged",
@@ -198,7 +242,7 @@ describe("DroidRunOutputV1 builder", () => {
           judgeSha256: "c".repeat(64),
           snapshotHash: "d".repeat(64),
           listedFiles: 2,
-          attempts: [{ sessionId: "sess_risk_base_123", valid: true }],
+          attempts: [{ sessionId: "sess_autoapprove_base_123", valid: true }],
           durationMs: 2500,
           verdict: {
             verdict: true,
@@ -211,12 +255,12 @@ describe("DroidRunOutputV1 builder", () => {
       now: fixedNow,
     });
 
-    expect(output.risk.baseSha).toBe(judgedBase);
+    expect(output.autoapprove.baseSha).toBe(judgedBase);
     expect(output.github.baseSha).toBe(judgedBase);
     expect(output.review.baseSha).toBe(reviewBase);
   });
 
-  it("handles review-only, non-review command, omitted verdict, and failed risk runs", () => {
+  it("handles review-only, non-review command, omitted verdict, and failed autoapprove runs", () => {
     const reviewOnly = buildDroidRunOutput({
       env: {
         GITHUB_REPOSITORY: "owner/repo",
@@ -235,9 +279,8 @@ describe("DroidRunOutputV1 builder", () => {
       incrementalBaseSha: "e".repeat(40),
       pass1SessionId: null,
     });
-    expect(reviewOnly.risk).toMatchObject({
+    expect(reviewOnly.autoapprove).toMatchObject({
       ran: false,
-      sessionMode: null,
       status: null,
       scores: {},
     });
@@ -255,30 +298,30 @@ describe("DroidRunOutputV1 builder", () => {
     expect(nonReviewCommand.review.pass1SessionId).toBeNull();
 
     const omittedVerdict = buildDroidRunOutput({
-      env: { SUMMARY_RISK_BEGIN_ACTION: "judge" },
-      riskResult: {
+      env: { SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge" },
+      autoapproveResult: {
         result: {
           status: "judged",
           baseSha: "b".repeat(40),
           judgeSha256: "c".repeat(64),
           snapshotHash: "d".repeat(64),
           listedFiles: 1,
-          attempts: [{ sessionId: "sess_risk_123456", valid: true }],
+          attempts: [{ sessionId: "sess_autoapprove_123456", valid: true }],
           durationMs: 1000,
           verdict: { brief: "- Ok", details: "Ok", scores: { risk: 1 } },
         },
       },
       now: fixedNow,
     });
-    expect(omittedVerdict.risk.verdictApproved).toBeNull();
-    expect(omittedVerdict.risk.scores).toEqual({ risk: 1 });
+    expect(omittedVerdict.autoapprove.verdictApproved).toBeNull();
+    expect(omittedVerdict.autoapprove.scores).toEqual({ risk: 1 });
 
-    const failedRisk = buildDroidRunOutput({
+    const failedAutoapprove = buildDroidRunOutput({
       env: {
-        SUMMARY_RISK_BEGIN_ACTION: "judge",
-        SUMMARY_RISK_OUTCOME: "unavailable",
+        SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
+        SUMMARY_AUTOAPPROVE_OUTCOME: "unavailable",
       },
-      riskResult: {
+      autoapproveResult: {
         result: {
           status: "failed",
           reason: "judge_timeout",
@@ -288,7 +331,7 @@ describe("DroidRunOutputV1 builder", () => {
       },
       now: fixedNow,
     });
-    expect(failedRisk.risk).toMatchObject({
+    expect(failedAutoapprove.autoapprove).toMatchObject({
       ran: true,
       status: "failed",
       failureReason: "judge_timeout",
@@ -315,7 +358,6 @@ describe("run-summary entrypoint", () => {
   it("writes 0600 droid-run-output.json, sets run_output_path, and never calls fetch", async () => {
     workDir = await mkdtemp(join(tmpdir(), "run-summary-entry-"));
     const resultPath = join(workDir, "pr-risk", "result.json");
-    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
     await mkdir(dirname(resultPath), { recursive: true });
     await writeFile(
       resultPath,
@@ -327,7 +369,7 @@ describe("run-summary entrypoint", () => {
           judgeSha256: "c".repeat(64),
           snapshotHash: "d".repeat(64),
           listedFiles: 1,
-          attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+          attempts: [{ sessionId: "sess_judge_123456", valid: true }],
           durationMs: 500,
           verdict: {
             verdict: true,
@@ -336,13 +378,6 @@ describe("run-summary entrypoint", () => {
             scores: { risk: 1 },
           },
         },
-      }),
-    );
-    await writeFile(
-      metaPath,
-      JSON.stringify({
-        resumedFromSessionId: "sess_pass2_123456",
-        fallbackReason: null,
       }),
     );
 
@@ -356,12 +391,10 @@ describe("run-summary entrypoint", () => {
       const res = await runSummary({
         RUNNER_TEMP: workDir,
         GITHUB_REPOSITORY: "owner/repo",
-        SUMMARY_RUN_CAPABILITIES: "review,risk",
-        SUMMARY_RISK_BEGIN_ACTION: "judge",
-        SUMMARY_RISK_OUTCOME: "approve",
-        SUMMARY_RISK_SESSION_MODE: "in_session",
-        RISK_RESULT_PATH: resultPath,
-        RISK_SUMMARY_META_PATH: metaPath,
+        SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
+        SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
+        SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
+        AUTOAPPROVE_RESULT_PATH: resultPath,
       });
       expect(res).not.toBeNull();
       const expectedPath = join(workDir, "droid-run-output.json");
@@ -369,21 +402,21 @@ describe("run-summary entrypoint", () => {
       expect(setOutput).toHaveBeenCalledWith("run_output_path", expectedPath);
       expect((await stat(expectedPath)).mode & 0o777).toBe(0o600);
       const written = JSON.parse(await readFile(expectedPath, "utf8"));
-      expect(written.schemaVersion).toBe(1);
-      expect(written.risk.sessionMode).toBe("in_session");
-      expect(written.risk.cliVersion).toBe("1.33.0");
-      expect(written.risk.resumedFromSessionId).toBe("sess_pass2_123456");
-      expect(written.risk.scores).toEqual({ risk: 1 });
+      expect(written.schemaVersion).toBe(2);
+      expect(written.autoapprove.cliVersion).toBe("1.33.0");
+      expect(written.autoapprove.judgeSessionIds).toEqual([
+        "sess_judge_123456",
+      ]);
+      expect(written.autoapprove.scores).toEqual({ risk: 1 });
       expect(JSON.stringify(written)).not.toContain("NEVER_LEAK");
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("ignores stale risk files on review-only or skipped-risk runs", async () => {
+  it("ignores stale autoapprove files on review-only or skipped-autoapprove runs", async () => {
     workDir = await mkdtemp(join(tmpdir(), "run-summary-stale-"));
     const resultPath = join(workDir, "pr-risk", "result.json");
-    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
     await mkdir(dirname(resultPath), { recursive: true });
     await writeFile(
       resultPath,
@@ -405,27 +438,18 @@ describe("run-summary entrypoint", () => {
         },
       }),
     );
-    await writeFile(
-      metaPath,
-      JSON.stringify({
-        resumedFromSessionId: "stale_val_123456",
-        fallbackReason: null,
-      }),
-    );
 
     const setOutput = spyOn(core, "setOutput").mockImplementation(() => {});
     spies.push(setOutput);
     const res = await runSummary({
       RUNNER_TEMP: workDir,
       SUMMARY_RUN_CAPABILITIES: "review",
-      SUMMARY_RISK_BEGIN_ACTION: "",
-      RISK_RESULT_PATH: resultPath,
-      RISK_SUMMARY_META_PATH: metaPath,
+      SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "",
+      AUTOAPPROVE_RESULT_PATH: resultPath,
     });
-    expect(res!.output.risk.ran).toBe(false);
-    expect(res!.output.risk.sessionMode).toBeNull();
-    expect(res!.output.risk.judgeSessionIds).toEqual([]);
-    expect(res!.output.risk.scores).toEqual({});
+    expect(res!.output.autoapprove.ran).toBe(false);
+    expect(res!.output.autoapprove.judgeSessionIds).toEqual([]);
+    expect(res!.output.autoapprove.scores).toEqual({});
   });
 
   it("warns and succeeds non-fatally when RUNNER_TEMP is missing or target path fails", async () => {
@@ -558,7 +582,7 @@ describe("action.yml frozen run_summary step wrapper", () => {
       GITHUB_EVENT_ACTION: "opened",
       SUMMARY_PR_NUMBER: "42",
       SUMMARY_RUN_INPUT: "all",
-      SUMMARY_RUN_CAPABILITIES: "review,risk",
+      SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
       // Ambient secrets must never leak into droid-run-output.json.
       FACTORY_API_KEY: "super-secret-factory-key",
       GITHUB_TOKEN: "super-secret-gh-token",
@@ -575,9 +599,9 @@ describe("action.yml frozen run_summary step wrapper", () => {
     const raw = await readFile(runOutputPath, "utf8");
     expect(raw).not.toContain("super-secret-factory-key");
     expect(raw).not.toContain("super-secret-gh-token");
-    const parsed = DroidRunOutputV1Schema.parse(JSON.parse(raw));
+    const parsed = DroidRunOutputV2Schema.parse(JSON.parse(raw));
     expect(parsed.github.prNumber).toBe(42);
-    expect(parsed.plan.capabilities).toEqual(["review", "risk"]);
+    expect(parsed.plan.capabilities).toEqual(["review", "autoapprove"]);
     expect(await readFile(outputFile, "utf8")).toContain(runOutputPath);
   });
 
