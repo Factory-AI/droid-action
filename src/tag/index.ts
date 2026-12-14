@@ -73,17 +73,13 @@ async function hasExistingSecurityReview(
     } catch {
       /* The known Droid App id remains a safe identity fallback. */
     }
-    const perPage = 100;
-    for await (const comments of iterateCommentPages(
-      (page) =>
-        octokit.rest.issues.listComments({
-          owner,
-          repo,
-          issue_number: context.entityNumber,
-          per_page: perPage,
-          page,
-        }),
-      perPage,
+    for await (const comments of iterateCommentPages((pagination) =>
+      octokit.rest.issues.listComments({
+        owner,
+        repo,
+        issue_number: context.entityNumber,
+        ...pagination,
+      }),
     )) {
       const hasSecurityReview = comments.some((comment) => {
         const isOurBot =

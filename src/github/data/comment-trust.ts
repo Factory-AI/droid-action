@@ -138,26 +138,31 @@ export async function trustedComments<T>(
   return result;
 }
 
+type CommentPageReader<T> = (params: {
+  page: number;
+  per_page: number;
+}) => Promise<{ data: T[] }>;
+
 export async function collectCommentPages<T>(
-  list: (page: number) => Promise<{ data: T[] }>,
-  perPage: number,
+  list: CommentPageReader<T>,
 ): Promise<T[]> {
   const result: T[] = [];
-  for await (const page of iterateCommentPages(list, perPage)) {
+  for await (const page of iterateCommentPages(list)) {
     result.push(...page);
   }
   return result;
 }
 
 export async function* iterateCommentPages<T>(
-  list: (page: number) => Promise<{ data: T[] }>,
-  perPage: number,
+  list: CommentPageReader<T>,
 ): AsyncGenerator<T[]> {
-  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 100)
-    throw new Error("Invalid GitHub comment page size");
+  const perPage = 100;
   for (let page = 1; ; page++) {
     // Retry the same read without restarting pagination or duplicating prior results.
-    const { data } = await retryWithBackoff(() => list(page), commentReadRetry);
+    const { data } = await retryWithBackoff(
+      () => list({ page, per_page: perPage }),
+      commentReadRetry,
+    );
     yield data;
     if (data.length < perPage) return;
   }
