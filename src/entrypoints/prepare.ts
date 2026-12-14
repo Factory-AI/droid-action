@@ -13,6 +13,7 @@ import { createOctokit } from "../github/api/client";
 import {
   parseGitHubContext,
   isEntityContext,
+  isIssueCommentEvent,
   type GitHubContext,
 } from "../github/context";
 import { reviewInputsFromEnvironment } from "../core/review/config";
@@ -23,7 +24,8 @@ import { initializeReviewConfig } from "../prepare/review-config";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
 
 function isDefiniteSkip(context: GitHubContext): boolean {
-  if (isEntityContext(context) && context.isPR) {
+  if (!isIssueCommentEvent(context)) return false;
+  if (context.isPR) {
     // Omitted flags can enable a review through the PR's trusted base config.
     const { automatic_review, automatic_security_review } =
       reviewInputsFromEnvironment();
@@ -48,10 +50,8 @@ async function run() {
       process.env.DROID_SKIP_UNRELATED_EVENTS === "true" &&
       isDefiniteSkip(context)
     ) {
-      const override = process.env.OVERRIDE_GITHUB_TOKEN;
-      if (override) {
-        core.setSecret(override);
-        core.setOutput("github_token", override);
+      if (process.env.OVERRIDE_GITHUB_TOKEN) {
+        core.setOutput("github_token", await setupGitHubToken());
       }
       // GitHub can evaluate step environment expressions even on skipped steps.
       core.setOutput("review_config_json", "{}");

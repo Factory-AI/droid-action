@@ -126,7 +126,7 @@ describe("credential exposure wiring", () => {
     expect(
       stepById(loadAction("prepare/action.yml"), "prepare").env
         .DROID_SKIP_UNRELATED_EVENTS,
-    ).toBeUndefined();
+    ).toBe("false");
   });
 
   for (const relativePath of ["review/action.yml", "security/action.yml"]) {

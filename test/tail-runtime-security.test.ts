@@ -15,6 +15,11 @@ import { dirname, join, resolve } from "path";
 import { pathToFileURL } from "url";
 import { parse } from "yaml";
 import {
+  mockIssueCommentContext,
+  mockPullRequestCommentContext,
+  mockPullRequestOpenedContext,
+} from "./mockContext";
+import {
   createControlledRuntime,
   privateStartupEnvironment,
 } from "./helpers/controlled-runtime";
@@ -504,9 +509,9 @@ type PreparationBuild = {
   program: string;
   omitImmediateTokenOutput: boolean;
 };
-type CommentTrigger = {
-  pr: boolean;
-  body: string;
+type PreparationEvent = {
+  context: typeof mockIssueCommentContext;
+  body?: string;
   allowed?: boolean;
   inheritedReview?: boolean;
   env: Record<string, string>;
@@ -569,7 +574,7 @@ async function runPreparation(
   failFreeze = false,
   failConfig = false,
   omitImmediateTokenOutput = false,
-  trigger?: CommentTrigger,
+  trigger?: PreparationEvent,
 ) {
   const resultPath = join(file.dir, "preparation.json");
   const shared = `import {writeFileSync} from "fs";const state=globalThis.__tailTestState??={events:[],outputs:{}};const save=()=>writeFileSync(${JSON.stringify(resultPath)},JSON.stringify(state));`;
@@ -586,20 +591,11 @@ async function runPreparation(
     ],
     [
       "src/github/token.ts",
-      `${shared}export async function setupGitHubToken(){state.events.push("mint");save();return process.env.OVERRIDE_GITHUB_TOKEN || "synthetic-minted-token";}`,
+      `${shared}export async function setupGitHubToken(){const override=process.env.OVERRIDE_GITHUB_TOKEN;state.events.push(override ? "override" : "mint");save();return override || "synthetic-minted-token";}`,
     ],
     [
       "src/github/context.ts",
-      trigger
-        ? `export const isEntityContext=()=>true;
-export const isAutomationContext=()=>false;
-export const isIssuesEvent=()=>false;
-export const isIssueCommentEvent=()=>true;
-export const isPullRequestEvent=()=>false;
-export const isPullRequestReviewEvent=()=>false;
-export const isPullRequestReviewCommentEvent=()=>false;
-export const parseGitHubContext=()=>({eventName:"issue_comment",eventAction:"created",isPR:${trigger.pr},inputs:{triggerPhrase:"@droid"},payload:{comment:{body:${JSON.stringify(trigger.body)}}}});`
-        : 'export const isEntityContext=()=>false;export const parseGitHubContext=()=>({eventName:"issues",inputs:{}});',
+      'export const isEntityContext=()=>false;export const isIssueCommentEvent=()=>false;export const parseGitHubContext=()=>({eventName:"issues",inputs:{}});',
     ],
     ["src/github/api/client.ts", "export const createOctokit=()=>({});"],
     [
@@ -624,7 +620,29 @@ export const parseGitHubContext=()=>({eventName:"issue_comment",eventAction:"cre
       "export const collectActionInputsPresence=()=>{};",
     ],
   ]);
-  if (trigger) mocks.delete("src/tag/index.ts");
+  const env = { PATH: "/usr/bin:/bin", ...trigger?.env };
+  if (trigger) {
+    const { context, body } = trigger;
+    const payload = structuredClone(context.payload);
+    if (context.eventName === "issue_comment" && "comment" in payload) {
+      if (body !== undefined) payload.comment.body = body;
+    }
+    const eventPath = join(file.dir, "event.json");
+    const event =
+      context.eventName === "issue_comment" && !("issue" in payload)
+        ? { ...payload, issue: { number: context.entityNumber } }
+        : payload;
+    await writeFile(eventPath, JSON.stringify(event));
+    Object.assign(env, {
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_EVENT_NAME: context.eventName,
+      GITHUB_ACTOR: context.actor,
+      GITHUB_REPOSITORY: context.repository.full_name,
+      GITHUB_RUN_ID: context.runId,
+    });
+    mocks.delete("src/tag/index.ts");
+    mocks.delete("src/github/context.ts");
+  }
   const coreMock = `${shared}export const setOutput=(key,value)=>{state.outputs[key]=String(value);save();};export const setSecret=()=>{};export const setFailed=(message)=>{state.events.push("failed");save();};export const exportVariable=()=>{};export const warning=()=>{};export const info=()=>{};`;
   const program = join(file.dir, "prepare.mjs");
   const builder = join(file.dir, "build-preparation.mjs");
@@ -652,7 +670,7 @@ export const parseGitHubContext=()=>({eventName:"issue_comment",eventAction:"cre
   const result = await child(
     [runtime, "--config=/dev/null", "--env-file=/dev/null", program],
     file.dir,
-    { PATH: "/usr/bin:/bin", ...trigger?.env },
+    env,
   );
   const state: PreparationState = JSON.parse(
     await readFile(resultPath, "utf8"),
@@ -783,7 +801,7 @@ describe("root preparation skips only definite non-triggers", () => {
     AUTOMATIC_SECURITY_REVIEW: "false",
   };
   const unrelated = "Thanks for the update.";
-  async function prepareComment(trigger: CommentTrigger) {
+  async function prepareEvent(trigger: PreparationEvent) {
     return runPreparation(
       "prepare.ts",
       await fixture(),
@@ -794,11 +812,11 @@ describe("root preparation skips only definite non-triggers", () => {
     );
   }
 
-  it.each([false, true])(
-    "skips a comment with no trigger and no possible automatic review (is PR: %s)",
-    async (pr) => {
-      const result = await prepareComment({
-        pr,
+  it.each([mockIssueCommentContext, mockPullRequestCommentContext])(
+    "skips a comment with no trigger and no possible automatic review ($isPR)",
+    async (context) => {
+      const result = await prepareEvent({
+        context,
         body: unrelated,
         env: { ...rootEnv, ...disabledReview },
       });
@@ -812,13 +830,13 @@ describe("root preparation skips only definite non-triggers", () => {
   );
 
   it("passes a caller-owned override through without authenticating or freezing cleanup", async () => {
-    const result = await prepareComment({
-      pr: false,
+    const result = await prepareEvent({
+      context: mockIssueCommentContext,
       body: unrelated,
       env: { ...rootEnv, OVERRIDE_GITHUB_TOKEN: "caller-owned" },
     });
     expect(result.exit).toBe(0);
-    expect(result.state.events).toEqual([]);
+    expect(result.state.events).toEqual(["override"]);
     expect(result.state.outputs).toEqual({
       contains_trigger: "false",
       github_token: "caller-owned",
@@ -827,8 +845,8 @@ describe("root preparation skips only definite non-triggers", () => {
   });
 
   it("still authenticates before applying inherited PR review policy", async () => {
-    const result = await prepareComment({
-      pr: true,
+    const result = await prepareEvent({
+      context: mockPullRequestCommentContext,
       body: unrelated,
       inheritedReview: true,
       env: { ...rootEnv, AUTOMATIC_SECURITY_REVIEW: "false" },
@@ -847,8 +865,8 @@ describe("root preparation skips only definite non-triggers", () => {
   it.each([true, false])(
     "requires write permission on a real trigger (allowed: %s)",
     async (allowed) => {
-      const result = await prepareComment({
-        pr: true,
+      const result = await prepareEvent({
+        context: mockPullRequestCommentContext,
         body: "@droid review",
         allowed,
         env: { ...rootEnv, ...disabledReview },
@@ -867,4 +885,19 @@ describe("root preparation skips only definite non-triggers", () => {
       expect(result.state.outputs.github_token).toBe("synthetic-minted-token");
     },
   );
+
+  it("leaves non-comment events on the existing preparation path", async () => {
+    const result = await prepareEvent({
+      context: mockPullRequestOpenedContext,
+      env: { ...rootEnv, ...disabledReview },
+    });
+    expect(result.exit).toBe(0);
+    expect(result.state.events).toEqual([
+      "freeze",
+      "mint",
+      "permission",
+      "config",
+    ]);
+    expect(result.state.outputs.contains_trigger).toBe("false");
+  });
 });
