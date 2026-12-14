@@ -31,11 +31,6 @@ type RerunCitedChecksOptions = {
   /** The judge's workspace, still on disk: its saved check scripts are copied. */
   evidence: PrRiskEvidenceWorkspace;
   checks: NonNullable<PrRiskVerdict["checks"]>;
-  /**
-   * Paths changed since the prior head; a passing check covering one ends the run.
-   * Defaults to the paths recorded in `evidence.incremental.focus.paths`.
-   */
-  changedPaths?: readonly string[];
   env?: NodeJS.ProcessEnv;
   checkTimeoutMs?: number;
 };
@@ -192,9 +187,7 @@ export async function rerunCitedChecks(
   const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
   const deadline = Date.now() + ALL_CHECKS_TIMEOUT_MS;
   const changed = new Set(
-    options.changedPaths ??
-      options.evidence.incremental?.focus.paths.map(({ path }) => path) ??
-      [],
+    options.evidence.incremental?.focus.paths.map(({ path }) => path) ?? [],
   );
   const runs: RiskCheckRun[] = [];
   let rootDir: string | undefined;
