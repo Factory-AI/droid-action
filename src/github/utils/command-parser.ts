@@ -28,10 +28,12 @@ export function descriptionOf(context: GitHubContext): string | null {
 
 /**
  * PR prose is reviewed data, not authorization to mutate branches or state,
- * or to request a manual risk assessment.
+ * or to request a manual autoapprove run.
  */
 export function asBodyCommand(command: ParsedCommand): ParsedCommand {
-  return ["fix", "resolve", "pause", "resume", "risk"].includes(command.command)
+  return ["fix", "resolve", "pause", "resume", "autoapprove"].includes(
+    command.command,
+  )
     ? { ...command, command: "unknown", location: "body" }
     : { ...command, location: "body" };
 }
@@ -49,10 +51,11 @@ export function extractCommandFromContext(
   }
 
   const description = descriptionOf(context);
-  // A description cannot request a risk assessment, so its `@droid risk`
-  // must not hide a command the description does carry.
+  // A description cannot request an autoapprove run, so its
+  // `@droid autoapprove` (or deprecated `@droid risk`) must not hide a
+  // command the description does carry.
   const bodyCommand = description
-    ? parseDroidCommand(description, { prose: ["risk"] })
+    ? parseDroidCommand(description, { prose: ["autoapprove"] })
     : null;
   if (bodyCommand) return asBodyCommand(bodyCommand);
 

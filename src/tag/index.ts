@@ -202,7 +202,7 @@ export async function prepareTagExecution({
       "resolve",
       "pause",
       "resume",
-      "risk",
+      "autoapprove",
     ].includes(commandContext.command)
   ) {
     return prepareConversationCommand({

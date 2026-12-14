@@ -9,7 +9,7 @@ export type DroidCommand =
   | "resolve"
   | "pause"
   | "resume"
-  | "risk"
+  | "autoapprove"
   | "question"
   | "unknown"
   | "default";
@@ -150,6 +150,7 @@ function parseMentions(text: string): ParsedMention[] {
         "resolve",
         "pause",
         "resume",
+        "autoapprove",
         "risk",
       ].includes(name)
     )
@@ -213,9 +214,10 @@ function parseMentions(text: string): ParsedMention[] {
         },
       };
     }
+    const canonical = name === "risk" ? "autoapprove" : (name as DroidCommand);
     return {
       fallback: false,
-      command: { ...base, raw, command: name as DroidCommand },
+      command: { ...base, raw, command: canonical },
     };
   });
 }

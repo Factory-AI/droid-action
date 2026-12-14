@@ -11,17 +11,21 @@ import * as core from "@actions/core";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
-  RiskResultFileSchema,
-  RiskSummaryMetaSchema,
-  type RiskResultFile,
-  type RiskSummaryMeta,
-} from "../core/risk/types";
+  AutoapproveResultFileSchema,
+  AutoapproveSummaryMetaSchema,
+  type AutoapproveResultFile,
+  type AutoapproveSummaryMeta,
+} from "../core/autoapprove/types";
 import {
   buildDroidRunOutput,
   resolveRunOutputPath,
   type DroidRunOutputV1,
 } from "../core/run-output";
-import { riskResultPath, riskSummaryMetaPath } from "../github/risk/event";
+import {
+  autoapproveResultPath,
+  autoapproveSummaryMetaPath,
+  envWithFallback,
+} from "../github/autoapprove/event";
 
 function isMissingFileError(error: unknown): boolean {
   return (
@@ -66,36 +70,42 @@ export async function run(
     return null;
   }
 
-  let riskResult: RiskResultFile | null = null;
-  let riskSummaryMeta: RiskSummaryMeta | null = null;
+  let autoapproveResult: AutoapproveResultFile | null = null;
+  let autoapproveSummaryMeta: AutoapproveSummaryMeta | null = null;
 
-  // Read judge output files only when risk_begin actually launched the judge
-  // in this run, preventing stale files from an earlier step in the same job.
-  if (env.SUMMARY_RISK_BEGIN_ACTION?.trim() === "judge") {
+  // Read judge output files only when autoapprove_begin actually launched the
+  // judge in this run, preventing stale files from an earlier step in the same job.
+  if (
+    envWithFallback(
+      env,
+      "SUMMARY_AUTOAPPROVE_BEGIN_ACTION",
+      "SUMMARY_RISK_BEGIN_ACTION",
+    ) === "judge"
+  ) {
     try {
-      const resultPath = riskResultPath(env);
-      riskResult = await readOptionalParsed(
+      const resultPath = autoapproveResultPath(env);
+      autoapproveResult = await readOptionalParsed(
         resultPath,
-        (raw) => RiskResultFileSchema.parse(raw),
-        "risk result",
+        (raw) => AutoapproveResultFileSchema.parse(raw),
+        "autoapprove result",
       );
-      const metaPath = riskSummaryMetaPath(env);
-      riskSummaryMeta = await readOptionalParsed(
+      const metaPath = autoapproveSummaryMetaPath(env);
+      autoapproveSummaryMeta = await readOptionalParsed(
         metaPath,
-        (raw) => RiskSummaryMetaSchema.parse(raw),
-        "risk summary metadata",
+        (raw) => AutoapproveSummaryMetaSchema.parse(raw),
+        "autoapprove summary metadata",
       );
     } catch (error) {
       core.warning(
-        `Run summary could not resolve risk artifact paths: ${String(error)}`,
+        `Run summary could not resolve autoapprove artifact paths: ${String(error)}`,
       );
     }
   }
 
   const output = buildDroidRunOutput({
     env,
-    riskResult,
-    riskSummaryMeta,
+    autoapproveResult,
+    autoapproveSummaryMeta,
     now,
   });
 

@@ -231,21 +231,24 @@ describe("command execution isolation and replies", () => {
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
   });
-  test("a risk request that reaches tag mode gets one line, not the command help", async () => {
-    const comment = context();
-    comment.payload = { comment: { id: 101, body: "@droid risk" } } as any;
-    const result = await prepareTagExecution({
-      context: comment,
-      octokit: client,
-      githubToken: "unused",
-    });
-    expect(result.skipped).toBe(true);
-    expect(reviewSpy).not.toHaveBeenCalled();
-    expect(issueComments.map((comment) => comment.body)).toEqual([
-      "Risk assessment isn't available in this workflow.",
-    ]);
-    expect(output("run_code_review")).toBe("false");
-  });
+  test.each(["@droid autoapprove", "@droid risk"])(
+    "an autoapprove request (%s) that reaches tag mode gets one line, not the command help",
+    async (mention) => {
+      const comment = context();
+      comment.payload = { comment: { id: 101, body: mention } } as any;
+      const result = await prepareTagExecution({
+        context: comment,
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(result.skipped).toBe(true);
+      expect(reviewSpy).not.toHaveBeenCalled();
+      expect(issueComments.map((comment) => comment.body)).toEqual([
+        "Autoapprove isn't available in this workflow.",
+      ]);
+      expect(output("run_code_review")).toBe("false");
+    },
+  );
   test("a run plan's manual review does not run a command from the PR description", async () => {
     const push = createMockContext({
       eventName: "pull_request",

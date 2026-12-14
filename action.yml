@@ -98,7 +98,7 @@ inputs:
     required: false
     default: ""
   review_model:
-    description: "Advanced. Leave empty to use the review_depth preset (recommended). If set, use a provider tier alias such as 'openai-latest-premium' or 'anthropic-latest-balanced'; overrides the preset model. Applies to the review only: the risk judge uses the model Factory serves."
+    description: "Advanced. Leave empty to use the review_depth preset (recommended). If set, use a provider tier alias such as 'openai-latest-premium' or 'anthropic-latest-balanced'; overrides the preset model. Applies to the review only: the autoapprove judge uses the model Factory serves."
     required: false
     default: ""
   reasoning_effort:
@@ -255,7 +255,7 @@ inputs:
     required: false
     default: ""
   review_drafts:
-    description: "Review draft PRs automatically. Effective default false; manual review commands still run. Does not apply to risk assessment: Factory never scores a draft on an automatic run."
+    description: "Review draft PRs automatically. Effective default false; manual review commands still run. Does not apply to autoapprove: Factory never scores a draft on an automatic run."
     required: false
     default: ""
   review_effort:
@@ -275,75 +275,121 @@ inputs:
     required: false
     default: ""
 
-  automatic_risk_assessment:
-    description: "Preview. Set to 'true' to assess the pull request's risk automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's risk settings can still skip the assessment. When it is 'true', an `@droid risk` comment on a pull request runs a manual assessment; a workflow_dispatch with risk_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
+  automatic_autoapprove:
+    description: "Preview. Set to 'true' to run pull request autoapprove automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's autoapprove settings can still skip the assessment. When it is 'true', an `@droid autoapprove` comment on a pull request runs a manual assessment; a workflow_dispatch with autoapprove_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
     required: false
     default: "false"
   run:
-    description: "What this step runs: auto (default; decide from the event and automatic_risk_assessment), all (every supported capability; currently review and risk), or a comma-separated list of review, risk (for example review, risk, or review,risk). An explicit run value that names risk enables risk assessment without setting automatic_risk_assessment: true. Use this instead of an if: on the step, which also stops the assessment."
+    description: "What this step runs: auto (default; decide from the event and automatic_autoapprove), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove; deprecated alias risk is normalized to autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_autoapprove: true. Use this instead of an if: on the step, which also stops autoapprove."
     required: false
     default: "auto"
+  autoapprove_pr_number:
+    description: "Pull request to assess for autoapprove. Empty uses the pull request of the triggering event."
+    required: false
+    default: ""
+  autoapprove_factory_api_key:
+    description: "Factory API key for autoapprove only: the begin and settle requests and the judge session. Empty uses factory_api_key. Set it when autoapprove_api_base_url is a Factory deployment that does not accept the review's key."
+    required: false
+    default: ""
+  autoapprove_api_base_url:
+    description: "Factory API host that answers the autoapprove begin and settle requests."
+    required: false
+    default: "https://app.factory.ai"
+  autoapprove_judge_api_base_url:
+    description: "Factory API host for the autoapprove judge session only. Empty uses the Droid CLI's default."
+    required: false
+    default: ""
+  autoapprove_dry_run:
+    description: "Set to 'true' to tell Factory the autoapprove assessment is a dry run."
+    required: false
+    default: "false"
+  autoapprove_manual:
+    description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch."
+    required: false
+    default: ${{ github.event_name == 'workflow_dispatch' }}
+  autoapprove_session_mode:
+    description: "How the PR autoapprove judge runs after a full review: auto (default; fork the Pass 2 validator session when eligible and CLI versions match, falling back to standalone otherwise) or standalone (always run a fresh judge session)."
+    required: false
+    default: "auto"
+
+  automatic_risk_assessment:
+    description: "Deprecated: use automatic_autoapprove."
+    required: false
+    default: ""
   risk_assessment:
-    description: "Deprecated: use automatic_risk_assessment. 'true' is read as automatic_risk_assessment: 'true' for one more release."
+    description: "Deprecated: use automatic_autoapprove."
     required: false
     default: ""
   risk_pr_number:
-    description: "Pull request to risk-assess. Empty uses the pull request of the triggering event."
+    description: "Deprecated: use autoapprove_pr_number."
     required: false
     default: ""
   risk_factory_api_key:
-    description: "Factory API key for the risk assessment only: the begin and settle requests and the judge session. Empty uses factory_api_key. Set it when risk_api_base_url is a Factory deployment that does not accept the review's key."
+    description: "Deprecated: use autoapprove_factory_api_key."
     required: false
     default: ""
   risk_api_base_url:
-    description: "Factory API host that answers the risk assessment's begin and settle requests."
+    description: "Deprecated: use autoapprove_api_base_url."
     required: false
-    default: "https://app.factory.ai"
+    default: ""
   risk_judge_api_base_url:
-    description: "Factory API host for the risk judge session only. Empty uses the Droid CLI's default."
+    description: "Deprecated: use autoapprove_judge_api_base_url."
     required: false
     default: ""
   risk_dry_run:
-    description: "Set to 'true' to tell Factory the risk assessment is a dry run."
+    description: "Deprecated: use autoapprove_dry_run."
     required: false
-    default: "false"
+    default: ""
   risk_manual:
-    description: "Set to 'true' to make the run an explicit request to risk-assess. Defaults to true for workflow_dispatch."
+    description: "Deprecated: use autoapprove_manual."
     required: false
-    default: ${{ github.event_name == 'workflow_dispatch' }}
+    default: ""
   risk_session_mode:
-    description: "How the PR risk judge runs after a full review: auto (default; fork the Pass 2 validator session when eligible and CLI versions match, falling back to standalone otherwise) or standalone (always run a fresh judge session)."
+    description: "Deprecated: use autoapprove_session_mode."
     required: false
-    default: "auto"
+    default: ""
 outputs:
   github_token:
     description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
     value: ${{ steps.prepare.outputs.github_token }}
   review_base_sha:
-    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. The risk sub-action no longer needs it."
+    description: "The pull request's base commit, which the review read .factory/review.yaml at. Empty when the event names no pull request. The autoapprove sub-action no longer needs it."
     value: ${{ steps.prepare.outputs.review_base_sha }}
   review_has_rules:
-    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The risk sub-action no longer needs it."
+    description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The autoapprove sub-action no longer needs it."
     value: ${{ steps.prepare.outputs.review_has_rules }}
 
-  risk_action:
-    description: "What Factory asked the risk assessment to do: skip, hold or judge. Empty when no risk assessment ran."
-    value: ${{ steps.risk_begin.outputs.action }}
-  risk_outcome:
-    description: "Set after a risk judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. A risk assessment that fails never fails the job: read this output to act on it."
-    value: ${{ steps.risk_settle.outputs.outcome || steps.risk_begin.outputs.outcome }}
-  risk_head_sha:
-    description: "The head commit Factory named for a risk hold or judge run."
-    value: ${{ steps.risk_begin.outputs.head_sha }}
+  autoapprove_action:
+    description: "What Factory asked autoapprove to do: skip, hold or judge. Empty when no autoapprove assessment ran."
+    value: ${{ steps.autoapprove_begin.outputs.action }}
+  autoapprove_outcome:
+    description: "Set after an autoapprove judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
+    value: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
+  autoapprove_head_sha:
+    description: "The head commit Factory named for an autoapprove hold or judge run."
+    value: ${{ steps.autoapprove_begin.outputs.head_sha }}
   run_capabilities:
-    description: "Comma-separated canonical list of capabilities planned for this workflow run (for example review, risk, review,risk, or empty)."
+    description: "Comma-separated canonical list of capabilities planned for this workflow run (for example review, autoapprove, review,autoapprove, or empty)."
     value: ${{ steps.prepare.outputs.run_capabilities }}
-  risk_session_mode:
-    description: "How the risk judge executed: in_session, standalone, standalone_fallback, or empty when no judge ran."
-    value: ${{ steps.risk_assess.outputs.risk_session_mode }}
+  autoapprove_session_mode:
+    description: "How the autoapprove judge executed: in_session, standalone, standalone_fallback, or empty when no judge ran."
+    value: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
   run_output_path:
     description: "Absolute path under runner.temp to droid-run-output.json written by the local run summary step, or empty if skipped."
     value: ${{ steps.run_summary.outputs.run_output_path }}
+
+  risk_action:
+    description: "Deprecated: use autoapprove_action."
+    value: ${{ steps.autoapprove_begin.outputs.action }}
+  risk_outcome:
+    description: "Deprecated: use autoapprove_outcome."
+    value: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
+  risk_head_sha:
+    description: "Deprecated: use autoapprove_head_sha."
+    value: ${{ steps.autoapprove_begin.outputs.head_sha }}
+  risk_session_mode:
+    description: "Deprecated: use autoapprove_session_mode."
+    value: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
 
 runs:
   using: "composite"
@@ -431,13 +477,16 @@ runs:
         DROID_ARGS: ${{ inputs.droid_args }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}
         ALL_INPUTS: ${{ toJson(inputs) }}
-        # What runs: prepare decides once, and writes run_review, run_risk,
-        # risk_manual and run_reason. The prepare sub-action, which has no
-        # risk steps, does not set RISK_STEPS_AVAILABLE.
-        RISK_STEPS_AVAILABLE: "true"
+        # What runs: prepare decides once, and writes run_review,
+        # run_autoapprove, autoapprove_manual and run_reason. The prepare
+        # sub-action, which has no autoapprove steps, does not set
+        # AUTOAPPROVE_STEPS_AVAILABLE.
+        AUTOAPPROVE_STEPS_AVAILABLE: "true"
+        AUTOMATIC_AUTOAPPROVE: ${{ inputs.automatic_autoapprove }}
         AUTOMATIC_RISK_ASSESSMENT: ${{ inputs.automatic_risk_assessment }}
         RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         RUN_MODE: ${{ inputs.run }}
+        AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number }}
         RISK_PR_NUMBER: ${{ inputs.risk_pr_number }}
 
         REVIEW_SUMMARY: ${{ inputs.review_summary }}
@@ -1767,7 +1816,7 @@ runs:
         if-no-files-found: ignore
         retention-days: 7
 
-    # Must stay the last step that is not part of the risk assessment:
+    # Must stay the last step that is not part of autoapprove:
     # everything above may still call GitHub with the token. A provided
     # github_token belongs to the caller and is left alone.
     - name: Revoke GitHub App token
@@ -1822,10 +1871,10 @@ runs:
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token }}
 
-    # PR risk assessment, when prepare's run plan asks for one
-    # (steps.prepare.outputs.run_risk). These steps are the last of the action
-    # so the review's App token is already revoked, and they run
-    # after a failed review too: Factory is told how the steps above ended
+    # PR autoapprove, when prepare's run plan asks for one
+    # (steps.prepare.outputs.run_autoapprove). These steps are the last of the
+    # action so the review's App token is already revoked, and they run after a
+    # failed review too: Factory is told how the steps above ended
     # (github.action_status) and holds the assessment instead of leaving an
     # approval of an older commit standing. A cancelled run leaves the pull
     # request to the run that replaced it.
@@ -1835,13 +1884,13 @@ runs:
     # script runs from a copy the prepare step bundled before the review
     # started, with the Bun that bundled it, after checking that neither file
     # changed. A run whose prepare step froze nothing assesses nothing.
-    - name: Ask Factory whether to assess risk
-      id: risk_begin
-      if: ${{ !cancelled() && steps.prepare.outputs.run_risk == 'true' }}
+    - name: Ask Factory whether to autoapprove
+      id: autoapprove_begin
+      if: ${{ !cancelled() && steps.prepare.outputs.run_autoapprove == 'true' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        refuse() { echo "::error::Risk begin: $1"; exit 1; }
+        refuse() { echo "::error::Autoapprove begin: $1"; exit 1; }
         if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
         elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
         else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
@@ -1855,11 +1904,11 @@ runs:
         done
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
-          FACTORY_API_KEY="${FACTORY_API_KEY:-}" RISK_API_BASE_URL="${RISK_API_BASE_URL:-}" \
-          RISK_PR_NUMBER="${RISK_PR_NUMBER:-}" RISK_REVIEW_OUTCOME="${RISK_REVIEW_OUTCOME:-}" \
-          RISK_DRY_RUN="${RISK_DRY_RUN:-}" RISK_MANUAL="${RISK_MANUAL:-}" \
-          RISK_REVIEW_BASE_SHA="${RISK_REVIEW_BASE_SHA:-}" RISK_REVIEW_HAS_RULES="${RISK_REVIEW_HAS_RULES:-}" \
-          RISK_PLAN_PATH="${RISK_PLAN_PATH:-}" RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
+          FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
+          AUTOAPPROVE_PR_NUMBER="${AUTOAPPROVE_PR_NUMBER:-}" AUTOAPPROVE_REVIEW_OUTCOME="${AUTOAPPROVE_REVIEW_OUTCOME:-}" \
+          AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}" AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}" \
+          AUTOAPPROVE_REVIEW_BASE_SHA="${AUTOAPPROVE_REVIEW_BASE_SHA:-}" AUTOAPPROVE_REVIEW_HAS_RULES="${AUTOAPPROVE_REVIEW_HAS_RULES:-}" \
+          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           TRUSTED_TAIL_PREFROZEN=true \
           GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
@@ -1868,8 +1917,8 @@ runs:
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
-        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_risk_begin_publisher_path }}
-        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_risk_begin_publisher_sha256 }}
+        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_begin_publisher_path }}
+        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_autoapprove_begin_publisher_sha256 }}
         TRUSTED_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         TRUSTED_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         LD_AUDIT: ""
@@ -1880,32 +1929,32 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
-        RISK_API_BASE_URL: ${{ inputs.risk_api_base_url }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
+        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url != 'https://app.factory.ai' && inputs.autoapprove_api_base_url || inputs.risk_api_base_url || inputs.autoapprove_api_base_url }}
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
-        RISK_PR_NUMBER: ${{ inputs.risk_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || inputs.risk_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
         # How the steps above ended. `skipped` when they reviewed nothing:
         # the plan turned the review off, nothing triggered it, or review
         # preparation skipped it (a draft, or an event not in
         # review_auto_triggers). Any failure is still `failure`.
-        RISK_REVIEW_OUTCOME: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}
-        RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
-        RISK_MANUAL: ${{ steps.prepare.outputs.risk_manual == 'true' || inputs.risk_manual == 'true' }}
+        AUTOAPPROVE_REVIEW_OUTCOME: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}
+        AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run == 'true' || inputs.risk_dry_run == 'true' }}
+        AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' || inputs.autoapprove_manual == 'true' || inputs.risk_manual == 'true' }}
         # What the prepare step read of .factory/review.yaml, before the
         # review ran: Factory reads the rules at the same commit, and reads
         # nothing when the file has none.
-        RISK_REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
-        RISK_REVIEW_HAS_RULES: ${{ steps.prepare.outputs.review_has_rules }}
-        RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        AUTOAPPROVE_REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
+        AUTOAPPROVE_REVIEW_HAS_RULES: ${{ steps.prepare.outputs.review_has_rules }}
+        AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
+        AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RUNNER_TEMP: ${{ runner.temp }}
 
     # Installed again even when the review installed one: the judge must not
     # start from an executable the review's session could have replaced.
-    - name: Install Droid CLI for the risk judge
-      id: risk_droid
-      if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+    - name: Install Droid CLI for the autoapprove judge
+      id: autoapprove_droid
+      if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
       # A failure here does not fail the job: the assess step starts no judge
       # without this install, and the settle step reports that.
       continue-on-error: true
@@ -1919,7 +1968,7 @@ runs:
     # its Grep tool. GitHub-hosted images ship both; a judge without them
     # still runs, so a failed install is a warning.
     - name: Install judge tools
-      if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+      if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
       shell: bash
       run: |
         missing=()
@@ -1945,8 +1994,8 @@ runs:
     # check fails the step; a token that cannot be minted is a warning, and
     # the assess and settle steps report it.
     - name: Mint judge read token
-      id: risk_token
-      if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+      id: autoapprove_token
+      if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1968,10 +2017,10 @@ runs:
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
           GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
-          || echo "::warning title=Risk assessment: no read token::The judge's read-only GitHub token could not be minted."
+          || echo "::warning title=Autoapprove: no read token::The judge's read-only GitHub token could not be minted."
       env:
-        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_risk_token_publisher_path }}
-        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_risk_token_publisher_sha256 }}
+        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_token_publisher_path }}
+        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_autoapprove_token_publisher_sha256 }}
         TRUSTED_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         TRUSTED_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         GITHUB_API_URL: ${{ github.api_url }}
@@ -1991,9 +2040,9 @@ runs:
     # allow-list. It runs even when an earlier step failed, and always leaves
     # a result, so the failure is reported instead of leaving the pull request
     # looking unassessed.
-    - name: Assess PR risk
-      id: risk_assess
-      if: ${{ !cancelled() && steps.risk_begin.outputs.action == 'judge' }}
+    - name: Assess PR for autoapprove
+      id: autoapprove_assess
+      if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -2013,8 +2062,8 @@ runs:
           -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
-        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_risk_assess_publisher_path }}
-        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_risk_assess_publisher_sha256 }}
+        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_path }}
+        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_sha256 }}
         TRUSTED_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
         TRUSTED_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
         LD_AUDIT: ""
@@ -2025,27 +2074,27 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
-        GH_TOKEN: ${{ steps.risk_token.outputs.github_token }}
-        RISK_DROID_INSTALL_OUTCOME: ${{ steps.risk_droid.outcome }}
-        RISK_JUDGE_API_BASE_URL: ${{ inputs.risk_judge_api_base_url }}
-        RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
-        RISK_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.pr_number != '' && steps.prepare.outputs.pr_number == steps.risk_begin.outputs.pr_number && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha && steps.prepare.outputs.review_base_sha != '' && steps.prepare.outputs.review_base_sha == steps.risk_begin.outputs.base_sha && inputs.risk_factory_api_key == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
+        GH_TOKEN: ${{ steps.autoapprove_token.outputs.github_token }}
+        AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.autoapprove_droid.outcome }}
+        AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.autoapprove_judge_api_base_url || inputs.risk_judge_api_base_url }}
+        AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
+        AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        AUTOAPPROVE_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
+        AUTOAPPROVE_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.pr_number != '' && steps.prepare.outputs.pr_number == steps.autoapprove_begin.outputs.pr_number && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.autoapprove_begin.outputs.head_sha && steps.prepare.outputs.review_base_sha != '' && steps.prepare.outputs.review_base_sha == steps.autoapprove_begin.outputs.base_sha && inputs.autoapprove_factory_api_key == '' && inputs.risk_factory_api_key == '' && inputs.autoapprove_judge_api_base_url == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
         REVIEW_PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
         REVIEW_CLI_VERSION: ${{ steps.review_cli.outputs.review_cli_version }}
         REVIEW_CLI_CUSTOM: ${{ steps.review_cli.outputs.review_cli_custom }}
-        RISK_SESSION_MODE: ${{ inputs.risk_session_mode }}
+        AUTOAPPROVE_SESSION_MODE: ${{ inputs.autoapprove_session_mode != 'auto' && inputs.autoapprove_session_mode || inputs.risk_session_mode || inputs.autoapprove_session_mode }}
     # The two steps below run in an environment holding only what is named
     # here.
 
     # Only the token minted above is revoked. The workflow token a dry run may
     # have read with belongs to the job and is never passed here.
     - name: Revoke judge read token
-      if: always() && steps.risk_token.outputs.github_token != ''
+      if: always() && steps.autoapprove_token.outputs.github_token != ''
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -2080,7 +2129,7 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        GITHUB_TOKEN: ${{ steps.risk_token.outputs.github_token }}
+        GITHUB_TOKEN: ${{ steps.autoapprove_token.outputs.github_token }}
 
     # Runs when the run is cancelled too, so the head is never left showing
     # an assessment that is still running. A cancelled run reports a failure
@@ -2088,9 +2137,9 @@ runs:
     # pull request has moved on or a newer run holds the head. This is the
     # one step after the judge that holds the OIDC request credentials, which
     # it needs to prove to Factory which workflow is reporting.
-    - name: Report risk result to Factory
-      id: risk_settle
-      if: ${{ always() && steps.risk_begin.outputs.action == 'judge' }}
+    - name: Report autoapprove result to Factory
+      id: autoapprove_settle
+      if: ${{ always() && steps.autoapprove_begin.outputs.action == 'judge' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -2108,9 +2157,9 @@ runs:
         done
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
-          FACTORY_API_KEY="${FACTORY_API_KEY:-}" RISK_API_BASE_URL="${RISK_API_BASE_URL:-}" \
-          RISK_PLAN_PATH="${RISK_PLAN_PATH:-}" RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
-          RISK_LEASE_TOKEN="${RISK_LEASE_TOKEN:-}" RISK_JOB_STATUS="${RISK_JOB_STATUS:-}" \
+          FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
+          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
+          AUTOAPPROVE_LEASE_TOKEN="${AUTOAPPROVE_LEASE_TOKEN:-}" AUTOAPPROVE_JOB_STATUS="${AUTOAPPROVE_JOB_STATUS:-}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
@@ -2127,12 +2176,12 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.risk_factory_api_key || inputs.factory_api_key }}
-        RISK_API_BASE_URL: ${{ inputs.risk_api_base_url }}
-        RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_LEASE_TOKEN: ${{ steps.risk_begin.outputs.lease_token }}
-        RISK_JOB_STATUS: ${{ job.status }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
+        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url != 'https://app.factory.ai' && inputs.autoapprove_api_base_url || inputs.risk_api_base_url || inputs.autoapprove_api_base_url }}
+        AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
+        AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        AUTOAPPROVE_LEASE_TOKEN: ${{ steps.autoapprove_begin.outputs.lease_token }}
+        AUTOAPPROVE_JOB_STATUS: ${{ job.status }}
 
     # Strictly non-fatal, local-only end-of-run summary. Runs from a copy
     # frozen in prepare before any model session started, verifies SHA-256
@@ -2172,8 +2221,8 @@ runs:
           SUMMARY_BASE_SHA="${SUMMARY_BASE_SHA:-}" \
           SUMMARY_RUN_INPUT="${SUMMARY_RUN_INPUT:-}" \
           SUMMARY_RUN_CAPABILITIES="${SUMMARY_RUN_CAPABILITIES:-}" \
-          SUMMARY_AUTOMATIC_RISK="${SUMMARY_AUTOMATIC_RISK:-}" \
-          SUMMARY_RISK_MANUAL="${SUMMARY_RISK_MANUAL:-}" \
+          SUMMARY_AUTOMATIC_AUTOAPPROVE="${SUMMARY_AUTOMATIC_AUTOAPPROVE:-}" \
+          SUMMARY_AUTOAPPROVE_MANUAL="${SUMMARY_AUTOAPPROVE_MANUAL:-}" \
           SUMMARY_RUN_REASON="${SUMMARY_RUN_REASON:-}" \
           SUMMARY_RUN_CODE_REVIEW="${SUMMARY_RUN_CODE_REVIEW:-}" \
           SUMMARY_REVIEW_HEAD_SHA="${SUMMARY_REVIEW_HEAD_SHA:-}" \
@@ -2187,14 +2236,14 @@ runs:
           SUMMARY_PASS1_SESSION_ID="${SUMMARY_PASS1_SESSION_ID:-}" \
           SUMMARY_VALIDATOR_CONCLUSION="${SUMMARY_VALIDATOR_CONCLUSION:-}" \
           SUMMARY_VALIDATOR_SESSION_ID="${SUMMARY_VALIDATOR_SESSION_ID:-}" \
-          SUMMARY_RISK_BEGIN_ACTION="${SUMMARY_RISK_BEGIN_ACTION:-}" \
-          SUMMARY_RISK_OUTCOME="${SUMMARY_RISK_OUTCOME:-}" \
-          SUMMARY_RISK_HEAD_SHA="${SUMMARY_RISK_HEAD_SHA:-}" \
-          SUMMARY_RISK_BASE_SHA="${SUMMARY_RISK_BASE_SHA:-}" \
-          SUMMARY_RISK_SESSION_MODE="${SUMMARY_RISK_SESSION_MODE:-}" \
-          SUMMARY_RISK_DRY_RUN="${SUMMARY_RISK_DRY_RUN:-}" \
-          RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
-          RISK_SUMMARY_META_PATH="${RISK_SUMMARY_META_PATH:-}" \
+          SUMMARY_AUTOAPPROVE_BEGIN_ACTION="${SUMMARY_AUTOAPPROVE_BEGIN_ACTION:-}" \
+          SUMMARY_AUTOAPPROVE_OUTCOME="${SUMMARY_AUTOAPPROVE_OUTCOME:-}" \
+          SUMMARY_AUTOAPPROVE_HEAD_SHA="${SUMMARY_AUTOAPPROVE_HEAD_SHA:-}" \
+          SUMMARY_AUTOAPPROVE_BASE_SHA="${SUMMARY_AUTOAPPROVE_BASE_SHA:-}" \
+          SUMMARY_AUTOAPPROVE_SESSION_MODE="${SUMMARY_AUTOAPPROVE_SESSION_MODE:-}" \
+          SUMMARY_AUTOAPPROVE_DRY_RUN="${SUMMARY_AUTOAPPROVE_DRY_RUN:-}" \
+          AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
+          AUTOAPPROVE_SUMMARY_META_PATH="${AUTOAPPROVE_SUMMARY_META_PATH:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
           || echo "::warning::Run summary exited non-zero (non-fatal)"
       env:
@@ -2216,13 +2265,13 @@ runs:
         GITHUB_EVENT_ACTION: ${{ github.event.action }}
         GITHUB_RUN_ID: ${{ github.run_id }}
         GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        SUMMARY_PR_NUMBER: ${{ steps.risk_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
-        SUMMARY_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha || steps.prepare.outputs.review_head_sha || github.event.pull_request.head.sha || '' }}
-        SUMMARY_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
+        SUMMARY_PR_NUMBER: ${{ steps.autoapprove_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.autoapprove_pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        SUMMARY_HEAD_SHA: ${{ steps.autoapprove_begin.outputs.head_sha || steps.prepare.outputs.review_head_sha || github.event.pull_request.head.sha || '' }}
+        SUMMARY_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
         SUMMARY_RUN_INPUT: ${{ inputs.run }}
         SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
-        SUMMARY_AUTOMATIC_RISK: ${{ inputs.automatic_risk_assessment == 'true' || inputs.risk_assessment == 'true' }}
-        SUMMARY_RISK_MANUAL: ${{ steps.prepare.outputs.risk_manual == 'true' || inputs.risk_manual == 'true' }}
+        SUMMARY_AUTOMATIC_AUTOAPPROVE: ${{ inputs.automatic_autoapprove == 'true' || inputs.automatic_risk_assessment == 'true' || inputs.risk_assessment == 'true' }}
+        SUMMARY_AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' || inputs.autoapprove_manual == 'true' || inputs.risk_manual == 'true' }}
         SUMMARY_RUN_REASON: ${{ steps.prepare.outputs.run_reason }}
         SUMMARY_RUN_CODE_REVIEW: ${{ steps.prepare.outputs.run_code_review }}
         SUMMARY_REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
@@ -2236,11 +2285,11 @@ runs:
         SUMMARY_PASS1_SESSION_ID: ${{ steps.droid.outputs.session_id }}
         SUMMARY_VALIDATOR_CONCLUSION: ${{ steps.droid_validator.outputs.conclusion }}
         SUMMARY_VALIDATOR_SESSION_ID: ${{ steps.droid_validator.outputs.session_id }}
-        SUMMARY_RISK_BEGIN_ACTION: ${{ steps.risk_begin.outputs.action }}
-        SUMMARY_RISK_OUTCOME: ${{ steps.risk_settle.outputs.outcome || steps.risk_begin.outputs.outcome }}
-        SUMMARY_RISK_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha }}
-        SUMMARY_RISK_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha }}
-        SUMMARY_RISK_SESSION_MODE: ${{ steps.risk_assess.outputs.risk_session_mode }}
-        SUMMARY_RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
-        RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
+        SUMMARY_AUTOAPPROVE_BEGIN_ACTION: ${{ steps.autoapprove_begin.outputs.action }}
+        SUMMARY_AUTOAPPROVE_OUTCOME: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
+        SUMMARY_AUTOAPPROVE_HEAD_SHA: ${{ steps.autoapprove_begin.outputs.head_sha }}
+        SUMMARY_AUTOAPPROVE_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha }}
+        SUMMARY_AUTOAPPROVE_SESSION_MODE: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
+        SUMMARY_AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run == 'true' || inputs.risk_dry_run == 'true' }}
+        AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        AUTOAPPROVE_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
