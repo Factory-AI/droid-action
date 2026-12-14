@@ -61,6 +61,9 @@ outputs:
   conclusion:
     description: "Execution status of Droid Exec ('success' or 'failure')"
     value: ${{ steps.run_droid.outputs.conclusion }}
+  error_code:
+    description: "Structured error code when Droid Exec fails (empty on success or uncategorized failure)"
+    value: ${{ steps.run_droid.outputs.error_code }}
 
 runs:
   using: "composite"

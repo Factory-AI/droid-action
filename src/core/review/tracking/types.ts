@@ -1,3 +1,5 @@
+import type { ReviewErrorCode } from "../render/error-codes";
+
 /**
  * Shared shapes for sticky review-tracking comments/notes.
  *
@@ -61,6 +63,8 @@ export interface ReviewTrackingFields {
   jobUrl?: string | null;
   triggerUsername?: string | null;
   errorDetails?: string | null;
+  /** Structured Droid CLI failure code; selects the friendly failure copy. */
+  errorCode?: ReviewErrorCode | null;
   securityReviewRan?: boolean;
   telemetry?: ReviewTrackingTelemetry | null;
   review?: ReviewPostOutcome | null;

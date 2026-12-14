@@ -444,7 +444,32 @@ describe("azure-devops-prepare", () => {
     expect(content).toContain(
       "azure-devops-prepare failed with token [REDACTED]",
     );
+    expect(content).toContain(
+      "An unexpected error stopped the review. Check the job details, then re-run the pipeline to retry.",
+    );
     expect(content).not.toContain(SERVICES_ENV.SYSTEM_ACCESSTOKEN);
+  });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const fake = fakeAdo();
+    const env = envFor();
+    await prepare(deps(env, fake));
+    const dir = path.dirname(env.DROID_PROMPT_FILE!);
+    fs.writeFileSync(
+      path.join(dir, "pass1-output.jsonl"),
+      '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+    );
+    const errorFile = path.join(dir, "droid-error.txt");
+    fs.writeFileSync(errorFile, "droid exec pass 1 (candidates) failed\n");
+    const body = await updateTracking({
+      env: { ...env, DROID_SUCCESS: "false", DROID_ERROR_FILE: errorFile },
+      fetch: fake.fetch,
+    });
+    expect(body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    );
+    expect(body).toContain("droid exec pass 1 (candidates) failed");
+    expect(body).not.toContain("@droid");
   });
 
   it("never publishes an error file the passes swapped for a symlink", async () => {

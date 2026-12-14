@@ -5,6 +5,7 @@ import type {
   ReviewFinding,
   ReviewSummaryData,
 } from "../validated/types";
+import type { ReviewErrorCode } from "./error-codes";
 
 export type BadgeMode = "image" | "emoji" | "text";
 export type RenderOptions = {
@@ -51,6 +52,7 @@ export type ReviewRenderInput = RenderOptions & {
   previousBody?: string;
   previousHead?: string;
   error?: string;
+  errorCode?: ReviewErrorCode;
   skipReason?: string;
   /** A run notice, such as the model-policy fallback. */
   notice?: string;
