@@ -1,4 +1,5 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
+import type { ReviewErrorCode } from "./error-codes";
 import type { RenderOptions, ReviewRenderInput } from "./types";
 import { isDroppableStateFinding } from "../state-retention";
 import { redactSecrets } from "./helpers";
@@ -12,6 +13,8 @@ const SUGGESTION_NOTICE =
   "The suggested replacement was omitted because it exceeds the output limit. No partial suggestion was posted; verify and apply the complete fix in the source.";
 
 export class ReviewOutputBudgetError extends Error {
+  readonly errorCode: ReviewErrorCode = "output_too_large";
+
   constructor() {
     super(
       "The review's essential finding identities and state exceed the output limit; no truncated state was published.",

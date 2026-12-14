@@ -151,11 +151,9 @@ The full action runs the same steps after its review when
     automatic_risk_assessment: true
 ```
 
-Its `run` input chooses, per event, whether the step reviews, assesses or
-both; an `@droid risk` comment there, or a dispatch with `risk_pr_number`,
-runs a manual assessment. The root README's "Risk assessment and run
-modes" section has the table. `risk_assessment` is the deprecated name of
-`automatic_risk_assessment`.
+Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `risk`); naming `risk` explicitly enables risk assessment without requiring `automatic_risk_assessment: true`. An `@droid risk` comment, or a dispatch with `risk_pr_number`, runs a manual assessment. The root README's "Risk assessment and run modes" section has the table. `risk_assessment` is the deprecated name of `automatic_risk_assessment`.
+
+When a full (non-incremental) code review posts on the current pull request head and the review and risk CLI versions match, the judge forks the Pass 2 validator session (`risk_session_mode: auto`, the default) and falls back to a fresh standalone session if forking fails or versions differ. Set `risk_session_mode: standalone` to always start a fresh judge session.
 
 The assessment starts once the review's steps have ended and its GitHub App
 token is revoked. The review's model session has run with the pull request
@@ -165,19 +163,21 @@ neither changed; nothing is run from the action's checkout or found on
 `PATH`. It still runs when the review failed, and Factory is told
 how the review ended: `success`, `failure`, or `skipped` when the step
 reviewed nothing, as on a `workflow_dispatch` that only asks for an
-assessment, a run with the review turned off, or a draft. A cancelled run assesses nothing. On a comment left on a pull
+assessment, a run with the review turned off, or a draft. A cancelled run assesses nothing and is reported to Factory as
+cancelled. On a comment left on a pull
 request, that pull request is the one assessed.
 
 The inputs are this sub-action's with a `risk_` prefix: `risk_pr_number`,
 `risk_api_base_url`, `risk_judge_api_base_url`, `risk_dry_run`,
-`risk_manual`. They apply whatever `automatic_risk_assessment` says: turning
-automatic runs off still leaves manual ones, which use them too.
-`factory_api_key` is shared with the review unless
-`risk_factory_api_key` is set, which only the risk steps use (for a
-`risk_api_base_url` that does not accept the review's key). There
-is no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs are
-`risk_action`, `risk_outcome` and `risk_head_sha`. Everything else on this
-page applies unchanged.
+`risk_manual`, plus `risk_session_mode` (`auto` or `standalone`). They apply
+whatever `automatic_risk_assessment` says: turning automatic runs off still
+leaves manual ones, which use them too. `factory_api_key` is shared with the
+review unless `risk_factory_api_key` is set, which only the risk steps use
+(for a `risk_api_base_url` that does not accept the review's key). There is
+no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs
+are `run_capabilities`, `risk_action`, `risk_outcome`, `risk_head_sha`,
+`risk_session_mode`, and `run_output_path`. Everything else on this page
+applies unchanged.
 
 The pull request is taken from the `pull_request` event, from the pull
 request of a `workflow_run` event, or from `pr_number`.
@@ -269,7 +269,10 @@ token minted for it, never with the job's workflow token.
 ## When no verdict is produced
 
 The assess step always leaves a result, and the settle step always reports
-it unless the run was cancelled. A failed result carries one short reason,
+it. A cancelled run is reported as a failure with the reason `cancelled`,
+whatever the judge left, so it never approves; Factory publishes nothing for
+it once the pull request has moved to a newer commit or a newer run holds
+the head. A failed result carries one short reason,
 for example `github_token_missing`, `evidence_git_failed`,
 `checkout_credentials_persisted`, `judge_timeout`, `judge_exec_failed`,
 `invalid_pr_risk_verdict`, `runner_died` or `unexpected`. The job log names

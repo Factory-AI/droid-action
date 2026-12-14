@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
+import { parsePositiveInt } from "../../core/risk/plan";
 import {
   CommitShaSchema,
   RISK_RUNNER,
@@ -65,6 +66,15 @@ export function riskPlanPath(env: NodeJS.ProcessEnv = process.env): string {
 export function riskResultPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.RISK_RESULT_PATH?.trim() || join(workDir(env), "result.json");
 }
+
+export function riskSummaryMetaPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return (
+    env.RISK_SUMMARY_META_PATH?.trim() ||
+    join(dirname(riskResultPath(env)), "summary-meta.json")
+  );
+}
 export async function readEvent(path: string | undefined): Promise<unknown> {
   if (!path) return {};
   try {
@@ -104,13 +114,14 @@ export function resolveTarget(
   let match = candidates[0];
   let pr = match?.number;
   if (explicit) {
-    if (!/^[1-9][0-9]*$/.test(explicit)) {
+    const parsedPr = parsePositiveInt(explicit);
+    if (parsedPr === undefined) {
       throw new RiskError(
         "invalid_pr_number",
         "pr_number must be a positive integer",
       );
     }
-    pr = Number(explicit);
+    pr = parsedPr;
     match = candidates.find((candidate) => candidate.number === pr);
   }
   if (pr === undefined) return undefined;

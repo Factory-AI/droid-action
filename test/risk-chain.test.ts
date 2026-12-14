@@ -227,9 +227,12 @@ describe("risk steps, begin to settle", () => {
     });
     expect(outputs).toEqual({
       action: "judge",
+      pr_number: "123",
       head_sha: headSha,
+      base_sha: baseSha,
       lease_token: "lease-1",
       outcome: "approve",
+      risk_session_mode: "standalone",
     });
     expect(failed).toEqual([]);
   }, 30_000);
@@ -285,4 +288,68 @@ describe("risk steps, begin to settle", () => {
       JSON.parse(await readFile(String(env.RISK_RESULT_PATH), "utf8")),
     ).toEqual({ result: { status: "failed", reason: "plan_unreadable" } });
   });
+
+  it("forks an eligible review session in action mode and fails closed when comparison metadata is missing", async () => {
+    const validatorSessionId = "sess_pass2_chain_12345";
+    const summaryMetaPath = join(dir, "pr-risk", "summary-meta.json");
+    const argsLog = join(dir, "droid-args.log");
+    const recordingDroid = join(dir, "droid-recording");
+    await writeFile(
+      recordingDroid,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi
+printf '%s\n' "$*" >> ${JSON.stringify(argsLog)}
+cat <<'JSON'
+${execSummary(validVerdict)}
+JSON
+`,
+      { mode: 0o755 },
+    );
+    beginAnswer = { action: "judge", ...assignment() };
+
+    await runSteps(
+      jobEnv({
+        DROID_BIN: recordingDroid,
+        RISK_SUMMARY_META_PATH: summaryMetaPath,
+        RISK_RESUME_SESSION_ID: validatorSessionId,
+        REVIEW_PR_NUMBER: "123",
+        REVIEW_HEAD_SHA: headSha,
+        REVIEW_BASE_SHA: baseSha,
+        REVIEW_CLI_VERSION: "9.9.9",
+        REVIEW_CLI_CUSTOM: "false",
+        RISK_SESSION_MODE: "auto",
+      }),
+    );
+
+    expect(outputs.risk_session_mode).toBe("in_session");
+    expect(JSON.parse(await readFile(summaryMetaPath, "utf8"))).toEqual({
+      resumedFromSessionId: validatorSessionId,
+      fallbackReason: null,
+    });
+    expect(await readFile(argsLog, "utf8")).toContain(
+      `--fork ${validatorSessionId}`,
+    );
+
+    // Omitting REVIEW_PR_NUMBER must fail closed to standalone.
+    outputs = {};
+    await writeFile(argsLog, "");
+    await runSteps(
+      jobEnv({
+        DROID_BIN: recordingDroid,
+        RISK_SUMMARY_META_PATH: summaryMetaPath,
+        RISK_RESUME_SESSION_ID: validatorSessionId,
+        REVIEW_HEAD_SHA: headSha,
+        REVIEW_BASE_SHA: baseSha,
+        REVIEW_CLI_VERSION: "9.9.9",
+        RISK_SESSION_MODE: "auto",
+      }),
+    );
+
+    expect(outputs.risk_session_mode).toBe("standalone");
+    expect(JSON.parse(await readFile(summaryMetaPath, "utf8"))).toEqual({
+      resumedFromSessionId: null,
+      fallbackReason: "comparison_mismatch",
+    });
+    expect(await readFile(argsLog, "utf8")).not.toContain("--fork");
+  }, 30_000);
 });

@@ -76,6 +76,38 @@ describe("rerunCitedChecks", () => {
     await rm(judgeRoot, { recursive: true, force: true });
   });
 
+  const incrementalEvidence = (changedPaths: readonly string[]) => {
+    const base = evidenceAt(judgeRoot);
+    const evidenceDir = join(judgeRoot, "evidence");
+    return {
+      ...base,
+      incremental: {
+        interdiffPath: join(evidenceDir, "inter.diff"),
+        priorDiffPath: join(evidenceDir, "prior.diff"),
+        focusPath: join(evidenceDir, "focus.json"),
+        focus: {
+          priorHeadSha: "0".repeat(40),
+          baseMoved: false,
+          paths: changedPaths.map((path) => ({
+            path,
+            change: "changed" as const,
+            upstreamTouched: false,
+            symbols: [],
+            contractLines: 0,
+            importers: [],
+            namedInPrior: false,
+          })),
+          testsToRerun: [],
+          totals: {
+            paths: changedPaths.length,
+            interdiffLines: 1,
+            contractLines: 0,
+          },
+        },
+      },
+    };
+  };
+
   const run = (
     checks: { command: string; exitCode: number; covers: string[] }[],
     overrides: { checkTimeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
@@ -83,9 +115,8 @@ describe("rerunCitedChecks", () => {
     rerunCitedChecks({
       repoDir: checkoutDir,
       headSha,
-      evidence: evidenceAt(judgeRoot),
+      evidence: incrementalEvidence(["app.ts"]),
       checks,
-      changedPaths: ["app.ts"],
       env: { PATH: process.env.PATH, HOME: process.env.HOME },
       ...overrides,
     });
@@ -201,9 +232,8 @@ describe("rerunCitedChecks", () => {
     const runs = await rerunCitedChecks({
       repoDir: checkoutDir,
       headSha: "d".repeat(40),
-      evidence: evidenceAt(judgeRoot),
+      evidence: incrementalEvidence(["app.ts"]),
       checks: [{ command: "true", exitCode: 0, covers: ["app.ts"] }],
-      changedPaths: ["app.ts"],
       env: { PATH: process.env.PATH },
     });
     expect(runs).toEqual([

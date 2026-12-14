@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { pickEnv } from "../../utils/env";
 import {
   redactDeep,
   secretValuesFromEnv,
@@ -21,14 +18,17 @@ import type { PrRiskVerdict } from "./verdict";
 import {
   RiskError,
   failureReason,
+  parseDroidSessionId,
   type PrRiskEvidenceWorkspace,
+  type ReviewSessionHandoff,
   type RiskIncremental,
   type RiskJudgeAttempt,
+  type RiskJudgeSession,
+  type RiskJudgeSessionOutcome,
   type RiskPlan,
+  type RiskSessionModeInput,
   type RiskSettleResult,
 } from "./types";
-
-const execFileAsync = promisify(execFile);
 
 export type AssessPullRequestOptions = {
   plan: RiskPlan;
@@ -45,15 +45,73 @@ export type AssessPullRequestOptions = {
   /** Overrides the API host of the judge session only. */
   judgeApiBaseUrl?: string;
   droidBinary?: string;
+  /** Resolved session mode for the primary judgment; defaults to standalone. */
+  session?: RiskJudgeSession;
   env?: NodeJS.ProcessEnv;
   executeDroid?: RunPrRiskJudgeOptions["executeDroid"];
 };
 
-/** What one assessment leaves to settle. */
-type RiskAssessment = {
+/** What one assessment leaves to settle, plus primary judge session metadata. */
+export type RiskAssessment = {
   result: RiskSettleResult;
   shadow?: RiskSettleResult;
+  session?: RiskJudgeSessionOutcome;
 };
+
+/**
+ * Resolves whether the primary judgment should fork a review validator session
+ * or run standalone, failing closed on mode, incremental, PR/head/base
+ * comparison, custom CLI, or CLI version skew.
+ */
+export function resolveRiskJudgeSession({
+  plan,
+  mode,
+  reviewSession,
+  riskCliVersion,
+}: {
+  plan: RiskPlan;
+  mode?: RiskSessionModeInput;
+  reviewSession?: ReviewSessionHandoff;
+  riskCliVersion?: string;
+}): RiskJudgeSession {
+  if (mode === "standalone") {
+    return { mode: "standalone", fallbackReason: "mode_standalone" };
+  }
+  const candidate = reviewSession
+    ? parseDroidSessionId(reviewSession.sessionId)
+    : undefined;
+  if (!reviewSession || !candidate) {
+    return { mode: "standalone" };
+  }
+  if (plan.incremental && plan.incremental.mode !== "shadow") {
+    return { mode: "standalone", fallbackReason: "incremental_judge" };
+  }
+  if (
+    reviewSession.pr !== plan.pr ||
+    reviewSession.headSha?.trim() !== plan.headSha ||
+    reviewSession.baseSha?.trim() !== plan.baseSha
+  ) {
+    console.warn(
+      "Skipping in-session risk judge fork because reviewed PR or comparison differs from the risk assignment; running standalone.",
+    );
+    return { mode: "standalone", fallbackReason: "comparison_mismatch" };
+  }
+  if (reviewSession.cliCustom) {
+    console.warn(
+      "Skipping in-session risk judge fork because review used a custom Droid CLI; running standalone.",
+    );
+    return { mode: "standalone", fallbackReason: "cli_version_skew" };
+  }
+  const reviewVersion = reviewSession.cliVersion?.trim() ?? "";
+  const riskVersion = riskCliVersion?.trim() ?? "";
+  if (!reviewVersion || !riskVersion || reviewVersion !== riskVersion) {
+    console.warn(
+      `Skipping in-session risk judge fork due to CLI version skew (review=${reviewVersion || "unknown"}, risk=${riskVersion || "unknown"}); running standalone.`,
+    );
+    return { mode: "standalone", fallbackReason: "cli_version_skew" };
+  }
+  return { mode: "fork", sessionId: candidate };
+}
 
 /**
  * Judges the planned head and returns what to settle. Never throws: a run
@@ -70,20 +128,27 @@ export async function assessPullRequest(
   const { plan } = options;
   const shadowed =
     plan.incremental?.mode === "shadow" ? plan.incremental : undefined;
-  const primary = await prepareJudgment(
-    options,
-    shadowed ? undefined : plan.incremental,
-  );
+  const primaryIncremental = shadowed ? undefined : plan.incremental;
+  const primary = await prepareJudgment(options, primaryIncremental);
   // Prepared one after the other: both fetch into the same checkout.
   const shadow =
     shadowed && "prepared" in primary
       ? await prepareJudgment(options, shadowed)
       : undefined;
-  const [result, shadowResult] = await Promise.all([
-    finishJudgment(options, primary),
+  const primarySession: RiskJudgeSession | undefined =
+    primaryIncremental && options.session?.mode === "fork"
+      ? { mode: "standalone", fallbackReason: "incremental_judge" }
+      : options.session;
+  const [primaryOutcome, shadowOutcome] = await Promise.all([
+    finishJudgment(options, primary, primarySession),
+    // Shadow re-checks always run standalone and never overwrite primary session metadata.
     shadow ? finishJudgment(options, shadow) : undefined,
   ]);
-  return { result, ...(shadowResult ? { shadow: shadowResult } : {}) };
+  return {
+    result: primaryOutcome.result,
+    ...(shadowOutcome ? { shadow: shadowOutcome.result } : {}),
+    ...(primaryOutcome.session ? { session: primaryOutcome.session } : {}),
+  };
 }
 
 type PreparedJudgment = Awaited<
@@ -158,11 +223,13 @@ async function removeWorkspace(
 async function finishJudgment(
   options: AssessPullRequestOptions,
   start: JudgmentStart,
-): Promise<RiskSettleResult> {
+  session?: RiskJudgeSession,
+): Promise<{ result: RiskSettleResult; session?: RiskJudgeSessionOutcome }> {
   const { plan } = options;
   const env = options.env ?? process.env;
   const attempts: RiskJudgeAttempt[] = [];
   const { startedAt } = start;
+  let sessionOutcome: RiskJudgeSessionOutcome | undefined;
   try {
     if ("failure" in start) throw start.failure;
     const { snapshot, evidence, incrementalFallback, token, incremental } =
@@ -183,6 +250,10 @@ async function finishJudgment(
           env,
         ),
         droidBinary: options.droidBinary,
+        session,
+        onSessionOutcome: (outcome) => {
+          sessionOutcome = outcome;
+        },
         executeDroid: options.executeDroid,
         onAttempt: (attempt) => {
           const now = Date.now();
@@ -209,36 +280,36 @@ async function finishJudgment(
               headSha: plan.headSha,
               evidence,
               checks: verdict.checks,
-              changedPaths: evidence.incremental.focus.paths.map(
-                ({ path }) => path,
-              ),
               env,
             })
           : undefined;
       return {
-        status: "judged",
-        baseSha: plan.baseSha,
-        judgeSha256:
-          evidence.incremental && incremental?.judgeSha256
-            ? incremental.judgeSha256
-            : plan.judge.sha256,
-        snapshotHash: evidence.snapshotHash,
-        guidelinesBlobSha: evidence.guidelinesBlobSha,
-        listedFiles: snapshot.files.length,
-        attempts: [first, ...rest],
-        durationMs: Date.now() - startedAt,
-        verdict: redactVerdict(verdict, { ...env, GH_TOKEN: token }),
-        ...(incremental
-          ? {
-              mode: evidence.incremental ? "incremental" : "full",
-              priorHeadSha: incremental.priorHeadSha,
-              ...(incremental.priorAssessmentId
-                ? { priorAssessmentId: incremental.priorAssessmentId }
-                : {}),
-              ...(incrementalFallback ? { incrementalFallback } : {}),
-            }
-          : {}),
-        ...(checkRuns ? { checkRuns } : {}),
+        result: {
+          status: "judged",
+          baseSha: plan.baseSha,
+          judgeSha256:
+            evidence.incremental && incremental?.judgeSha256
+              ? incremental.judgeSha256
+              : plan.judge.sha256,
+          snapshotHash: evidence.snapshotHash,
+          guidelinesBlobSha: evidence.guidelinesBlobSha,
+          listedFiles: snapshot.files.length,
+          attempts: [first, ...rest],
+          durationMs: Date.now() - startedAt,
+          verdict: redactVerdict(verdict, { ...env, GH_TOKEN: token }),
+          ...(incremental
+            ? {
+                mode: evidence.incremental ? "incremental" : "full",
+                priorHeadSha: incremental.priorHeadSha,
+                ...(incremental.priorAssessmentId
+                  ? { priorAssessmentId: incremental.priorAssessmentId }
+                  : {}),
+                ...(incrementalFallback ? { incrementalFallback } : {}),
+              }
+            : {}),
+          ...(checkRuns ? { checkRuns } : {}),
+        },
+        ...(sessionOutcome ? { session: sessionOutcome } : {}),
       };
     } finally {
       await removeWorkspace(evidence);
@@ -249,10 +320,13 @@ async function finishJudgment(
       `PR risk assessment failed (${reason}): ${describeFailure(error)}`,
     );
     return {
-      status: "failed",
-      reason,
-      ...(attempts.length > 0 ? { attempts } : {}),
-      durationMs: Date.now() - startedAt,
+      result: {
+        status: "failed",
+        reason,
+        ...(attempts.length > 0 ? { attempts } : {}),
+        durationMs: Date.now() - startedAt,
+      },
+      ...(sessionOutcome ? { session: sessionOutcome } : {}),
     };
   }
 }
@@ -273,20 +347,4 @@ function redactVerdict(
       redactDeep(value, secrets),
     ]),
   );
-}
-
-/** The installed CLI's version, or undefined when it cannot be asked. */
-export async function readDroidCliVersion(
-  droidBinary = "droid",
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(droidBinary, ["--version"], {
-      timeout: 15_000,
-      env: pickEnv(env, ["PATH", "HOME"]),
-    });
-    return stdout.trim().split("\n")[0]?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }

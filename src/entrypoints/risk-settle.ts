@@ -3,8 +3,8 @@
 /**
  * Last step of the risk action: reports the judged head and what came of it
  * to Factory, which decides the outcome and publishes it on the pull request.
- * A run that left no result is reported too, so the head is marked
- * unavailable rather than left with a stale answer.
+ * A run that left no result, or was cancelled, is reported too, so the head
+ * is marked unavailable rather than left with a stale answer.
  */
 
 import * as core from "@actions/core";
@@ -25,9 +25,14 @@ export const RISK_UNREPORTED_WARNING_TITLE =
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const plan = await readRiskPlan(riskPlanPath(env));
+  // A cancelled run never reports a verdict, even one the judge finished
+  // before the cancellation: the run was told to stop, so it cannot approve.
+  const cancelled = env.RISK_JOB_STATUS?.trim().toLowerCase() === "cancelled";
   const request = buildSettleRequest(
     plan,
-    await readRiskResult(riskResultPath(env)),
+    cancelled
+      ? { result: { status: "failed", reason: "cancelled" } }
+      : await readRiskResult(riskResultPath(env)),
     env.RISK_LEASE_TOKEN?.trim() || undefined,
   );
   const response = await settleRisk(request, {

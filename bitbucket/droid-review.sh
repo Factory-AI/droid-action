@@ -140,6 +140,9 @@ if [ -n "${ORG_GUIDELINES_SOURCE:-}" ]; then
 fi
 
 cd "$WORK_DIR" || fail "cannot cd into $WORK_DIR"
+# Entrypoints run from the action checkout and read the pull request's
+# checkout from here.
+export DROID_WORK_DIR="$PWD"
 
 # ---- Prepare --------------------------------------------------------------
 bun_run "$DROID_ACTION_DIR/src/entrypoints/bitbucket-prepare.ts" ||
