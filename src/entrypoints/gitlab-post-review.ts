@@ -56,6 +56,7 @@ import {
   discussionFinding,
   findingFromState,
   loadReviewMemory,
+  recoveredDiscussionState,
   resolveFixedDiscussions,
   stateFinding,
   warnCapability,
@@ -553,6 +554,11 @@ async function run(): Promise<void> {
     discussions = await client.listDiscussions(projectId, mrIid);
   } catch (error) {
     warnCapability("discussion state", error);
+    // A dropped closed record comes back only from its discussion.
+    if (previous.closedDropped)
+      throw new Error(
+        "gitlab-post-review: Droid could not list the MR discussions, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
+      );
   }
   // Recover a completed inline post after an interrupted run even if its
   // final summary/state write never happened. Only actual owned notes count.
@@ -587,7 +593,7 @@ async function run(): Promise<void> {
     previous.findings.push(
       stateFinding({
         ...candidate,
-        state: owned.note.resolved ? "dismissed" : "open",
+        state: recoveredDiscussionState(discussion, owned.note, memory.user.id),
         threadId: discussion.id,
         threadUrl: `${mr.web_url}#note_${owned.note.id}`,
       }),

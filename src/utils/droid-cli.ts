@@ -1,0 +1,26 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { pickEnv } from "./env";
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Best-effort restricted version probe for a Droid CLI binary.
+ * Runs with only PATH and HOME so review and risk compare one canonical probe.
+ */
+export async function readDroidCliVersion(
+  droidBinary = "droid",
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  const restrictedEnv = pickEnv(env, ["PATH", "HOME"]);
+  if (!restrictedEnv.PATH) restrictedEnv.PATH = "/usr/bin:/bin";
+  try {
+    const { stdout } = await execFileAsync(droidBinary, ["--version"], {
+      timeout: 15_000,
+      env: restrictedEnv,
+    });
+    return stdout.trim().split("\n")[0]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
