@@ -37,7 +37,7 @@ function createOctokitStub() {
       pulls: {
         listReviewComments: async (...args: any[]) => {
           calls.listReview.push(args);
-          return { data: [{ id: 2 }] };
+          return { data: [{ id: 2, user: { id: 32, login: "reader" } }] };
         },
         createReview: async (...args: any[]) => {
           calls.createReview.push(args);
@@ -74,7 +74,7 @@ function createOctokitStub() {
       issues: {
         listComments: async (...args: any[]) => {
           calls.listIssue.push(args);
-          return { data: [{ id: 1 }] };
+          return { data: [{ id: 1, user: { id: 31, login: "writer" } }] };
         },
         deleteComment: async (...args: any[]) => {
           calls.deleteIssue.push(args);
@@ -131,6 +131,14 @@ function createOctokitStub() {
 describe("github-pr-server helpers", () => {
   it("lists review and issue comments", async () => {
     const { client, calls } = createOctokitStub();
+    client.rest.repos = {
+      getCollaboratorPermissionLevel: async ({ username }) => ({
+        data: {
+          permission: username === "writer" ? "write" : "read",
+          user: { id: username === "writer" ? 31 : 32, login: username },
+        },
+      }),
+    };
 
     const result = await listReviewAndIssueComments({
       owner: "owner",
@@ -152,8 +160,66 @@ describe("github-pr-server helpers", () => {
       pull_number: 42,
       per_page: 50,
     });
-    expect(result.issueComments).toEqual([{ id: 1 }]);
-    expect(result.reviewComments).toEqual([{ id: 2 }]);
+    expect(result.issueComments).toEqual([
+      { id: 1, user: { id: 31, login: "writer" } },
+    ]);
+    expect(result.reviewComments).toEqual([]);
+  });
+
+  it("keeps one page per collection and refreshes permissions across list calls", async () => {
+    const { client, calls } = createOctokitStub();
+    const user = { id: 30, login: "writer" };
+    const checks: string[] = [];
+    let permission = "write";
+    client.rest.repos = {
+      getCollaboratorPermissionLevel: async ({ username }) => {
+        checks.push(username);
+        return { data: { user, permission } };
+      },
+    };
+    client.rest.issues.listComments = async (args) => (
+      calls.listIssue.push([args]),
+      {
+        data: [{ user, body: "verified issue" }],
+      }
+    );
+    client.rest.pulls.listReviewComments = async (args) => (
+      calls.listReview.push([args]),
+      {
+        data: [{ user, body: "verified inline" }],
+      }
+    );
+    const options = {
+      owner: "owner",
+      repo: "repo",
+      prNumber: 42,
+      octokit: client,
+      perPage: 1,
+    };
+    expect(await listReviewAndIssueComments(options)).toEqual({
+      issueComments: [{ user, body: "verified issue" }],
+      reviewComments: [{ user, body: "verified inline" }],
+    });
+    permission = "triage";
+    expect(await listReviewAndIssueComments(options)).toEqual({
+      issueComments: [],
+      reviewComments: [],
+    });
+    expect(checks).toEqual(["writer", "writer"]);
+    expect(calls.listIssue).toHaveLength(2);
+    expect(calls.listReview).toHaveLength(2);
+    expect(calls.listIssue[0][0]).toEqual({
+      owner: "owner",
+      repo: "repo",
+      issue_number: 42,
+      per_page: 1,
+    });
+    expect(calls.listReview[0][0]).toEqual({
+      owner: "owner",
+      repo: "repo",
+      pull_number: 42,
+      per_page: 1,
+    });
   });
 
   it("submits review with comments", async () => {

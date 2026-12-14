@@ -25,7 +25,11 @@ describe("generateFillPrompt", () => {
   it("includes gh CLI procedure and submission guidance", () => {
     const context = createBaseContext();
 
-    const prompt = generateFillPrompt(context);
+    const prompt = generateFillPrompt(
+      context,
+      undefined,
+      "/tmp/verified-fill.json",
+    );
 
     expect(prompt).toContain("Procedure:");
     expect(prompt).toContain(
@@ -33,6 +37,8 @@ describe("generateFillPrompt", () => {
     );
     expect(prompt).toContain("gh pr diff 42 --repo test-owner/test-repo");
     expect(prompt).toContain("github_pr___update_pr_description");
+    expect(prompt).toContain("/tmp/verified-fill.json");
+    expect(prompt).not.toContain("--json comments,reviews");
     expect(prompt).toContain("Do not proceed if required commands fail");
   });
 

@@ -30,7 +30,7 @@ import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   buildTrackingCommentBody,
-  resolveTrackingOwner,
+  resolvePrepareIdentities,
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
 import {
@@ -201,11 +201,13 @@ export async function run(
   if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
 
   const threads = await client.listThreads(pullRequestId);
+  const { trackingOwnerId, postingAccountId } =
+    await resolvePrepareIdentities(client);
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
     threads,
-    ownerId: await resolveTrackingOwner(client),
+    ownerId: trackingOwnerId,
     body: buildTrackingCommentBody({
       state: "running",
       pipelineUrl: ctx.build.url,
@@ -248,6 +250,7 @@ export async function run(
     git,
     pr,
     threads,
+    postingAccountId,
     range,
     outDir,
   });

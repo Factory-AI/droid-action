@@ -248,7 +248,7 @@ describe("full action risk steps before the judge", () => {
     });
   }
 
-  it("lets a dry run without OIDC read with the workflow token, running nothing", async () => {
+  it("gives a dry run without OIDC no token of the job's, running nothing", async () => {
     const work = await mkdtemp(join(dir, "work-"));
     const outputPath = join(work, "output");
     await writeFile(outputPath, "");
@@ -258,10 +258,8 @@ describe("full action risk steps before the judge", () => {
       GITHUB_OUTPUT: outputPath,
     });
 
-    expect(result.exit).toBe(0);
-    expect(await readFile(outputPath, "utf8")).toBe(
-      "use_workflow_token=true\n",
-    );
+    expect(result.exit).toBe(1);
+    expect(await readFile(outputPath, "utf8")).toBe("");
     expect(await exists(sentinel)).toBe(false);
   });
 

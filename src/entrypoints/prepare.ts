@@ -23,6 +23,7 @@ import { initializeReviewConfig } from "../prepare/review-config";
 import {
   freezeReviewRuntime,
   RISK_RUNTIME_KINDS,
+  RUN_SUMMARY_RUNTIME_KINDS,
 } from "../prepare/review-runtime";
 import {
   acknowledgeRiskRequest,
@@ -30,6 +31,7 @@ import {
   publishRunPlan,
   readRiskRunInputs,
   replyRiskNeedsIdToken,
+  riskEnabledForInputs,
   riskRuntimeNeeded,
   warnRiskSkippedForWorkflow,
   type RiskRunInputs,
@@ -49,21 +51,47 @@ export async function run() {
     // authorization failure, a missing trigger, or a preparation error.
     await freezeReviewRuntime();
     riskInputs = readRiskRunInputs();
+    // Freeze the optional full-action run_summary publisher in isolation so a
+    // summary-only build/write failure never blocks mandatory review setup.
+    if (riskInputs.available) {
+      try {
+        await freezeReviewRuntime(RUN_SUMMARY_RUNTIME_KINDS);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        core.warning(
+          `Could not freeze optional run_summary publisher (non-fatal): ${message}`,
+        );
+      }
+    }
     // The risk steps run after the review's model session, so their scripts
     // are frozen with the review's.
     if (riskRuntimeNeeded(riskInputs, context.eventName)) {
       await freezeReviewRuntime(RISK_RUNTIME_KINDS);
     }
 
+    const plannedRun = planRun(context, riskInputs);
+    if (plannedRun.riskManual && !isEntityContext(context)) {
+      // A dispatch's risk request reviews nothing, has no actor to check and
+      // no comment to answer, and the risk steps mint their own token. So
+      // none is minted here.
+      publishRunPlan(plannedRun);
+      runPlanPublished = true;
+      core.setOutput("contains_trigger", "false");
+      console.log("This run does not review, skipping the review steps");
+      return;
+    }
+
     // Only the full action narrows its token. The prepare sub-action hands the
     // token to the caller's later steps, which may push or merge with it.
-    const plannedRun = planRun(context, riskInputs);
     const githubToken = await setupGitHubToken(
       process.env.SCOPE_APP_TOKEN === "true"
         ? appTokenPermissionsFor(context)
         : undefined,
       {
         onWorkflowValidationSkip: () => warnRiskSkippedForWorkflow(plannedRun),
+        // With risk assessment on, the catch below publishes the run plan
+        // before it fails the step.
+        throwOnFailure: riskEnabledForInputs(riskInputs),
       },
     );
     core.setOutput("github_token", githubToken);
@@ -111,6 +139,16 @@ export async function run() {
     }
     if (plan.review === "manual") {
       context.inputs.manualReview = true;
+      // run: all / review,risk reviews a pull request event whatever automatic_review
+      // says. Running it as the automatic review gives it that review's
+      // trigger, run type and handling of a description's old commands.
+      if (
+        context.eventName === "pull_request" &&
+        !context.inputs.automaticReview &&
+        !context.inputs.automaticSecurityReview
+      ) {
+        context.inputs.automaticReview = true;
+      }
     }
 
     // Check trigger conditions

@@ -117,6 +117,7 @@ export async function prepareSecurityReviewMode({
     githubToken,
     headRevision,
     incrementalBaseSha: lifecycle.incrementalBaseSha,
+    priorSummary: lifecycle,
   });
 
   const artifactSkip = (await readReviewLifecycle())?.skipReason;

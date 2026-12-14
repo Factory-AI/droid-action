@@ -140,9 +140,27 @@ export function findTrackingThread(
 export async function resolveTrackingOwner(
   client: AzureDevopsClient,
 ): Promise<string | null> {
+  const identities = await resolveTrackingIdentity(async () => ({
+    trackingOwnerId: await client.getAuthenticatedUserId(),
+  }));
+  return identities?.trackingOwnerId ?? null;
+}
+
+export async function resolvePrepareIdentities(client: AzureDevopsClient) {
+  return (
+    (await resolveTrackingIdentity(() => client.getPostingIdentities())) ?? {
+      trackingOwnerId: null,
+      postingAccountId: null,
+    }
+  );
+}
+
+async function resolveTrackingIdentity<
+  T extends { trackingOwnerId: string | null },
+>(read: () => Promise<T>): Promise<T | null> {
   try {
-    const id = await client.getAuthenticatedUserId();
-    if (id) return id;
+    const identities = await read();
+    if (identities.trackingOwnerId) return identities;
     console.warn(
       "Azure DevOps did not report the authenticated identity; a new tracking thread will be created.",
     );

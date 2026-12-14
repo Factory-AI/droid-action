@@ -3,7 +3,7 @@
  * prompts read from disk:
  *
  *   - mr.diff               : concatenated unified diff for every changed file
- *   - existing_comments.json : array of notes already on the MR (system+human)
+ *   - existing_comments.json : MR notes from active writers or this token's user
  *   - mr_description.txt    : MR title + description
  *
  * These mirror the artifacts the GitHub Action precomputes
@@ -18,6 +18,7 @@ import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
 import type { GitlabClient } from "../api/client";
 import type { GitlabMr, GitlabMrChanges, GitlabNote } from "../types";
+import { gitlabNoteForModel, GitlabNoteTrust } from "./note-trust";
 
 export type GitlabReviewArtifactPaths = ReviewArtifactPaths;
 
@@ -35,6 +36,7 @@ export type ComputeReviewArtifactsOptions = {
   mr?: GitlabMr;
   changes?: GitlabMrChanges;
   notes?: GitlabNote[];
+  noteTrust?: GitlabNoteTrust;
 };
 
 function patchPath(value: string): string {
@@ -84,17 +86,19 @@ export async function computeReviewArtifacts(
 ): Promise<GitlabReviewArtifacts> {
   const { client, projectId, mrIid, outDir } = opts;
 
-  const [mr, changes, notes] = await Promise.all([
+  const [mr, changes, rawNotes] = await Promise.all([
     opts.mr ?? client.getMr(projectId, mrIid),
     opts.changes ?? client.getMrChanges(projectId, mrIid),
     opts.notes ?? client.listNotes(projectId, mrIid),
   ]);
+  const noteTrust = opts.noteTrust ?? new GitlabNoteTrust(client, projectId);
+  const notes = await noteTrust.filter(rawNotes);
 
   const paths = await writeReviewArtifacts(
     outDir,
     {
       diff: buildDiffContent(changes),
-      comments: notes,
+      comments: notes.map(gitlabNoteForModel),
       description: buildDescriptionContent(mr),
     },
     {
