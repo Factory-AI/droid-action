@@ -147,10 +147,12 @@ function readJudgeModelSelection(settings: Record<string, unknown>): {
  * schema codes and paths only: other Zod messages can echo rejected model
  * values, which are untrusted pull request content.
  */
+type JudgeContract = { incremental: boolean; verdictField?: RiskVerdictField };
+
 function parsePrRiskJudgeOutput(
   stdout: string,
   scores: RiskScoreRanges,
-  contract: { incremental: boolean; verdictField?: RiskVerdictField },
+  contract: JudgeContract,
 ): PrRiskJudgeParse {
   let summary: z.infer<typeof execSummarySchema>;
   try {
@@ -266,7 +268,7 @@ async function executePrRiskDroid(
 function buildStrictRetrySection(
   retryFeedback: readonly string[],
   scores: RiskScoreRanges,
-  contract: { incremental: boolean; verdictField?: RiskVerdictField },
+  contract: JudgeContract,
 ): string {
   return [
     "## Strict retry",
@@ -280,6 +282,233 @@ function buildStrictRetrySection(
     "Do not invent evidence or change a judgment to satisfy the contract; restate the same verdict in the required shape.",
     "",
   ].join("\n");
+}
+
+function appendStrictRetry(
+  skill: string,
+  retryFeedback: readonly string[],
+  scores: RiskScoreRanges,
+  contract: JudgeContract,
+): string {
+  return [
+    skill.trimEnd(),
+    "",
+    buildStrictRetrySection(retryFeedback, scores, contract),
+  ].join("\n");
+}
+
+function toJudgeAttempt(parsed: PrRiskJudgeParse): RiskJudgeAttempt {
+  return {
+    ...(parsed.sessionId ? { sessionId: parsed.sessionId } : {}),
+    valid: parsed.verdict !== undefined,
+    ...(parsed.verdict === undefined
+      ? {
+          invalidReason: parsed.invalidReason,
+          ...(parsed.invalidPaths ? { invalidPaths: parsed.invalidPaths } : {}),
+          ...(parsed.invalidCodes ? { invalidCodes: parsed.invalidCodes } : {}),
+          retryFeedback: parsed.retryFeedback,
+        }
+      : {}),
+  };
+}
+
+function buildJudgeArgs(
+  settingsPath: string,
+  judge: RiskJudge,
+  rootDir: string,
+  prefixArgs: readonly string[],
+  promptArgs: readonly string[],
+): string[] {
+  return [
+    "--settings",
+    settingsPath,
+    "exec",
+    ...prefixArgs,
+    // Exec ends the session outright on any command above its autonomy
+    // level, so the level has to cover everything a verification does
+    // (installs, builds, test runs). High still refuses destructive commands.
+    "--auto",
+    "high",
+    "--disable-builtin-skills",
+    "--tag",
+    RISK_SESSION_TAG,
+    "--only-tools",
+    judge.enabledTools.join(","),
+    "--output-format",
+    "json",
+    "--cwd",
+    rootDir,
+    ...promptArgs,
+  ];
+}
+
+async function runJudgeAttempt(
+  args: readonly string[],
+  options: RunPrRiskJudgeOptions,
+  contract: JudgeContract,
+): Promise<PrRiskJudgeParse> {
+  const parsed = parsePrRiskJudgeOutput(
+    await executePrRiskDroid(args, options),
+    options.judge.scores,
+    contract,
+  );
+  options.onAttempt?.(toJudgeAttempt(parsed));
+  return parsed;
+}
+
+type JudgeRunContext = {
+  options: RunPrRiskJudgeOptions;
+  contract: JudgeContract;
+  skill: string;
+  settingsPath: string;
+};
+
+async function runStandaloneJudge(
+  ctx: JudgeRunContext,
+  outcome: RiskJudgeSessionOutcome,
+): Promise<PrRiskVerdict> {
+  const { options, contract, skill, settingsPath } = ctx;
+  const { judge, evidence } = options;
+  const standaloneArgs = buildJudgeArgs(
+    settingsPath,
+    judge,
+    evidence.rootDir,
+    [],
+    [`/${RISK_JUDGE_SKILL_NAME}`],
+  );
+  const runSkill = async (skillText: string): Promise<PrRiskJudgeParse> => {
+    await writePrRiskSkill(evidence, skillText);
+    return runJudgeAttempt(standaloneArgs, options, contract);
+  };
+
+  try {
+    const first = await runSkill(skill);
+    if (first.verdict) return first.verdict;
+
+    const retry = await runSkill(
+      appendStrictRetry(skill, first.retryFeedback, judge.scores, contract),
+    );
+    if (retry.verdict) return retry.verdict;
+    throw new RiskError(
+      "invalid_pr_risk_verdict",
+      "PR risk judge produced no valid verdict",
+    );
+  } finally {
+    options.onSessionOutcome?.(outcome);
+  }
+}
+
+/**
+ * Attempts the judgment by forking an eligible Pass 2 validator session.
+ * Returns `null` when the fork or its in-session retry fails to execute,
+ * signalling the caller to fall back to a fresh standalone session.
+ */
+async function runForkedJudge(
+  ctx: JudgeRunContext,
+  forkSessionId: string,
+): Promise<PrRiskVerdict | null> {
+  const { options, contract, skill, settingsPath } = ctx;
+  const { judge, evidence } = options;
+  const skillPath = await writePrRiskSkill(evidence, skill);
+  const modelSelection = readJudgeModelSelection(judge.settings);
+  const inSessionOutcome: RiskJudgeSessionOutcome = {
+    sessionMode: "in_session",
+    resumedFromSessionId: forkSessionId,
+    fallbackReason: null,
+  };
+  const sessionArgs = (
+    sessionFlag: "--fork" | "-s",
+    sessionId: string,
+    promptFilePath: string,
+  ): string[] =>
+    buildJudgeArgs(
+      settingsPath,
+      judge,
+      evidence.rootDir,
+      [
+        sessionFlag,
+        sessionId,
+        ...(modelSelection.model ? ["--model", modelSelection.model] : []),
+        ...(modelSelection.reasoningEffort
+          ? ["--reasoning-effort", modelSelection.reasoningEffort]
+          : []),
+      ],
+      ["-f", promptFilePath],
+    );
+
+  const invoke = async (
+    args: readonly string[],
+    phase: "fork" | "retry",
+  ): Promise<PrRiskJudgeParse | null> => {
+    let parsed: PrRiskJudgeParse;
+    try {
+      parsed = await runJudgeAttempt(args, options, contract);
+    } catch (error) {
+      if (error instanceof RiskError && error.reason === "judge_exec_failed") {
+        options.onAttempt?.({
+          valid: false,
+          invalidReason: "exec_error",
+          retryFeedback: [error.message],
+        });
+        console.warn(
+          `In-session risk judge ${phase} failed (${error.message}); falling back to standalone judge.`,
+        );
+        return null;
+      }
+      // A timeout consumed the full budget (and any other error is unexpected);
+      // do not double-run standalone.
+      options.onSessionOutcome?.(inSessionOutcome);
+      throw error;
+    }
+    if (!parsed.verdict && parsed.invalidReason === "exec_error") {
+      console.warn(
+        `In-session risk judge ${phase} ended with exec_error; falling back to standalone judge.`,
+      );
+      return null;
+    }
+    return parsed;
+  };
+
+  const first = await invoke(
+    sessionArgs("--fork", forkSessionId, skillPath),
+    "fork",
+  );
+  if (!first) return null;
+  if (first.verdict) {
+    options.onSessionOutcome?.(inSessionOutcome);
+    return first.verdict;
+  }
+
+  // Schema or no_json on the forked turn: run 1 strict retry in-session.
+  // When Attempt 1 yielded a forked session ID, continue that session with
+  // `-s <forkedSessionId>` so the model sees its own prior turn; otherwise
+  // re-fork from the validator session with the full skill + retry contract.
+  let retryArgs: string[];
+  const forkedSessionId = parseDroidSessionId(first.sessionId);
+  if (forkedSessionId) {
+    const retryPromptPath = join(dirname(skillPath), "RETRY.md");
+    await writeFile(
+      retryPromptPath,
+      buildStrictRetrySection(first.retryFeedback, judge.scores, contract),
+      "utf8",
+    );
+    retryArgs = sessionArgs("-s", forkedSessionId, retryPromptPath);
+  } else {
+    const retrySkillPath = await writePrRiskSkill(
+      evidence,
+      appendStrictRetry(skill, first.retryFeedback, judge.scores, contract),
+    );
+    retryArgs = sessionArgs("--fork", forkSessionId, retrySkillPath);
+  }
+
+  const retry = await invoke(retryArgs, "retry");
+  if (!retry) return null;
+  options.onSessionOutcome?.(inSessionOutcome);
+  if (retry.verdict) return retry.verdict;
+  throw new RiskError(
+    "invalid_pr_risk_verdict",
+    "PR risk judge produced no valid verdict",
+  );
 }
 
 /**
@@ -300,121 +529,16 @@ export async function runPrRiskJudge(
   // Only a judge shown the prior verdict answers as a re-check.
   const incremental =
     options.incremental !== undefined && evidence.incremental !== undefined;
-  const contract = { incremental, verdictField: judge.verdictField };
-  const skill = renderPrRiskSkill(
-    judge.skill,
-    snapshot,
-    evidence,
-    options.incremental,
-  );
-  const settingsPath = await writePrRiskSettings(evidence, judge.settings);
-  const policyArgs = [
-    // Exec ends the session outright on any command above its autonomy
-    // level, so the level has to cover everything a verification does
-    // (installs, builds, test runs). High still refuses destructive commands.
-    "--auto",
-    "high",
-    "--disable-builtin-skills",
-    "--tag",
-    RISK_SESSION_TAG,
-    "--only-tools",
-    judge.enabledTools.join(","),
-    "--output-format",
-    "json",
-    "--cwd",
-    evidence.rootDir,
-  ];
-  const buildJudgeArgs = (
-    prefixArgs: readonly string[],
-    promptArgs: readonly string[],
-  ): string[] => [
-    "--settings",
-    settingsPath,
-    "exec",
-    ...prefixArgs,
-    ...policyArgs,
-    ...promptArgs,
-  ];
-  const standaloneArgs = buildJudgeArgs([], [`/${RISK_JUDGE_SKILL_NAME}`]);
-
-  const modelSelection = readJudgeModelSelection(judge.settings);
-  const buildSessionArgs = (
-    sessionFlag: "--fork" | "-s",
-    sessionId: string,
-    promptFilePath: string,
-  ): string[] =>
-    buildJudgeArgs(
-      [
-        sessionFlag,
-        sessionId,
-        ...(modelSelection.model ? ["--model", modelSelection.model] : []),
-        ...(modelSelection.reasoningEffort
-          ? ["--reasoning-effort", modelSelection.reasoningEffort]
-          : []),
-      ],
-      ["-f", promptFilePath],
-    );
-
-  const recordAttempt = (parsed: PrRiskJudgeParse): PrRiskJudgeParse => {
-    options.onAttempt?.({
-      ...(parsed.sessionId ? { sessionId: parsed.sessionId } : {}),
-      valid: parsed.verdict !== undefined,
-      ...(parsed.verdict === undefined
-        ? {
-            invalidReason: parsed.invalidReason,
-            ...(parsed.invalidPaths
-              ? { invalidPaths: parsed.invalidPaths }
-              : {}),
-            ...(parsed.invalidCodes
-              ? { invalidCodes: parsed.invalidCodes }
-              : {}),
-            retryFeedback: parsed.retryFeedback,
-          }
-        : {}),
-    });
-    return parsed;
-  };
-
-  const recordExecFailureAttempt = (message: string): void => {
-    options.onAttempt?.({
-      valid: false,
-      invalidReason: "exec_error",
-      retryFeedback: [message],
-    });
-  };
-
-  const runStandalone = async (
-    outcome: RiskJudgeSessionOutcome,
-  ): Promise<PrRiskVerdict> => {
-    const attempt = async (skillText: string): Promise<PrRiskJudgeParse> => {
-      await writePrRiskSkill(evidence, skillText);
-      const parsed = parsePrRiskJudgeOutput(
-        await executePrRiskDroid(standaloneArgs, options),
-        judge.scores,
-        contract,
-      );
-      return recordAttempt(parsed);
-    };
-
-    try {
-      const first = await attempt(skill);
-      if (first.verdict) return first.verdict;
-
-      const retry = await attempt(
-        [
-          skill.trimEnd(),
-          "",
-          buildStrictRetrySection(first.retryFeedback, judge.scores, contract),
-        ].join("\n"),
-      );
-      if (retry.verdict) return retry.verdict;
-      throw new RiskError(
-        "invalid_pr_risk_verdict",
-        "PR risk judge produced no valid verdict",
-      );
-    } finally {
-      options.onSessionOutcome?.(outcome);
-    }
+  const ctx: JudgeRunContext = {
+    options,
+    contract: { incremental, verdictField: judge.verdictField },
+    skill: renderPrRiskSkill(
+      judge.skill,
+      snapshot,
+      evidence,
+      options.incremental,
+    ),
+    settingsPath: await writePrRiskSettings(evidence, judge.settings),
   };
 
   const forkSessionId =
@@ -423,7 +547,7 @@ export async function runPrRiskJudge(
       : undefined;
 
   if (!forkSessionId) {
-    return runStandalone({
+    return runStandaloneJudge(ctx, {
       sessionMode: "standalone",
       resumedFromSessionId: null,
       fallbackReason:
@@ -433,108 +557,11 @@ export async function runPrRiskJudge(
     });
   }
 
-  // Attempt in-session fork of the Pass 2 validator session first.
-  const skillPath = await writePrRiskSkill(evidence, skill);
-  const inSessionOutcome: RiskJudgeSessionOutcome = {
-    sessionMode: "in_session",
-    resumedFromSessionId: forkSessionId,
-    fallbackReason: null,
-  };
-  const standaloneFallbackOutcome: RiskJudgeSessionOutcome = {
+  const verdict = await runForkedJudge(ctx, forkSessionId);
+  if (verdict) return verdict;
+  return runStandaloneJudge(ctx, {
     sessionMode: "standalone_fallback",
     resumedFromSessionId: null,
     fallbackReason: "fork_failed",
-  };
-  const runSessionInvocation = async (
-    args: readonly string[],
-    phaseLabel: string,
-  ): Promise<
-    { kind: "parsed"; parsed: PrRiskJudgeParse } | { kind: "fallback" }
-  > => {
-    let parsed: PrRiskJudgeParse;
-    try {
-      parsed = recordAttempt(
-        parsePrRiskJudgeOutput(
-          await executePrRiskDroid(args, options),
-          judge.scores,
-          contract,
-        ),
-      );
-    } catch (error) {
-      // A timeout consumed the full budget; do not double-run standalone.
-      if (error instanceof RiskError && error.reason === "judge_timeout") {
-        options.onSessionOutcome?.(inSessionOutcome);
-        throw error;
-      }
-      if (error instanceof RiskError && error.reason === "judge_exec_failed") {
-        recordExecFailureAttempt(error.message);
-        console.warn(
-          `In-session risk judge ${phaseLabel} failed (${error.message}); falling back to standalone judge.`,
-        );
-        return { kind: "fallback" };
-      }
-      options.onSessionOutcome?.(inSessionOutcome);
-      throw error;
-    }
-    if (!parsed.verdict && parsed.invalidReason === "exec_error") {
-      console.warn(
-        `In-session risk judge ${phaseLabel} ended with exec_error; falling back to standalone judge.`,
-      );
-      return { kind: "fallback" };
-    }
-    return { kind: "parsed", parsed };
-  };
-
-  const firstAttempt = await runSessionInvocation(
-    buildSessionArgs("--fork", forkSessionId, skillPath),
-    "fork",
-  );
-  if (firstAttempt.kind === "fallback") {
-    return runStandalone(standaloneFallbackOutcome);
-  }
-  const firstFork = firstAttempt.parsed;
-  if (firstFork.verdict) {
-    options.onSessionOutcome?.(inSessionOutcome);
-    return firstFork.verdict;
-  }
-
-  // Schema or no_json on the forked turn: run 1 strict retry in-session.
-  // When Attempt 1 yielded a forked session ID, continue that session with
-  // `-s <forkedSessionId>` so the model sees its own prior turn; otherwise
-  // re-fork from the validator session with the full skill + retry contract.
-  const retryFeedback = firstFork.retryFeedback ?? [
-    "<root>: return exactly one JSON object",
-  ];
-  let retryArgs: string[];
-  const forkedSessionId = parseDroidSessionId(firstFork.sessionId);
-  if (forkedSessionId) {
-    const retryPromptPath = join(dirname(skillPath), "RETRY.md");
-    await writeFile(
-      retryPromptPath,
-      buildStrictRetrySection(retryFeedback, judge.scores, contract),
-      "utf8",
-    );
-    retryArgs = buildSessionArgs("-s", forkedSessionId, retryPromptPath);
-  } else {
-    const retrySkillPath = await writePrRiskSkill(
-      evidence,
-      [
-        skill.trimEnd(),
-        "",
-        buildStrictRetrySection(retryFeedback, judge.scores, contract),
-      ].join("\n"),
-    );
-    retryArgs = buildSessionArgs("--fork", forkSessionId, retrySkillPath);
-  }
-
-  const retryAttempt = await runSessionInvocation(retryArgs, "retry");
-  if (retryAttempt.kind === "fallback") {
-    return runStandalone(standaloneFallbackOutcome);
-  }
-  options.onSessionOutcome?.(inSessionOutcome);
-  if (retryAttempt.parsed.verdict) return retryAttempt.parsed.verdict;
-  throw new RiskError(
-    "invalid_pr_risk_verdict",
-    "PR risk judge produced no valid verdict",
-  );
+  });
 }
