@@ -458,6 +458,55 @@ describe("assessPullRequest", () => {
     expect(shadow).not.toHaveProperty("checkRuns");
   });
 
+  it("runs cited checks again for an enforced judge whose verdictField is omitted", async () => {
+    const checks = [
+      {
+        command: "grep -q never evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+      {
+        command: "grep -q next evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+    ];
+    const { verdict: _dropped, ...verdictWithoutBool } = validVerdict;
+    const assess = (mode: "enforce" | "shadow") =>
+      assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          judge: { ...judge, verdictField: "omitted" },
+          incremental: {
+            mode,
+            reason: "eligible",
+            priorHeadSha: baseSha,
+            priorBaseSha: baseSha,
+            prior: { verdict: true, brief: "- Prior.", details: "Prior." },
+          },
+        }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        env,
+        executeDroid: async () =>
+          execSummary({ ...verdictWithoutBool, checks }),
+      });
+
+    const { result: enforced } = await assess("enforce");
+    expect(enforced).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      checkRuns: [
+        { index: 0, outcome: "ran", exitCode: 1 },
+        { index: 1, outcome: "ran", exitCode: 0 },
+      ],
+    });
+    const { shadow } = await assess("shadow");
+    expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
+    expect(shadow).not.toHaveProperty("checkRuns");
+  });
+
   it("judges a shadowed plan afresh and runs the re-check alongside in its own workspace", async () => {
     const skills: string[] = [];
     const cwds = new Set<string>();

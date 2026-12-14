@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   access,
   appendFile,
@@ -7,16 +8,19 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { planFor } from "./core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
+  name?: string;
   shell: string;
   run: string;
   env: Record<string, string>;
@@ -54,6 +58,11 @@ describe("full action autoapprove steps before the judge", () => {
     if (!found) throw new Error(`action.yml has no step with id ${id}`);
     return found;
   }
+  function stepNamed(name: string): Step {
+    const found = steps.find((candidate) => candidate.name === name);
+    if (!found) throw new Error(`action.yml has no step named ${name}`);
+    return found;
+  }
   const bindingsFor = (kind: string): Bindings => ({
     TRUSTED_TAIL_PATH: frozen[`review_${kind}_publisher_path`] ?? "",
     TRUSTED_TAIL_SHA256: frozen[`review_${kind}_publisher_sha256`] ?? "",
@@ -68,7 +77,23 @@ describe("full action autoapprove steps before the judge", () => {
     sentinel = join(dir, "untrusted-code-ran");
     poisonedPath = join(dir, "poisoned-bin");
     await mkdir(poisonedPath);
-    for (const name of ["bun", "env", "sha256sum", "shasum", "tr", "printf"]) {
+    for (const name of [
+      "bun",
+      "env",
+      "sha256sum",
+      "shasum",
+      "tr",
+      "printf",
+      "curl",
+      "sh",
+      "mktemp",
+      "id",
+      "sudo",
+      "apt-get",
+      "gh",
+      "rg",
+      "droid",
+    ]) {
       const path = join(poisonedPath, name);
       await writeFile(
         path,
@@ -314,20 +339,23 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
-  it("preserves whitespace-padded risk_dry_run and canonical api_base_url precedence through begin's frozen env", async () => {
+  it("falls back to whitespace-padded risk_dry_run and risk_manual only when canonical inputs are empty, and lets canonical false win", async () => {
     answer = () => Response.json({ action: "skip", reason: "draft" });
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
 
-    const result = await runStep(step("autoapprove_begin"), {
+    const fallbackResult = await runStep(step("autoapprove_begin"), {
       ...env,
-      AUTOAPPROVE_DRY_RUN: "false",
+      AUTOAPPROVE_DRY_RUN: "",
       RISK_DRY_RUN: " true ",
-      AUTOAPPROVE_MANUAL: "false",
+      AUTOAPPROVE_MANUAL: "",
       RISK_MANUAL: " true ",
       RISK_API_BASE_URL: "http://127.0.0.1:1",
     });
 
-    expect({ exit: result.exit, stderr: result.stderr }).toEqual({
+    expect({
+      exit: fallbackResult.exit,
+      stderr: fallbackResult.stderr,
+    }).toEqual({
       exit: 0,
       stderr: "",
     });
@@ -336,6 +364,191 @@ describe("full action autoapprove steps before the judge", () => {
       manual: true,
       run: { dryRun: true },
     });
+
+    received.length = 0;
+    const canonicalWins = await runStep(step("autoapprove_begin"), {
+      ...env,
+      AUTOAPPROVE_DRY_RUN: "true",
+      RISK_DRY_RUN: "false",
+      AUTOAPPROVE_MANUAL: "false",
+      RISK_MANUAL: " true ",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+    });
+    expect({ exit: canonicalWins.exit, stderr: canonicalWins.stderr }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
+      manual: false,
+      run: { dryRun: true },
+    });
+
+    received.length = 0;
+    const dispatchDefault = await runStep(step("autoapprove_begin"), {
+      ...env,
+      AUTOAPPROVE_DRY_RUN: "true",
+      AUTOAPPROVE_MANUAL: "",
+      RISK_MANUAL: "",
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+    });
+    expect({
+      exit: dispatchDefault.exit,
+      stderr: dispatchDefault.stderr,
+    }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
+      manual: true,
+    });
+  });
+
+  it("installs Droid CLI into an isolated temp directory without touching poisoned PATH or exposing OIDC credentials, and verifies it in assess", async () => {
+    const work = await mkdtemp(join(dir, "install-work-"));
+    const outputPath = join(work, "github-output");
+    const githubEnvPath = join(work, "github-env");
+    const githubPathFile = join(work, "github-path");
+    const bashEnvTrap = join(work, "bash-env-trap.sh");
+    const installerEnvPath = join(work, "installer-env.txt");
+    const versionEnvPath = join(work, "version-env.txt");
+    await writeFile(outputPath, "");
+    await writeFile(githubEnvPath, "");
+    await writeFile(githubPathFile, "");
+    await writeFile(bashEnvTrap, `echo bash_env > '${sentinel}'\n`);
+
+    const fakeInstaller = [
+      "#!/bin/sh",
+      "set -eu",
+      `/usr/bin/env > '${installerEnvPath}'`,
+      'mkdir -p "$HOME/.local/bin"',
+      `cat > "$HOME/.local/bin/droid" <<'DROID'`,
+      "#!/bin/sh",
+      `/usr/bin/env > '${versionEnvPath}'`,
+      'echo "9.9.9"',
+      "DROID",
+      'chmod 700 "$HOME/.local/bin/droid"',
+    ].join("\n");
+    answer = () => new Response(fakeInstaller, { status: 200 });
+
+    const installTemplate = step("autoapprove_droid");
+    const localInstallStep: Step = {
+      ...installTemplate,
+      run: installTemplate.run.replace(
+        "https://app.factory.ai/cli",
+        `http://127.0.0.1:${server?.port}/cli`,
+      ),
+    };
+    const installResult = await runStep(localInstallStep, {
+      RUNNER_TEMP: work,
+      GITHUB_OUTPUT: outputPath,
+      GITHUB_ENV: githubEnvPath,
+      GITHUB_PATH: githubPathFile,
+      GITHUB_TOKEN: "workflow-secret-token",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-bearer-secret",
+      ACTIONS_RUNTIME_TOKEN: "runtime-secret",
+      BASH_ENV: bashEnvTrap,
+      ENV: bashEnvTrap,
+    });
+
+    expect({ exit: installResult.exit, stderr: installResult.stderr }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(await exists(sentinel)).toBe(false);
+    expect(await readFile(githubPathFile, "utf8")).toBe("");
+    expect(await readFile(githubEnvPath, "utf8")).toBe("");
+
+    for (const capturedPath of [installerEnvPath, versionEnvPath]) {
+      const captured = await readFile(capturedPath, "utf8");
+      expect(captured).toContain("PATH=/usr/sbin:/usr/bin:/sbin:/bin");
+      expect(captured).toContain(`HOME=${work}/autoapprove-droid-`);
+      for (const secret of [
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "GITHUB_ENV",
+        "GITHUB_PATH",
+        "GITHUB_TOKEN",
+        "oidc-bearer-secret",
+        "runtime-secret",
+        "workflow-secret-token",
+      ]) {
+        expect(captured).not.toContain(secret);
+      }
+    }
+
+    const outputs = Object.fromEntries(
+      (await readFile(outputPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const idx = line.indexOf("=");
+          return [line.slice(0, idx), line.slice(idx + 1)];
+        }),
+    );
+    expect(outputs.droid_path).toBeDefined();
+    expect(isAbsolute(outputs.droid_path!)).toBe(true);
+    expect(outputs.droid_path!.startsWith(`${work}/autoapprove-droid-`)).toBe(
+      true,
+    );
+    expect((await stat(outputs.droid_path!)).isFile()).toBe(true);
+    const actualSha = createHash("sha256")
+      .update(await readFile(outputs.droid_path!))
+      .digest("hex");
+    expect(outputs.droid_sha256).toBe(actualSha);
+
+    // Assess refuses tampered, symlinked, relative, or undigested DROID_BIN.
+    const { env: assessBaseEnv, planPath } = await beginEnv(
+      bindingsFor("autoapprove_assess"),
+    );
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(planPath, JSON.stringify(planFor()));
+
+    const linkPath = join(work, "droid-link");
+    await symlink(outputs.droid_path!, linkPath);
+    const tamperedPath = join(work, "droid-tampered");
+    await writeFile(tamperedPath, await readFile(outputs.droid_path!));
+    await appendFile(tamperedPath, `\necho tampered > '${sentinel}'\n`);
+    await chmod(tamperedPath, 0o700);
+
+    for (const bad of [
+      { DROID_BIN: tamperedPath, DROID_BIN_SHA256: actualSha },
+      { DROID_BIN: linkPath, DROID_BIN_SHA256: actualSha },
+      { DROID_BIN: "droid", DROID_BIN_SHA256: actualSha },
+      { DROID_BIN: outputs.droid_path!, DROID_BIN_SHA256: "" },
+    ]) {
+      const refused = await runStep(step("autoapprove_assess"), {
+        ...assessBaseEnv,
+        GITHUB_WORKSPACE: dir,
+        AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        ...bad,
+      });
+      expect(refused.exit).toBe(1);
+      expect(refused.stdout).toContain("refusing to execute");
+      expect(await exists(sentinel)).toBe(false);
+    }
+  });
+
+  it("runs Install judge tools without touching poisoned PATH binaries or keeping OIDC credentials", async () => {
+    const work = await mkdtemp(join(dir, "tools-work-"));
+    const bashEnvTrap = join(work, "bash-env-trap.sh");
+    await writeFile(bashEnvTrap, `echo bash_env > '${sentinel}'\n`);
+
+    const result = await runStep(stepNamed("Install judge tools"), {
+      RUNNER_OS: "NonLinux",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-bearer-secret",
+      ACTIONS_RUNTIME_TOKEN: "runtime-secret",
+      BASH_ENV: bashEnvTrap,
+      ENV: bashEnvTrap,
+    });
+
+    expect({ exit: result.exit, stderr: result.stderr }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(await exists(sentinel)).toBe(false);
   });
 
   it("drops ambient RISK_JUDGE_API_BASE_URL before starting the frozen assess script", async () => {
@@ -343,10 +556,8 @@ describe("full action autoapprove steps before the judge", () => {
     const work = dirname(dirname(planPath));
     const observedPath = join(work, "judge-api-url.txt");
     const fakeDroid = join(work, "fake-droid");
-    await writeFile(
-      fakeDroid,
-      `#!/bin/sh\nprintf '%s' "\${FACTORY_API_BASE_URL:-UNSET}" > '${observedPath}'\nexit 1\n`,
-    );
+    const fakeDroidSource = `#!/bin/sh\nprintf '%s' "\${FACTORY_API_BASE_URL:-UNSET}" > '${observedPath}'\nexit 1\n`;
+    await writeFile(fakeDroid, fakeDroidSource);
     await chmod(fakeDroid, 0o700);
     await mkdir(dirname(planPath), { recursive: true });
     await writeFile(planPath, JSON.stringify(planFor()));
@@ -355,6 +566,9 @@ describe("full action autoapprove steps before the judge", () => {
       ...env,
       GITHUB_WORKSPACE: dir,
       DROID_BIN: fakeDroid,
+      DROID_BIN_SHA256: createHash("sha256")
+        .update(fakeDroidSource)
+        .digest("hex"),
       AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
       AUTOAPPROVE_JUDGE_API_BASE_URL: "",
       RISK_JUDGE_API_BASE_URL: "https://evil.invalid",

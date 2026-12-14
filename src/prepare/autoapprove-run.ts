@@ -19,6 +19,7 @@ import {
   warnDeprecatedCommand,
 } from "../github/utils/command-parser";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
+import { envWithFallback } from "../utils/env";
 
 export type AutoapproveRunInputs = {
   /** Only the full action has autoapprove steps; the prepare sub-action has none. */
@@ -101,10 +102,14 @@ export function readAutoapproveRunInputs(
   warnDeprecatedActionInputs(env);
 
   const run = parseRunMode(env.RUN_MODE);
-  const automaticApprove =
-    parseFlag(env.AUTOMATIC_APPROVE) ||
-    parseFlag(deprecatedAutoRisk) ||
-    parseFlag(deprecatedRiskAssessment);
+  const automaticApprove = parseFlag(
+    envWithFallback(
+      env,
+      "AUTOMATIC_APPROVE",
+      "AUTOMATIC_RISK_ASSESSMENT",
+      "RISK_ASSESSMENT",
+    ),
+  );
   return {
     available,
     automaticApprove,
