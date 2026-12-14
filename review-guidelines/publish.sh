@@ -44,7 +44,7 @@ if contains_credential "${published[@]}"; then
   reject "The learned guidelines contain a credential."
 fi
 
-GH_TOKEN=$(github_token)
+GH_TOKEN=$(github_token '{"contents":"write","pull_requests":"write"}')
 if [ -z "$GH_TOKEN" ]; then
   echo "No GitHub token for this run, so the guidelines were not published."
   exit 0
