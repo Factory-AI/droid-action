@@ -1002,6 +1002,25 @@ describe("Bitbucket Cloud review steps", () => {
 });
 
 describe("Bitbucket Data Center review steps (Jenkins)", () => {
+  it("uses the created comment's author when the account lookup differs", async () => {
+    useDataCenter({
+      comments: [
+        { id: 7, body: "Previous review observation.", parentId: null },
+        { id: 8, body: "Thanks for reviewing.", parentId: null, author: "ada" },
+      ],
+      override: (req) =>
+        req.path === "/bitbucket/plugins/servlet/applinks/whoami"
+          ? new Response("other-account")
+          : undefined,
+    });
+
+    const state = await prepare(deps);
+    const comments = JSON.parse(await fs.readFile(state.commentsPath!, "utf8"));
+    expect(comments.map(({ body }: { body: string }) => body)).toEqual([
+      "Previous review observation.",
+    ]);
+  });
+
   it("reads the review guidelines from the target branch via the raw endpoint", async () => {
     const f = useDataCenter({ guidelines: "# Billing rules\n- Round VAT.\n" });
 

@@ -357,9 +357,9 @@ export async function run(
   } else {
     const created = await client.createComment(runningBody);
     trackingCommentId = created.id;
+    postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
     if (!currentUserId) {
-      postingAccountId = created.authorId;
       await deleteStaleTrackingComments(client, comments, created);
     }
   }
