@@ -10,8 +10,8 @@ import {
 import {
   CommitNotAvailableError,
   checkoutDetached,
-  createGitRunner,
 } from "../../src/azure-devops/git";
+import { createGitRunner } from "../../src/utils/git";
 import { buildUnifiedDiffIndex } from "../../src/core/review/validated/diff";
 import { createPrRepo, git, tempDir } from "./helpers";
 
@@ -30,6 +30,14 @@ describe("selectIteration", () => {
   it("picks the iteration matching the build's source commit", () => {
     const its = [iteration(2, "bbb"), iteration(1, "AAA"), iteration(3, "ccc")];
     expect(selectIteration(its, "aaa").id).toBe(1);
+  });
+  it("picks the latest iteration for a source commit, as after a retarget", () => {
+    const retargeted = {
+      ...iteration(4, "aaa"),
+      targetRefCommit: { commitId: "ddd" },
+    };
+    const its = [retargeted, iteration(2, "bbb"), iteration(1, "aaa")];
+    expect(selectIteration(its, "aaa")).toBe(retargeted);
   });
   it("falls back to the latest iteration when the build has no source commit", () => {
     const its = [iteration(2, "bbb"), iteration(3, "ccc"), iteration(1, "aaa")];
@@ -65,6 +73,7 @@ describe("resolveDiffRange + diff", () => {
         targetRefName: "refs/heads/main",
       },
       threads: [],
+      postingAccountId: null,
       range,
       outDir: out,
     });
@@ -111,33 +120,50 @@ describe("resolveDiffRange + diff", () => {
 });
 
 describe("flattenThreads", () => {
-  it("keeps human comments with their file position and drops system/deleted ones", () => {
-    const out = flattenThreads([
+  const ownerId = "41113706-4320-4083-9150-925feb93fc22";
+
+  it("drops all comments when the posting identity is not verified", () => {
+    const threads = [
       {
         id: 1,
-        status: "active",
-        threadContext: {
-          filePath: "/src/a.ts",
-          rightFileStart: { line: 4, offset: 1 },
-          rightFileEnd: { line: 6, offset: 1 },
-        },
-        comments: [
-          {
-            id: 1,
-            content: "Looks off",
-            author: { id: "u", displayName: "Bo" },
-            commentType: "text",
-            publishedDate: "2026-10-01T00:00:00Z",
+        comments: [{ id: 1, content: "Own finding", author: { id: ownerId } }],
+      },
+    ];
+    expect(flattenThreads(threads, null)).toEqual([]);
+    expect(flattenThreads(threads, "not-a-guid")).toEqual([]);
+    expect(threads[0]?.comments[0]?.content).toBe("Own finding");
+  });
+
+  it("keeps own comments with their file position and drops system/deleted ones", () => {
+    const out = flattenThreads(
+      [
+        {
+          id: 1,
+          status: "active",
+          threadContext: {
+            filePath: "/src/a.ts",
+            rightFileStart: { line: 4, offset: 1 },
+            rightFileEnd: { line: 6, offset: 1 },
           },
-          { id: 2, content: "gone", isDeleted: true },
-        ],
-      },
-      {
-        id: 2,
-        comments: [{ id: 1, content: "Ada voted 10", commentType: "system" }],
-      },
-      { id: 3, isDeleted: true, comments: [{ id: 1, content: "x" }] },
-    ]);
+          comments: [
+            {
+              id: 1,
+              content: "Looks off",
+              author: { id: ownerId.toUpperCase(), displayName: "Bo" },
+              commentType: "text",
+              publishedDate: "2026-10-01T00:00:00Z",
+            },
+            { id: 2, content: "gone", isDeleted: true },
+          ],
+        },
+        {
+          id: 2,
+          comments: [{ id: 1, content: "Ada voted 10", commentType: "system" }],
+        },
+        { id: 3, isDeleted: true, comments: [{ id: 1, content: "x" }] },
+      ],
+      ownerId,
+    );
     expect(out).toEqual([
       {
         threadId: 1,

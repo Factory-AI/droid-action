@@ -206,9 +206,9 @@ export async function updateReviewCheck(options: {
   text?: string;
   jobUrl?: string;
   warn: (message: string) => void;
-}): Promise<void> {
-  if (!options.checkId) return;
-  await optionalGitHubOperation(
+}): Promise<boolean> {
+  if (!options.checkId) return false;
+  const written = await optionalGitHubOperation(
     () =>
       options.octokit.rest.checks.update({
         owner: options.owner,
@@ -230,4 +230,5 @@ export async function updateReviewCheck(options: {
       }),
     options.warn,
   );
+  return written !== undefined;
 }

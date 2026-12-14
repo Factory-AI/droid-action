@@ -3,9 +3,11 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
 const WRITE_TOKEN = "ghs_write_token";
 const READ_TOKEN = "ghs_read_token";
 // lib/factory-run.sh's SESSION_FILE_MAX_BYTES.
@@ -66,6 +68,7 @@ case "$*" in
       review | skipped-review)
         out pr_number 7
         out review_head_sha "\${STUB_REVIEW_HEAD-${HEAD}}"
+        out review_base_sha "\${STUB_REVIEW_BASE-${BASE}}"
         out review_check_id 11
         out review_comment_id 22
         out droid_comment_id 22
@@ -395,6 +398,7 @@ describe("github/run-review.sh before", () => {
       expect(fs.readFileSync(file, "utf8")).not.toContain(WRITE_TOKEN);
     const state = fs.readFileSync(m.stateFile, "utf8");
     expect(state).toContain("REVIEW_CHECK_ID=11\n");
+    expect(state).toContain(`REVIEW_BASE_SHA=${BASE}\n`);
     expect(state).toContain('REVIEW_CONFIG_JSON={"review_depth":"shallow"}\n');
     expect(state).toContain("REVIEW_DEPTH=shallow\n");
     expect(
@@ -619,6 +623,8 @@ describe("github/run-review.sh validate", () => {
       INPUT_MCP_TOOLS: '{"mcpServers":{}}',
       TMPDIR: expect.stringContaining(m.tmp),
       GITHUB_OUTPUT: expect.any(String),
+      // The validator reads REVIEW.md from the PR's base, never its head.
+      FACTORY_REVIEW_BASE_REF: BASE,
     });
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.errorFile)).toBe(false);
@@ -636,6 +642,16 @@ describe("github/run-review.sh validate", () => {
     expect(after.status).toBe(0);
     expect(after.calls).toContain('validated={"version":1,"results":[]}');
     expect(after.calls).not.toContain("phase=finalize");
+  });
+
+  it("runs the validator with a base that never resolves when the PR has none", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_REVIEW_BASE: "" }).status).toBe(0);
+    const run = m.run("validate");
+    expect(run.status).toBe(0);
+    expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
+      UNRESOLVABLE_REVIEW_BASE_REF,
+    );
   });
 
   it.each([

@@ -5,6 +5,8 @@ export type RetryOptions = {
   initialDelayMs?: number;
   maxDelayMs?: number;
   backoffFactor?: number;
+  /** Let the caller report the final outcome without per-attempt logs. */
+  quiet?: boolean;
   /**
    * Decides whether a failed attempt is worth retrying. Returning false
    * rethrows the error immediately, skipping the backoff and any remaining
@@ -22,6 +24,7 @@ export async function retryWithBackoff<T>(
     initialDelayMs = 5000,
     maxDelayMs = 20000,
     backoffFactor = 2,
+    quiet = false,
     shouldRetry,
   } = options;
 
@@ -30,28 +33,29 @@ export async function retryWithBackoff<T>(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      console.log(`Attempt ${attempt} of ${maxAttempts}...`);
+      if (!quiet) console.log(`Attempt ${attempt} of ${maxAttempts}...`);
       return await operation();
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
-      console.error(
-        `Attempt ${attempt} failed:`,
-        redactCredentials(lastError.message),
-      );
+      if (!quiet)
+        console.error(
+          `Attempt ${attempt} failed:`,
+          redactCredentials(lastError.message),
+        );
 
       if (shouldRetry && !shouldRetry(lastError)) {
-        console.error("Error is not retryable; giving up");
+        if (!quiet) console.error("Error is not retryable; giving up");
         throw lastError;
       }
 
       if (attempt < maxAttempts) {
-        console.log(`Retrying in ${delayMs / 1000} seconds...`);
+        if (!quiet) console.log(`Retrying in ${delayMs / 1000} seconds...`);
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         delayMs = Math.min(delayMs * backoffFactor, maxDelayMs);
       }
     }
   }
 
-  console.error(`Operation failed after ${maxAttempts} attempts`);
+  if (!quiet) console.error(`Operation failed after ${maxAttempts} attempts`);
   throw lastError;
 }

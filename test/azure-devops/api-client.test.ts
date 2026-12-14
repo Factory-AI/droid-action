@@ -289,11 +289,71 @@ describe("AzureDevopsClient credential handling", () => {
 
   it("reads the authenticated identity from the unversioned connectionData endpoint", async () => {
     const fake = createFakeAdo();
+    const id = "9a3f0c2e-0000-4000-8000-00000000d01d";
     fake.on("GET", "/_apis/connectionData", () =>
-      json({ authenticatedUser: { id: "droid-identity" } }),
+      json({
+        authenticatedUser: { id: id.toUpperCase() },
+        authorizedUser: { id },
+      }),
     );
-    expect(await client(fake).getAuthenticatedUserId()).toBe("droid-identity");
+    expect(await client(fake).getPostingIdentities()).toEqual({
+      trackingOwnerId: id.toUpperCase(),
+      postingAccountId: id,
+    });
     expect(fake.requests[0]!.url).toBe(`${SERVICES}_apis/connectionData`);
+    expect(fake.requests[0]!.headers.Authorization).toBe(
+      "Bearer job-token-value-1234",
+    );
+  });
+
+  it("resolves a PAT owner in the configured Server collection", async () => {
+    const fake = createFakeAdo();
+    const id = "41113706-4320-4083-9150-925feb93fc22";
+    fake.on("GET", "/_apis/connectionData", () =>
+      json({ authenticatedUser: { id } }),
+    );
+    const pat = client(fake, {
+      collectionUri: SERVER,
+      auth: { kind: "pat", token: "example-server-pat" },
+    });
+    expect(await pat.getPostingIdentities()).toEqual({
+      trackingOwnerId: id,
+      postingAccountId: id,
+    });
+    expect(fake.requests[0]!.url).toBe(`${SERVER}/_apis/connectionData`);
+    expect(fake.requests[0]!.headers.Authorization).toBe(
+      `Basic ${Buffer.from(":example-server-pat").toString("base64")}`,
+    );
+  });
+
+  it.each([
+    [
+      "missing",
+      { authorizedUser: { id: "41113706-4320-4083-9150-925feb93fc22" } },
+    ],
+    ["display name", { authenticatedUser: { id: "Droid" } }],
+    ["numeric", { authenticatedUser: { id: 123 } }],
+    [
+      "nil",
+      { authenticatedUser: { id: "00000000-0000-0000-0000-000000000000" } },
+    ],
+    [
+      "padded",
+      { authenticatedUser: { id: "41113706-4320-4083-9150-925feb93fc22\n" } },
+    ],
+    [
+      "mismatched",
+      {
+        authenticatedUser: { id: "41113706-4320-4083-9150-925feb93fc22" },
+        authorizedUser: { id: "9a3f0c2e-0000-4000-8000-00000000d01d" },
+      },
+    ],
+  ])("rejects a %s posting identity", async (_label, payload) => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/_apis/connectionData", () => json(payload));
+    expect(
+      (await client(fake).getPostingIdentities()).postingAccountId,
+    ).toBeNull();
   });
 
   it("refuses to follow redirects, which would carry the Authorization header", async () => {

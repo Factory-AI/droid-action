@@ -94,6 +94,7 @@ describe("review command integration", () => {
     };
     const octokit = {
       rest: {
+        pulls: { listReviews: async () => ({ data: [] }) },
         issues: {
           listComments: () =>
             Promise.resolve({
@@ -256,7 +257,6 @@ describe("review command integration", () => {
       diffPath: `${tmpDir}/droid-prompts/pr.diff`,
       commentsPath: `${tmpDir}/droid-prompts/existing_comments.json`,
       descriptionPath: `${tmpDir}/droid-prompts/pr_description.txt`,
-      selectedPaths: { paths: ["file.ts"], hasChanges: true },
     });
     setOutputSpy = spyOn(core, "setOutput").mockImplementation(() => {});
     exportVarSpy = spyOn(core, "exportVariable").mockImplementation(
