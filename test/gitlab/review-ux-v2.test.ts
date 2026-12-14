@@ -2585,6 +2585,34 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  it("explains the structured failure code a review pass logged", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        process.env.DROID_PASS1_LOG!,
+        '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+      );
+      process.env.DROID_SUCCESS = "false";
+      await finishRun();
+      const completed = t.requests.filter((r) => r.method === "PUT").at(-1)
+        ?.body.body;
+      expect(completed).toContain("Droid couldn't finish this review.");
+      expect(completed).toContain(
+        "A rate limit or usage quota stopped this review.",
+      );
+    });
+  });
+
   for (const mode of ["legacy", "nonreview", "nostate"])
     it(`finalizer status head: preserves ${mode} early-exit behavior without a binding`, async () => {
       const t = setup({ noState: true });

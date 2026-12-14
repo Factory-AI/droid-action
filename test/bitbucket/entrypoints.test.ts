@@ -798,9 +798,34 @@ describe("Bitbucket Cloud review steps", () => {
     expect(f.comments[0]!.body).toContain(
       "droid exec pass 1 (candidates) failed",
     );
+    expect(f.comments[0]!.body).toContain(
+      "An unexpected error stopped the review. Check the job details, then re-run the pipeline to retry.",
+    );
     expect(reqs(f, "POST", "/statuses/build").at(-1)!.body.state).toBe(
       "FAILED",
     );
+  });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const f = useCloud();
+    await prepare(deps);
+    const pass1 = path.join(tmp, "pass1.jsonl");
+    await fs.writeFile(
+      pass1,
+      '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+    );
+    process.env.DROID_PASS1_LOG = pass1;
+    process.env.DROID_SUCCESS = "false";
+    await writeErrorFile("droid exec pass 1 (candidates) failed");
+
+    await updateComment({ retryDelayMs: 0 });
+
+    const body = f.comments[0]!.body;
+    expect(body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    );
+    expect(body).toContain("droid exec pass 1 (candidates) failed");
+    expect(body).not.toContain("@droid");
   });
 
   it("never publishes a file the error path was symlinked to", async () => {

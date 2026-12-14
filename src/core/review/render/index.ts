@@ -373,9 +373,14 @@ function classifyLegacyReviewErrorCode(
   return undefined;
 }
 
+type ReviewErrorPlatform =
+  | NonNullable<RenderOptions["platform"]>
+  | "bitbucket"
+  | "azure-devops";
+
 export function friendlyReviewError(
   error: string,
-  platform: RenderOptions["platform"] = "github",
+  platform: ReviewErrorPlatform = "github",
   errorCode?: ReviewErrorCode,
 ): {
   message: string;
@@ -383,19 +388,25 @@ export function friendlyReviewError(
 } {
   const resolved = errorCode ?? classifyLegacyReviewErrorCode(error);
   const unit = platform === "gitlab" ? "MR" : "PR";
+  // Bitbucket and Azure DevOps reviews run only from CI, with no comment trigger.
+  const ciOnly = platform === "bitbucket" || platform === "azure-devops";
+  const retry = ciOnly ? "re-run the pipeline" : "comment `@droid review`";
+  const retryFirst = ciOnly ? "Re-run the pipeline" : "Comment `@droid review`";
+  const unexpected = {
+    message: "An unexpected error stopped the review.",
+    retry: `Check the job details, then ${retry} to retry.`,
+  };
   switch (resolved) {
     case "auth_error":
       return {
         message: "The Factory API key is missing or expired.",
-        retry:
-          "Update the FACTORY_API_KEY secret, then comment `@droid review` to retry.",
+        retry: `Update the FACTORY_API_KEY secret, then ${retry} to retry.`,
       };
     case "usage_limit":
     case "rate_limit":
       return {
         message: "A rate limit or usage quota stopped this review.",
-        retry:
-          "Check your quota or wait for the limit to reset, then comment `@droid review` to retry.",
+        retry: `Check your quota or wait for the limit to reset, then ${retry} to retry.`,
       };
     case "fork_secrets_unavailable":
       return {
@@ -406,73 +417,62 @@ export function friendlyReviewError(
     case "permission_denied":
       return {
         message: "Droid does not have permission to finish this review.",
-        retry:
-          "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
+        retry: `Check the actor and workflow token permissions, then ${retry} to retry.`,
       };
     case "model_policy_blocked":
       return {
         message:
           "The selected model is not allowed by your organization's model policy.",
-        retry:
-          "Remove the model override or choose an organization-approved model, then comment `@droid review` to retry.",
+        retry: `Remove the model override or choose an organization-approved model, then ${retry} to retry.`,
       };
     case "reasoning_effort_policy_blocked":
       return {
         message:
           "The selected reasoning effort level is not allowed by your organization's policy.",
-        retry:
-          "Choose an allowed reasoning effort level or contact your organization admin, then comment `@droid review` to retry.",
+        retry: `Choose an allowed reasoning effort level or contact your organization admin, then ${retry} to retry.`,
       };
     case "invalid_model":
       return {
         message: "The selected model is not a recognized model id.",
-        retry:
-          "Remove the model override or set a supported model id, then comment `@droid review` to retry.",
+        retry: `Remove the model override or set a supported model id, then ${retry} to retry.`,
       };
     case "context_too_large":
     case "output_too_large":
       return {
         message: "This change is too large to review in one run.",
-        retry: `Split the change into smaller ${unit}s, then comment \`@droid review\` to retry.`,
+        retry: `Split the change into smaller ${unit}s, then ${retry} to retry.`,
       };
     case "diff_unavailable":
       return {
         message:
           "The reviewed diff is no longer available, possibly after a force-push.",
-        retry:
-          "Wait for the latest push to finish, then comment `@droid review` to retry.",
+        retry: `Wait for the latest push to finish, then ${retry} to retry.`,
       };
     case "timeout":
       return {
         message: "The review timed out before it could finish.",
-        retry: `Comment \`@droid review\` to retry. Split a large ${unit} if this happens again.`,
+        retry: `${retryFirst} to retry. Split a large ${unit} if this happens again.`,
       };
     case "max_turns_exceeded":
       return {
         message:
           "The review reached the maximum turn limit before it could finish.",
-        retry: `Comment \`@droid review\` to retry. Split a large ${unit} if this happens again.`,
+        retry: `${retryFirst} to retry. Split a large ${unit} if this happens again.`,
       };
     case "overloaded":
     case "network_error":
       return {
         message: "A temporary service or network error stopped this review.",
-        retry: "Wait a moment, then comment `@droid review` to retry.",
+        retry: `Wait a moment, then ${retry} to retry.`,
       };
     case "invalid_request":
     case "aborted":
     case undefined:
-      return {
-        message: "An unexpected error stopped the review.",
-        retry: "Check the job details, then comment `@droid review` to retry.",
-      };
+      return unexpected;
     default: {
       const _exhaustive: never = resolved;
       void _exhaustive;
-      return {
-        message: "An unexpected error stopped the review.",
-        retry: "Check the job details, then comment `@droid review` to retry.",
-      };
+      return unexpected;
     }
   }
 }

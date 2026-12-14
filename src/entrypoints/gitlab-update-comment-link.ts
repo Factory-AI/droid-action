@@ -47,10 +47,7 @@ import {
   updateReviewStatus,
 } from "../gitlab/operations/review-ux";
 import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
-import {
-  parseReviewErrorCode,
-  type ReviewRenderInput,
-} from "../core/review/render";
+import type { ReviewRenderInput } from "../core/review/render";
 
 async function readPostResults() {
   const filePath = postResultsFilePath();
@@ -154,10 +151,7 @@ async function run(): Promise<void> {
         ? {}
         : {
             error: errorDetails ?? "Review did not produce validated results",
-            errorCode:
-              parseReviewErrorCode(process.env.DROID_ERROR_CODE) ??
-              telemetry.errorCode ??
-              undefined,
+            errorCode: telemetry.errorCode ?? undefined,
           }),
       durationSeconds: telemetry.totalDurationMs
         ? telemetry.totalDurationMs / 1000
