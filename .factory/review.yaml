@@ -1,0 +1,5 @@
+# Factory review configuration, read from the default branch rather than the
+# pull request itself.
+rules:
+  - risk_assessment:
+      approve_risk_level: medium
