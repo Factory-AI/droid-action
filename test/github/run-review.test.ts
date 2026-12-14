@@ -3,9 +3,11 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
 const WRITE_TOKEN = "ghs_write_token";
 const READ_TOKEN = "ghs_read_token";
 // lib/factory-run.sh's SESSION_FILE_MAX_BYTES.
@@ -66,6 +68,7 @@ case "$*" in
       review | skipped-review)
         out pr_number 7
         out review_head_sha "\${STUB_REVIEW_HEAD-${HEAD}}"
+        out review_base_sha "\${STUB_REVIEW_BASE-${BASE}}"
         out review_check_id 11
         out review_comment_id 22
         out droid_comment_id 22
@@ -108,7 +111,11 @@ case "$*" in
         out droid_exec_run_type ci-steward
         ;;
     esac
-    if [ -n "\${STUB_PREPARE_ERROR:-}" ]; then out prepare_error "$STUB_PREPARE_ERROR"; exit 1; fi
+    if [ -n "\${STUB_PREPARE_ERROR:-}" ]; then
+      out prepare_error "$STUB_PREPARE_ERROR"
+      [ -z "\${STUB_PREPARE_ERROR_CODE:-}" ] || out prepare_error_code "$STUB_PREPARE_ERROR_CODE"
+      exit 1
+    fi
     if [ -n "\${STUB_PREPARE_CRASH:-}" ]; then exit 3; fi
     # The check is open: stop run-review.sh the way a timeout's SIGKILL does.
     if [ -n "\${STUB_KILL_BEFORE:-}" ]; then kill -9 "$PPID"; exit 0; fi
@@ -117,6 +124,8 @@ case "$*" in
     echo "lifecycle-env automation=\${FACTORY_AUTOMATION-unset}" >> "$STUB_LOG"
     echo "lifecycle-note [\${MODEL_FALLBACK_NOTE-unset}]" >> "$STUB_LOG"
     [ -z "\${DROID_ERROR_MESSAGE:-}" ] || echo "lifecycle-droid-error [$DROID_ERROR_MESSAGE]" >> "$STUB_LOG"
+    code="\${DROID_POST_ERROR_CODE:-}\${DROID_VALIDATOR_ERROR_CODE:-}\${DROID_ERROR_CODE:-}\${PREPARE_ERROR_CODE:-}"
+    [ -z "$code" ] || echo "lifecycle-error-code [$code]" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -130,12 +139,20 @@ case "$*" in
   *base-action/src/index.ts)
     printf '%s\\n' "$received_env" > "__STUB_DIR__/validator.env"
     [ -z "\${STUB_VALIDATOR_NOTE:-}" ] || out model_fallback_note "$STUB_VALIDATOR_NOTE"
-    if [ -n "\${STUB_VALIDATOR_ERROR:-}" ]; then out error_message "$STUB_VALIDATOR_ERROR"; exit 1; fi
+    if [ -n "\${STUB_VALIDATOR_ERROR:-}" ]; then
+      out error_message "$STUB_VALIDATOR_ERROR"
+      [ -z "\${STUB_VALIDATOR_ERROR_CODE:-}" ] || out error_code "$STUB_VALIDATOR_ERROR_CODE"
+      exit 1
+    fi
     echo approved > "$(dirname "$INPUT_PROMPT_FILE")/review_validated.json"
     ;;
   *github-post-review.ts)
     echo "post token=$GITHUB_TOKEN effort=[$REASONING_EFFORT] check=$REVIEW_CHECK_ID automation=\${FACTORY_AUTOMATION-unset} note=[\${MODEL_FALLBACK_NOTE-unset}] bun_options=\${BUN_OPTIONS-unset} git_config=$(git config --get droid.planted || echo unreadable) validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) from=$REVIEW_VALIDATED_PATH diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH" 2>/dev/null) prior_diff=$REVIEW_PRIOR_DIFF_PATH $(event)" >> "$STUB_LOG"
-    if [ -n "\${STUB_POST_ERROR:-}" ]; then out error_message "$STUB_POST_ERROR"; exit 1; fi
+    if [ -n "\${STUB_POST_ERROR:-}" ]; then
+      out error_message "$STUB_POST_ERROR"
+      [ -z "\${STUB_POST_ERROR_CODE:-}" ] || out error_code "$STUB_POST_ERROR_CODE"
+      exit 1
+    fi
     ;;
   *github-post-command.ts)
     echo "post-command token=$GITHUB_TOKEN mode=$COMMAND_MODE fix_mode=$COMMAND_FIX_MODE pr=$COMMAND_PR_NUMBER root=$COMMAND_ROOT_COMMENT_ID head=$COMMAND_EXPECTED_HEAD actor=$COMMAND_ACTOR repo=$REPO_OWNER/$REPO_NAME success=$DROID_SUCCESS output=$COMMAND_OUTPUT_PATH:$(cat "$COMMAND_OUTPUT_PATH" 2>/dev/null)" >> "$STUB_LOG"
@@ -388,6 +405,7 @@ describe("github/run-review.sh before", () => {
       expect(fs.readFileSync(file, "utf8")).not.toContain(WRITE_TOKEN);
     const state = fs.readFileSync(m.stateFile, "utf8");
     expect(state).toContain("REVIEW_CHECK_ID=11\n");
+    expect(state).toContain(`REVIEW_BASE_SHA=${BASE}\n`);
     expect(state).toContain('REVIEW_CONFIG_JSON={"review_depth":"shallow"}\n');
     expect(state).toContain("REVIEW_DEPTH=shallow\n");
     expect(
@@ -612,9 +630,21 @@ describe("github/run-review.sh validate", () => {
       INPUT_MCP_TOOLS: '{"mcpServers":{}}',
       TMPDIR: expect.stringContaining(m.tmp),
       GITHUB_OUTPUT: expect.any(String),
+      // The validator reads REVIEW.md from the PR's base, never its head.
+      FACTORY_REVIEW_BASE_REF: BASE,
     });
     expect(run.calls).not.toContain("lifecycle");
     expect(fs.existsSync(m.errorFile)).toBe(false);
+  });
+
+  it("runs the validator with a base that never resolves when the PR has none", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_REVIEW_BASE: "" }).status).toBe(0);
+    const run = m.run("validate");
+    expect(run.status).toBe(0);
+    expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
+      UNRESOLVABLE_REVIEW_BASE_REF,
+    );
   });
 
   it.each([
@@ -756,6 +786,87 @@ describe("github/run-review.sh after", () => {
     // FACTORY_AUTOMATION makes the failed check a failure, not neutral.
     expect(run.calls).toContain(
       `lifecycle-env automation=true\nlifecycle-note []\nlifecycle phase=finalize check=11 head=${HEAD} success=false error=422 Unprocessable`,
+    );
+  });
+
+  it("forwards structured error_code from prepare, session, validate, and post failures", () => {
+    const m1 = machine();
+    const prepFail = m1.run("before", {
+      STUB_PREPARE_ERROR: "Actor lacks write access",
+      STUB_PREPARE_ERROR_CODE: "permission_denied",
+    });
+    expect(prepFail.status).toBe(1);
+    expect(prepFail.calls).toContain(
+      "lifecycle-error-code [permission_denied]",
+    );
+
+    const m2 = machine();
+    expect(m2.run("before").status).toBe(0);
+    expect(
+      m2.run("validate", {
+        STUB_VALIDATOR_ERROR: "Billing quota reached",
+        STUB_VALIDATOR_ERROR_CODE: "usage_limit",
+      }).status,
+    ).toBe(1);
+    const valAfter = m2.run("after", { VALIDATE_RESULT: "failed" });
+    expect(valAfter.status).toBe(1);
+    expect(valAfter.calls).toContain("lifecycle-error-code [usage_limit]");
+
+    const m3 = machine();
+    expect(m3.run("before").status).toBe(0);
+    const sessAfter = m3.run("after", {
+      SESSION_ERROR_MESSAGE: "Turn limit reached",
+      SESSION_ERROR_CODE: "max_turns_exceeded",
+    });
+    expect(sessAfter.status).toBe(1);
+    expect(sessAfter.calls).toContain(
+      "lifecycle-error-code [max_turns_exceeded]",
+    );
+
+    const m4 = machine();
+    expect(m4.run("before").status).toBe(0);
+    const postAfter = m4.run("after", {
+      STUB_POST_ERROR: "Output exceeded budget",
+      STUB_POST_ERROR_CODE: "output_too_large",
+    });
+    expect(postAfter.status).toBe(1);
+    expect(postAfter.calls).toContain(
+      "lifecycle-error-code [output_too_large]",
+    );
+
+    const m5 = machine();
+    expect(m5.run("before").status).toBe(0);
+    const valFallback = m5.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_MESSAGE: "Validator timed out",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(valFallback.status).toBe(1);
+    expect(valFallback.calls).toContain("lifecycle-error-code [timeout]");
+
+    // Do not apply caller fallback VALIDATE_ERROR_CODE when validate wrote its own error without a code.
+    const m5b = machine();
+    expect(m5b.run("before").status).toBe(0);
+    expect(
+      m5b.run("validate", { STUB_VALIDATOR_ERROR: "uncoded validator error" })
+        .status,
+    ).toBe(1);
+    const valNoLeak = m5b.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_MESSAGE: "Validator timed out",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(valNoLeak.status).toBe(1);
+    expect(valNoLeak.calls).not.toContain("lifecycle-error-code [timeout]");
+
+    const m6 = machine();
+    expect(m6.run("before").status).toBe(0);
+    const codeOnlySession = m6.run("after", {
+      SESSION_ERROR_CODE: "usage_limit",
+    });
+    expect(codeOnlySession.status).toBe(1);
+    expect(codeOnlySession.calls).toContain(
+      "lifecycle-error-code [usage_limit]",
     );
   });
 

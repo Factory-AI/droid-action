@@ -103,6 +103,7 @@ export async function run(
     review,
     pipelineUrl: state.buildUrl,
     errorDetails,
+    errorCode: success ? null : telemetry.errorCode,
     securityReviewRan: state.securityReviewEnabled,
     diffTruncated: state.diffTruncated === true,
     telemetry: {

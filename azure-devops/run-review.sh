@@ -31,7 +31,9 @@ DEBUG_DIR="$DROID_DEBUG_DIR"
 ERROR_FILE="$PROMPTS_DIR/droid-error.txt"
 
 mkdir -p "$PROMPTS_DIR" "$DEBUG_DIR"
-rm -f "$ERROR_FILE" "$DROID_STATE_FILE"
+# Self-hosted agents can reuse these paths across runs: never pick up a
+# previous run's state or pass logs.
+rm -f "$ERROR_FILE" "$DROID_STATE_FILE" "$DROID_PASS1_LOG" "$DROID_PASS2_LOG"
 
 # Entrypoints read the PR checkout from here, so they never need it as cwd.
 export BUILD_SOURCESDIRECTORY="${BUILD_SOURCESDIRECTORY:-$PWD}"

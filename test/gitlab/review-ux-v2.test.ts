@@ -55,6 +55,7 @@ import {
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
+const START = "5".repeat(40);
 const FIX = "c".repeat(40);
 const finding = normalizeFinding({
   id: "f-retry",
@@ -81,7 +82,7 @@ const mr: GitlabMr = {
   target_project_id: 42,
   draft: false,
   work_in_progress: false,
-  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: BASE },
+  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: START },
   web_url: "https://gitlab.com/group/repo/-/merge_requests/7",
   created_at: "2026-10-28T00:00:00Z",
   updated_at: "2026-10-28T00:00:00Z",
@@ -1024,6 +1025,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       REVIEW_POST_RESULTS_PATH: path.join(directory, "results.json"),
       REVIEW_VALIDATED_PATH: path.join(directory, "validated.json"),
       GITLAB_TOKEN: "test-token",
+      // Not a git checkout, so the base-ref helper never reaches a real remote.
+      CI_PROJECT_DIR: directory,
       REVIEW_UX_V2: "true",
       REVIEW_MODEL: "gpt-5.4",
       HOME: directory,
@@ -1065,7 +1068,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     }
   }
 
-  it("applies scoped review guidelines from the GitLab target branch in both passes", async () => {
+  it("applies the target-branch review guidelines in both passes and leaves REVIEW.md to the CLI", async () => {
     const options = {
       noState: true,
       guidelines: "# Global target rules",
@@ -1083,27 +1086,23 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           await fs.readFile(path.join(directory, "state.json"), "utf8"),
         );
         expect(prepared.reviewGuidelines).toEqual({
-          source: "repository review guidelines@main",
+          source: ".factory/skills/review-guidelines/SKILL.md@main",
           path: path.join(directory, "review_guidelines.md"),
         });
         const body = await fs.readFile(prepared.reviewGuidelines.path, "utf8");
-        expect(body).toContain(options.guidelines);
-        expect(body).toContain(
-          '### Scope: `"src/"`\n\nUse the scoped src rule.',
-        );
-        const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
+        expect(body).toBe(options.guidelines);
+        const block = `<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n${body}\n</review-guidelines>`;
         const promptPath = path.join(directory, "prompt.txt");
-        expect(await fs.readFile(promptPath, "utf8")).toContain(block);
+        const candidates = await fs.readFile(promptPath, "utf8");
+        expect(candidates).toContain(block);
+        expect(candidates).not.toContain(options.scopedGuidelines);
+        const reviewMdReads = () =>
+          t.requests.filter((request) =>
+            decodeURIComponent(request.path).includes("REVIEW.md"),
+          );
+        expect(reviewMdReads()).toEqual([]);
 
-        const targetReads = () =>
-          t.requests
-            .map((request) => decodeURIComponent(request.path))
-            .filter((request) => request.includes("/src/REVIEW.md/raw"));
-        expect(targetReads()).toEqual([
-          "/api/v4/projects/42/repository/files/src/REVIEW.md/raw?ref=main",
-        ]);
-
-        options.scopedGuidelines = "Wrong scoped snapshot.";
+        options.guidelines = "# Changed remote rules";
         await fs.writeFile(
           prepared.candidatesPath,
           JSON.stringify({ comments: [] }),
@@ -1111,8 +1110,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
         expect(validator).toContain(block);
-        expect(validator).not.toContain("Wrong scoped snapshot.");
-        expect(targetReads()).toHaveLength(1);
+        expect(validator).not.toContain("Changed remote rules");
+        expect(reviewMdReads()).toEqual([]);
       } finally {
         policy.mockRestore();
       }
@@ -1142,6 +1141,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(shim).toContain(
         'DROID_LIFECYCLE_AWARD_CONTEXT=\'{"projectId":"42","mrIid":7,"id":3}\'',
       );
+      expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${START}'`);
       const [candidates, validator] = reviewPassTagsFromShim(shim);
       for (const [tag, pass] of [
         [candidates, "candidates"],
@@ -2604,6 +2604,34 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         }
       });
     });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        process.env.DROID_PASS1_LOG!,
+        '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+      );
+      process.env.DROID_SUCCESS = "false";
+      await finishRun();
+      const completed = t.requests.filter((r) => r.method === "PUT").at(-1)
+        ?.body.body;
+      expect(completed).toContain("Droid couldn't finish this review.");
+      expect(completed).toContain(
+        "A rate limit or usage quota stopped this review.",
+      );
+    });
+  });
 
   for (const mode of ["legacy", "nonreview", "nostate"])
     it(`finalizer status head: preserves ${mode} early-exit behavior without a binding`, async () => {
