@@ -35,12 +35,28 @@ export function withoutMarkdownCode(text: string): string {
   const blocks = text
     .split("\n")
     .map((line) => {
-      const match = /^(?: {0,3}> ?)* {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
       const start = offset;
       offset += line.length + 1;
-      const quote = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? "";
-      const depth = quote.match(/>/g)?.length ?? 0;
-      const content = line.slice(quote.length).replace(/\r$/, "");
+      let depth = 0;
+      let prefixEnd = 0;
+      let indented = false;
+      for (;;) {
+        // Count indentation before consuming the optional quote separator.
+        indented ||=
+          line.startsWith("    ", prefixEnd) || line[prefixEnd] === "\t";
+        if (depth && line[prefixEnd] === " ") {
+          prefixEnd++;
+          indented ||= line[prefixEnd] === "\t";
+        }
+        let marker = prefixEnd;
+        while (marker < prefixEnd + 3 && line[marker] === " ") marker++;
+        if (line[marker] !== ">") break;
+        depth++;
+        prefixEnd = marker + 1;
+      }
+      const rawContent = line.slice(prefixEnd);
+      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rawContent);
+      const content = rawContent.replace(/\r$/, "");
       const blank = !content.trim();
       const singleLine =
         /^ {0,3}#{1,6}(?:[ \t]|$)/.test(content) ||
@@ -86,7 +102,7 @@ export function withoutMarkdownCode(text: string): string {
         fence = { character: match[1]![0]!, length: match[1]!.length };
         return " ".repeat(line.length);
       }
-      return /^(?: {0,3}> ?)*(?: {4}|\t)/.test(line) ? mask(line) : line;
+      return indented ? mask(line) : line;
     })
     .join("\n");
   const ticks = [...blocks.matchAll(/`+/g)];
