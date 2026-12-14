@@ -29,9 +29,13 @@ describe("review UX command grammar", () => {
     ["@droid resolve.", "resolve"],
     ["@droid pause", "pause"],
     ["@droid resume", "resume"],
-    ["@droid risk", "risk"],
-    ["@DROID: RISK.", "risk"],
-    ["@droid risk please", "risk"],
+    ["@droid autoapprove", "autoapprove"],
+    ["@DROID: AUTOAPPROVE.", "autoapprove"],
+    ["@droid autoapprove please", "autoapprove"],
+    ["@droid autoapprovex", "unknown"],
+    ["@droid risk", "autoapprove"],
+    ["@DROID: RISK.", "autoapprove"],
+    ["@droid risk please", "autoapprove"],
     ["@droid riskx", "unknown"],
     ["@droid risky change?", "unknown"],
     ["@droid remember this", "unknown"],
@@ -39,6 +43,19 @@ describe("review UX command grammar", () => {
   ])("%s routes to %s", (text, command) =>
     expect(String(parseDroidCommand(text)?.command)).toBe(command),
   );
+
+  test("records deprecatedAlias only when the matched command token is risk", () => {
+    expect(parseDroidCommand("@droid risk")).toMatchObject({
+      command: "autoapprove",
+      deprecatedAlias: "risk",
+    });
+    expect(
+      parseDroidCommand("@droid autoapprove")?.deprecatedAlias,
+    ).toBeUndefined();
+    const withMaskedCode = parseDroidCommand("@droid `risk` autoapprove");
+    expect(withMaskedCode?.command).toBe("autoapprove");
+    expect(withMaskedCode?.deprecatedAlias).toBeUndefined();
+  });
 
   test("preserves focus independently of full override", () => {
     expect(
@@ -92,26 +109,29 @@ describe("review UX command grammar", () => {
     });
     expect(appTokenPermissionsFor(comment).contents).toBe("write");
   });
-  test("a description's @droid risk yields to the command beside it, as free text does", () => {
-    const described = (body: string) =>
-      extractCommandFromContext(
-        createMockContext({
-          eventName: "pull_request",
-          isPR: true,
-          payload: { pull_request: { body } } as any,
-        }),
-      )?.command;
-    expect(described("@droid risk\n\n@droid review")).toBe("review");
-    expect(described("@droid\n\n@droid risk")).toBe("default");
-    expect(described("@droid risk\n\n@droid")).toBe("default");
-    expect(described("@droid risk")).toBe("unknown");
-    const comment = createMockContext({
-      eventName: "issue_comment",
-      isPR: true,
-      payload: { comment: { body: "@droid risk\n\n@droid review" } } as any,
-    });
-    expect(extractCommandFromContext(comment)?.command).toBe("risk");
-  });
+  test.each(["@droid autoapprove", "@droid risk"])(
+    "a description's %s yields to the command beside it, as free text does",
+    (mention) => {
+      const described = (body: string) =>
+        extractCommandFromContext(
+          createMockContext({
+            eventName: "pull_request",
+            isPR: true,
+            payload: { pull_request: { body } } as any,
+          }),
+        )?.command;
+      expect(described(`${mention}\n\n@droid review`)).toBe("review");
+      expect(described(`@droid\n\n${mention}`)).toBe("default");
+      expect(described(`${mention}\n\n@droid`)).toBe("default");
+      expect(described(mention)).toBe("unknown");
+      const comment = createMockContext({
+        eventName: "issue_comment",
+        isPR: true,
+        payload: { comment: { body: `${mention}\n\n@droid review` } } as any,
+      });
+      expect(extractCommandFromContext(comment)?.command).toBe("autoapprove");
+    },
+  );
   test("free text becomes a question only in a review comment", () => {
     const context = createMockContext({
       eventName: "pull_request_review_comment",

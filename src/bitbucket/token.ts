@@ -73,6 +73,25 @@ export function resolveBitbucketAuth(
 }
 
 /**
+ * Environment that makes git send the API credential to `serverUrl` and to
+ * no other host. Passed through the environment so it never appears in argv,
+ * and appended after any `GIT_CONFIG_*` entries already set.
+ */
+export function bitbucketGitAuthEnv(
+  serverUrl: string,
+  auth: BitbucketAuth,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const existing = Number(env.GIT_CONFIG_COUNT);
+  const index = Number.isInteger(existing) && existing > 0 ? existing : 0;
+  return {
+    GIT_CONFIG_COUNT: String(index + 1),
+    [`GIT_CONFIG_KEY_${index}`]: `http.${serverUrl.replace(/\/+$/, "")}/.extraHeader`,
+    [`GIT_CONFIG_VALUE_${index}`]: `Authorization: ${auth.header}`,
+  };
+}
+
+/**
  * Every credential value the job holds, for redaction. With an API token the
  * request carries `Basic base64(username:token)`, which a tool can print and
  * which is as reusable as the token itself, so that form is redacted too.

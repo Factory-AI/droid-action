@@ -51,12 +51,12 @@ describe("trusted review publisher artifacts", () => {
       const summaryOutputs: Record<string, string> = JSON.parse(
         summaryLine!.slice("__SUMMARY__".length),
       );
-      // Risk scripts and optional run_summary are frozen only when asked for by name.
+      // Autoapprove scripts and optional run_summary are frozen only when asked for by name.
       for (const kind of [
         "settle",
-        "risk_begin",
-        "risk_token",
-        "risk_assess",
+        "autoapprove_begin",
+        "autoapprove_token",
+        "autoapprove_assess",
         "run_summary",
       ])
         expect(outputs[`review_${kind}_publisher_path`]).toBeUndefined();

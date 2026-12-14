@@ -76,7 +76,6 @@ beforeEach(() => {
     diffPath: "/tmp/diff",
     commentsPath: "/tmp/comments",
     descriptionPath: "/tmp/description",
-    selectedPaths: { paths: ["frontend/index.ts"], hasChanges: true },
   });
   spyOn(guidelines, "fetchAndStoreReviewGuidelines").mockResolvedValue(
     undefined,
@@ -107,10 +106,10 @@ afterEach(() => {
     if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
 });
-it("supplies standalone code review with the selected target-branch guidelines", async () => {
+it("supplies standalone code review with the target-branch guidelines", async () => {
   const guidance = {
-    source: "frontend rule",
-    body: "Scoped rule",
+    source: "review guidelines",
+    body: "A rule",
     path: "/tmp/guidelines",
   };
   const fetch = spyOn(
@@ -119,11 +118,7 @@ it("supplies standalone code review with the selected target-branch guidelines",
   ).mockResolvedValue(guidance);
   await run();
   expect(fetch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      baseRef: "main",
-      diffPath: "/tmp/diff",
-      selectedPaths: { paths: ["frontend/index.ts"], hasChanges: true },
-    }),
+    expect.objectContaining({ baseRef: "main" }),
   );
   expect(promptSpy).toHaveBeenCalledWith(
     expect.objectContaining({ reviewGuidelines: guidance }),

@@ -7,9 +7,11 @@ import {
   computeReviewArtifacts,
 } from "../../../src/github/data/review-artifacts";
 import * as childProcess from "child_process";
+import { spawnSync } from "child_process";
 import * as fsPromises from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
+import { git } from "../../helpers/git";
 
 /** Answers each command by its command line, as a shell would show it. */
 function mockCommands(answer: (cmd: string, opts?: any) => string) {
@@ -199,7 +201,7 @@ describe("review-artifacts", () => {
   });
 });
 
-it("returns original selected paths without exposing them in prompt artifacts", async () => {
+it("keeps credential-like path segments out of the prompt artifacts", async () => {
   const tempDir = await fsPromises.mkdtemp(
     join(tmpdir(), "droid-review-diff-"),
   );
@@ -223,10 +225,6 @@ it("returns original selected paths without exposing them in prompt artifacts", 
       title: "Test PR",
       body: "Test body",
     });
-    expect(result.selectedPaths).toEqual({
-      paths: [`src/${directory}/x.ts`, `src/${directory}/x.ts`],
-      hasChanges: true,
-    });
     const diff = await fsPromises.readFile(result.diffPath, "utf8");
     expect(diff).toBe(
       "diff --git a/src/[REDACTED]/x.ts b/src/[REDACTED]/x.ts\n",
@@ -247,6 +245,79 @@ it("returns original selected paths without exposing them in prompt artifacts", 
       delete process.env.REVIEW_LIFECYCLE_PATH;
     else process.env.REVIEW_LIFECYCLE_PATH = previousLifecycle;
     await fsPromises.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+// Red when computeReviewArtifacts stops preparing the base commit: the CLI,
+// which reads without fetching, then skips the base's REVIEW.md. The diff
+// comes from the API, so nothing else fetches the base.
+it("makes the base commit's REVIEW.md readable offline when the diff came from the API", async () => {
+  const root = await fsPromises.mkdtemp(join(tmpdir(), "droid-review-base-"));
+  const origin = join(root, "origin");
+  const checkout = join(root, "checkout");
+  const previousCwd = process.cwd();
+  const previousLifecycle = process.env.REVIEW_LIFECYCLE_PATH;
+  process.env.REVIEW_LIFECYCLE_PATH = join(root, "review_lifecycle.json");
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const exec = mockCommands((command) => {
+    if (!command.startsWith("gh pr diff")) throw new Error(command);
+    return "diff --git a/REVIEW.md b/REVIEW.md\n";
+  });
+  try {
+    await fsPromises.mkdir(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "config", "user.email", "test@example.com");
+    git(origin, "config", "user.name", "Test");
+    await fsPromises.writeFile(join(origin, "REVIEW.md"), "Base rule.");
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "base");
+    const base = git(origin, "rev-parse", "HEAD");
+    git(origin, "checkout", "-q", "-b", "feature");
+    await fsPromises.writeFile(join(origin, "REVIEW.md"), "Head rule.");
+    git(origin, "commit", "-q", "-am", "head");
+    git(
+      root,
+      "clone",
+      "-q",
+      "--depth=1",
+      "--single-branch",
+      "--branch",
+      "feature",
+      `file://${origin}`,
+      checkout,
+    );
+    process.chdir(checkout);
+
+    await computeReviewArtifacts({
+      baseRef: "main",
+      tempDir: join(root, "temp"),
+      octokit: mockCommentPages([[]], [[]]),
+      owner: "owner",
+      repo: "repo",
+      prNumber: 99,
+      title: "Test PR",
+      body: "Test body",
+      githubToken: "token",
+      headRevision: null,
+      reviewBaseSha: base,
+    });
+
+    const read = spawnSync("git", ["cat-file", "blob", `${base}:REVIEW.md`], {
+      cwd: checkout,
+      encoding: "utf8",
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    });
+    expect(read.stdout).toBe("Base rule.");
+  } finally {
+    process.chdir(previousCwd);
+    exec.mockRestore();
+    log.mockRestore();
+    warn.mockRestore();
+    if (previousLifecycle === undefined)
+      delete process.env.REVIEW_LIFECYCLE_PATH;
+    else process.env.REVIEW_LIFECYCLE_PATH = previousLifecycle;
+    await fsPromises.rm(root, { recursive: true, force: true });
   }
 });
 

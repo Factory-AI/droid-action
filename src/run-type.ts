@@ -86,7 +86,7 @@ export function resolveTagRunType({
       return DroidRunType.Question;
     case "help":
     case "unknown":
-    case "risk":
+    case "autoapprove":
       return DroidRunType.Help;
     case "resolve":
     case "pause":

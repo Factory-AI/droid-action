@@ -6,7 +6,10 @@ import type { ParsedGitHubContext } from "../../github/context";
 import { isPullRequestReviewCommentEvent } from "../../github/context";
 import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
-import type { ParsedCommand } from "../../core/review/triggers/parse-command";
+import {
+  warnDeprecatedCommand,
+  type ParsedCommand,
+} from "../../github/utils/command-parser";
 import { reviewConfigFromEnvironment } from "../../core/review/config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../../core/review/fix";
 import {
@@ -38,8 +41,8 @@ import {
 } from "../../github/data/comment-trust";
 import { fetchAndStoreFillComments } from "../../github/data/review-artifacts";
 
-export const RISK_UNAVAILABLE_REPLY =
-  "Risk assessment isn't available in this workflow.";
+export const AUTOAPPROVE_UNAVAILABLE_REPLY =
+  "Autoapprove isn't available in this workflow.";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
@@ -192,11 +195,12 @@ export async function prepareConversationCommand(options: {
   command: ParsedCommand;
 }): Promise<PrepareResult> {
   const { context, octokit, command } = options;
-  // A risk request on a pull request comment is answered by prepare, before
-  // tag mode. One that gets here came where no assessment can run.
-  if (command.command === "risk") {
-    await replyToCommand(octokit, context, RISK_UNAVAILABLE_REPLY);
-    return completed("risk_unavailable");
+  // An autoapprove request on a pull request comment is answered by prepare,
+  // before tag mode. One that gets here came where no assessment can run.
+  if (command.command === "autoapprove") {
+    warnDeprecatedCommand(command);
+    await replyToCommand(octokit, context, AUTOAPPROVE_UNAVAILABLE_REPLY);
+    return completed("autoapprove_unavailable");
   }
   if (["help", "unknown"].includes(command.command) || !context.isPR) {
     if (!isNewBodyCommand(context, command)) {
