@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { pickEnv } from "../../utils/env";
 import {
   redactDeep,
   secretValuesFromEnv,
@@ -13,6 +10,7 @@ import {
 import {
   buildJudgeEnvironment,
   runPrRiskJudge,
+  type RiskJudgeSessionOutcome,
   type RunPrRiskJudgeOptions,
 } from "./judge";
 import { rerunCitedChecks } from "./checks";
@@ -20,15 +18,15 @@ import { describeFailure } from "./plan";
 import type { PrRiskVerdict } from "./verdict";
 import {
   RiskError,
+  VALID_DROID_SESSION_ID,
   failureReason,
   type PrRiskEvidenceWorkspace,
   type RiskIncremental,
   type RiskJudgeAttempt,
   type RiskPlan,
+  type RiskSessionModeInput,
   type RiskSettleResult,
 } from "./types";
-
-const execFileAsync = promisify(execFile);
 
 export type AssessPullRequestOptions = {
   plan: RiskPlan;
@@ -45,6 +43,28 @@ export type AssessPullRequestOptions = {
   /** Overrides the API host of the judge session only. */
   judgeApiBaseUrl?: string;
   droidBinary?: string;
+  /**
+   * Eligible Pass 2 validator session ID from the same PR and comparison's full
+   * review run. Forked only for non-incremental primary judgments when PR
+   * comparison and CLI versions match and `riskSessionMode !== "standalone"`.
+   */
+  resumeSessionId?: string;
+  /** Pull request number reviewed by the candidate validator session. */
+  reviewPrNumber?: number;
+  /** Head commit SHA reviewed by the candidate validator session. */
+  reviewHeadSha?: string;
+  /** Base commit SHA reviewed by the candidate validator session. */
+  reviewBaseSha?: string;
+  /** Frozen review CLI version string from freeze-review-cli. */
+  reviewCliVersion?: string;
+  /** True when the review pass ran with a custom path_to_droid_executable. */
+  reviewCliCustom?: boolean;
+  /** Pre-resolved risk CLI version string so version-skew checks do not shell out twice. */
+  riskCliVersion?: string;
+  /** Caller-selected session mode ("auto" | "standalone"). */
+  riskSessionMode?: RiskSessionModeInput;
+  /** Receives the primary judge's final session mode once the judge runs. */
+  onSessionOutcome?: (outcome: RiskJudgeSessionOutcome) => void;
   env?: NodeJS.ProcessEnv;
   executeDroid?: RunPrRiskJudgeOptions["executeDroid"];
 };
@@ -54,6 +74,57 @@ type RiskAssessment = {
   result: RiskSettleResult;
   shadow?: RiskSettleResult;
 };
+
+/**
+ * Resolves whether the primary judgment should fork Pass 2 or run standalone,
+ * enforcing the incremental/mode/comparison/CLI-version-skew guards.
+ */
+function resolvePrimaryForkSelection(
+  options: AssessPullRequestOptions,
+  incremental: RiskIncremental | undefined,
+): { resumeSessionId?: string; preForkFallbackReason?: string } {
+  const candidate = options.resumeSessionId?.trim();
+  const validCandidate =
+    candidate && VALID_DROID_SESSION_ID.test(candidate) ? candidate : undefined;
+
+  if (options.riskSessionMode === "standalone") {
+    return { preForkFallbackReason: "mode_standalone" };
+  }
+  if (incremental) {
+    return validCandidate ? { preForkFallbackReason: "incremental_judge" } : {};
+  }
+  if (!validCandidate) {
+    return {};
+  }
+  if (
+    (options.reviewPrNumber !== undefined &&
+      options.reviewPrNumber !== options.plan.pr) ||
+    (options.reviewHeadSha !== undefined &&
+      options.reviewHeadSha.trim() !== options.plan.headSha) ||
+    (options.reviewBaseSha !== undefined &&
+      options.reviewBaseSha.trim() !== options.plan.baseSha)
+  ) {
+    console.warn(
+      "Skipping in-session risk judge fork because reviewed PR or comparison differs from the risk assignment; running standalone.",
+    );
+    return { preForkFallbackReason: "comparison_mismatch" };
+  }
+  if (options.reviewCliCustom) {
+    console.warn(
+      "Skipping in-session risk judge fork because review used a custom Droid CLI; running standalone.",
+    );
+    return { preForkFallbackReason: "cli_version_skew" };
+  }
+  const reviewVersion = options.reviewCliVersion?.trim() ?? "";
+  const riskVersion = options.riskCliVersion?.trim() ?? "";
+  if (!reviewVersion || !riskVersion || reviewVersion !== riskVersion) {
+    console.warn(
+      `Skipping in-session risk judge fork due to CLI version skew (review=${reviewVersion || "unknown"}, risk=${riskVersion || "unknown"}); running standalone.`,
+    );
+    return { preForkFallbackReason: "cli_version_skew" };
+  }
+  return { resumeSessionId: validCandidate };
+}
 
 /**
  * Judges the planned head and returns what to settle. Never throws: a run
@@ -70,18 +141,24 @@ export async function assessPullRequest(
   const { plan } = options;
   const shadowed =
     plan.incremental?.mode === "shadow" ? plan.incremental : undefined;
-  const primary = await prepareJudgment(
-    options,
-    shadowed ? undefined : plan.incremental,
-  );
+  const primaryIncremental = shadowed ? undefined : plan.incremental;
+  const primary = await prepareJudgment(options, primaryIncremental);
   // Prepared one after the other: both fetch into the same checkout.
   const shadow =
     shadowed && "prepared" in primary
       ? await prepareJudgment(options, shadowed)
       : undefined;
+  const forkSelection = resolvePrimaryForkSelection(
+    options,
+    primaryIncremental,
+  );
   const [result, shadowResult] = await Promise.all([
-    finishJudgment(options, primary),
-    shadow ? finishJudgment(options, shadow) : undefined,
+    finishJudgment(options, primary, {
+      ...forkSelection,
+      onSessionOutcome: options.onSessionOutcome,
+    }),
+    // Shadow re-checks always run standalone and never overwrite primary session metadata.
+    shadow ? finishJudgment(options, shadow, {}) : undefined,
   ]);
   return { result, ...(shadowResult ? { shadow: shadowResult } : {}) };
 }
@@ -158,6 +235,11 @@ async function removeWorkspace(
 async function finishJudgment(
   options: AssessPullRequestOptions,
   start: JudgmentStart,
+  session: {
+    resumeSessionId?: string;
+    preForkFallbackReason?: string;
+    onSessionOutcome?: (outcome: RiskJudgeSessionOutcome) => void;
+  },
 ): Promise<RiskSettleResult> {
   const { plan } = options;
   const env = options.env ?? process.env;
@@ -183,6 +265,9 @@ async function finishJudgment(
           env,
         ),
         droidBinary: options.droidBinary,
+        resumeSessionId: session.resumeSessionId,
+        preForkFallbackReason: session.preForkFallbackReason,
+        onSessionOutcome: session.onSessionOutcome,
         executeDroid: options.executeDroid,
         onAttempt: (attempt) => {
           const now = Date.now();
@@ -273,20 +358,4 @@ function redactVerdict(
       redactDeep(value, secrets),
     ]),
   );
-}
-
-/** The installed CLI's version, or undefined when it cannot be asked. */
-export async function readDroidCliVersion(
-  droidBinary = "droid",
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  try {
-    const { stdout } = await execFileAsync(droidBinary, ["--version"], {
-      timeout: 15_000,
-      env: pickEnv(env, ["PATH", "HOME"]),
-    });
-    return stdout.trim().split("\n")[0]?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }

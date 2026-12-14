@@ -227,9 +227,12 @@ describe("risk steps, begin to settle", () => {
     });
     expect(outputs).toEqual({
       action: "judge",
+      pr_number: "123",
       head_sha: headSha,
+      base_sha: baseSha,
       lease_token: "lease-1",
       outcome: "approve",
+      risk_session_mode: "standalone",
     });
     expect(failed).toEqual([]);
   }, 30_000);
