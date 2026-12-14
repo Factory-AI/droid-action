@@ -233,6 +233,20 @@ describe("autoapprove action entrypoints", () => {
       });
     });
 
+    it("sends requests to AUTOAPPROVE_API_BASE_URL instead of RISK_API_BASE_URL when both are set", async () => {
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          AUTOAPPROVE_API_BASE_URL: factory?.url,
+          RISK_API_BASE_URL: "http://127.0.0.1:1",
+        }),
+      );
+
+      expect(received).toHaveLength(1);
+    });
+
     it("hands the settle step Factory's lease token as a masked output, and keeps it out of the plan", async () => {
       const masked: string[] = [];
       spyOn(core, "setSecret").mockImplementation((secret) => {
@@ -824,6 +838,20 @@ describe("autoapprove action entrypoints", () => {
         leaseToken: "legacy-lease",
         result: { status: "failed", reason: "cancelled" },
       });
+    });
+
+    it("sends settle requests to AUTOAPPROVE_API_BASE_URL instead of RISK_API_BASE_URL when both are set", async () => {
+      const { received } = serve({ status: "published", outcome: "approve" });
+      await writeFile(resultPath, JSON.stringify(judged));
+
+      await settle(
+        jobEnv({
+          AUTOAPPROVE_API_BASE_URL: factory?.url,
+          RISK_API_BASE_URL: "http://127.0.0.1:1",
+        }),
+      );
+
+      expect(received).toHaveLength(1);
     });
 
     it("sends no lease token when begin passed none on", async () => {

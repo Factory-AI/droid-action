@@ -84,14 +84,23 @@ runs:
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         AUTOAPPROVE_API_BASE_URL: ${{ inputs.api_base_url }}
+        RISK_API_BASE_URL: ""
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.pr_number }}
+        RISK_PR_NUMBER: ""
         AUTOAPPROVE_REVIEW_OUTCOME: ${{ inputs.review_outcome }}
+        RISK_REVIEW_OUTCOME: ""
         AUTOAPPROVE_REVIEW_BASE_SHA: ${{ inputs.review_base_sha }}
+        RISK_REVIEW_BASE_SHA: ""
         AUTOAPPROVE_REVIEW_HAS_RULES: ${{ inputs.review_has_rules }}
+        RISK_REVIEW_HAS_RULES: ""
         AUTOAPPROVE_DRY_RUN: ${{ inputs.dry_run }}
+        RISK_DRY_RUN: ""
         AUTOAPPROVE_MANUAL: ${{ inputs.manual }}
+        RISK_MANUAL: ""
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
+        RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        RISK_RESULT_PATH: ""
 
     - name: Install Droid CLI
       id: droid
@@ -149,6 +158,8 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
+          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME -u RISK_RESUME_SESSION_ID -u RISK_SESSION_MODE \
+          -u RISK_PLAN_PATH -u RISK_RESULT_PATH -u RISK_SUMMARY_META_PATH \
           bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
         LD_AUDIT: ""
@@ -163,8 +174,14 @@ runs:
         GH_TOKEN: ${{ steps.token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
         AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.judge_api_base_url }}
+        RISK_JUDGE_API_BASE_URL: ""
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
+        RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        RISK_RESULT_PATH: ""
+        RISK_SUMMARY_META_PATH: ""
+        RISK_RESUME_SESSION_ID: ""
+        RISK_SESSION_MODE: ""
 
     - name: Revoke judge read token
       if: always() && steps.token.outputs.github_token != ''

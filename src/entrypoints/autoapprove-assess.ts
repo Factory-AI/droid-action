@@ -61,9 +61,9 @@ import {
   autoapprovePlanPath,
   autoapproveResultPath,
   autoapproveSummaryMetaPath,
-  envWithFallback,
 } from "../github/autoapprove/event";
 import { fetchPullRequestAutoapproveSummary } from "../github/data/autoapprove";
+import { envWithFallback } from "../utils/env";
 import { z } from "zod";
 
 const OFFLINE_USAGE =

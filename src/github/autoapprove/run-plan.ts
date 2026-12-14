@@ -1,3 +1,4 @@
+import * as core from "@actions/core";
 import type { ParsedCommand } from "../../core/review/triggers/parse-command";
 
 export const RUN_CAPABILITIES = ["review", "autoapprove"] as const;
@@ -7,26 +8,34 @@ const DEPRECATED_CAPABILITY_ALIASES: Record<string, RunCapability> = {
   risk: "autoapprove",
 };
 
+/** Maps a normalized capability token (or deprecated alias) to its canonical capability. */
+export function resolveRunCapability(
+  token: string,
+): { capability: RunCapability; deprecatedAlias?: string } | undefined {
+  const direct = RUN_CAPABILITIES.find((candidate) => candidate === token);
+  if (direct) return { capability: direct };
+  if (Object.hasOwn(DEPRECATED_CAPABILITY_ALIASES, token)) {
+    return {
+      capability: DEPRECATED_CAPABILITY_ALIASES[token]!,
+      deprecatedAlias: token,
+    };
+  }
+  return undefined;
+}
+
 export type RunSelector =
   | { kind: "auto" }
   | { kind: "explicit"; capabilities: readonly RunCapability[]; all: boolean };
 
 const SUPPORTED_CAPABILITY_LIST = RUN_CAPABILITIES.join(", ");
 
-export type ParseRunModeOptions = {
-  onDeprecatedCapability?: (alias: string, canonical: RunCapability) => void;
-};
-
 /**
  * Empty or `auto` keeps event-driven defaults; `all` selects every supported
  * capability; otherwise a comma-separated list of capabilities (case- and
  * order-insensitive, deduped, sorted canonically). The deprecated `risk`
- * alias is normalized to `autoapprove`. Anything else fails the run.
+ * alias is normalized to `autoapprove` with a warning. Anything else fails the run.
  */
-export function parseRunMode(
-  value: string | undefined,
-  options?: ParseRunModeOptions,
-): RunSelector {
+export function parseRunMode(value: string | undefined): RunSelector {
   const normalized = (value ?? "").trim().toLowerCase();
   if (!normalized || normalized === "auto") return { kind: "auto" };
   if (normalized === "all") {
@@ -37,19 +46,22 @@ export function parseRunMode(
   const seen = new Set<RunCapability>();
   const warnedAliases = new Set<string>();
   for (const part of parts) {
-    const direct = RUN_CAPABILITIES.find((candidate) => candidate === part);
-    const aliased = direct ? undefined : DEPRECATED_CAPABILITY_ALIASES[part];
-    const capability = direct ?? aliased;
-    if (!capability) {
+    const resolved = resolveRunCapability(part);
+    if (!resolved) {
       throw new Error(
         `The run input must be auto, all, or a comma-separated list of ${SUPPORTED_CAPABILITY_LIST}, not ${JSON.stringify(value)}.`,
       );
     }
-    if (aliased && !warnedAliases.has(part)) {
-      warnedAliases.add(part);
-      options?.onDeprecatedCapability?.(part, aliased);
+    if (
+      resolved.deprecatedAlias &&
+      !warnedAliases.has(resolved.deprecatedAlias)
+    ) {
+      warnedAliases.add(resolved.deprecatedAlias);
+      core.warning(
+        `run: ${resolved.deprecatedAlias} is deprecated; use ${resolved.capability}`,
+      );
     }
-    seen.add(capability);
+    seen.add(resolved.capability);
   }
 
   const capabilities = RUN_CAPABILITIES.filter((candidate) =>

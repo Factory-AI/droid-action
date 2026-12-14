@@ -594,6 +594,21 @@ describe("prepare's run plan", () => {
       );
     });
 
+    it("does not emit a deprecation warning when `risk` only appears inside inline code before autoapprove", async () => {
+      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      context = prComment("@droid `risk` autoapprove");
+      await run();
+      expect(outputs).toMatchObject({
+        run_review: "off",
+        run_autoapprove: "true",
+        autoapprove_manual: "true",
+        contains_trigger: "false",
+      });
+      expect(events).not.toContain(
+        "warning:@droid risk is deprecated; use @droid autoapprove",
+      );
+    });
+
     it("emits deprecation warnings for deprecated risk_* action inputs passed via ALL_INPUTS", async () => {
       process.env.AUTOMATIC_AUTOAPPROVE = "true";
       process.env.ALL_INPUTS = JSON.stringify({

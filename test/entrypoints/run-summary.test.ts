@@ -26,7 +26,7 @@ import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import {
   buildDroidRunOutput,
-  DroidRunOutputV1Schema,
+  DroidRunOutputV2Schema,
 } from "../../src/core/run-output";
 import {
   main as runSummaryMain,
@@ -44,7 +44,7 @@ const exists = (path: string) =>
     () => false,
   );
 
-describe("DroidRunOutputV1 builder", () => {
+describe("DroidRunOutputV2 builder", () => {
   const fixedNow = () => new Date("2026-12-12T04:00:00.000Z");
 
   it("builds a full review + in-session autoapprove summary with zero prose leakage", () => {
@@ -111,8 +111,8 @@ describe("DroidRunOutputV1 builder", () => {
       now: fixedNow,
     });
 
-    expect(DroidRunOutputV1Schema.parse(output)).toEqual({
-      schemaVersion: 1,
+    expect(DroidRunOutputV2Schema.parse(output)).toEqual({
+      schemaVersion: 2,
       recordedAt: "2026-12-12T04:00:00.000Z",
       github: {
         repository: "owner/repo",
@@ -203,6 +203,31 @@ describe("DroidRunOutputV1 builder", () => {
       sessionMode: "standalone",
       dryRun: true,
     });
+  });
+
+  it("handles whitespace-padded legacy flags and rejects prototype-key capabilities", () => {
+    const output = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        SUMMARY_RUN_CAPABILITIES: "review,constructor,__proto__,risk",
+        SUMMARY_RISK_ASSESSMENT: " true ",
+        SUMMARY_RISK_MANUAL: " TRUE ",
+        SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
+        SUMMARY_RISK_DRY_RUN: " true ",
+      },
+      now: fixedNow,
+    });
+
+    expect(output.schemaVersion).toBe(2);
+    expect(output.plan).toMatchObject({
+      capabilities: ["review", "autoapprove"],
+      automaticAutoapprove: true,
+      autoapproveManual: true,
+    });
+    expect(output.autoapprove.dryRun).toBe(true);
+    expect(
+      DroidRunOutputV2Schema.safeParse({ ...output, schemaVersion: 1 }).success,
+    ).toBe(false);
   });
 
   it("pairs autoapprove verdict with the judged base SHA when review and autoapprove base SHAs differ", () => {
@@ -403,7 +428,7 @@ describe("run-summary entrypoint", () => {
       expect(setOutput).toHaveBeenCalledWith("run_output_path", expectedPath);
       expect((await stat(expectedPath)).mode & 0o777).toBe(0o600);
       const written = JSON.parse(await readFile(expectedPath, "utf8"));
-      expect(written.schemaVersion).toBe(1);
+      expect(written.schemaVersion).toBe(2);
       expect(written.autoapprove.sessionMode).toBe("in_session");
       expect(written.autoapprove.cliVersion).toBe("1.33.0");
       expect(written.autoapprove.resumedFromSessionId).toBe(
@@ -611,7 +636,7 @@ describe("action.yml frozen run_summary step wrapper", () => {
     const raw = await readFile(runOutputPath, "utf8");
     expect(raw).not.toContain("super-secret-factory-key");
     expect(raw).not.toContain("super-secret-gh-token");
-    const parsed = DroidRunOutputV1Schema.parse(JSON.parse(raw));
+    const parsed = DroidRunOutputV2Schema.parse(JSON.parse(raw));
     expect(parsed.github.prNumber).toBe(42);
     expect(parsed.plan.capabilities).toEqual(["review", "autoapprove"]);
     expect(await readFile(outputFile, "utf8")).toContain(runOutputPath);

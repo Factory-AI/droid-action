@@ -8,16 +8,17 @@ import {
   type AutoapproveSessionMode,
   type AutoapproveSummaryMeta,
 } from "./autoapprove/types";
-import { envWithFallback } from "../github/autoapprove/event";
 import {
+  resolveRunCapability,
   RUN_CAPABILITIES,
   type RunCapability,
 } from "../github/autoapprove/run-plan";
+import { envWithFallback } from "../utils/env";
 
 export const DEFAULT_RUN_OUTPUT_FILENAME = "droid-run-output.json";
 
-export const DroidRunOutputV1Schema = z.object({
-  schemaVersion: z.literal(1),
+export const DroidRunOutputV2Schema = z.object({
+  schemaVersion: z.literal(2),
   recordedAt: z.string().min(1),
   github: z.object({
     repository: z.string().min(1).nullable(),
@@ -72,7 +73,7 @@ export const DroidRunOutputV1Schema = z.object({
   }),
 });
 
-export type DroidRunOutputV1 = z.infer<typeof DroidRunOutputV1Schema>;
+export type DroidRunOutputV2 = z.infer<typeof DroidRunOutputV2Schema>;
 
 export type BuildDroidRunOutputInput = {
   env: NodeJS.ProcessEnv;
@@ -91,10 +92,8 @@ function parseCapabilities(value: string | undefined): RunCapability[] {
   if (!trimmed) return [];
   const seen = new Set<RunCapability>();
   for (const part of trimmed.split(",")) {
-    const normalized = part.trim().toLowerCase();
-    const mapped = normalized === "risk" ? "autoapprove" : normalized;
-    const match = RUN_CAPABILITIES.find((candidate) => candidate === mapped);
-    if (match) seen.add(match);
+    const resolved = resolveRunCapability(part.trim().toLowerCase());
+    if (resolved) seen.add(resolved.capability);
   }
   return RUN_CAPABILITIES.filter((candidate) => seen.has(candidate));
 }
@@ -141,7 +140,7 @@ export function buildDroidRunOutput({
   autoapproveResult = null,
   autoapproveSummaryMeta = null,
   now = () => new Date(),
-}: BuildDroidRunOutputInput): DroidRunOutputV1 {
+}: BuildDroidRunOutputInput): DroidRunOutputV2 {
   const runCodeReview = parseFlag(env.SUMMARY_RUN_CODE_REVIEW);
   const reviewSkipped = parseFlag(env.SUMMARY_REVIEW_SKIPPED);
   const reviewPosted = parseFlag(env.SUMMARY_REVIEW_POSTED);
@@ -218,8 +217,8 @@ export function buildDroidRunOutput({
     result !== null ||
     autoapproveSummaryMeta !== null;
 
-  const output: DroidRunOutputV1 = {
-    schemaVersion: 1,
+  const output: DroidRunOutputV2 = {
+    schemaVersion: 2,
     recordedAt: now().toISOString(),
     github: {
       repository: nonEmpty(env.GITHUB_REPOSITORY),
@@ -238,7 +237,8 @@ export function buildDroidRunOutput({
       capabilities: parseCapabilities(env.SUMMARY_RUN_CAPABILITIES),
       automaticAutoapprove:
         parseFlag(env.SUMMARY_AUTOMATIC_AUTOAPPROVE) ||
-        parseFlag(env.SUMMARY_AUTOMATIC_RISK),
+        parseFlag(env.SUMMARY_AUTOMATIC_RISK) ||
+        parseFlag(env.SUMMARY_RISK_ASSESSMENT),
       autoapproveManual:
         parseFlag(env.SUMMARY_AUTOAPPROVE_MANUAL) ||
         parseFlag(env.SUMMARY_RISK_MANUAL),
@@ -286,5 +286,5 @@ export function buildDroidRunOutput({
     },
   };
 
-  return DroidRunOutputV1Schema.parse(output);
+  return DroidRunOutputV2Schema.parse(output);
 }

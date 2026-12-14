@@ -21,6 +21,7 @@ import * as createInitial from "../../src/github/operations/comments/create-init
 import * as prFetcher from "../../src/github/data/pr-fetcher";
 import { git } from "../helpers/git";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
+import { parseDroidCommand } from "../../src/core/review/triggers/parse-command";
 
 const head = "a".repeat(40);
 type CheckPermission = NonNullable<
@@ -679,6 +680,31 @@ describe("command execution isolation and replies", () => {
     ).toEqual([true, false]);
     expect(resolveSpy).toHaveBeenCalledTimes(1);
     expect(issueComments[2].body).toBe("Resolved 1 Droid finding thread.");
+  });
+  test("warns on deprecated @droid risk in conversation fallback, but not when `risk` is masked inline code", async () => {
+    const warningSpy = spyOn(core, "warning").mockImplementation(() => {});
+    try {
+      const legacy = parseDroidCommand("@droid risk");
+      await prepareConversationCommand({
+        context: context(),
+        octokit: client,
+        command: { ...legacy!, location: "comment" },
+      });
+      expect(warningSpy).toHaveBeenCalledWith(
+        "@droid risk is deprecated; use @droid autoapprove",
+      );
+
+      warningSpy.mockClear();
+      const canonical = parseDroidCommand("@droid `risk` autoapprove");
+      await prepareConversationCommand({
+        context: context(),
+        octokit: client,
+        command: { ...canonical!, location: "comment" },
+      });
+      expect(warningSpy).not.toHaveBeenCalled();
+    } finally {
+      warningSpy.mockRestore();
+    }
   });
   test("a question prepares file-only output and freezes the publisher/runtime digests", async () => {
     const result = await prepareConversationCommand({

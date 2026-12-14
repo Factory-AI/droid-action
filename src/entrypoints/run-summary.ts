@@ -19,13 +19,13 @@ import {
 import {
   buildDroidRunOutput,
   resolveRunOutputPath,
-  type DroidRunOutputV1,
+  type DroidRunOutputV2,
 } from "../core/run-output";
 import {
   autoapproveResultPath,
   autoapproveSummaryMetaPath,
-  envWithFallback,
 } from "../github/autoapprove/event";
+import { envWithFallback } from "../utils/env";
 
 function isMissingFileError(error: unknown): boolean {
   return (
@@ -61,7 +61,7 @@ async function readOptionalParsed<T>(
 export async function run(
   env: NodeJS.ProcessEnv = process.env,
   now: () => Date = () => new Date(),
-): Promise<{ path: string; output: DroidRunOutputV1 } | null> {
+): Promise<{ path: string; output: DroidRunOutputV2 } | null> {
   const outputPath = resolveRunOutputPath(env);
   if (!outputPath) {
     core.warning(

@@ -14,7 +14,10 @@ import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import type { ParsedGitHubContext } from "../github/context";
 import { addEyesReaction } from "../github/operations/review-lifecycle";
-import { extractCommandFromContext } from "../github/utils/command-parser";
+import {
+  extractCommandFromContext,
+  warnDeprecatedCommand,
+} from "../github/utils/command-parser";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
 
 export type AutoapproveRunInputs = {
@@ -98,10 +101,7 @@ export function readAutoapproveRunInputs(
 
   warnDeprecatedActionInputs(env);
 
-  const run = parseRunMode(env.RUN_MODE, {
-    onDeprecatedCapability: (alias, canonical) =>
-      core.warning(`run: ${alias} is deprecated; use ${canonical}`),
-  });
+  const run = parseRunMode(env.RUN_MODE);
   const automaticAutoapprove =
     parseFlag(env.AUTOMATIC_AUTOAPPROVE) ||
     parseFlag(deprecatedAutoRisk) ||
@@ -253,10 +253,7 @@ export async function replyAutoapproveNeedsIdToken(
 export function warnDeprecatedAutoapproveCommand(context: GitHubContext): void {
   if (!isEntityContext(context) || context.eventName !== "issue_comment")
     return;
-  const command = extractCommandFromContext(context);
-  if (command?.command === "autoapprove" && /\brisk\b/i.test(command.raw)) {
-    core.warning("@droid risk is deprecated; use @droid autoapprove");
-  }
+  warnDeprecatedCommand(extractCommandFromContext(context));
 }
 
 /** The eyes reaction tag mode gives a command, for a comment's autoapprove request. */

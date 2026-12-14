@@ -32,13 +32,13 @@ import {
   autoapproveResultPath,
   autoapproveSummaryMetaPath,
   buildAutoapproveRun,
-  envWithFallback,
   parseReviewConfig,
   parseReviewOutcome,
   readEvent,
   resolveTarget,
 } from "../github/autoapprove/event";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
+import { envWithFallback } from "../utils/env";
 
 export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
   "Autoapprove skipped: Factory did not trust this workflow run";

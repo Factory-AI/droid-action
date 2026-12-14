@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as core from "@actions/core";
 import {
   isAutoapproveEnabled,
   parseRunMode,
@@ -110,6 +111,16 @@ function plan(
   const selector = typeof run === "string" ? parseRunMode(run) : run;
   return resolveRunPlan({ automaticAutoapprove, run: selector, ...event });
 }
+
+let warningSpy: ReturnType<typeof spyOn>;
+
+beforeEach(() => {
+  warningSpy = spyOn(core, "warning").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  warningSpy.mockRestore();
+});
 
 describe("resolveRunPlan with automatic_autoapprove and run: auto", () => {
   it.each<
@@ -657,25 +668,20 @@ describe("parseRunMode", () => {
     expect(parseRunMode(value)).toEqual(expected);
   });
 
-  it("notifies once per deprecated capability alias when risk is passed", () => {
-    const seen: Array<[string, string]> = [];
-    const selector = parseRunMode("risk, review, RISK", {
-      onDeprecatedCapability: (alias, canonical) =>
-        seen.push([alias, canonical]),
-    });
+  it("warns once per deprecated capability alias when risk is passed", () => {
+    const selector = parseRunMode("risk, review, RISK");
     expect(selector).toEqual({
       kind: "explicit",
       capabilities: ["review", "autoapprove"],
       all: false,
     });
-    expect(seen).toEqual([["risk", "autoapprove"]]);
+    expect(warningSpy.mock.calls).toEqual([
+      ["run: risk is deprecated; use autoapprove"],
+    ]);
 
-    const canonicalSeen: Array<[string, string]> = [];
-    parseRunMode("review,autoapprove", {
-      onDeprecatedCapability: (alias, canonical) =>
-        canonicalSeen.push([alias, canonical]),
-    });
-    expect(canonicalSeen).toEqual([]);
+    warningSpy.mockClear();
+    parseRunMode("review,autoapprove");
+    expect(warningSpy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -685,6 +691,12 @@ describe("parseRunMode", () => {
     "risks",
     "autoapproves",
     "true",
+    "constructor",
+    "__proto__",
+    "toString",
+    "valueOf",
+    "review,constructor",
+    "review,__proto__",
     ",",
     "review,",
     ",autoapprove",

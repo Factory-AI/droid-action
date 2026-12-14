@@ -138,6 +138,38 @@ describe.each(variants)(
       }
     });
 
+    it("masks inherited legacy RISK_* env vars in assess (and standalone begin)", () => {
+      const assess = step("assess");
+      for (const name of [
+        "RISK_JUDGE_API_BASE_URL",
+        "RISK_RESUME_SESSION_ID",
+        "RISK_SESSION_MODE",
+        "RISK_PLAN_PATH",
+        "RISK_RESULT_PATH",
+        "RISK_SUMMARY_META_PATH",
+      ]) {
+        expect(assess.env?.[name]).toBe("");
+        expect(assess.run).toContain(`-u ${name}`);
+      }
+      expect(assess.run).toContain("-u RISK_DROID_INSTALL_OUTCOME");
+      if (!p) {
+        const beginStep = step("begin");
+        for (const name of [
+          "RISK_API_BASE_URL",
+          "RISK_PR_NUMBER",
+          "RISK_REVIEW_OUTCOME",
+          "RISK_REVIEW_BASE_SHA",
+          "RISK_REVIEW_HAS_RULES",
+          "RISK_DRY_RUN",
+          "RISK_MANUAL",
+          "RISK_PLAN_PATH",
+          "RISK_RESULT_PATH",
+        ]) {
+          expect(beginStep.env?.[name]).toBe("");
+        }
+      }
+    });
+
     it("judges nothing in a cancelled run, and still reports it to Factory as cancelled", () => {
       expect(step("assess").if).toBe(
         `\${{ !cancelled() && steps.${p}begin.outputs.action == 'judge' }}`,
@@ -382,10 +414,64 @@ describe("autoapprove inside the full action", () => {
     }
   });
 
-  it("asks for a manual assessment when the plan or the caller says so", () => {
-    expect(begin.env?.AUTOAPPROVE_MANUAL).toBe(
-      "${{ steps.prepare.outputs.autoapprove_manual == 'true' || inputs.autoapprove_manual == 'true' || inputs.risk_manual == 'true' }}",
+  it("forwards raw canonical and deprecated dry-run, manual, and API host inputs to begin, settle, and run_summary", () => {
+    const settle = autoapprove.find(
+      (candidate) => candidate.id === "autoapprove_settle",
+    )!;
+    const summary = rootSteps.at(-1)!;
+
+    expect(begin.env?.AUTOAPPROVE_DRY_RUN).toBe(
+      "${{ inputs.autoapprove_dry_run }}",
     );
+    expect(begin.env?.RISK_DRY_RUN).toBe("${{ inputs.risk_dry_run }}");
+    expect(begin.run).toContain(
+      'AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}"',
+    );
+    expect(begin.run).toContain('RISK_DRY_RUN="${RISK_DRY_RUN:-}"');
+
+    expect(begin.env?.AUTOAPPROVE_MANUAL).toBe(
+      "${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}",
+    );
+    expect(begin.env?.RISK_MANUAL).toBe("${{ inputs.risk_manual }}");
+    expect(begin.run).toContain('RISK_MANUAL="${RISK_MANUAL:-}"');
+
+    for (const target of [begin, settle]) {
+      expect(target.env?.AUTOAPPROVE_API_BASE_URL).toBe(
+        "${{ inputs.autoapprove_api_base_url || inputs.risk_api_base_url }}",
+      );
+      expect(target.run).toContain(
+        'AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}"',
+      );
+      expect(target.run).not.toContain("RISK_API_BASE_URL");
+    }
+
+    expect(summary.env?.SUMMARY_AUTOAPPROVE_DRY_RUN).toBe(
+      "${{ inputs.autoapprove_dry_run }}",
+    );
+    expect(summary.env?.SUMMARY_RISK_DRY_RUN).toBe(
+      "${{ inputs.risk_dry_run }}",
+    );
+    expect(summary.env?.SUMMARY_AUTOMATIC_AUTOAPPROVE).toBe(
+      "${{ inputs.automatic_autoapprove }}",
+    );
+    expect(summary.env?.SUMMARY_AUTOMATIC_RISK).toBe(
+      "${{ inputs.automatic_risk_assessment }}",
+    );
+    expect(summary.env?.SUMMARY_RISK_ASSESSMENT).toBe(
+      "${{ inputs.risk_assessment }}",
+    );
+    expect(summary.env?.SUMMARY_AUTOAPPROVE_MANUAL).toBe(
+      "${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}",
+    );
+    expect(summary.env?.SUMMARY_RISK_MANUAL).toBe("${{ inputs.risk_manual }}");
+    for (const name of [
+      "SUMMARY_AUTOMATIC_RISK",
+      "SUMMARY_RISK_ASSESSMENT",
+      "SUMMARY_RISK_MANUAL",
+      "SUMMARY_RISK_DRY_RUN",
+    ]) {
+      expect(summary.run).toContain(`${name}="\${${name}:-}"`);
+    }
   });
 
   // A missing id-token: write skips the assessment in prepare; it must not
@@ -665,9 +751,13 @@ describe("inputs and outputs that choose what runs", () => {
     expect(inputs.run).toMatchObject({ required: false, default: "auto" });
   });
 
-  // An empty default is how prepare tells an unset alias from an explicit one.
-  it("declares autoapprove_factory_api_key as optional, so the review's key is the default", () => {
+  // Empty defaults let canonical inputs override deprecated aliases even when set to the production default.
+  it("declares autoapprove_factory_api_key and autoapprove_api_base_url with empty defaults", () => {
     expect(inputs.autoapprove_factory_api_key).toMatchObject({
+      required: false,
+      default: "",
+    });
+    expect(inputs.autoapprove_api_base_url).toMatchObject({
       required: false,
       default: "",
     });

@@ -44,6 +44,19 @@ describe("review UX command grammar", () => {
     expect(String(parseDroidCommand(text)?.command)).toBe(command),
   );
 
+  test("records deprecatedAlias only when the matched command token is risk", () => {
+    expect(parseDroidCommand("@droid risk")).toMatchObject({
+      command: "autoapprove",
+      deprecatedAlias: "risk",
+    });
+    expect(
+      parseDroidCommand("@droid autoapprove")?.deprecatedAlias,
+    ).toBeUndefined();
+    const withMaskedCode = parseDroidCommand("@droid `risk` autoapprove");
+    expect(withMaskedCode?.command).toBe("autoapprove");
+    expect(withMaskedCode?.deprecatedAlias).toBeUndefined();
+  });
+
   test("preserves focus independently of full override", () => {
     expect(
       parseDroidCommand("@droid review --full the migration"),

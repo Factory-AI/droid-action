@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { parsePositiveInt } from "../../core/autoapprove/plan";
+import { envWithFallback } from "../../utils/env";
 import {
   AUTOAPPROVE_RUNNER,
   AutoapproveError,
@@ -28,18 +29,6 @@ const EventSchema = z.object({
     .optional(),
   inputs: z.record(z.unknown()).nullish(),
 });
-
-/** Reads a canonical env var, falling back to its deprecated alias when blank. */
-export function envWithFallback(
-  env: NodeJS.ProcessEnv,
-  canonical: string,
-  deprecated: string,
-): string | undefined {
-  const primary = env[canonical]?.trim();
-  if (primary) return primary;
-  const fallback = env[deprecated]?.trim();
-  return fallback || undefined;
-}
 
 /** The review conclusion to report, or undefined for anything unrecognized. */
 export function parseReviewOutcome(

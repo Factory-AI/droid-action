@@ -5,6 +5,7 @@
  * this file owns the GitHub-payload-aware context extraction.
  */
 
+import * as core from "@actions/core";
 import type { GitHubContext } from "../context";
 import {
   parseDroidCommand,
@@ -15,6 +16,18 @@ import {
 
 export type { DroidCommand, ParsedCommand };
 export { parseDroidCommand, parseDroidMentions };
+
+/** Emits a deprecation warning when a command was invoked via a deprecated alias. */
+export function warnDeprecatedCommand(
+  command: ParsedCommand | null | undefined,
+): void {
+  if (
+    command?.command === "autoapprove" &&
+    command.deprecatedAlias === "risk"
+  ) {
+    core.warning("@droid risk is deprecated; use @droid autoapprove");
+  }
+}
 
 /** The PR or issue description the event carries. */
 export function descriptionOf(context: GitHubContext): string | null {

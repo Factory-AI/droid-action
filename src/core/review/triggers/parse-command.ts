@@ -22,6 +22,7 @@ export interface ParsedCommand {
   fullReview?: boolean;
   focus?: string;
   text?: string;
+  deprecatedAlias?: "risk";
 }
 
 /** Mask code rather than deleting it, so raw command offsets remain accurate. */
@@ -214,10 +215,16 @@ function parseMentions(text: string): ParsedMention[] {
         },
       };
     }
-    const canonical = name === "risk" ? "autoapprove" : (name as DroidCommand);
+    const deprecatedAlias = name === "risk" ? "risk" : undefined;
+    const canonical = deprecatedAlias ? "autoapprove" : (name as DroidCommand);
     return {
       fallback: false,
-      command: { ...base, raw, command: canonical },
+      command: {
+        ...base,
+        raw,
+        command: canonical,
+        ...(deprecatedAlias ? { deprecatedAlias } : {}),
+      },
     };
   });
 }

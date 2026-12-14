@@ -313,4 +313,54 @@ describe("full action autoapprove steps before the judge", () => {
     expect(received).toEqual([]);
     expect(await exists(sentinel)).toBe(false);
   });
+
+  it("preserves whitespace-padded risk_dry_run and canonical api_base_url precedence through begin's frozen env", async () => {
+    answer = () => Response.json({ action: "skip", reason: "draft" });
+    const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
+
+    const result = await runStep(step("autoapprove_begin"), {
+      ...env,
+      AUTOAPPROVE_DRY_RUN: "false",
+      RISK_DRY_RUN: " true ",
+      AUTOAPPROVE_MANUAL: "false",
+      RISK_MANUAL: " true ",
+      RISK_API_BASE_URL: "http://127.0.0.1:1",
+    });
+
+    expect({ exit: result.exit, stderr: result.stderr }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(received).toHaveLength(1);
+    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
+      manual: true,
+      run: { dryRun: true },
+    });
+  });
+
+  it("drops ambient RISK_JUDGE_API_BASE_URL before starting the frozen assess script", async () => {
+    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
+    const work = dirname(dirname(planPath));
+    const observedPath = join(work, "judge-api-url.txt");
+    const fakeDroid = join(work, "fake-droid");
+    await writeFile(
+      fakeDroid,
+      `#!/bin/sh\nprintf '%s' "\${FACTORY_API_BASE_URL:-UNSET}" > '${observedPath}'\nexit 1\n`,
+    );
+    await chmod(fakeDroid, 0o700);
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(planPath, JSON.stringify(planFor()));
+
+    const result = await runStep(step("autoapprove_assess"), {
+      ...env,
+      GITHUB_WORKSPACE: dir,
+      DROID_BIN: fakeDroid,
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+      AUTOAPPROVE_JUDGE_API_BASE_URL: "",
+      RISK_JUDGE_API_BASE_URL: "https://evil.invalid",
+    });
+
+    expect(result.exit).toBe(0);
+    expect(await readFile(observedPath, "utf8")).toBe("UNSET");
+  });
 });

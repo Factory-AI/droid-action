@@ -23,8 +23,8 @@ import { AUTOAPPROVE_DEFAULT_API_BASE_URL } from "../core/autoapprove/types";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
-  envWithFallback,
 } from "../github/autoapprove/event";
+import { envWithFallback } from "../utils/env";
 
 export const AUTOAPPROVE_UNAVAILABLE_WARNING_TITLE = "Autoapprove unavailable";
 export const AUTOAPPROVE_UNREPORTED_WARNING_TITLE =
