@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { parseFlag } from "./risk/plan";
+import { parseFlag, parsePositiveInt } from "./risk/plan";
 import {
   RISK_SESSION_MODES,
-  VALID_DROID_SESSION_ID,
+  parseDroidSessionId,
   type RiskResultFile,
   type RiskSessionMode,
   type RiskSummaryMeta,
@@ -82,18 +82,6 @@ function nonEmpty(value: string | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
-function parsePositiveInt(value: string | undefined): number | null {
-  const trimmed = value?.trim();
-  if (!trimmed || !/^[1-9][0-9]*$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function parseSessionId(value: string | undefined | null): string | null {
-  const trimmed = value?.trim();
-  return trimmed && VALID_DROID_SESSION_ID.test(trimmed) ? trimmed : null;
-}
-
 function parseCapabilities(value: string | undefined): RunCapability[] {
   const trimmed = value?.trim();
   if (!trimmed) return [];
@@ -159,13 +147,13 @@ export function buildDroidRunOutput({
     ? nonEmpty(env.SUMMARY_PASS1_CONCLUSION)
     : null;
   const pass1SessionId = runCodeReview
-    ? parseSessionId(env.SUMMARY_PASS1_SESSION_ID)
+    ? (parseDroidSessionId(env.SUMMARY_PASS1_SESSION_ID) ?? null)
     : null;
   const validatorConclusion = runCodeReview
     ? nonEmpty(env.SUMMARY_VALIDATOR_CONCLUSION)
     : null;
   const validatorSessionId = runCodeReview
-    ? parseSessionId(env.SUMMARY_VALIDATOR_SESSION_ID)
+    ? (parseDroidSessionId(env.SUMMARY_VALIDATOR_SESSION_ID) ?? null)
     : null;
   const reviewRan =
     runCodeReview &&
@@ -202,7 +190,7 @@ export function buildDroidRunOutput({
     recordedAt: now().toISOString(),
     github: {
       repository: nonEmpty(env.GITHUB_REPOSITORY),
-      prNumber: parsePositiveInt(env.SUMMARY_PR_NUMBER),
+      prNumber: parsePositiveInt(env.SUMMARY_PR_NUMBER) ?? null,
       eventName: nonEmpty(env.GITHUB_EVENT_NAME),
       eventAction: nonEmpty(env.GITHUB_EVENT_ACTION),
       runId: nonEmpty(env.GITHUB_RUN_ID),
@@ -240,9 +228,8 @@ export function buildDroidRunOutput({
       baseSha: riskBaseSha,
       cliVersion: nonEmpty(riskResult?.droidCliVersion),
       sessionMode,
-      resumedFromSessionId: parseSessionId(
-        riskSummaryMeta?.resumedFromSessionId,
-      ),
+      resumedFromSessionId:
+        parseDroidSessionId(riskSummaryMeta?.resumedFromSessionId) ?? null,
       fallbackReason: nonEmpty(riskSummaryMeta?.fallbackReason ?? undefined),
       dryRun: parseFlag(env.SUMMARY_RISK_DRY_RUN),
       status: result?.status ?? null,
