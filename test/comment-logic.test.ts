@@ -734,5 +734,62 @@ describe("updateCommentBody", () => {
       expect(occurrences).toBe(1);
       expect(secondPass).toContain("Review summary content");
     });
+
+    it("prefers structured errorCode over errorDetails prose for model hints and friendly summary", () => {
+      const policyResult = updateCommentBody({
+        ...baseInput,
+        currentBody: "Droid is working…",
+        actionFailed: true,
+        errorDetails: "Blocked by workspace rule",
+        errorCode: "model_policy_blocked",
+      });
+      expect(
+        policyResult.split(
+          "The selected model is not allowed by your organization's model policy.",
+        ),
+      ).toHaveLength(2);
+      expect(policyResult).toContain("`review_model`");
+
+      const invalidModelResult = updateCommentBody({
+        ...baseInput,
+        currentBody: "Droid is working…",
+        actionFailed: true,
+        errorDetails: "Unknown failure text",
+        errorCode: "invalid_model",
+      });
+      expect(
+        invalidModelResult.split(
+          "The selected model is not a recognized model id.",
+        ),
+      ).toHaveLength(2);
+      expect(invalidModelResult).toContain("Remove the `review_model` input");
+
+      // Structured permission_denied should not trigger model policy hint even if prose mentions model policy.
+      const permissionResult = updateCommentBody({
+        ...baseInput,
+        currentBody: "Droid is working…",
+        actionFailed: true,
+        errorDetails: "not allowed by your organization's model policy",
+        errorCode: "permission_denied",
+      });
+      expect(permissionResult).toContain(
+        "Droid does not have permission to finish this review.",
+      );
+      expect(permissionResult).not.toContain("`review_model`");
+    });
+
+    it("renders friendly warning and hint for code-only failures without errorDetails", () => {
+      const result = updateCommentBody({
+        ...baseInput,
+        currentBody: "Droid is working…",
+        actionFailed: true,
+        errorCode: "model_policy_blocked",
+      });
+      expect(result).toContain(
+        "not allowed by your organization's model policy",
+      );
+      expect(result).toContain("`review_model`");
+      expect(result).not.toContain("Error details");
+    });
   });
 });

@@ -19,6 +19,7 @@ import type {
   AdoPullRequest,
   AdoThread,
 } from "../types";
+import { authenticatedUserId, verifiedPostingAccountId } from "../identity";
 
 /**
  * Azure DevOps puts the useful part of an error in the JSON body
@@ -349,12 +350,23 @@ export class AzureDevopsClient {
    * query makes some Server versions reject it.
    */
   async getAuthenticatedUserId(): Promise<string | null> {
-    const data = await this.request<AdoConnectionData>(
+    return authenticatedUserId(await this.getConnectionData());
+  }
+
+  private getConnectionData() {
+    return this.request<AdoConnectionData>(
       `${this.collectionUri}/_apis/connectionData`,
       { withApiVersion: false },
     );
-    const id = data?.authenticatedUser?.id;
-    return typeof id === "string" && id.length > 0 ? id : null;
+  }
+
+  /** Prepare derives its two identity decisions from one response. */
+  async getPostingIdentities() {
+    const data = await this.getConnectionData();
+    return {
+      trackingOwnerId: authenticatedUserId(data),
+      postingAccountId: verifiedPostingAccountId(data),
+    };
   }
 
   getThread(pullRequestId: number, threadId: number): Promise<AdoThread> {

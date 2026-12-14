@@ -34,10 +34,16 @@ import {
 } from "../gitlab/token";
 import { GitlabClient } from "../gitlab/api/client";
 import { computeReviewArtifacts } from "../gitlab/data/review-artifacts";
+import { GitlabNoteTrust } from "../gitlab/data/note-trust";
 import {
   prepareReviewGuidelines,
   type StoredReviewGuidelines,
 } from "../core/review/artifacts/guidelines";
+import {
+  prepareReviewBaseRef,
+  REVIEW_BASE_REF_ENV,
+} from "../core/review/base-ref";
+import { createGitRunner } from "../utils/git";
 import { generateGitlabReviewCandidatesPrompt } from "../gitlab/prompts/candidates";
 import type { GitlabReviewPromptContext } from "../gitlab/prompts/types";
 import { resolveReviewConfig } from "../utils/review-depth";
@@ -326,11 +332,12 @@ async function run(): Promise<void> {
   const client = new GitlabClient(token, context.apiUrl);
   const mrIid = context.mr.iid;
   const projectId = context.project.id;
+  const noteTrust = new GitlabNoteTrust(client, projectId);
 
   // Anyone who can comment on the MR can paste the tracking marker, so only
   // a note this token's user wrote is reused.
   const [memory, mr, fullChanges] = await Promise.all([
-    loadReviewMemory(client, projectId, mrIid),
+    loadReviewMemory(client, projectId, mrIid, noteTrust.currentUser()),
     client.getMr(projectId, mrIid),
     client.getMrChanges(projectId, mrIid),
   ]);
@@ -349,6 +356,7 @@ async function run(): Promise<void> {
       mr,
       config,
       noteId: Number(triggerNoteId),
+      noteTrust,
     });
     if (command.handled) {
       await writeState({
@@ -594,6 +602,7 @@ async function run(): Promise<void> {
       outDir: promptsDir(),
       mr,
       changes: selectedChanges,
+      noteTrust,
     });
     if (previous) {
       const eligible = changedFindingCandidates(
@@ -650,7 +659,6 @@ async function run(): Promise<void> {
       ? await prepareReviewGuidelines({
           ref: targetBranch,
           promptsDir: promptsDir(),
-          diffPath: artifacts.diffPath,
           read: (filePath, ref) => client.getRawFile(projectId, filePath, ref),
         })
       : undefined;
@@ -692,6 +700,12 @@ async function run(): Promise<void> {
         DROID_SECURITY_ONLY: command?.security ? "true" : "false",
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
+        // start_sha is the target branch's head for this diff version.
+        [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+          createGitRunner(process.env.CI_PROJECT_DIR || process.cwd()),
+          artifacts.mr.diff_refs?.start_sha,
+          { branch: targetBranch },
+        ),
       },
     );
 

@@ -1,3 +1,4 @@
+import { FULL_COMMIT_SHA as SHA } from "../../utils/git";
 import {
   parseValidatedReview,
   type ParsedValidatedReview,
@@ -17,7 +18,6 @@ export type SecurityReportProvenance = {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 
 /** Scan-only metadata. Ordinary validator and finding contracts stay unchanged. */
 export function parseSecurityReport(

@@ -9,7 +9,7 @@ import { REVIEW_GUIDELINES_SKILL_PATH } from "../../core/review/prompts/guidelin
 import { retryWithBackoff } from "../../utils/retry";
 
 /**
- * Load the repository's review guidelines from the pull request's
+ * Load the repository's review guidelines skill from the pull request's
  * base branch and keep a copy under `${tempDir}/droid-prompts/` next to
  * the other review artifacts. See `prepareReviewGuidelines` for why the
  * base branch, and for the no-guidelines behaviour.
@@ -20,17 +20,12 @@ export async function fetchAndStoreReviewGuidelines(opts: {
   repo: string;
   baseRef: string;
   tempDir: string;
-  diffPath: string;
-  selectedPaths?: { paths: readonly string[]; hasChanges: boolean };
   retryDelayMs?: number;
 }): Promise<RepoReviewGuidelines | undefined> {
-  const { octokit, owner, repo, baseRef, tempDir, diffPath, retryDelayMs } =
-    opts;
+  const { octokit, owner, repo, baseRef, tempDir, retryDelayMs } = opts;
   return prepareReviewGuidelines({
     ref: baseRef,
     promptsDir: `${tempDir}/droid-prompts`,
-    diffPath,
-    selectedPaths: opts.selectedPaths,
     read: async (path, ref) => {
       try {
         const response = await retryWithBackoff(

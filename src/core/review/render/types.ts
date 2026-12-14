@@ -5,6 +5,7 @@ import type {
   ReviewFinding,
   ReviewSummaryData,
 } from "../validated/types";
+import type { ReviewErrorCode } from "./error-codes";
 
 export type BadgeMode = "image" | "emoji" | "text";
 export type RenderOptions = {
@@ -51,11 +52,14 @@ export type ReviewRenderInput = RenderOptions & {
   previousBody?: string;
   previousHead?: string;
   error?: string;
+  errorCode?: ReviewErrorCode;
   skipReason?: string;
   /** A run notice, such as the model-policy fallback. */
   notice?: string;
   unchangedSuggestions?: number;
   reviewState?: ReviewState;
+  /** The run page whose job summary lists every finding without an inline comment. */
+  jobSummaryUrl?: string;
   /** Full repository scan provenance, separate from ordinary review lifecycle. */
   securityReport?: SecurityReportProvenance;
 };

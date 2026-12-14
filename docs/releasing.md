@@ -25,14 +25,22 @@ These steps need a repository admin.
 
 ### 1. Signer identity
 
-GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. The signer is whichever account's email is listed in [`.github/release-signers`](../.github/release-signers). To move signing to a shared bot account, create GitHub and GitLab users with one verified email (for example `releases@factory.ai`) and follow the same steps for that account.
+GitHub and GitLab only show **Verified** when the signing key belongs to an account whose verified email matches the tagger email. Release tags are signed as **Factory Release Bot `<droid@factory.ai>`**, and two bot accounts own that email:
 
-1. Generate a key used only for release signing, never your login key: `ssh-keygen -t ed25519 -N '' -C "<email> droid-action release signing" -f release-signing`.
-2. Add `release-signing.pub` to the signer's GitHub account as an SSH **Signing Key**, and to the signer's GitLab account as an SSH key with usage **Signing**. Do not enable authentication for it on either site, so the CI copy of the key can sign tags but cannot log in.
-3. Add a line to [`.github/release-signers`](../.github/release-signers) and merge it into the default branch:
+- **GitHub:** a machine account with `droid@factory.ai` as its verified email. It needs no access to the repository.
+- **GitLab:** the `factory-release-bot` service account in the `factory-components` group.
+
+Each account holds the public signing key as a signing-only key (a GitHub **Signing Key**, a GitLab key with usage **Signing**), never as a login key, so the CI copy of the key can sign tags but cannot log in. The same key and email are listed in [`.github/release-signers`](../.github/release-signers).
+
+To set up a signer from scratch:
+
+1. Generate a key used only for release signing: `ssh-keygen -t ed25519 -N '' -C droid@factory.ai -f release-signing`.
+2. Add `release-signing.pub` to the GitHub machine account under **Settings → SSH and GPG keys → New SSH key**, key type **Signing Key**.
+3. GitLab service accounts have no web login, so a group Owner adds the key through the API: create a short-lived token for the service account (`POST /groups/:id/service_accounts/:user_id/personal_access_tokens` with scope `api`), call `POST /user/keys` with that token and `usage_type=signing`, then revoke the token. The service account's email must be confirmed first.
+4. Add a line to [`.github/release-signers`](../.github/release-signers) and merge it into the default branch:
 
    ```
-   <email> ssh-ed25519 AAAA...
+   droid@factory.ai ssh-ed25519 AAAA...
    ```
 
 ### 2. Deploy key for pushing tags
@@ -41,14 +49,14 @@ Generate a second key, `ssh-keygen -t ed25519 -N '' -C droid-action-release-push
 
 ### 3. Environment, secrets and variables
 
-Create an environment named `release` under **Settings → Environments**. Before adding any secret, set **Deployment branches and tags** to allow only the protected default branch (`dev`) and no tags. Without that, anyone who can push a branch can dispatch an edited copy of the workflow from it and read both private keys. The restriction only controls which workflow definition can use the keys; the `ref` input can still release any commit. Also add the signer as a required reviewer, so nobody can sign a tag in their name without their approval. Then add:
+Create an environment named `release` under **Settings → Environments**. Before adding any secret, set **Deployment branches and tags** to allow only the protected default branch (`dev`) and no tags. Without that, anyone who can push a branch can dispatch an edited copy of the workflow from it and read both private keys. The restriction only controls which workflow definition can use the keys; the `ref` input can still release any commit. Also add the release maintainers as required reviewers, so no release is signed without one of them approving the run. Then add:
 
 | Kind     | Name                  | Value                                       |
 | -------- | --------------------- | ------------------------------------------- |
 | Secret   | `RELEASE_SIGNING_KEY` | Contents of `release-signing` (private key) |
 | Secret   | `RELEASE_DEPLOY_KEY`  | Contents of `release-push` (private key)    |
-| Variable | `RELEASE_GIT_NAME`    | The signer's name, used as the tagger name  |
-| Variable | `RELEASE_GIT_EMAIL`   | The signer's verified email from step 1     |
+| Variable | `RELEASE_GIT_NAME`    | `Factory Release Bot`                       |
+| Variable | `RELEASE_GIT_EMAIL`   | `droid@factory.ai`                          |
 
 Delete the local private key files once they are stored.
 
@@ -85,4 +93,4 @@ Plain git, `git -c gpg.ssh.allowedSignersFile=release-signers verify-tag v15`, o
 
 ## Rotating the signing key
 
-Add the new key to the signer's GitHub and GitLab accounts and to `.github/release-signers`, merge, then replace the `RELEASE_SIGNING_KEY` secret. Keep the old key on the accounts and in the file. Removing it makes GitHub and GitLab show older tags as unverified, and `verify-release-tag.sh` would reject them.
+Add the new key to both bot accounts (step 1) and to `.github/release-signers`, merge, then replace the `RELEASE_SIGNING_KEY` secret. Keep the old key on the accounts and in the file. Removing it makes GitHub and GitLab show older tags as unverified, and `verify-release-tag.sh` would reject them.

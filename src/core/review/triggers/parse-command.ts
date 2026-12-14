@@ -9,7 +9,7 @@ export type DroidCommand =
   | "resolve"
   | "pause"
   | "resume"
-  | "risk"
+  | "autoapprove"
   | "question"
   | "unknown"
   | "default";
@@ -22,6 +22,7 @@ export interface ParsedCommand {
   fullReview?: boolean;
   focus?: string;
   text?: string;
+  deprecatedAlias?: "risk";
 }
 
 /** Mask code rather than deleting it, so raw command offsets remain accurate. */
@@ -150,6 +151,7 @@ function parseMentions(text: string): ParsedMention[] {
         "resolve",
         "pause",
         "resume",
+        "autoapprove",
         "risk",
       ].includes(name)
     )
@@ -213,9 +215,16 @@ function parseMentions(text: string): ParsedMention[] {
         },
       };
     }
+    const deprecatedAlias = name === "risk" ? "risk" : undefined;
+    const canonical = deprecatedAlias ? "autoapprove" : (name as DroidCommand);
     return {
       fallback: false,
-      command: { ...base, raw, command: name as DroidCommand },
+      command: {
+        ...base,
+        raw,
+        command: canonical,
+        ...(deprecatedAlias ? { deprecatedAlias } : {}),
+      },
     };
   });
 }
@@ -225,10 +234,23 @@ export function parseDroidMentions(text: string): ParsedCommand[] {
   return parseMentions(text).map((mention) => mention.command);
 }
 
-export function parseDroidCommand(text: string): ParsedCommand | null {
+/**
+ * The command the text asks for. A `prose` name is not a command where the
+ * text comes from, so its mention yields to a command as free text does.
+ */
+export function parseDroidCommand(
+  text: string,
+  { prose = [] }: { prose?: readonly DroidCommand[] } = {},
+): ParsedCommand | null {
   const mentions = parseMentions(text);
   return (
-    (mentions.find((mention) => !mention.fallback) ?? mentions[0])?.command ??
-    null
+    (
+      mentions.find(
+        ({ fallback, command }) =>
+          !fallback && !prose.includes(command.command),
+      ) ??
+      mentions.find(({ command }) => !prose.includes(command.command)) ??
+      mentions[0]
+    )?.command ?? null
   );
 }

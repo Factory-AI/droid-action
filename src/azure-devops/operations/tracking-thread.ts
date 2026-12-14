@@ -13,6 +13,7 @@
  * when that identity is unknown a new thread is created instead.
  */
 
+import { friendlyReviewError } from "../../core/review/render";
 import {
   formatCostUsd,
   formatDurationMs,
@@ -73,6 +74,18 @@ export function buildTrackingCommentBody(
     }
     if (review.skipped) counts.push(`${review.skipped} skipped`);
     if (counts.length > 0) lines.push("", counts.join(" • "));
+  }
+
+  if (
+    options.state === "failure" &&
+    (options.errorDetails || options.errorCode)
+  ) {
+    const friendly = friendlyReviewError(
+      options.errorDetails ?? "",
+      "azure-devops",
+      options.errorCode ?? undefined,
+    );
+    lines.push("", `${friendly.message} ${friendly.retry}`);
   }
 
   if (options.state === "failure" && options.errorDetails) {
@@ -140,9 +153,27 @@ export function findTrackingThread(
 export async function resolveTrackingOwner(
   client: AzureDevopsClient,
 ): Promise<string | null> {
+  const identities = await resolveTrackingIdentity(async () => ({
+    trackingOwnerId: await client.getAuthenticatedUserId(),
+  }));
+  return identities?.trackingOwnerId ?? null;
+}
+
+export async function resolvePrepareIdentities(client: AzureDevopsClient) {
+  return (
+    (await resolveTrackingIdentity(() => client.getPostingIdentities())) ?? {
+      trackingOwnerId: null,
+      postingAccountId: null,
+    }
+  );
+}
+
+async function resolveTrackingIdentity<
+  T extends { trackingOwnerId: string | null },
+>(read: () => Promise<T>): Promise<T | null> {
   try {
-    const id = await client.getAuthenticatedUserId();
-    if (id) return id;
+    const identities = await read();
+    if (identities.trackingOwnerId) return identities;
     console.warn(
       "Azure DevOps did not report the authenticated identity; a new tracking thread will be created.",
     );
