@@ -2,7 +2,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assessPullRequest } from "../../../src/core/risk/assess";
+import {
+  assessPullRequest,
+  resolveRiskJudgeSession,
+} from "../../../src/core/risk/assess";
 import { RiskError } from "../../../src/core/risk/types";
 import {
   commit,
@@ -564,22 +567,29 @@ describe("assessPullRequest", () => {
 
   describe("in-session fork eligibility and CLI version-skew guard", () => {
     const VALIDATOR_SID = "sess_pass2_validator_67890";
+    const matchingHandoff = () => ({
+      sessionId: VALIDATOR_SID,
+      pr: 123,
+      headSha,
+      baseSha,
+      cliVersion: "1.33.0",
+    });
 
-    it("forks when review and risk CLI versions match", async () => {
+    it("forks when PR comparison and review/risk CLI versions match", async () => {
       const seenArgs: Array<readonly string[]> = [];
-      let sessionOutcome: unknown;
+      const plan = planFor({ pr: 123, baseSha, headSha });
+      const session = resolveRiskJudgeSession({
+        plan,
+        mode: "auto",
+        reviewSession: matchingHandoff(),
+        riskCliVersion: "1.33.0",
+      });
 
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
+      const { result, session: sessionOutcome } = await assessPullRequest({
+        plan,
         repoDir: checkoutDir,
         githubToken: "read-token",
-        resumeSessionId: VALIDATOR_SID,
-        reviewCliVersion: "1.33.0",
-        riskCliVersion: "1.33.0",
-        riskSessionMode: "auto",
-        onSessionOutcome: (outcome) => {
-          sessionOutcome = outcome;
-        },
+        session,
         env,
         executeDroid: async ({ args }) => {
           seenArgs.push(args);
@@ -607,19 +617,19 @@ describe("assessPullRequest", () => {
       "skips --fork and runs standalone on CLI version skew (%s)",
       async (_name, reviewCliVersion, riskCliVersion) => {
         const seenArgs: Array<readonly string[]> = [];
-        let sessionOutcome: unknown;
+        const plan = planFor({ pr: 123, baseSha, headSha });
+        const session = resolveRiskJudgeSession({
+          plan,
+          mode: "auto",
+          reviewSession: { ...matchingHandoff(), cliVersion: reviewCliVersion },
+          riskCliVersion,
+        });
 
-        const { result } = await assessPullRequest({
-          plan: planFor({ baseSha, headSha }),
+        const { result, session: sessionOutcome } = await assessPullRequest({
+          plan,
           repoDir: checkoutDir,
           githubToken: "read-token",
-          resumeSessionId: VALIDATOR_SID,
-          reviewCliVersion,
-          riskCliVersion,
-          riskSessionMode: "auto",
-          onSessionOutcome: (outcome) => {
-            sessionOutcome = outcome;
-          },
+          session,
           env,
           executeDroid: async ({ args }) => {
             seenArgs.push(args);
@@ -640,20 +650,19 @@ describe("assessPullRequest", () => {
 
     it("skips --fork with cli_version_skew when review used a custom CLI even if version strings match", async () => {
       const seenArgs: Array<readonly string[]> = [];
-      let sessionOutcome: unknown;
+      const plan = planFor({ pr: 123, baseSha, headSha });
+      const session = resolveRiskJudgeSession({
+        plan,
+        mode: "auto",
+        reviewSession: { ...matchingHandoff(), cliCustom: true },
+        riskCliVersion: "1.33.0",
+      });
 
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
+      const { result, session: sessionOutcome } = await assessPullRequest({
+        plan,
         repoDir: checkoutDir,
         githubToken: "read-token",
-        resumeSessionId: VALIDATOR_SID,
-        reviewCliVersion: "1.33.0",
-        reviewCliCustom: true,
-        riskCliVersion: "1.33.0",
-        riskSessionMode: "auto",
-        onSessionOutcome: (outcome) => {
-          sessionOutcome = outcome;
-        },
+        session,
         env,
         executeDroid: async ({ args }) => {
           seenArgs.push(args);
@@ -670,21 +679,21 @@ describe("assessPullRequest", () => {
       });
     });
 
-    it("forces standalone when riskSessionMode is standalone", async () => {
+    it("forces standalone when mode is standalone", async () => {
       const seenArgs: Array<readonly string[]> = [];
-      let sessionOutcome: unknown;
+      const plan = planFor({ pr: 123, baseSha, headSha });
+      const session = resolveRiskJudgeSession({
+        plan,
+        mode: "standalone",
+        reviewSession: matchingHandoff(),
+        riskCliVersion: "1.33.0",
+      });
 
-      await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
+      const { session: sessionOutcome } = await assessPullRequest({
+        plan,
         repoDir: checkoutDir,
         githubToken: "read-token",
-        resumeSessionId: VALIDATOR_SID,
-        reviewCliVersion: "1.33.0",
-        riskCliVersion: "1.33.0",
-        riskSessionMode: "standalone",
-        onSessionOutcome: (outcome) => {
-          sessionOutcome = outcome;
-        },
+        session,
         env,
         executeDroid: async ({ args }) => {
           seenArgs.push(args);
@@ -710,18 +719,29 @@ describe("assessPullRequest", () => {
         prior: { verdict: true, brief: "- Prior.", details: "Prior details." },
       };
 
+      const enforcedPlan = planFor({ pr: 123, baseSha, headSha, incremental });
+      expect(
+        resolveRiskJudgeSession({
+          plan: enforcedPlan,
+          reviewSession: matchingHandoff(),
+          riskCliVersion: "1.33.0",
+        }),
+      ).toEqual({ mode: "standalone", fallbackReason: "incremental_judge" });
+      expect(
+        resolveRiskJudgeSession({
+          plan: enforcedPlan,
+          riskCliVersion: "1.33.0",
+        }),
+      ).toEqual({ mode: "standalone" });
+
+      // Defense in depth: assessPullRequest also keeps enforced incremental
+      // primary judgments standalone even if handed a fork session directly.
       const enforcedArgs: Array<readonly string[]> = [];
-      let enforcedOutcome: unknown;
-      await assessPullRequest({
-        plan: planFor({ baseSha, headSha, incremental }),
+      const { session: enforcedOutcome } = await assessPullRequest({
+        plan: enforcedPlan,
         repoDir: checkoutDir,
         githubToken: "read-token",
-        resumeSessionId: VALIDATOR_SID,
-        reviewCliVersion: "1.33.0",
-        riskCliVersion: "1.33.0",
-        onSessionOutcome: (outcome) => {
-          enforcedOutcome = outcome;
-        },
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         env,
         executeDroid: async ({ args }) => {
           enforcedArgs.push(args);
@@ -735,22 +755,23 @@ describe("assessPullRequest", () => {
         fallbackReason: "incremental_judge",
       });
 
+      const shadowPlan = planFor({
+        pr: 123,
+        baseSha,
+        headSha,
+        incremental: { ...incremental, mode: "shadow" },
+      });
+      const shadowSession = resolveRiskJudgeSession({
+        plan: shadowPlan,
+        reviewSession: matchingHandoff(),
+        riskCliVersion: "1.33.0",
+      });
       const shadowArgs: Array<readonly string[]> = [];
-      let shadowPrimaryOutcome: unknown;
-      await assessPullRequest({
-        plan: planFor({
-          baseSha,
-          headSha,
-          incremental: { ...incremental, mode: "shadow" },
-        }),
+      const { session: shadowPrimaryOutcome } = await assessPullRequest({
+        plan: shadowPlan,
         repoDir: checkoutDir,
         githubToken: "read-token",
-        resumeSessionId: VALIDATOR_SID,
-        reviewCliVersion: "1.33.0",
-        riskCliVersion: "1.33.0",
-        onSessionOutcome: (outcome) => {
-          shadowPrimaryOutcome = outcome;
-        },
+        session: shadowSession,
         env,
         executeDroid: async ({ args }) => {
           shadowArgs.push(args);
@@ -767,60 +788,97 @@ describe("assessPullRequest", () => {
       });
     });
 
-    it("refuses validator reuse when PR number or base SHA differs despite sharing the same head SHA", async () => {
+    it("refuses validator reuse when PR number, head SHA, or base SHA differs or is missing", async () => {
       const otherBaseSha = "f".repeat(40);
+      const otherHeadSha = "e".repeat(40);
+      const plan = planFor({ pr: 123, baseSha, headSha });
       const cases = [
         {
           label: "different PR sharing one head and different base",
-          reviewPrNumber: 999,
-          reviewHeadSha: headSha,
-          reviewBaseSha: otherBaseSha,
+          handoff: { ...matchingHandoff(), pr: 999, baseSha: otherBaseSha },
         },
         {
           label: "different PR sharing one head and same base",
-          reviewPrNumber: 999,
-          reviewHeadSha: headSha,
-          reviewBaseSha: baseSha,
+          handoff: { ...matchingHandoff(), pr: 999 },
         },
         {
           label: "same PR and head with moved base SHA",
-          reviewPrNumber: 123,
-          reviewHeadSha: headSha,
-          reviewBaseSha: otherBaseSha,
+          handoff: { ...matchingHandoff(), baseSha: otherBaseSha },
+        },
+        {
+          label: "same PR and base with different head SHA",
+          handoff: { ...matchingHandoff(), headSha: otherHeadSha },
+        },
+        {
+          label: "missing PR number",
+          handoff: { ...matchingHandoff(), pr: undefined },
+        },
+        {
+          label: "missing head SHA",
+          handoff: { ...matchingHandoff(), headSha: undefined },
+        },
+        {
+          label: "missing base SHA",
+          handoff: { ...matchingHandoff(), baseSha: undefined },
         },
       ];
 
       for (const testCase of cases) {
-        const seenArgs: Array<readonly string[]> = [];
-        let sessionOutcome: unknown;
-        const { result } = await assessPullRequest({
-          plan: planFor({ pr: 123, baseSha, headSha }),
-          repoDir: checkoutDir,
-          githubToken: "read-token",
-          resumeSessionId: VALIDATOR_SID,
-          reviewPrNumber: testCase.reviewPrNumber,
-          reviewHeadSha: testCase.reviewHeadSha,
-          reviewBaseSha: testCase.reviewBaseSha,
-          reviewCliVersion: "1.33.0",
+        const session = resolveRiskJudgeSession({
+          plan,
+          mode: "auto",
+          reviewSession: testCase.handoff,
           riskCliVersion: "1.33.0",
-          riskSessionMode: "auto",
-          onSessionOutcome: (outcome) => {
-            sessionOutcome = outcome;
-          },
-          env,
-          executeDroid: async ({ args }) => {
-            seenArgs.push(args);
-            return execSummary(validVerdict, "sess_standalone_mismatch");
-          },
         });
-        expect(result.status).toBe("judged");
-        expect(seenArgs[0]).not.toContain("--fork");
-        expect(sessionOutcome).toEqual({
-          sessionMode: "standalone",
-          resumedFromSessionId: null,
+        expect(session).toEqual({
+          mode: "standalone",
           fallbackReason: "comparison_mismatch",
         });
       }
+
+      const seenArgs: Array<readonly string[]> = [];
+      const { result, session: sessionOutcome } = await assessPullRequest({
+        plan,
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        session: resolveRiskJudgeSession({
+          plan,
+          mode: "auto",
+          reviewSession: cases[0]!.handoff,
+          riskCliVersion: "1.33.0",
+        }),
+        env,
+        executeDroid: async ({ args }) => {
+          seenArgs.push(args);
+          return execSummary(validVerdict, "sess_standalone_mismatch");
+        },
+      });
+      expect(result.status).toBe("judged");
+      expect(seenArgs[0]).not.toContain("--fork");
+      expect(sessionOutcome).toEqual({
+        sessionMode: "standalone",
+        resumedFromSessionId: null,
+        fallbackReason: "comparison_mismatch",
+      });
+    });
+
+    it("falls back to plain standalone when session ID is missing or malformed", () => {
+      const plan = planFor({ pr: 123, baseSha, headSha });
+      expect(
+        resolveRiskJudgeSession({
+          plan,
+          mode: "auto",
+          riskCliVersion: "1.33.0",
+        }),
+      ).toEqual({ mode: "standalone" });
+      expect(
+        resolveRiskJudgeSession({
+          plan,
+          mode: "auto",
+          reviewSession: { ...matchingHandoff(), sessionId: "bad!" },
+          riskCliVersion: "1.33.0",
+        }),
+      ).toEqual({ mode: "standalone" });
     });
 
     it("records a failed initial fork attempt with isolated duration before standalone fallback", async () => {
@@ -840,21 +898,17 @@ printf '%s' '${execSummary(validVerdict, "sess_standalone_after_delay")}'
         { mode: 0o755 },
       );
 
-      let sessionOutcome: unknown;
-      const { result } = await assessPullRequest({
-        plan: planFor({ pr: 123, baseSha, headSha }),
+      const plan = planFor({ pr: 123, baseSha, headSha });
+      const { result, session: sessionOutcome } = await assessPullRequest({
+        plan,
         repoDir: checkoutDir,
         githubToken: "read-token",
         droidBinary: brokenForkDroid,
-        resumeSessionId: VALIDATOR_SID,
-        reviewPrNumber: 123,
-        reviewHeadSha: headSha,
-        reviewBaseSha: baseSha,
-        reviewCliVersion: "1.33.0",
-        riskCliVersion: "1.33.0",
-        onSessionOutcome: (outcome) => {
-          sessionOutcome = outcome;
-        },
+        session: resolveRiskJudgeSession({
+          plan,
+          reviewSession: matchingHandoff(),
+          riskCliVersion: "1.33.0",
+        }),
         env,
       });
 

@@ -29,12 +29,16 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assessPullRequest } from "../core/risk/assess";
+import {
+  assessPullRequest,
+  resolveRiskJudgeSession,
+  type AssessPullRequestOptions,
+} from "../core/risk/assess";
 import { readDroidCliVersion } from "../utils/droid-cli";
-import type { RiskJudgeSessionOutcome } from "../core/risk/judge";
 import {
   describeFailure,
   parseFlag,
+  parsePositiveInt,
   readRiskPlan,
   requiredEnv,
   writePrivateJson,
@@ -46,8 +50,8 @@ import {
   RiskIncrementalSchema,
   RiskJudgeSchema,
   failureReason,
+  type ReviewSessionHandoff,
   type RiskIncremental,
-  type RiskPlan,
   type RiskResultFile,
   type RiskSessionModeInput,
   type RiskSummaryMeta,
@@ -82,21 +86,11 @@ const OfflineJudgeSchema = RiskJudgeSchema.omit({ sha256: true }).extend({
 });
 
 type AssessInputs = {
-  plan: RiskPlan;
-  repoDir: string;
+  options: Omit<AssessPullRequestOptions, "env" | "session">;
   resultPath: string;
   summaryMetaPath?: string;
-  githubToken: string | undefined;
-  keepCheckoutCredentials?: boolean;
-  droidBinary?: string;
-  judgeApiBaseUrl?: string;
-  resumeSessionId?: string;
-  reviewPrNumber?: number;
-  reviewHeadSha?: string;
-  reviewBaseSha?: string;
-  reviewCliVersion?: string;
-  reviewCliCustom?: boolean;
-  riskSessionMode?: RiskSessionModeInput;
+  reviewSession?: ReviewSessionHandoff;
+  sessionMode?: RiskSessionModeInput;
 };
 
 function parseRiskSessionModeInput(
@@ -105,42 +99,41 @@ function parseRiskSessionModeInput(
   return value?.trim().toLowerCase() === "standalone" ? "standalone" : "auto";
 }
 
-function parseOptionalPrNumber(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  // Fail closed with 0 when the env key is present but empty or malformed.
-  return /^[1-9][0-9]*$/.test(trimmed) ? Number(trimmed) : 0;
+function readReviewSession(
+  env: NodeJS.ProcessEnv,
+): ReviewSessionHandoff | undefined {
+  const sessionId = env.RISK_RESUME_SESSION_ID?.trim();
+  if (!sessionId) return undefined;
+  return {
+    sessionId,
+    pr: parsePositiveInt(env.REVIEW_PR_NUMBER),
+    headSha: env.REVIEW_HEAD_SHA?.trim() || undefined,
+    baseSha: env.REVIEW_BASE_SHA?.trim() || undefined,
+    cliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
+    cliCustom: parseFlag(env.REVIEW_CLI_CUSTOM),
+  };
 }
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   assertDroidInstalled(env);
   const judgeApiBaseUrl = env.RISK_JUDGE_API_BASE_URL?.trim();
   return {
-    plan: await readRiskPlan(riskPlanPath(env)),
-    repoDir: requiredEnv("GITHUB_WORKSPACE", env),
+    options: {
+      plan: await readRiskPlan(riskPlanPath(env)),
+      repoDir: requiredEnv("GITHUB_WORKSPACE", env),
+      // Only the token the action passes in. The judge is handed whatever is
+      // read here, and a `GITHUB_TOKEN` in the job's environment is the
+      // caller's, which may write.
+      githubToken: env.GH_TOKEN?.trim() || undefined,
+      droidBinary: env.DROID_BIN?.trim() || undefined,
+      judgeApiBaseUrl: judgeApiBaseUrl
+        ? assertFactoryApiBaseUrl(judgeApiBaseUrl)
+        : undefined,
+    },
     resultPath: riskResultPath(env),
     summaryMetaPath: riskSummaryMetaPath(env),
-    // Only the token the action passes in. The judge is handed whatever is
-    // read here, and a `GITHUB_TOKEN` in the job's environment is the
-    // caller's, which may write.
-    githubToken: env.GH_TOKEN?.trim() || undefined,
-    droidBinary: env.DROID_BIN?.trim() || undefined,
-    judgeApiBaseUrl: judgeApiBaseUrl
-      ? assertFactoryApiBaseUrl(judgeApiBaseUrl)
-      : undefined,
-    resumeSessionId: env.RISK_RESUME_SESSION_ID?.trim() || undefined,
-    reviewPrNumber: parseOptionalPrNumber(env.REVIEW_PR_NUMBER),
-    reviewHeadSha:
-      env.REVIEW_HEAD_SHA !== undefined
-        ? env.REVIEW_HEAD_SHA.trim()
-        : undefined,
-    reviewBaseSha:
-      env.REVIEW_BASE_SHA !== undefined
-        ? env.REVIEW_BASE_SHA.trim()
-        : undefined,
-    reviewCliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
-    reviewCliCustom: parseFlag(env.REVIEW_CLI_CUSTOM),
-    riskSessionMode: parseRiskSessionModeInput(env.RISK_SESSION_MODE),
+    reviewSession: readReviewSession(env),
+    sessionMode: parseRiskSessionModeInput(env.RISK_SESSION_MODE),
   };
 }
 
@@ -170,6 +163,7 @@ async function offlineInputs(
   const { judge: judgePath, repo, pr } = values;
   const repoDir = values["repo-dir"];
   const droidBinary = values["droid-binary"];
+  const prNumber = parsePositiveInt(pr);
   const [owner, name, ...rest] = repo?.split("/") ?? [];
   if (
     !judgePath ||
@@ -178,8 +172,7 @@ async function offlineInputs(
     !name ||
     rest.length > 0 ||
     !repoDir ||
-    !pr ||
-    !/^[1-9][0-9]*$/.test(pr) ||
+    prNumber === undefined ||
     (values.head === undefined) !== (values.base === undefined) ||
     (values.head !== undefined &&
       !CommitShaSchema.safeParse(values.head).success) ||
@@ -226,39 +219,40 @@ async function offlineInputs(
       );
     }
   }
-  const prNumber = Number(pr);
   const live = await fetchPullRequestRiskSummary({
     octokits: createOctokit(token),
     repository: { owner, repo: name },
     prNumber,
   });
   return {
-    plan: {
-      repo,
-      pr: prNumber,
-      run: { runner: RISK_RUNNER, trigger: "local", dryRun: true },
-      ...live,
-      ...(values.head && values.base
-        ? { headSha: values.head, baseSha: values.base }
-        : {}),
-      ...(incremental ? { incremental } : {}),
-      priorDeclines: [],
-      judge: {
-        ...judge,
-        sha256: createHash("sha256").update(judgeBytes).digest("hex"),
+    options: {
+      plan: {
+        repo,
+        pr: prNumber,
+        run: { runner: RISK_RUNNER, trigger: "local", dryRun: true },
+        ...live,
+        ...(values.head && values.base
+          ? { headSha: values.head, baseSha: values.base }
+          : {}),
+        ...(incremental ? { incremental } : {}),
+        priorDeclines: [],
+        judge: {
+          ...judge,
+          sha256: createHash("sha256").update(judgeBytes).digest("hex"),
+        },
       },
+      repoDir: resolve(repoDir),
+      githubToken: token,
+      // The clone is the caller's own, not a job's checkout to be cleaned.
+      keepCheckoutCredentials: true,
+      // The judge runs from its evidence workspace, so a path is pinned to the
+      // directory this command was run in. A bare name is left for PATH.
+      droidBinary: droidBinary?.includes("/")
+        ? resolve(droidBinary)
+        : droidBinary,
+      judgeApiBaseUrl: env.FACTORY_API_BASE_URL?.trim() || undefined,
     },
-    repoDir: resolve(repoDir),
     resultPath: join(resolve(values.out ?? "."), OFFLINE_RESULT_FILE),
-    githubToken: token,
-    // The clone is the caller's own, not a job's checkout to be cleaned.
-    keepCheckoutCredentials: true,
-    // The judge runs from its evidence workspace, so a path is pinned to the
-    // directory this command was run in. A bare name is left for PATH.
-    droidBinary: droidBinary?.includes("/")
-      ? resolve(droidBinary)
-      : droidBinary,
-    judgeApiBaseUrl: env.FACTORY_API_BASE_URL?.trim() || undefined,
   };
 }
 
@@ -282,28 +276,21 @@ export async function run(
     return;
   }
 
-  const droidCliVersion = await readDroidCliVersion(inputs.droidBinary, env);
-  let sessionOutcome: RiskJudgeSessionOutcome | undefined;
-  const { result, shadow } = await assessPullRequest({
-    plan: inputs.plan,
-    repoDir: inputs.repoDir,
-    githubToken: inputs.githubToken,
-    keepCheckoutCredentials: inputs.keepCheckoutCredentials,
-    judgeApiBaseUrl: inputs.judgeApiBaseUrl,
-    droidBinary: inputs.droidBinary,
-    resumeSessionId: inputs.resumeSessionId,
-    reviewPrNumber: inputs.reviewPrNumber,
-    reviewHeadSha: inputs.reviewHeadSha,
-    reviewBaseSha: inputs.reviewBaseSha,
-    reviewCliVersion: inputs.reviewCliVersion,
-    reviewCliCustom: inputs.reviewCliCustom,
-    riskCliVersion: droidCliVersion,
-    riskSessionMode: inputs.riskSessionMode,
-    onSessionOutcome: (outcome) => {
-      sessionOutcome = outcome;
-    },
+  const droidCliVersion = await readDroidCliVersion(
+    inputs.options.droidBinary,
     env,
+  );
+  const session = resolveRiskJudgeSession({
+    plan: inputs.options.plan,
+    mode: inputs.sessionMode,
+    reviewSession: inputs.reviewSession,
+    riskCliVersion: droidCliVersion,
   });
+  const {
+    result,
+    shadow,
+    session: sessionOutcome,
+  } = await assessPullRequest({ ...inputs.options, session, env });
   await writePrivateJson(inputs.resultPath, {
     ...(droidCliVersion ? { droidCliVersion } : {}),
     result,
@@ -325,8 +312,8 @@ export async function run(
   // there is one.
   console.log(
     result.status === "judged"
-      ? `The PR risk judge answered for ${inputs.plan.headSha} after ${result.attempts.length} attempt(s)${sessionOutcome ? ` (${sessionOutcome.sessionMode})` : ""}.`
-      : `No PR risk verdict for ${inputs.plan.headSha} (${result.reason}).`,
+      ? `The PR risk judge answered for ${inputs.options.plan.headSha} after ${result.attempts.length} attempt(s)${sessionOutcome ? ` (${sessionOutcome.sessionMode})` : ""}.`
+      : `No PR risk verdict for ${inputs.options.plan.headSha} (${result.reason}).`,
   );
   if (shadow) {
     console.log(

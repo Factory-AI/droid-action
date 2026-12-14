@@ -24,11 +24,6 @@ export function parseRunMode(value: string | undefined): RunSelector {
   const parts = normalized.split(",").map((segment) => segment.trim());
   const seen = new Set<RunCapability>();
   for (const part of parts) {
-    if (!part || part === "auto" || part === "all") {
-      throw new Error(
-        `The run input must be auto, all, or a comma-separated list of ${SUPPORTED_CAPABILITY_LIST}, not ${JSON.stringify(value)}.`,
-      );
-    }
     const capability = RUN_CAPABILITIES.find((candidate) => candidate === part);
     if (!capability) {
       throw new Error(
