@@ -150,7 +150,10 @@ it("shares only current-account comments across passes and checks raw tracking o
     state.commentsPath!,
   );
 
-  fs.writeFileSync(state.candidatesPath!, JSON.stringify({ comments: [] }));
+  fs.writeFileSync(
+    state.candidatesPath!,
+    JSON.stringify({ comments: [{ path: "app.ts", line: 4, body: "x" }] }),
+  );
   await prepareValidator(env);
   expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(
     state.commentsPath!,

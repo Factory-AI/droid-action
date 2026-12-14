@@ -1442,7 +1442,7 @@ export async function finishReviewLifecycle(options: {
     warn,
   });
   if (config.review_summary === "off") listed &&= checkWritten;
-  if (config.review_reactions && run.reaction && !run.superseded) {
+  if (config.review_reactions && run.reaction) {
     const { id, targetId, kind } = run.reaction;
     await optionalGitHubOperation(async () => {
       if (!(await ownsReactionSession(options.octokit, run))) return;

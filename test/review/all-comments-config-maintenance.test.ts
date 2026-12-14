@@ -189,7 +189,12 @@ describe("all-comments lossless configuration transport", () => {
       const candidatesPath = join(directory, "candidates.json");
       const promptPath = join(directory, "prompt.md");
       process.env.DROID_STATE_FILE = join(directory, "state.json");
-      await writeFile(candidatesPath, JSON.stringify({ comments: [] }));
+      await writeFile(
+        candidatesPath,
+        JSON.stringify({
+          comments: [{ path: "src/app.ts", line: 1, body: "x" }],
+        }),
+      );
       await writeFile(
         process.env.DROID_STATE_FILE,
         JSON.stringify({
