@@ -16,7 +16,12 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { planFor } from "./core/autoapprove/fixtures";
+import {
+  commit,
+  createOriginAndCheckout,
+  git as fixtureGit,
+  planFor,
+} from "./core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
@@ -90,6 +95,7 @@ describe("full action autoapprove steps before the judge", () => {
       "id",
       "sudo",
       "apt-get",
+      "git",
       "gh",
       "rg",
       "droid",
@@ -498,10 +504,13 @@ describe("full action autoapprove steps before the judge", () => {
       .digest("hex");
     expect(outputs.droid_sha256).toBe(actualSha);
 
-    // Assess refuses tampered, symlinked, relative, or undigested DROID_BIN.
+    // Assess refuses to execute tampered, symlinked, relative, missing, or
+    // undigested DROID_BIN, and reports droid_cli_unavailable nonfatally so
+    // settlement receives a structured failure instead of runner_died.
     const { env: assessBaseEnv, planPath } = await beginEnv(
       bindingsFor("autoapprove_assess"),
     );
+    const resultPath = assessBaseEnv.AUTOAPPROVE_RESULT_PATH!;
     await mkdir(dirname(planPath), { recursive: true });
     await writeFile(planPath, JSON.stringify(planFor()));
 
@@ -515,19 +524,88 @@ describe("full action autoapprove steps before the judge", () => {
     for (const bad of [
       { DROID_BIN: tamperedPath, DROID_BIN_SHA256: actualSha },
       { DROID_BIN: linkPath, DROID_BIN_SHA256: actualSha },
+      { DROID_BIN: join(work, "missing-droid"), DROID_BIN_SHA256: actualSha },
       { DROID_BIN: "droid", DROID_BIN_SHA256: actualSha },
       { DROID_BIN: outputs.droid_path!, DROID_BIN_SHA256: "" },
     ]) {
+      await rm(resultPath, { force: true });
       const refused = await runStep(step("autoapprove_assess"), {
         ...assessBaseEnv,
         GITHUB_WORKSPACE: dir,
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
         ...bad,
       });
-      expect(refused.exit).toBe(1);
+      expect(refused.exit).toBe(0);
+      expect(refused.stdout).toContain("::warning::Assess:");
       expect(refused.stdout).toContain("refusing to execute");
+      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+        result: { status: "failed", reason: "droid_cli_unavailable" },
+      });
       expect(await exists(sentinel)).toBe(false);
     }
+
+    // Tampered frozen assessment scripts still fail fatally.
+    const fatalRefused = await runStep(step("autoapprove_assess"), {
+      ...assessBaseEnv,
+      TRUSTED_TAIL_SHA256: "0".repeat(64),
+      GITHUB_WORKSPACE: dir,
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+      DROID_BIN: outputs.droid_path!,
+      DROID_BIN_SHA256: actualSha,
+    });
+    expect(fatalRefused.exit).toBe(1);
+    expect(fatalRefused.stdout).toContain("refusing to execute");
+    expect(await exists(sentinel)).toBe(false);
+  });
+
+  it("gives assess a controlled PATH so poisoned git never runs or receives GH_TOKEN", async () => {
+    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
+    const work = dirname(dirname(planPath));
+    const repoDir = join(work, "repo");
+    await mkdir(repoDir, { recursive: true });
+    const checkoutDir = await createOriginAndCheckout(repoDir);
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
+    const baseSha = await commit(checkoutDir, "base");
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
+    const headSha = await commit(checkoutDir, "head");
+    await fixtureGit(
+      checkoutDir,
+      "push",
+      "-q",
+      "origin",
+      `${baseSha}:refs/heads/dev`,
+      `${headSha}:refs/pull/123/head`,
+    );
+
+    const observedPathFile = join(work, "judge-path.txt");
+    const fakeDroid = join(work, "fake-droid");
+    const fakeDroidSource = [
+      "#!/bin/sh",
+      'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
+      `printf '%s' "$PATH" > '${observedPathFile}'`,
+      "exit 1",
+    ].join("\n");
+    await writeFile(fakeDroid, fakeDroidSource);
+    await chmod(fakeDroid, 0o700);
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
+
+    const result = await runStep(step("autoapprove_assess"), {
+      ...env,
+      GITHUB_WORKSPACE: checkoutDir,
+      GH_TOKEN: "synthetic-read-token",
+      DROID_BIN: fakeDroid,
+      DROID_BIN_SHA256: createHash("sha256")
+        .update(fakeDroidSource)
+        .digest("hex"),
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+    });
+
+    expect(result.exit).toBe(0);
+    expect(await exists(sentinel)).toBe(false);
+    const judgePath = await readFile(observedPathFile, "utf8");
+    expect(judgePath).toContain("/usr/bin");
+    expect(judgePath).not.toContain(poisonedPath);
   });
 
   it("runs Install judge tools without touching poisoned PATH binaries or keeping OIDC credentials", async () => {

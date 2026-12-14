@@ -298,6 +298,9 @@ describe.each(variants)(
       );
       expect(assess.run).toContain('"$DROID_BIN_SHA256"');
       expect(assess.run).toContain("-u DROID_BIN_SHA256");
+      expect(assess.run).toContain('PATH="$trusted_path"');
+      expect(assess.run).toContain("droid_unavailable");
+      expect(assess.env?.RUNNER_OS).toBe("${{ runner.os }}");
     });
 
     it("hardens the Droid CLI and judge tools install steps against poisoned PATH and OIDC credentials", () => {

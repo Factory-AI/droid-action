@@ -224,22 +224,45 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
-        refuse() { echo "::error::Assess: $1"; exit 1; }
+        droid_unavailable() {
+          echo "::warning::Assess: $1"
+          export AUTOAPPROVE_DROID_INSTALL_OUTCOME="integrity_failed"
+          export DROID_BIN=""
+        }
         if [ "${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" = "success" ]; then
           if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
           elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
-          else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
-          case "${DROID_BIN:-}" in /*) ;; *) refuse "the installed Droid CLI path is missing or non-absolute; refusing to execute" ;; esac
-          [ -f "$DROID_BIN" ] && [ ! -L "$DROID_BIN" ] || refuse "the installed Droid CLI is missing or a symlink; refusing to execute"
-          [[ "${DROID_BIN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || refuse "the installed Droid CLI has no digest; refusing to execute"
-          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$DROID_BIN")
-          [ "${actual%% *}" = "$DROID_BIN_SHA256" ] || refuse "the installed Droid CLI changed; refusing to execute"
+          else droid_unavailable "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        fi
+        if [ "${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" = "success" ]; then
+          case "${DROID_BIN:-}" in
+            /*)
+              if [ ! -f "$DROID_BIN" ] || [ -L "$DROID_BIN" ]; then
+                droid_unavailable "the installed Droid CLI is missing or a symlink; refusing to execute"
+              elif [[ ! "${DROID_BIN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+                droid_unavailable "the installed Droid CLI has no digest; refusing to execute"
+              elif ! actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$DROID_BIN" 2>/dev/null) || [ "${actual%% *}" != "$DROID_BIN_SHA256" ]; then
+                droid_unavailable "the installed Droid CLI changed; refusing to execute"
+              fi
+              ;;
+            *)
+              droid_unavailable "the installed Droid CLI path is missing or non-absolute; refusing to execute"
+              ;;
+          esac
+        fi
+        bun_bin=$(command -v bun)
+        trusted_path="/usr/sbin:/usr/bin:/sbin:/bin"
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          trusted_path="$trusted_path:/opt/homebrew/bin:/usr/local/bin"
+        elif [ -d /usr/local/bin ]; then
+          trusted_path="$trusted_path:/usr/local/bin"
         fi
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u DROID_BIN_SHA256 \
           -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
           -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
-          bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
+          PATH="$trusted_path" \
+          "$bun_bin" --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -249,6 +272,7 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
