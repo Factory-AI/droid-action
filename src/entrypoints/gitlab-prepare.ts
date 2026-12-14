@@ -167,6 +167,12 @@ export type PrepareState = {
    * review. The posting step reads it to no-op instead of failing the job.
    */
   validatorSkippedReason?: string;
+  /**
+   * Set by gitlab-prepare-validator when it wrote the empty validated review
+   * itself because Pass 1 found nothing to validate; the template then skips
+   * Pass 2 and posts a clean review.
+   */
+  validatorShortCircuited?: boolean;
 };
 
 // The Component runs each step as its own process, so these paths have to

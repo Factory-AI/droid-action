@@ -1,19 +1,18 @@
 #!/usr/bin/env bun
 
 import * as core from "@actions/core";
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { dirname, join } from "path";
+import { readFile } from "fs/promises";
+import { join } from "path";
 import { createOctokit } from "../github/api/client";
 import { parseGitHubContext, isEntityContext } from "../github/context";
 import { prepareReviewValidatorMode } from "../tag/commands/review-validator";
 import { reviewConfigFromEnvironment } from "../core/review/config";
+import { writeShortCircuitedValidatedReview } from "../core/review/validated/short-circuit";
 import {
   DroidRunType,
   parsePrValidationRunType,
   setDroidRunType,
 } from "../run-type";
-
-const GIT_SHA = /^[0-9a-f]{7,64}$/i;
 
 function priorFindingsFilePath(): string {
   return (
@@ -145,41 +144,13 @@ async function run() {
       (parsedCandidates.comments as unknown[]).length === 0 &&
       !(await hasPriorFindingsToVerify())
     ) {
-      const parsedMeta =
-        parsedCandidates.meta &&
-        typeof parsedCandidates.meta === "object" &&
-        !Array.isArray(parsedCandidates.meta)
-          ? (parsedCandidates.meta as Record<string, unknown>)
-          : undefined;
-      const trustedHeadSha = process.env.REVIEW_HEAD_SHA?.trim();
-      const headSha =
-        trustedHeadSha && GIT_SHA.test(trustedHeadSha)
-          ? trustedHeadSha
-          : typeof parsedMeta?.headSha === "string" &&
-              GIT_SHA.test(parsedMeta.headSha.trim())
-            ? parsedMeta.headSha.trim()
-            : undefined;
-      const validatedPayload: Record<string, unknown> = {
-        version: 1,
-        meta: {
-          repo: context.repository.full_name,
-          prNumber: context.entityNumber,
-          ...(headSha ? { headSha } : {}),
-          validatedAt: new Date().toISOString(),
-          shortCircuited: true,
-        },
-        results: [],
-      };
-      if (
-        parsedCandidates.reviewSummary &&
-        typeof parsedCandidates.reviewSummary === "object" &&
-        !Array.isArray(parsedCandidates.reviewSummary)
-      ) {
-        validatedPayload.reviewSummary = parsedCandidates.reviewSummary;
-      }
       const validatedPath = validatedReviewOutputPath();
-      await mkdir(dirname(validatedPath), { recursive: true });
-      await writeFile(validatedPath, JSON.stringify(validatedPayload, null, 2));
+      await writeShortCircuitedValidatedReview(validatedPath, {
+        candidates: parsedCandidates,
+        trustedHeadSha: process.env.REVIEW_HEAD_SHA,
+        repo: context.repository.full_name,
+        prNumber: context.entityNumber,
+      });
       console.log(
         `Pass 1 found 0 candidates and no prior open findings; short-circuiting Pass 2 and writing ${validatedPath}`,
       );

@@ -8,7 +8,9 @@
  *   1. Reads the state file produced by `gitlab-prepare.ts` (Pass 1).
  *      Bails out cleanly if Pass 1 decided not to review.
  *   2. Reconstructs the GitLab review prompt context from state.
- *   3. Generates the Pass-2 validator prompt.
+ *   3. Generates the Pass-2 validator prompt, or, when Pass 1 found nothing
+ *      and no earlier finding needs re-checking, writes the empty validated
+ *      review itself and flags the state so the template skips Pass 2.
  *   4. Overwrites the shared prompt file (the same file Pass 1 used)
  *      so the next `droid exec -f <promptPath>` consumes Pass 2.
  *
@@ -24,6 +26,11 @@ import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines"
 import { stateFilePath, type PrepareState } from "./gitlab-prepare";
 import { reviewConfigEnvironment } from "../core/review/config";
 import { reviewPromptSettingsFromEnvironment } from "../core/review/prompts/settings";
+import { record } from "../core/review/validated/finding";
+import {
+  SHORT_CIRCUITED_VALIDATOR_PROMPT,
+  writeShortCircuitedValidatedReview,
+} from "../core/review/validated/short-circuit";
 
 async function readState(): Promise<PrepareState> {
   const filePath = stateFilePath();
@@ -46,6 +53,47 @@ function ensure<T>(value: T | null | undefined, name: string): T {
   return value;
 }
 
+/**
+ * Pass 2 also re-checks earlier open findings for fixes, so it may only be
+ * skipped when the prior review state and the prior-findings manifest are
+ * both readable and hold nothing to verify. A tracking note without a
+ * decodable state could hide open findings, so it keeps Pass 2 too.
+ */
+async function hasPriorFindingsToVerify(
+  state: PrepareState,
+  promptPath: string,
+): Promise<boolean> {
+  const previous = record(state.previousReviewState);
+  if (!previous) {
+    return state.previousReviewState != null || Boolean(state.summaryBody);
+  }
+  if (!Array.isArray(previous.findings)) return true;
+  const hasOpen = previous.findings.some((finding) => {
+    const entry = record(finding);
+    return !entry || entry.state === undefined || entry.state === "open";
+  });
+  if (hasOpen) return true;
+  try {
+    const manifest = record(
+      JSON.parse(
+        await fs.readFile(
+          path.join(path.dirname(promptPath), "previous_findings.json"),
+          "utf8",
+        ),
+      ),
+    );
+    return (
+      !manifest ||
+      !Array.isArray(manifest.changedFindings) ||
+      !Array.isArray(manifest.eligibleFixedIds) ||
+      manifest.changedFindings.length > 0 ||
+      manifest.eligibleFixedIds.length > 0
+    );
+  } catch {
+    return true;
+  }
+}
+
 async function run(): Promise<void> {
   const state = await readState();
 
@@ -65,8 +113,14 @@ async function run(): Promise<void> {
   const descriptionPath = ensure(state.descriptionPath, "descriptionPath");
   const headSha = ensure(state.headSha, "headSha");
 
+  // Only this step decides whether Pass 2 is skipped; the template trusts the
+  // flag because nothing model-driven runs between here and its check.
+  const baseState: PrepareState = { ...state };
+  delete baseState.validatorShortCircuited;
+
   // Validate that Pass 1 produced a valid candidates JSON file.
   // If invalid or missing, skip Pass 2 gracefully rather than failing.
+  let candidates: Record<string, unknown>;
   try {
     const content = await fs.readFile(candidatesPath, "utf8");
     const parsed = JSON.parse(content);
@@ -77,6 +131,7 @@ async function run(): Promise<void> {
     ) {
       throw new Error("Missing or invalid 'comments' array in candidates");
     }
+    candidates = parsed;
     console.log(
       `Pass 1 candidates validated: ${parsed.comments.length} comments found`,
     );
@@ -94,9 +149,29 @@ async function run(): Promise<void> {
     // Pass 2 will not write the validated file, and the posting step treats a
     // missing one as a failure. Record the short circuit so it can no-op
     // instead of turning this soft landing into a red pipeline.
-    await writeState({ ...state, validatorSkippedReason: message });
+    await writeState({ ...baseState, validatorSkippedReason: message });
     return;
   }
+
+  if (
+    (candidates.comments as unknown[]).length === 0 &&
+    process.env.DROID_SECURITY_FULL !== "true" &&
+    !(await hasPriorFindingsToVerify(state, promptPath))
+  ) {
+    await writeShortCircuitedValidatedReview(validatedPath, {
+      candidates,
+      trustedHeadSha: process.env.DROID_REVIEW_HEAD_SHA || headSha,
+      repo: state.projectPath,
+      prNumber: mrIid,
+    });
+    await fs.writeFile(promptPath, SHORT_CIRCUITED_VALIDATOR_PROMPT);
+    await writeState({ ...baseState, validatorShortCircuited: true });
+    console.log(
+      `Pass 1 found 0 candidates and no open prior findings; skipping Pass 2 and wrote ${validatedPath}`,
+    );
+    return;
+  }
+  if (state.validatorShortCircuited !== undefined) await writeState(baseState);
 
   const promptCtx: GitlabReviewPromptContext = {
     priorFindingsPath: state.previousReviewState

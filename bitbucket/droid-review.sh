@@ -193,9 +193,15 @@ bun_run "$DROID_ACTION_DIR/src/entrypoints/bitbucket-prepare-validator.ts" ||
   fail "bitbucket-prepare-validator failed"
 
 # ---- Pass 2: validator ----------------------------------------------------
-run_pass "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill" \
-  "$DROID_PASS2_LOG" "${DROID_SESSION_TAG_VALIDATOR:-code-review}" ||
-  fail "droid exec pass 2 (validator) failed"
+# With no candidates, bitbucket-prepare-validator already wrote the empty
+# validated review, so the pass is skipped and posting still runs.
+if grep -q '"validatorShortCircuited": true' "$DROID_STATE_FILE"; then
+  echo "Skipping Pass 2 (validator): Pass 1 found 0 candidates."
+else
+  run_pass "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill" \
+    "$DROID_PASS2_LOG" "${DROID_SESSION_TAG_VALIDATOR:-code-review}" ||
+    fail "droid exec pass 2 (validator) failed"
+fi
 
 # ---- Post the approved findings ------------------------------------------
 bun_run "$DROID_ACTION_DIR/src/entrypoints/bitbucket-post-review.ts" ||

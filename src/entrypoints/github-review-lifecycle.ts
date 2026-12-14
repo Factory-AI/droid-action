@@ -10,6 +10,7 @@ import { redactCredentials } from "../utils/redact-credentials";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { parseValidatedReview } from "../core/review/validated/parse";
+import { isShortCircuitedValidatedReview } from "../core/review/validated/short-circuit";
 
 export async function run(
   options: { octokit?: Octokits; reviewSession?: ReviewSessionIdentity } = {},
@@ -86,16 +87,7 @@ export async function run(
         );
       const rawValidated = await readFile(validatedFile, "utf8");
       const review = parseValidatedReview(rawValidated);
-      const parsedValidated: unknown = JSON.parse(rawValidated);
-      const shortCircuited =
-        parsedValidated &&
-        typeof parsedValidated === "object" &&
-        "meta" in parsedValidated &&
-        parsedValidated.meta &&
-        typeof parsedValidated.meta === "object" &&
-        "shortCircuited" in parsedValidated.meta &&
-        parsedValidated.meta.shortCircuited === true;
-      completedName = shortCircuited
+      completedName = isShortCircuitedValidatedReview(JSON.parse(rawValidated))
         ? "Skipped validation, 0 candidates"
         : `Validated candidates, kept ${review.approvedCount}`;
     }

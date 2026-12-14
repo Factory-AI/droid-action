@@ -345,7 +345,10 @@ describe("azure-devops-prepare", () => {
 
     fs.writeFileSync(
       state.candidatesPath!,
-      JSON.stringify({ version: 1, comments: [] }),
+      JSON.stringify({
+        version: 1,
+        comments: [{ path: "src/app.ts", line: 3, body: "x" }],
+      }),
     );
     await prepareValidator(env);
     const validatorPrompt = fs.readFileSync(state.promptPath!, "utf8");
@@ -632,6 +635,38 @@ describe("validator + posting + tracking update", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  it("skips Pass 2 and finalizes a clean review when Pass 1 found no candidates", async () => {
+    const fake = fakeAdo();
+    const env = envFor();
+    const state = await prepare(deps(env, fake));
+    fs.writeFileSync(
+      state.candidatesPath!,
+      JSON.stringify({
+        version: 1,
+        comments: [],
+        reviewSummary: { body: "Nothing to flag." },
+      }),
+    );
+    await prepareValidator(env);
+    expect(readState(env).validatorShortCircuited).toBe(true);
+    const validated = JSON.parse(fs.readFileSync(state.validatedPath!, "utf8"));
+    expect(validated).toMatchObject({
+      results: [],
+      meta: { headSha: repo.source, shortCircuited: true },
+    });
+
+    fake.requests.length = 0;
+    const results = await postReview({ env, fetch: fake.fetch });
+    expect(results).toMatchObject({ posted: 0, approved: 0, failed: 0 });
+    expect(fake.requests.filter((r) => r.method === "POST")).toHaveLength(0);
+
+    const body = await updateTracking({
+      env: { ...env, DROID_SUCCESS: "true" },
+      fetch: fake.fetch,
+    });
+    expect(body).toContain("Droid finished reviewing this pull request");
   });
 
   it("posts nothing when Pass 1 left no usable candidates", async () => {

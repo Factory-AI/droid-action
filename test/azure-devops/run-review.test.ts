@@ -30,6 +30,11 @@ export DROID_SESSION_TAG_VALIDATOR='{"name":"code-review","metadata":{"pass":"va
 SHIM
     echo "pass1 prompt" > "$DROID_PROMPT_FILE"
     ;;
+  *azure-devops-prepare-validator.ts)
+    if [ -n "\${STUB_NO_CANDIDATES:-}" ]; then
+      printf '{\\n  "shouldRunReview": true,\\n  "validatorShortCircuited": true\\n}\\n' > "$DROID_STATE_FILE"
+    fi
+    ;;
   *azure-devops-update-comment-link.ts)
     echo "update success=$DROID_SUCCESS details=$(cat "$DROID_ERROR_FILE" 2>/dev/null) token=\${SYSTEM_ACCESSTOKEN:-none}" >> "$STUB_LOG"
     ;;
@@ -146,6 +151,15 @@ describe("azure-devops/run-review.sh", () => {
     // The published directory is staged by the redacting collector only.
     expect(run.calls).toContain(`collect debug=${run.debugDir}`);
     expect(fs.readdirSync(run.debugDir)).toEqual(["partial.txt"]);
+  });
+
+  it("skips Pass 2 when the validator step found no candidates, then still posts", () => {
+    const run = runScript({ STUB_NO_CANDIDATES: "1" });
+    expect(run.status).toBe(0);
+    expect(droidCalls(run.calls)).toHaveLength(1);
+    expect(run.stdout).toContain("Skipping Pass 2 (validator)");
+    expect(run.calls).toContain("azure-devops-post-review.ts");
+    expect(run.calls).toContain("update success=true");
   });
 
   it("publishes an empty debug directory when redacted staging fails", () => {
