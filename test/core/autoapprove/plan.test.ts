@@ -13,7 +13,6 @@ import {
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
-  autoapproveSummaryMetaPath,
   buildAutoapproveRun,
   parseReviewOutcome,
   resolveTarget,
@@ -146,9 +145,6 @@ describe("inputs", () => {
     const env = { RUNNER_TEMP: "/runner/temp" };
     expect(autoapprovePlanPath(env)).toBe("/runner/temp/pr-risk/plan.json");
     expect(autoapproveResultPath(env)).toBe("/runner/temp/pr-risk/result.json");
-    expect(autoapproveSummaryMetaPath(env)).toBe(
-      "/runner/temp/pr-risk/summary-meta.json",
-    );
     expect(
       autoapprovePlanPath({
         ...env,
@@ -165,12 +161,6 @@ describe("inputs", () => {
         RISK_RESULT_PATH: "/elsewhere/result.json",
       }),
     ).toBe("/elsewhere/result.json");
-    expect(
-      autoapproveSummaryMetaPath({
-        ...env,
-        RISK_SUMMARY_META_PATH: "/elsewhere/meta.json",
-      }),
-    ).toBe("/elsewhere/meta.json");
     expect(() => autoapproveResultPath({})).toThrow("RUNNER_TEMP is not set");
   });
 });

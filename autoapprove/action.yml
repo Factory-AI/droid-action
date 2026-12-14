@@ -177,8 +177,8 @@ runs:
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
-          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME -u RISK_RESUME_SESSION_ID -u RISK_SESSION_MODE \
-          -u RISK_PLAN_PATH -u RISK_RESULT_PATH -u RISK_SUMMARY_META_PATH \
+          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
+          -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
           bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
         LD_AUDIT: ""
@@ -198,9 +198,6 @@ runs:
         RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RISK_RESULT_PATH: ""
-        RISK_SUMMARY_META_PATH: ""
-        RISK_RESUME_SESSION_ID: ""
-        RISK_SESSION_MODE: ""
 
     # The two steps below run after the judge has run pull request code, so
     # neither trusts the action's checkout or PATH any more. Each runs a copy

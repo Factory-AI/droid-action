@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import { parsePositiveInt } from "../../core/autoapprove/plan";
 import { envWithFallback } from "../../utils/env";
@@ -76,18 +76,6 @@ export function autoapproveResultPath(
   return (
     envWithFallback(env, "AUTOAPPROVE_RESULT_PATH", "RISK_RESULT_PATH") ||
     join(workDir(env), "result.json")
-  );
-}
-
-export function autoapproveSummaryMetaPath(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  return (
-    envWithFallback(
-      env,
-      "AUTOAPPROVE_SUMMARY_META_PATH",
-      "RISK_SUMMARY_META_PATH",
-    ) || join(dirname(autoapproveResultPath(env)), "summary-meta.json")
   );
 }
 

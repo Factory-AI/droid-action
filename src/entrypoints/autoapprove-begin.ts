@@ -30,7 +30,6 @@ import {
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
-  autoapproveSummaryMetaPath,
   buildAutoapproveRun,
   parseReviewConfig,
   parseReviewOutcome,
@@ -58,7 +57,6 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // this run's answer.
   await rm(autoapprovePlanPath(env), { force: true });
   await rm(autoapproveResultPath(env), { force: true });
-  await rm(autoapproveSummaryMetaPath(env), { force: true });
 
   const target = resolveTarget(
     envWithFallback(env, "AUTOAPPROVE_PR_NUMBER", "RISK_PR_NUMBER"),

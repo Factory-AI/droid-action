@@ -32,10 +32,7 @@ import {
   main as runSummaryMain,
   run as runSummary,
 } from "../../src/entrypoints/run-summary";
-import type {
-  AutoapproveResultFile,
-  AutoapproveSummaryMeta,
-} from "../../src/core/autoapprove/types";
+import type { AutoapproveResultFile } from "../../src/core/autoapprove/types";
 
 const root = join(import.meta.dir, "../..");
 const exists = (path: string) =>
@@ -47,7 +44,7 @@ const exists = (path: string) =>
 describe("DroidRunOutputV2 builder", () => {
   const fixedNow = () => new Date("2026-12-12T04:00:00.000Z");
 
-  it("builds a full review + in-session autoapprove summary with zero prose leakage", () => {
+  it("builds a full review + standalone autoapprove summary with zero prose leakage", () => {
     const autoapproveResult: AutoapproveResultFile = {
       droidCliVersion: "1.33.0",
       result: {
@@ -56,7 +53,7 @@ describe("DroidRunOutputV2 builder", () => {
         judgeSha256: "c".repeat(64),
         snapshotHash: "d".repeat(64),
         listedFiles: 4,
-        attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+        attempts: [{ sessionId: "sess_judge_123456", valid: true }],
         durationMs: 42150,
         verdict: {
           verdict: true,
@@ -65,10 +62,6 @@ describe("DroidRunOutputV2 builder", () => {
           scores: { risk: 2, confidence: 4 },
         },
       },
-    };
-    const autoapproveSummaryMeta: AutoapproveSummaryMeta = {
-      resumedFromSessionId: "sess_pass2_999999",
-      fallbackReason: null,
     };
 
     const output = buildDroidRunOutput({
@@ -103,11 +96,9 @@ describe("DroidRunOutputV2 builder", () => {
         SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
         SUMMARY_AUTOAPPROVE_HEAD_SHA: "a".repeat(40),
         SUMMARY_AUTOAPPROVE_BASE_SHA: "b".repeat(40),
-        SUMMARY_AUTOAPPROVE_SESSION_MODE: "in_session",
         SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
       },
       autoapproveResult,
-      autoapproveSummaryMeta,
       now: fixedNow,
     });
 
@@ -154,14 +145,11 @@ describe("DroidRunOutputV2 builder", () => {
         headSha: "a".repeat(40),
         baseSha: "b".repeat(40),
         cliVersion: "1.33.0",
-        sessionMode: "in_session",
-        resumedFromSessionId: "sess_pass2_999999",
-        fallbackReason: null,
         dryRun: false,
         status: "judged",
         failureReason: null,
         attemptCount: 1,
-        judgeSessionIds: ["sess_fork_123456"],
+        judgeSessionIds: ["sess_judge_123456"],
         durationMs: 42150,
         verdictApproved: true,
         scores: { risk: 2, confidence: 4 },
@@ -183,7 +171,6 @@ describe("DroidRunOutputV2 builder", () => {
         SUMMARY_RISK_OUTCOME: "approve",
         SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
         SUMMARY_RISK_BASE_SHA: "b".repeat(40),
-        SUMMARY_RISK_SESSION_MODE: "standalone",
         SUMMARY_RISK_DRY_RUN: "true",
       },
       now: fixedNow,
@@ -200,7 +187,6 @@ describe("DroidRunOutputV2 builder", () => {
       outcome: "approve",
       headSha: "a".repeat(40),
       baseSha: "b".repeat(40),
-      sessionMode: "standalone",
       dryRun: true,
     });
   });
@@ -247,7 +233,6 @@ describe("DroidRunOutputV2 builder", () => {
         SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
         SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
         SUMMARY_AUTOAPPROVE_HEAD_SHA: head,
-        SUMMARY_AUTOAPPROVE_SESSION_MODE: "standalone",
       },
       autoapproveResult: {
         droidCliVersion: "1.33.0",
@@ -296,7 +281,6 @@ describe("DroidRunOutputV2 builder", () => {
     });
     expect(reviewOnly.autoapprove).toMatchObject({
       ran: false,
-      sessionMode: null,
       status: null,
       scores: {},
     });
@@ -374,7 +358,6 @@ describe("run-summary entrypoint", () => {
   it("writes 0600 droid-run-output.json, sets run_output_path, and never calls fetch", async () => {
     workDir = await mkdtemp(join(tmpdir(), "run-summary-entry-"));
     const resultPath = join(workDir, "pr-risk", "result.json");
-    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
     await mkdir(dirname(resultPath), { recursive: true });
     await writeFile(
       resultPath,
@@ -386,7 +369,7 @@ describe("run-summary entrypoint", () => {
           judgeSha256: "c".repeat(64),
           snapshotHash: "d".repeat(64),
           listedFiles: 1,
-          attempts: [{ sessionId: "sess_fork_123456", valid: true }],
+          attempts: [{ sessionId: "sess_judge_123456", valid: true }],
           durationMs: 500,
           verdict: {
             verdict: true,
@@ -395,13 +378,6 @@ describe("run-summary entrypoint", () => {
             scores: { risk: 1 },
           },
         },
-      }),
-    );
-    await writeFile(
-      metaPath,
-      JSON.stringify({
-        resumedFromSessionId: "sess_pass2_123456",
-        fallbackReason: null,
       }),
     );
 
@@ -418,9 +394,7 @@ describe("run-summary entrypoint", () => {
         SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
         SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
         SUMMARY_AUTOAPPROVE_OUTCOME: "approve",
-        SUMMARY_AUTOAPPROVE_SESSION_MODE: "in_session",
         AUTOAPPROVE_RESULT_PATH: resultPath,
-        AUTOAPPROVE_SUMMARY_META_PATH: metaPath,
       });
       expect(res).not.toBeNull();
       const expectedPath = join(workDir, "droid-run-output.json");
@@ -429,11 +403,10 @@ describe("run-summary entrypoint", () => {
       expect((await stat(expectedPath)).mode & 0o777).toBe(0o600);
       const written = JSON.parse(await readFile(expectedPath, "utf8"));
       expect(written.schemaVersion).toBe(2);
-      expect(written.autoapprove.sessionMode).toBe("in_session");
       expect(written.autoapprove.cliVersion).toBe("1.33.0");
-      expect(written.autoapprove.resumedFromSessionId).toBe(
-        "sess_pass2_123456",
-      );
+      expect(written.autoapprove.judgeSessionIds).toEqual([
+        "sess_judge_123456",
+      ]);
       expect(written.autoapprove.scores).toEqual({ risk: 1 });
       expect(JSON.stringify(written)).not.toContain("NEVER_LEAK");
     } finally {
@@ -444,7 +417,6 @@ describe("run-summary entrypoint", () => {
   it("ignores stale autoapprove files on review-only or skipped-autoapprove runs", async () => {
     workDir = await mkdtemp(join(tmpdir(), "run-summary-stale-"));
     const resultPath = join(workDir, "pr-risk", "result.json");
-    const metaPath = join(workDir, "pr-risk", "summary-meta.json");
     await mkdir(dirname(resultPath), { recursive: true });
     await writeFile(
       resultPath,
@@ -466,13 +438,6 @@ describe("run-summary entrypoint", () => {
         },
       }),
     );
-    await writeFile(
-      metaPath,
-      JSON.stringify({
-        resumedFromSessionId: "stale_val_123456",
-        fallbackReason: null,
-      }),
-    );
 
     const setOutput = spyOn(core, "setOutput").mockImplementation(() => {});
     spies.push(setOutput);
@@ -481,10 +446,8 @@ describe("run-summary entrypoint", () => {
       SUMMARY_RUN_CAPABILITIES: "review",
       SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "",
       AUTOAPPROVE_RESULT_PATH: resultPath,
-      AUTOAPPROVE_SUMMARY_META_PATH: metaPath,
     });
     expect(res!.output.autoapprove.ran).toBe(false);
-    expect(res!.output.autoapprove.sessionMode).toBeNull();
     expect(res!.output.autoapprove.judgeSessionIds).toEqual([]);
     expect(res!.output.autoapprove.scores).toEqual({});
   });

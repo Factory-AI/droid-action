@@ -307,10 +307,6 @@ inputs:
     description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch."
     required: false
     default: ${{ github.event_name == 'workflow_dispatch' }}
-  autoapprove_session_mode:
-    description: "How the PR autoapprove judge runs after a full review: auto (default; fork the Pass 2 validator session when eligible and CLI versions match, falling back to standalone otherwise) or standalone (always run a fresh judge session)."
-    required: false
-    default: "auto"
 
   automatic_risk_assessment:
     description: "Deprecated: use automatic_autoapprove."
@@ -344,10 +340,6 @@ inputs:
     description: "Deprecated: use autoapprove_manual."
     required: false
     default: ""
-  risk_session_mode:
-    description: "Deprecated: use autoapprove_session_mode."
-    required: false
-    default: ""
 outputs:
   github_token:
     description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
@@ -371,9 +363,6 @@ outputs:
   run_capabilities:
     description: "Comma-separated canonical list of capabilities planned for this workflow run (for example review, autoapprove, review,autoapprove, or empty)."
     value: ${{ steps.prepare.outputs.run_capabilities }}
-  autoapprove_session_mode:
-    description: "How the autoapprove judge executed: in_session, standalone, standalone_fallback, or empty when no judge ran."
-    value: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
   run_output_path:
     description: "Absolute path under runner.temp to droid-run-output.json written by the local run summary step, or empty if skipped."
     value: ${{ steps.run_summary.outputs.run_output_path }}
@@ -387,9 +376,6 @@ outputs:
   risk_head_sha:
     description: "Deprecated: use autoapprove_head_sha."
     value: ${{ steps.autoapprove_begin.outputs.head_sha }}
-  risk_session_mode:
-    description: "Deprecated: use autoapprove_session_mode."
-    value: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
 
 runs:
   using: "composite"
@@ -2063,8 +2049,8 @@ runs:
         done
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
-          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME -u RISK_RESUME_SESSION_ID -u RISK_SESSION_MODE \
-          -u RISK_PLAN_PATH -u RISK_RESULT_PATH -u RISK_SUMMARY_META_PATH \
+          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
+          -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_path }}
@@ -2088,17 +2074,6 @@ runs:
         RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RISK_RESULT_PATH: ""
-        AUTOAPPROVE_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
-        RISK_SUMMARY_META_PATH: ""
-        RISK_RESUME_SESSION_ID: ""
-        RISK_SESSION_MODE: ""
-        AUTOAPPROVE_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.pr_number != '' && steps.prepare.outputs.pr_number == steps.autoapprove_begin.outputs.pr_number && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.autoapprove_begin.outputs.head_sha && steps.prepare.outputs.review_base_sha != '' && steps.prepare.outputs.review_base_sha == steps.autoapprove_begin.outputs.base_sha && inputs.autoapprove_factory_api_key == '' && inputs.risk_factory_api_key == '' && inputs.autoapprove_judge_api_base_url == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
-        REVIEW_PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
-        REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
-        REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
-        REVIEW_CLI_VERSION: ${{ steps.review_cli.outputs.review_cli_version }}
-        REVIEW_CLI_CUSTOM: ${{ steps.review_cli.outputs.review_cli_custom }}
-        AUTOAPPROVE_SESSION_MODE: ${{ inputs.autoapprove_session_mode != 'auto' && inputs.autoapprove_session_mode || inputs.risk_session_mode || inputs.autoapprove_session_mode }}
     # The two steps below run in an environment holding only what is named
     # here.
 
@@ -2254,11 +2229,9 @@ runs:
           SUMMARY_AUTOAPPROVE_OUTCOME="${SUMMARY_AUTOAPPROVE_OUTCOME:-}" \
           SUMMARY_AUTOAPPROVE_HEAD_SHA="${SUMMARY_AUTOAPPROVE_HEAD_SHA:-}" \
           SUMMARY_AUTOAPPROVE_BASE_SHA="${SUMMARY_AUTOAPPROVE_BASE_SHA:-}" \
-          SUMMARY_AUTOAPPROVE_SESSION_MODE="${SUMMARY_AUTOAPPROVE_SESSION_MODE:-}" \
           SUMMARY_AUTOAPPROVE_DRY_RUN="${SUMMARY_AUTOAPPROVE_DRY_RUN:-}" \
           SUMMARY_RISK_DRY_RUN="${SUMMARY_RISK_DRY_RUN:-}" \
           AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
-          AUTOAPPROVE_SUMMARY_META_PATH="${AUTOAPPROVE_SUMMARY_META_PATH:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
           || echo "::warning::Run summary exited non-zero (non-fatal)"
       env:
@@ -2307,8 +2280,6 @@ runs:
         SUMMARY_AUTOAPPROVE_OUTCOME: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
         SUMMARY_AUTOAPPROVE_HEAD_SHA: ${{ steps.autoapprove_begin.outputs.head_sha }}
         SUMMARY_AUTOAPPROVE_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha }}
-        SUMMARY_AUTOAPPROVE_SESSION_MODE: ${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}
         SUMMARY_AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run }}
         SUMMARY_RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        AUTOAPPROVE_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json

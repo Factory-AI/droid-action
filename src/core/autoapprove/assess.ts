@@ -18,16 +18,11 @@ import type { AutoapproveVerdict } from "./verdict";
 import {
   AutoapproveError,
   failureReason,
-  parseDroidSessionId,
   type AutoapproveEvidenceWorkspace,
   type AutoapproveIncremental,
   type AutoapproveJudgeAttempt,
-  type AutoapproveJudgeSession,
-  type AutoapproveJudgeSessionOutcome,
   type AutoapprovePlan,
-  type AutoapproveSessionModeInput,
   type AutoapproveSettleResult,
-  type ReviewSessionHandoff,
 } from "./types";
 
 export type AssessPullRequestOptions = {
@@ -45,77 +40,15 @@ export type AssessPullRequestOptions = {
   /** Overrides the API host of the judge session only. */
   judgeApiBaseUrl?: string;
   droidBinary?: string;
-  /** Resolved session mode for the primary judgment; defaults to standalone. */
-  session?: AutoapproveJudgeSession;
   env?: NodeJS.ProcessEnv;
   executeDroid?: RunAutoapproveJudgeOptions["executeDroid"];
 };
 
-/** What one assessment leaves to settle, plus primary judge session metadata. */
+/** What one assessment leaves to settle. */
 export type AutoapproveAssessment = {
   result: AutoapproveSettleResult;
   shadow?: AutoapproveSettleResult;
-  session?: AutoapproveJudgeSessionOutcome;
 };
-
-/**
- * Resolves whether the primary judgment should fork a review validator session
- * or run standalone, failing closed on mode, incremental, PR/head/base
- * comparison, custom CLI, or CLI version skew.
- */
-export function resolveAutoapproveJudgeSession({
-  plan,
-  mode,
-  reviewSession,
-  autoapproveCliVersion,
-}: {
-  plan: AutoapprovePlan;
-  mode?: AutoapproveSessionModeInput;
-  reviewSession?: ReviewSessionHandoff;
-  autoapproveCliVersion?: string;
-}): AutoapproveJudgeSession {
-  if (mode === "standalone") {
-    return { mode: "standalone", fallbackReason: "mode_standalone" };
-  }
-  const candidate = reviewSession
-    ? parseDroidSessionId(reviewSession.sessionId)
-    : undefined;
-  if (!reviewSession || !candidate) {
-    return { mode: "standalone" };
-  }
-  if (plan.incremental && plan.incremental.mode !== "shadow") {
-    return { mode: "standalone", fallbackReason: "incremental_judge" };
-  }
-  if (
-    reviewSession.pr !== plan.pr ||
-    reviewSession.headSha?.trim() !== plan.headSha ||
-    reviewSession.baseSha?.trim() !== plan.baseSha
-  ) {
-    console.warn(
-      "Skipping in-session autoapprove judge fork because reviewed PR or comparison differs from the autoapprove assignment; running standalone.",
-    );
-    return { mode: "standalone", fallbackReason: "comparison_mismatch" };
-  }
-  if (reviewSession.cliCustom) {
-    console.warn(
-      "Skipping in-session autoapprove judge fork because review used a custom Droid CLI; running standalone.",
-    );
-    return { mode: "standalone", fallbackReason: "cli_version_skew" };
-  }
-  const reviewVersion = reviewSession.cliVersion?.trim() ?? "";
-  const autoapproveVersion = autoapproveCliVersion?.trim() ?? "";
-  if (
-    !reviewVersion ||
-    !autoapproveVersion ||
-    reviewVersion !== autoapproveVersion
-  ) {
-    console.warn(
-      `Skipping in-session autoapprove judge fork due to CLI version skew (review=${reviewVersion || "unknown"}, autoapprove=${autoapproveVersion || "unknown"}); running standalone.`,
-    );
-    return { mode: "standalone", fallbackReason: "cli_version_skew" };
-  }
-  return { mode: "fork", sessionId: candidate };
-}
 
 /**
  * Judges the planned head and returns what to settle. Never throws: a run
@@ -139,19 +72,13 @@ export async function assessPullRequest(
     shadowed && "prepared" in primary
       ? await prepareJudgment(options, shadowed)
       : undefined;
-  const primarySession: AutoapproveJudgeSession | undefined =
-    primaryIncremental && options.session?.mode === "fork"
-      ? { mode: "standalone", fallbackReason: "incremental_judge" }
-      : options.session;
-  const [primaryOutcome, shadowOutcome] = await Promise.all([
-    finishJudgment(options, primary, primarySession),
-    // Shadow re-checks always run standalone and never overwrite primary session metadata.
+  const [result, shadowResult] = await Promise.all([
+    finishJudgment(options, primary),
     shadow ? finishJudgment(options, shadow) : undefined,
   ]);
   return {
-    result: primaryOutcome.result,
-    ...(shadowOutcome ? { shadow: shadowOutcome.result } : {}),
-    ...(primaryOutcome.session ? { session: primaryOutcome.session } : {}),
+    result,
+    ...(shadowResult ? { shadow: shadowResult } : {}),
   };
 }
 
@@ -227,16 +154,11 @@ async function removeWorkspace(
 async function finishJudgment(
   options: AssessPullRequestOptions,
   start: JudgmentStart,
-  session?: AutoapproveJudgeSession,
-): Promise<{
-  result: AutoapproveSettleResult;
-  session?: AutoapproveJudgeSessionOutcome;
-}> {
+): Promise<AutoapproveSettleResult> {
   const { plan } = options;
   const env = options.env ?? process.env;
   const attempts: AutoapproveJudgeAttempt[] = [];
   const { startedAt } = start;
-  let sessionOutcome: AutoapproveJudgeSessionOutcome | undefined;
   try {
     if ("failure" in start) throw start.failure;
     const { snapshot, evidence, incrementalFallback, token, incremental } =
@@ -257,10 +179,6 @@ async function finishJudgment(
           env,
         ),
         droidBinary: options.droidBinary,
-        session,
-        onSessionOutcome: (outcome) => {
-          sessionOutcome = outcome;
-        },
         executeDroid: options.executeDroid,
         onAttempt: (attempt) => {
           const now = Date.now();
@@ -291,32 +209,29 @@ async function finishJudgment(
             })
           : undefined;
       return {
-        result: {
-          status: "judged",
-          baseSha: plan.baseSha,
-          judgeSha256:
-            evidence.incremental && incremental?.judgeSha256
-              ? incremental.judgeSha256
-              : plan.judge.sha256,
-          snapshotHash: evidence.snapshotHash,
-          guidelinesBlobSha: evidence.guidelinesBlobSha,
-          listedFiles: snapshot.files.length,
-          attempts: [first, ...rest],
-          durationMs: Date.now() - startedAt,
-          verdict: redactVerdict(verdict, { ...env, GH_TOKEN: token }),
-          ...(incremental
-            ? {
-                mode: evidence.incremental ? "incremental" : "full",
-                priorHeadSha: incremental.priorHeadSha,
-                ...(incremental.priorAssessmentId
-                  ? { priorAssessmentId: incremental.priorAssessmentId }
-                  : {}),
-                ...(incrementalFallback ? { incrementalFallback } : {}),
-              }
-            : {}),
-          ...(checkRuns ? { checkRuns } : {}),
-        },
-        ...(sessionOutcome ? { session: sessionOutcome } : {}),
+        status: "judged",
+        baseSha: plan.baseSha,
+        judgeSha256:
+          evidence.incremental && incremental?.judgeSha256
+            ? incremental.judgeSha256
+            : plan.judge.sha256,
+        snapshotHash: evidence.snapshotHash,
+        guidelinesBlobSha: evidence.guidelinesBlobSha,
+        listedFiles: snapshot.files.length,
+        attempts: [first, ...rest],
+        durationMs: Date.now() - startedAt,
+        verdict: redactVerdict(verdict, { ...env, GH_TOKEN: token }),
+        ...(incremental
+          ? {
+              mode: evidence.incremental ? "incremental" : "full",
+              priorHeadSha: incremental.priorHeadSha,
+              ...(incremental.priorAssessmentId
+                ? { priorAssessmentId: incremental.priorAssessmentId }
+                : {}),
+              ...(incrementalFallback ? { incrementalFallback } : {}),
+            }
+          : {}),
+        ...(checkRuns ? { checkRuns } : {}),
       };
     } finally {
       await removeWorkspace(evidence);
@@ -327,13 +242,10 @@ async function finishJudgment(
       `Autoapprove assessment failed (${reason}): ${describeFailure(error)}`,
     );
     return {
-      result: {
-        status: "failed",
-        reason,
-        ...(attempts.length > 0 ? { attempts } : {}),
-        durationMs: Date.now() - startedAt,
-      },
-      ...(sessionOutcome ? { session: sessionOutcome } : {}),
+      status: "failed",
+      reason,
+      ...(attempts.length > 0 ? { attempts } : {}),
+      durationMs: Date.now() - startedAt,
     };
   }
 }

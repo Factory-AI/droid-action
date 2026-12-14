@@ -344,11 +344,9 @@ describe("autoapprove action entrypoints", () => {
 
     it("writes no plan for a skip, and clears what an earlier use of the action left", async () => {
       serve({ action: "skip", reason: "nothing_to_assess" });
-      const summaryMetaPath = join(dir, "pr-risk", "summary-meta.json");
       await mkdir(join(dir, "pr-risk"));
       await writeFile(planPath, JSON.stringify(plan));
       await writeFile(resultPath, "{}");
-      await writeFile(summaryMetaPath, "{}");
 
       await begin(
         jobEnv({ GITHUB_EVENT_PATH: await eventFile(pullRequestEvent) }),
@@ -357,7 +355,6 @@ describe("autoapprove action entrypoints", () => {
       expect(outputs).toEqual({ action: "skip" });
       expect(await exists(planPath)).toBe(false);
       expect(await exists(resultPath)).toBe(false);
-      expect(await exists(summaryMetaPath)).toBe(false);
     });
 
     it("skips quietly while another run holds the head", async () => {

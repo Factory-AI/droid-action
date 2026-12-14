@@ -156,8 +156,6 @@ The full action runs the same steps after its review when
 
 Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_autoapprove: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table. `automatic_risk_assessment`, `risk_assessment`, `run: risk`, `@droid risk`, and `risk_*` inputs/outputs are deprecated aliases that remain supported with warnings.
 
-When a full (non-incremental) code review posts on the current pull request head and the review and autoapprove CLI versions match, the judge forks the Pass 2 validator session (`autoapprove_session_mode: auto`, the default) and falls back to a fresh standalone session if forking fails or versions differ. Set `autoapprove_session_mode: standalone` to always start a fresh judge session.
-
 The assessment starts once the review's steps have ended and its GitHub App
 token is revoked. The review's model session has run with the pull request
 checked out by then, so every autoapprove script runs from a copy bundled before
@@ -172,14 +170,14 @@ request, that pull request is the one assessed.
 
 The inputs are this sub-action's with an `autoapprove_` prefix: `autoapprove_pr_number`,
 `autoapprove_api_base_url`, `autoapprove_judge_api_base_url`, `autoapprove_dry_run`,
-`autoapprove_manual`, plus `autoapprove_session_mode` (`auto` or `standalone`). They apply
+`autoapprove_manual`. They apply
 whatever `automatic_autoapprove` says: turning automatic runs off still
 leaves manual ones, which use them too. `factory_api_key` is shared with the
 review unless `autoapprove_factory_api_key` is set, which only the autoapprove steps use
 (for an `autoapprove_api_base_url` that does not accept the review's key). There is
 no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs
 are `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`,
-`autoapprove_session_mode`, and `run_output_path` (with deprecated `risk_*` aliases). Everything else on this page
+and `run_output_path` (with deprecated `risk_*` aliases). Everything else on this page
 applies unchanged.
 
 The pull request is taken from the `pull_request` event, from the pull

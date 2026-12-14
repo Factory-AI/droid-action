@@ -400,8 +400,6 @@ The `run` input accepts `auto`, `all`, or any comma-separated list of capabiliti
 
 Without `automatic_autoapprove: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
 
-**In-session autoapprove (`autoapprove_session_mode`).** When a full (non-incremental, non-security-only) code review posts on the current PR head and the review and autoapprove Droid CLI versions match, the autoapprove judge forks the Pass 2 validator session by default (`autoapprove_session_mode: auto`) and falls back to a standalone session if forking fails or eligibility does not hold (for example incremental reviews on `synchronize`, skipped reviews, custom CLI paths, or CLI version skew). Set `autoapprove_session_mode: standalone` to always start a fresh judge session.
-
 **Manual requests.** Two requests run autoapprove and nothing else, whatever `run` says:
 
 - an `@droid autoapprove` comment on a pull request, from someone with write access, where `automatic_autoapprove` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
@@ -413,7 +411,7 @@ Factory treats both as explicit requests to assess. `@droid autoapprove` in a pu
 
 **Deprecated aliases.** `automatic_risk_assessment` and `risk_assessment` are deprecated aliases of `automatic_autoapprove`; the `risk_*` inputs and outputs, `run: risk`, `@droid risk`, and the `Factory-AI/droid-action/risk@main` sub-action shim remain supported with deprecation warnings.
 
-The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`, `autoapprove_session_mode` (plus deprecated `risk_*` aliases), and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
+The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha` (plus deprecated `risk_*` aliases), and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
 
 ## Authentication
 
