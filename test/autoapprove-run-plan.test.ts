@@ -24,7 +24,7 @@ function command(text: string): ParsedCommand {
 const pr = (
   action: string,
   extra: Partial<RunPlanInput> = {},
-): Omit<RunPlanInput, "automaticAutoapprove" | "run"> => ({
+): Omit<RunPlanInput, "automaticApprove" | "run"> => ({
   eventName: "pull_request",
   eventAction: action,
   isPR: true,
@@ -34,7 +34,7 @@ const pr = (
 const prComment = (
   text: string,
   extra: Partial<RunPlanInput> = {},
-): Omit<RunPlanInput, "automaticAutoapprove" | "run"> => ({
+): Omit<RunPlanInput, "automaticApprove" | "run"> => ({
   eventName: "issue_comment",
   eventAction: "created",
   isPR: true,
@@ -44,7 +44,7 @@ const prComment = (
 });
 const dispatch = (
   autoapprovePrNumber?: string,
-): Omit<RunPlanInput, "automaticAutoapprove" | "run"> => ({
+): Omit<RunPlanInput, "automaticApprove" | "run"> => ({
   eventName: "workflow_dispatch",
   isPR: false,
   isDraft: false,
@@ -52,7 +52,7 @@ const dispatch = (
 });
 const other = (
   eventName: string,
-): Omit<RunPlanInput, "automaticAutoapprove" | "run"> => ({
+): Omit<RunPlanInput, "automaticApprove" | "run"> => ({
   eventName,
   isPR: false,
   isDraft: false,
@@ -104,12 +104,12 @@ const SELECTORS = [
 ] as const;
 
 function plan(
-  automaticAutoapprove: boolean,
+  automaticApprove: boolean,
   run: string | RunSelector,
-  event: Omit<RunPlanInput, "automaticAutoapprove" | "run">,
+  event: Omit<RunPlanInput, "automaticApprove" | "run">,
 ): RunPlan {
   const selector = typeof run === "string" ? parseRunMode(run) : run;
-  return resolveRunPlan({ automaticAutoapprove, run: selector, ...event });
+  return resolveRunPlan({ automaticApprove, run: selector, ...event });
 }
 
 let warningSpy: ReturnType<typeof spyOn>;
@@ -122,10 +122,8 @@ afterEach(() => {
   warningSpy.mockRestore();
 });
 
-describe("resolveRunPlan with automatic_autoapprove and run: auto", () => {
-  it.each<
-    [string, Omit<RunPlanInput, "automaticAutoapprove" | "run">, Expected]
-  >([
+describe("resolveRunPlan with automatic_approve and run: auto", () => {
+  it.each<[string, Omit<RunPlanInput, "automaticApprove" | "run">, Expected]>([
     ["opened", pr("opened"), REVIEW_THEN_AUTOAPPROVE],
     ["reopened", pr("reopened"), REVIEW_THEN_AUTOAPPROVE],
     ["ready_for_review", pr("ready_for_review"), REVIEW_THEN_AUTOAPPROVE],
@@ -235,7 +233,7 @@ describe("resolveRunPlan with explicit capability selectors", () => {
       string,
       boolean,
       string,
-      Omit<RunPlanInput, "automaticAutoapprove" | "run">,
+      Omit<RunPlanInput, "automaticApprove" | "run">,
       Expected,
     ]
   >([
@@ -379,16 +377,16 @@ describe("resolveRunPlan with explicit capability selectors", () => {
     ],
     ["all", false, "schedule", other("schedule"), MANUAL_REVIEW_ONLY],
   ])(
-    "run: %s (automaticAutoapprove=%p) on %s",
-    (run, automaticAutoapprove, _name, event, expected) => {
-      expect(plan(automaticAutoapprove, run, event)).toMatchObject(expected);
+    "run: %s (automaticApprove=%p) on %s",
+    (run, automaticApprove, _name, event, expected) => {
+      expect(plan(automaticApprove, run, event)).toMatchObject(expected);
     },
   );
 });
 
 describe("manual requests", () => {
   const comments: Array<
-    [string, Omit<RunPlanInput, "automaticAutoapprove" | "run">]
+    [string, Omit<RunPlanInput, "automaticApprove" | "run">]
   > = [
     ["@droid autoapprove on a PR", prComment("@droid autoapprove")],
     ["@DROID AUTOAPPROVE. on a PR", prComment("@DROID AUTOAPPROVE.")],
@@ -403,8 +401,7 @@ describe("manual requests", () => {
     requests.flatMap(([name, event]) =>
       selectors.flatMap((run) =>
         automatic.map(
-          (automaticAutoapprove) =>
-            [name, run, automaticAutoapprove, event] as const,
+          (automaticApprove) => [name, run, automaticApprove, event] as const,
         ),
       ),
     );
@@ -423,9 +420,9 @@ describe("manual requests", () => {
       [true, false],
     ),
   ])(
-    "%s with run: %s and automatic_autoapprove %p is a manual autoapprove-only run",
-    (_name, run, automaticAutoapprove, event) => {
-      expect(plan(automaticAutoapprove, run, event)).toMatchObject(
+    "%s with run: %s and automatic_approve %p is a manual autoapprove-only run",
+    (_name, run, automaticApprove, event) => {
+      expect(plan(automaticApprove, run, event)).toMatchObject(
         MANUAL_AUTOAPPROVE,
       );
     },
@@ -447,14 +444,14 @@ describe("manual requests", () => {
   // A workflow that never opted in to autoapprove must not start one
   // because someone commented.
   it.each(modes(comments, ["auto", "review"], [false]))(
-    "%s with run: %s is not a request where automatic_autoapprove is off",
-    (_name, run, automaticAutoapprove, event) => {
-      expect(plan(automaticAutoapprove, run, event)).toMatchObject(REVIEW_ONLY);
+    "%s with run: %s is not a request where automatic_approve is off",
+    (_name, run, automaticApprove, event) => {
+      expect(plan(automaticApprove, run, event)).toMatchObject(REVIEW_ONLY);
     },
   );
 });
 
-describe("without automatic_autoapprove", () => {
+describe("without automatic_approve", () => {
   it.each(["auto", "review"])(
     "run: %s reviews by today's rules and assesses nothing",
     (run) => {
@@ -470,7 +467,7 @@ describe("without automatic_autoapprove", () => {
 });
 
 // Every combination of the inputs the plan reads.
-const EVENTS: Array<Omit<RunPlanInput, "automaticAutoapprove" | "run">> = [];
+const EVENTS: Array<Omit<RunPlanInput, "automaticApprove" | "run">> = [];
 for (const eventName of [
   "pull_request",
   "pull_request_target",
@@ -523,10 +520,10 @@ describe("properties over every input combination", () => {
   it("makes autoapprove manual only for a dispatch with a PR number or, where autoapprove is opted in, an @droid autoapprove (or @droid risk) comment on a PR", () => {
     for (const event of EVENTS)
       for (const run of SELECTORS)
-        for (const automaticAutoapprove of [true, false]) {
+        for (const automaticApprove of [true, false]) {
           const selector = parseRunMode(run);
           const autoapproveOptedIn =
-            automaticAutoapprove ||
+            automaticApprove ||
             (selector.kind === "explicit" &&
               selector.capabilities.includes("autoapprove"));
           const requested =
@@ -537,13 +534,13 @@ describe("properties over every input combination", () => {
               event.eventAction !== "deleted" &&
               event.isPR &&
               event.command?.command === "autoapprove");
-          const result = plan(automaticAutoapprove, selector, event);
+          const result = plan(automaticApprove, selector, event);
           expect({
             event,
             run,
-            automaticAutoapprove,
+            automaticApprove,
             manual: result.autoapproveManual,
-          }).toEqual({ event, run, automaticAutoapprove, manual: requested });
+          }).toEqual({ event, run, automaticApprove, manual: requested });
           if (result.autoapproveManual) expect(result.autoapprove).toBe(true);
         }
   });
@@ -565,8 +562,8 @@ describe("properties over every input combination", () => {
   it("never reviews on a manual autoapprove request", () => {
     for (const event of EVENTS)
       for (const run of SELECTORS)
-        for (const automaticAutoapprove of [true, false]) {
-          const result = plan(automaticAutoapprove, run, event);
+        for (const automaticApprove of [true, false]) {
+          const result = plan(automaticApprove, run, event);
           if (result.autoapproveManual) expect(result.review).toBe("off");
         }
   });
@@ -574,15 +571,15 @@ describe("properties over every input combination", () => {
   it("derives canonical capabilities directly from review and autoapprove decisions", () => {
     for (const event of EVENTS.slice(0, 300))
       for (const run of SELECTORS)
-        for (const automaticAutoapprove of [true, false]) {
+        for (const automaticApprove of [true, false]) {
           const selector = parseRunMode(run);
-          const result = plan(automaticAutoapprove, selector, event);
+          const result = plan(automaticApprove, selector, event);
           const expected: ("review" | "autoapprove")[] = [];
           if (result.review !== "off") expected.push("review");
           if (result.autoapprove) expected.push("autoapprove");
           expect(runCapabilitiesFor(result)).toEqual(expected);
-          expect(isAutoapproveEnabled(automaticAutoapprove, selector)).toBe(
-            automaticAutoapprove ||
+          expect(isAutoapproveEnabled(automaticApprove, selector)).toBe(
+            automaticApprove ||
               (selector.kind === "explicit" &&
                 selector.capabilities.includes("autoapprove")),
           );

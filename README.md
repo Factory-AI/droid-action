@@ -376,9 +376,9 @@ jobs:
 
 Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`autoapprove_dry_run: true`). Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
-Set `automatic_autoapprove: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
+Set `automatic_approve: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
 
-| Event                                                                           | Review (`run: auto`, `automatic_autoapprove: true`) | Autoapprove           |
+| Event                                                                           | Review (`run: auto`, `automatic_approve: true`)     | Autoapprove           |
 | ------------------------------------------------------------------------------- | --------------------------------------------------- | --------------------- |
 | `pull_request` opened, reopened, ready_for_review, synchronize                  | by the usual rules (`review_auto_triggers`, drafts) | yes                   |
 | a draft pull request, on any of those actions                                   | no, unless `review_drafts` is on                    | yes                   |
@@ -389,27 +389,27 @@ Set `automatic_autoapprove: true` to assess automatically with `run: auto` (the 
 
 Factory does not score drafts on an automatic run, whatever `review_drafts` says, but assessing a draft lets it withdraw approvals of older commits.
 
-The `run` input accepts `auto`, `all`, or any comma-separated list of capabilities (`review`, `autoapprove`; case-insensitive, whitespace-trimmed, order-insensitive). Naming `autoapprove` explicitly (`autoapprove`, `review,autoapprove`, or `all`) enables autoapprove without also setting `automatic_autoapprove: true`:
+The `run` input accepts `auto`, `all`, or any comma-separated list of capabilities (`review`, `autoapprove`; case-insensitive, whitespace-trimmed, order-insensitive). Naming `autoapprove` explicitly (`autoapprove`, `review,autoapprove`, or `all`) enables autoapprove without also setting `automatic_approve: true`:
 
 | `run`                        | Review                                                          | Autoapprove                                                                                                                 |
 | ---------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `auto`                       | by the usual rules                                              | see the table above when `automatic_autoapprove: true`; off otherwise                                                       |
-| `review`                     | by the usual rules                                              | never automatic (manual `@droid autoapprove` still works when `automatic_autoapprove: true`)                                |
+| `auto`                       | by the usual rules                                              | see the table above when `automatic_approve: true`; off otherwise                                                           |
+| `review`                     | by the usual rules                                              | never automatic (manual `@droid autoapprove` still works when `automatic_approve: true`)                                    |
 | `autoapprove`                | never                                                           | on opened, reopened, ready_for_review and synchronize (implies autoapprove enablement)                                      |
 | `all` / `review,autoapprove` | as a manual review, past the event allowlist and the draft gate | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` comment |
 
-Without `automatic_autoapprove: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
+Without `automatic_approve: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
 
 **Manual requests.** Two requests run autoapprove and nothing else, whatever `run` says:
 
-- an `@droid autoapprove` comment on a pull request, from someone with write access, where `automatic_autoapprove` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
-- a `workflow_dispatch` that sets `autoapprove_pr_number`, whatever `automatic_autoapprove` says.
+- an `@droid autoapprove` comment on a pull request, from someone with write access, where `automatic_approve` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
+- a `workflow_dispatch` that sets `autoapprove_pr_number`, whatever `automatic_approve` says.
 
 Factory treats both as explicit requests to assess. `@droid autoapprove` in a pull request description is not a request.
 
 **Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops autoapprove too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'autoapprove' || 'auto' }}`).
 
-**Deprecated aliases.** `automatic_risk_assessment` and `risk_assessment` are deprecated aliases of `automatic_autoapprove`; the `risk_*` inputs and outputs, `run: risk`, `@droid risk`, and the `Factory-AI/droid-action/risk@main` sub-action shim remain supported with deprecation warnings.
+**Deprecated aliases.** `automatic_risk_assessment` and `risk_assessment` are deprecated aliases of `automatic_approve`; the `risk_*` inputs and outputs, `run: risk`, `@droid risk`, and the `Factory-AI/droid-action/risk@main` sub-action shim remain supported with deprecation warnings.
 
 The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha` (plus deprecated `risk_*` aliases), and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
 

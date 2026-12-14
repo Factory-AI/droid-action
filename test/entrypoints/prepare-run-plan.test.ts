@@ -24,7 +24,7 @@ import { createMockAutomationContext, createMockContext } from "../mockContext";
 const ENV_KEYS = [
   "AUTOAPPROVE_STEPS_AVAILABLE",
   "RISK_STEPS_AVAILABLE",
-  "AUTOMATIC_AUTOAPPROVE",
+  "AUTOMATIC_APPROVE",
   "AUTOMATIC_RISK_ASSESSMENT",
   "RISK_ASSESSMENT",
   "RUN_MODE",
@@ -214,7 +214,7 @@ describe("prepare's run plan", () => {
   });
 
   it("exits before tag setup with contains_trigger=false when the plan turns the review off", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     process.env.RUN_MODE = "autoapprove";
     context = pullRequest("synchronize");
     await run();
@@ -245,7 +245,7 @@ describe("prepare's run plan", () => {
   });
 
   it("checks a comment's actor for write access before it plans a manual assessment", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
@@ -277,7 +277,7 @@ describe("prepare's run plan", () => {
   // autoapprove steps, so an autoapprove request there stays a tag-mode command.
   it("plans no assessment where the action has no autoapprove steps", async () => {
     delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     process.env.AUTOAPPROVE_PR_NUMBER = "31";
     context = prComment("@droid autoapprove");
     await run();
@@ -293,7 +293,7 @@ describe("prepare's run plan", () => {
 
   it("assesses nothing for a comment whose actor cannot write", async () => {
     hasWrite = false;
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = prComment("@droid autoapprove");
     await run();
     expect(events).toContain("exit");
@@ -303,7 +303,7 @@ describe("prepare's run plan", () => {
   });
 
   it("assesses nothing, and answers nothing, for a deleted @droid autoapprove comment", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = prComment("@droid autoapprove", "deleted");
     await run();
     expect(outputs).toMatchObject({
@@ -323,7 +323,7 @@ describe("prepare's run plan", () => {
         throw new Error("Workflow initiated by non-human actor");
       }),
     );
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = prComment("@droid autoapprove");
     await run();
     expect(events).toContain("exit");
@@ -356,7 +356,7 @@ describe("prepare's run plan", () => {
     expect(skip(isManualReviewRequest(prepared))).toBeNull();
   });
 
-  it("reviews a push with run: review,autoapprove where automatic_review and automatic_autoapprove are off", async () => {
+  it("reviews a push with run: review,autoapprove where automatic_review and automatic_approve are off", async () => {
     process.env.RUN_MODE = "autoapprove, review";
     spies.push(
       spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
@@ -375,7 +375,7 @@ describe("prepare's run plan", () => {
     expect(isManualReviewRequest(preparedContext!)).toBe(true);
   });
 
-  it("implies autoapprove enablement and freezes autoapprove runtime for run: autoapprove without automatic_autoapprove", async () => {
+  it("implies autoapprove enablement and freezes autoapprove runtime for run: autoapprove without automatic_approve", async () => {
     process.env.RUN_MODE = "autoapprove";
     context = pullRequest("opened");
     await run();
@@ -389,7 +389,7 @@ describe("prepare's run plan", () => {
   });
 
   it("leaves automatic_review off for run: auto", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     spies.push(
       spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
     );
@@ -402,7 +402,7 @@ describe("prepare's run plan", () => {
   });
 
   it("keeps run: auto's review subject to the allowlist", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = pullRequest("synchronize");
     await run();
     expect(outputs).toMatchObject({
@@ -423,7 +423,7 @@ describe("prepare's run plan", () => {
 
   it("skips the assessment with a warning, and still reviews, when the job cannot mint an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = pullRequest("opened");
     await run();
     expect(outputs).toMatchObject({
@@ -445,7 +445,7 @@ describe("prepare's run plan", () => {
 
   it("answers an @droid autoapprove comment that cannot start for lack of an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
@@ -469,7 +469,7 @@ describe("prepare's run plan", () => {
   // read-only token, which needs OIDC.
   it("skips a dry run too when the job cannot mint an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     process.env.AUTOAPPROVE_DRY_RUN = "true";
     context = pullRequest("opened");
     await run();
@@ -482,7 +482,7 @@ describe("prepare's run plan", () => {
     ["a comment", () => prComment("thanks")],
     ["a dispatch", () => createMockAutomationContext()],
   ])(
-    "freezes no autoapprove script for %s that asks for no assessment, without automatic_autoapprove",
+    "freezes no autoapprove script for %s that asks for no assessment, without automatic_approve",
     async (_name, build) => {
       context = build();
       await run();
@@ -526,24 +526,24 @@ describe("prepare's run plan", () => {
   });
 
   describe("deprecated risk aliases", () => {
-    it("reads the deprecated risk_assessment as automatic_autoapprove, with a warning", async () => {
+    it("reads the deprecated risk_assessment as automatic_approve, with a warning", async () => {
       process.env.RISK_ASSESSMENT = "true";
       context = pullRequest("opened");
       await run();
       expect(outputs.run_autoapprove).toBe("true");
       expect(events).toContain(
-        "warning:risk_assessment is deprecated; use automatic_autoapprove",
+        "warning:risk_assessment is deprecated; use automatic_approve",
       );
       expect(autoapproveFrozen()).toBe(true);
     });
 
-    it("reads the deprecated automatic_risk_assessment as automatic_autoapprove, with a warning", async () => {
+    it("reads the deprecated automatic_risk_assessment as automatic_approve, with a warning", async () => {
       process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
       context = pullRequest("opened");
       await run();
       expect(outputs.run_autoapprove).toBe("true");
       expect(events).toContain(
-        "warning:automatic_risk_assessment is deprecated; use automatic_autoapprove",
+        "warning:automatic_risk_assessment is deprecated; use automatic_approve",
       );
       expect(autoapproveFrozen()).toBe(true);
     });
@@ -580,7 +580,7 @@ describe("prepare's run plan", () => {
     });
 
     it("accepts deprecated @droid risk PR comment as manual autoapprove, with a warning", async () => {
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       context = prComment("@droid risk");
       await run();
       expect(outputs).toMatchObject({
@@ -595,7 +595,7 @@ describe("prepare's run plan", () => {
     });
 
     it("does not emit a deprecation warning when `risk` only appears inside inline code before autoapprove", async () => {
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       context = prComment("@droid `risk` autoapprove");
       await run();
       expect(outputs).toMatchObject({
@@ -610,7 +610,7 @@ describe("prepare's run plan", () => {
     });
 
     it("emits deprecation warnings for deprecated risk_* action inputs passed via ALL_INPUTS", async () => {
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       process.env.ALL_INPUTS = JSON.stringify({
         risk_dry_run: "true",
         risk_api_base_url: "https://example.test",
@@ -628,7 +628,7 @@ describe("prepare's run plan", () => {
     it("still enables autoapprove steps when only legacy RISK_STEPS_AVAILABLE is set", async () => {
       delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
       process.env.RISK_STEPS_AVAILABLE = "true";
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       context = pullRequest("opened");
       await run();
       expect(outputs.run_autoapprove).toBe("true");
@@ -637,7 +637,7 @@ describe("prepare's run plan", () => {
   });
 
   it.each(["both", "sometimes", "security", "auto,autoapprove"])(
-    "fails prepare on an invalid run value %p even without automatic_autoapprove",
+    "fails prepare on an invalid run value %p even without automatic_approve",
     async (badRun) => {
       process.env.RUN_MODE = badRun;
       context = pullRequest("opened");
@@ -678,7 +678,7 @@ describe("prepare's run plan", () => {
   });
 
   it("isolates optional run_summary freeze failures so mandatory review and autoapprove setup still succeed", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     spies.push(
       spyOn(runtime, "freezeReviewRuntime").mockImplementation(
         async (kinds?: readonly string[]) => {
@@ -730,7 +730,7 @@ describe("prepare's run plan", () => {
       );
 
     it("says the autoapprove assessment was skipped when one was planned", async () => {
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       skipExchange();
       context = pullRequest("opened");
       await run();
@@ -764,7 +764,7 @@ describe("prepare's run plan", () => {
     const beforeExit = () => events.slice(0, events.indexOf("exit"));
 
     it("still asks Factory, as a failed run", async () => {
-      process.env.AUTOMATIC_AUTOAPPROVE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       failTokenSetup();
       context = pullRequest("synchronize");
       await run();
@@ -790,7 +790,7 @@ describe("prepare's run plan", () => {
   });
 
   it("still asks Factory, as a failed run, when prepare fails before planning", async () => {
-    process.env.AUTOMATIC_AUTOAPPROVE = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     configFailure = new Error("synthetic configuration failure");
     context = pullRequest("synchronize");
     await run();

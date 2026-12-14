@@ -30,7 +30,7 @@ export const DroidRunOutputV2Schema = z.object({
   plan: z.object({
     runInput: z.string().min(1),
     capabilities: z.array(z.enum(RUN_CAPABILITIES)),
-    automaticAutoapprove: z.boolean(),
+    automaticApprove: z.boolean(),
     autoapproveManual: z.boolean(),
     reason: z.string().min(1).nullable(),
   }),
@@ -207,8 +207,8 @@ export function buildDroidRunOutput({
     plan: {
       runInput: nonEmpty(env.SUMMARY_RUN_INPUT) ?? "auto",
       capabilities: parseCapabilities(env.SUMMARY_RUN_CAPABILITIES),
-      automaticAutoapprove:
-        parseFlag(env.SUMMARY_AUTOMATIC_AUTOAPPROVE) ||
+      automaticApprove:
+        parseFlag(env.SUMMARY_AUTOMATIC_APPROVE) ||
         parseFlag(env.SUMMARY_AUTOMATIC_RISK) ||
         parseFlag(env.SUMMARY_RISK_ASSESSMENT),
       autoapproveManual:

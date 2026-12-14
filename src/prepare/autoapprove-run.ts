@@ -23,8 +23,8 @@ import { replyToPullRequestComment } from "../github/operations/comments/reply";
 export type AutoapproveRunInputs = {
   /** Only the full action has autoapprove steps; the prepare sub-action has none. */
   available: boolean;
-  /** Configured automatic_autoapprove (or deprecated automatic_risk_assessment / risk_assessment). */
-  automaticAutoapprove: boolean;
+  /** Configured automatic_approve (or deprecated automatic_risk_assessment / risk_assessment). */
+  automaticApprove: boolean;
   run: RunSelector;
   autoapprovePrNumber: string;
 };
@@ -67,7 +67,7 @@ function warnDeprecatedActionInputs(env: NodeJS.ProcessEnv): void {
 /**
  * Reads the inputs that decide what runs. `run` is parsed whenever autoapprove
  * steps are available (the full action); effective autoapprove enablement is
- * computed via `isAutoapproveEnabled(inputs.automaticAutoapprove, inputs.run)`
+ * computed via `isAutoapproveEnabled(inputs.automaticApprove, inputs.run)`
  * in runtime selection and planning.
  */
 export function readAutoapproveRunInputs(
@@ -79,7 +79,7 @@ export function readAutoapproveRunInputs(
   if (!available)
     return {
       available,
-      automaticAutoapprove: false,
+      automaticApprove: false,
       run: { kind: "auto" },
       autoapprovePrNumber: "",
     };
@@ -87,12 +87,12 @@ export function readAutoapproveRunInputs(
   const deprecatedAutoRisk = env.AUTOMATIC_RISK_ASSESSMENT?.trim() ?? "";
   if (deprecatedAutoRisk)
     core.warning(
-      "automatic_risk_assessment is deprecated; use automatic_autoapprove",
+      "automatic_risk_assessment is deprecated; use automatic_approve",
     );
 
   const deprecatedRiskAssessment = env.RISK_ASSESSMENT?.trim() ?? "";
   if (deprecatedRiskAssessment)
-    core.warning("risk_assessment is deprecated; use automatic_autoapprove");
+    core.warning("risk_assessment is deprecated; use automatic_approve");
 
   const deprecatedPrNumber = env.RISK_PR_NUMBER?.trim() ?? "";
   if (deprecatedPrNumber)
@@ -101,13 +101,13 @@ export function readAutoapproveRunInputs(
   warnDeprecatedActionInputs(env);
 
   const run = parseRunMode(env.RUN_MODE);
-  const automaticAutoapprove =
-    parseFlag(env.AUTOMATIC_AUTOAPPROVE) ||
+  const automaticApprove =
+    parseFlag(env.AUTOMATIC_APPROVE) ||
     parseFlag(deprecatedAutoRisk) ||
     parseFlag(deprecatedRiskAssessment);
   return {
     available,
-    automaticAutoapprove,
+    automaticApprove,
     run,
     autoapprovePrNumber:
       env.AUTOAPPROVE_PR_NUMBER?.trim() || deprecatedPrNumber,
@@ -120,7 +120,7 @@ export function autoapproveEnabledForInputs(
 ): boolean {
   return (
     inputs.available &&
-    isAutoapproveEnabled(inputs.automaticAutoapprove, inputs.run)
+    isAutoapproveEnabled(inputs.automaticApprove, inputs.run)
   );
 }
 
@@ -156,7 +156,7 @@ export function planRun(
     | { pull_request?: { draft?: boolean } }
     | undefined;
   return resolveRunPlan({
-    automaticAutoapprove: inputs.automaticAutoapprove,
+    automaticApprove: inputs.automaticApprove,
     run: inputs.run,
     eventName: context.eventName,
     eventAction: context.eventAction,

@@ -75,11 +75,11 @@ export function parseRunMode(value: string | undefined): RunSelector {
  * selection (`autoapprove`, `review,autoapprove`, `all`).
  */
 export function isAutoapproveEnabled(
-  automaticAutoapprove: boolean,
+  automaticApprove: boolean,
   run: RunSelector,
 ): boolean {
   return (
-    automaticAutoapprove ||
+    automaticApprove ||
     (run.kind === "explicit" && run.capabilities.includes("autoapprove"))
   );
 }
@@ -91,8 +91,8 @@ export function formatRunSelector(selector: RunSelector): string {
 }
 
 export type RunPlanInput = {
-  /** Configured automatic_autoapprove, or deprecated aliases automatic_risk_assessment / risk_assessment. */
-  automaticAutoapprove: boolean;
+  /** Configured automatic_approve, or deprecated aliases automatic_risk_assessment / risk_assessment. */
+  automaticApprove: boolean;
   run: RunSelector;
   eventName: string;
   eventAction?: string;
@@ -154,7 +154,7 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
   const command = deleted ? undefined : written;
 
   const autoapproveEnabled = isAutoapproveEnabled(
-    input.automaticAutoapprove,
+    input.automaticApprove,
     input.run,
   );
 
@@ -234,7 +234,7 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
       "auto",
       false,
       false,
-      "automatic_autoapprove is off: review per config, no autoapprove",
+      "automatic_approve is off: review per config, no autoapprove",
     );
 
   if (command === "review" || command === "default")

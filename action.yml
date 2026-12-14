@@ -275,12 +275,12 @@ inputs:
     required: false
     default: ""
 
-  automatic_autoapprove:
+  automatic_approve:
     description: "Preview. Set to 'true' to run pull request autoapprove automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's autoapprove settings can still skip the assessment. When it is 'true', an `@droid autoapprove` comment on a pull request runs a manual assessment; a workflow_dispatch with autoapprove_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
     required: false
     default: "false"
   run:
-    description: "What this step runs: auto (default; decide from the event and automatic_autoapprove), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove; deprecated alias risk is normalized to autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_autoapprove: true. Use this instead of an if: on the step, which also stops autoapprove."
+    description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove; deprecated alias risk is normalized to autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_approve: true. Use this instead of an if: on the step, which also stops autoapprove."
     required: false
     default: "auto"
   autoapprove_pr_number:
@@ -309,11 +309,11 @@ inputs:
     default: ${{ github.event_name == 'workflow_dispatch' }}
 
   automatic_risk_assessment:
-    description: "Deprecated: use automatic_autoapprove."
+    description: "Deprecated: use automatic_approve."
     required: false
     default: ""
   risk_assessment:
-    description: "Deprecated: use automatic_autoapprove."
+    description: "Deprecated: use automatic_approve."
     required: false
     default: ""
   risk_pr_number:
@@ -468,7 +468,7 @@ runs:
         # sub-action, which has no autoapprove steps, does not set
         # AUTOAPPROVE_STEPS_AVAILABLE.
         AUTOAPPROVE_STEPS_AVAILABLE: "true"
-        AUTOMATIC_AUTOAPPROVE: ${{ inputs.automatic_autoapprove }}
+        AUTOMATIC_APPROVE: ${{ inputs.automatic_approve }}
         AUTOMATIC_RISK_ASSESSMENT: ${{ inputs.automatic_risk_assessment }}
         RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         RUN_MODE: ${{ inputs.run }}
@@ -2207,7 +2207,7 @@ runs:
           SUMMARY_BASE_SHA="${SUMMARY_BASE_SHA:-}" \
           SUMMARY_RUN_INPUT="${SUMMARY_RUN_INPUT:-}" \
           SUMMARY_RUN_CAPABILITIES="${SUMMARY_RUN_CAPABILITIES:-}" \
-          SUMMARY_AUTOMATIC_AUTOAPPROVE="${SUMMARY_AUTOMATIC_AUTOAPPROVE:-}" \
+          SUMMARY_AUTOMATIC_APPROVE="${SUMMARY_AUTOMATIC_APPROVE:-}" \
           SUMMARY_AUTOMATIC_RISK="${SUMMARY_AUTOMATIC_RISK:-}" \
           SUMMARY_RISK_ASSESSMENT="${SUMMARY_RISK_ASSESSMENT:-}" \
           SUMMARY_AUTOAPPROVE_MANUAL="${SUMMARY_AUTOAPPROVE_MANUAL:-}" \
@@ -2258,7 +2258,7 @@ runs:
         SUMMARY_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
         SUMMARY_RUN_INPUT: ${{ inputs.run }}
         SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
-        SUMMARY_AUTOMATIC_AUTOAPPROVE: ${{ inputs.automatic_autoapprove }}
+        SUMMARY_AUTOMATIC_APPROVE: ${{ inputs.automatic_approve }}
         SUMMARY_AUTOMATIC_RISK: ${{ inputs.automatic_risk_assessment }}
         SUMMARY_RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         SUMMARY_AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}

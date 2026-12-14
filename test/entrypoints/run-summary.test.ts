@@ -76,7 +76,7 @@ describe("DroidRunOutputV2 builder", () => {
         SUMMARY_BASE_SHA: "b".repeat(40),
         SUMMARY_RUN_INPUT: "auto",
         SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
-        SUMMARY_AUTOMATIC_AUTOAPPROVE: "true",
+        SUMMARY_AUTOMATIC_APPROVE: "true",
         SUMMARY_AUTOAPPROVE_MANUAL: "false",
         SUMMARY_RUN_REASON:
           "auto, pull_request opened: review per config, then autoapprove",
@@ -118,7 +118,7 @@ describe("DroidRunOutputV2 builder", () => {
       plan: {
         runInput: "auto",
         capabilities: ["review", "autoapprove"],
-        automaticAutoapprove: true,
+        automaticApprove: true,
         autoapproveManual: false,
         reason:
           "auto, pull_request opened: review per config, then autoapprove",
@@ -178,7 +178,7 @@ describe("DroidRunOutputV2 builder", () => {
 
     expect(output.plan).toMatchObject({
       capabilities: ["review", "autoapprove"],
-      automaticAutoapprove: true,
+      automaticApprove: true,
       autoapproveManual: true,
     });
     expect(output.autoapprove).toMatchObject({
@@ -207,7 +207,7 @@ describe("DroidRunOutputV2 builder", () => {
     expect(output.schemaVersion).toBe(2);
     expect(output.plan).toMatchObject({
       capabilities: ["review", "autoapprove"],
-      automaticAutoapprove: true,
+      automaticApprove: true,
       autoapproveManual: true,
     });
     expect(output.autoapprove.dryRun).toBe(true);

@@ -347,7 +347,7 @@ describe("autoapprove inside the full action", () => {
   // What prepare reads to decide whether this run reviews, assesses, or both.
   const PLAN_INPUTS = {
     AUTOAPPROVE_STEPS_AVAILABLE: "true",
-    AUTOMATIC_AUTOAPPROVE: "${{ inputs.automatic_autoapprove }}",
+    AUTOMATIC_APPROVE: "${{ inputs.automatic_approve }}",
     AUTOMATIC_RISK_ASSESSMENT: "${{ inputs.automatic_risk_assessment }}",
     RISK_ASSESSMENT: "${{ inputs.risk_assessment }}",
     RUN_MODE: "${{ inputs.run }}",
@@ -361,7 +361,7 @@ describe("autoapprove inside the full action", () => {
       "${{ !cancelled() && steps.prepare.outputs.run_autoapprove == 'true' }}",
     );
     expect(JSON.stringify(autoapprove)).not.toContain(
-      "inputs.automatic_autoapprove",
+      "inputs.automatic_approve",
     );
     expect(JSON.stringify(autoapprove)).not.toContain("inputs.risk_assessment");
     expect(JSON.stringify(autoapprove)).not.toContain(
@@ -377,7 +377,7 @@ describe("autoapprove inside the full action", () => {
         for (const expression of Object.values(PLAN_INPUTS))
           text = text.replace(expression, "");
       expect(text).not.toContain("inputs.autoapprove_");
-      expect(text).not.toContain("inputs.automatic_autoapprove");
+      expect(text).not.toContain("inputs.automatic_approve");
       expect(text).not.toContain("inputs.risk_");
       expect(text).not.toContain("inputs.automatic_risk_assessment");
       expect(text).not.toContain("inputs.run ");
@@ -448,8 +448,8 @@ describe("autoapprove inside the full action", () => {
     expect(summary.env?.SUMMARY_RISK_DRY_RUN).toBe(
       "${{ inputs.risk_dry_run }}",
     );
-    expect(summary.env?.SUMMARY_AUTOMATIC_AUTOAPPROVE).toBe(
-      "${{ inputs.automatic_autoapprove }}",
+    expect(summary.env?.SUMMARY_AUTOMATIC_APPROVE).toBe(
+      "${{ inputs.automatic_approve }}",
     );
     expect(summary.env?.SUMMARY_AUTOMATIC_RISK).toBe(
       "${{ inputs.automatic_risk_assessment }}",
@@ -462,6 +462,7 @@ describe("autoapprove inside the full action", () => {
     );
     expect(summary.env?.SUMMARY_RISK_MANUAL).toBe("${{ inputs.risk_manual }}");
     for (const name of [
+      "SUMMARY_AUTOMATIC_APPROVE",
       "SUMMARY_AUTOMATIC_RISK",
       "SUMMARY_RISK_ASSESSMENT",
       "SUMMARY_RISK_MANUAL",
@@ -715,11 +716,12 @@ describe("inputs and outputs that choose what runs", () => {
   } = parse(readFileSync(join(import.meta.dir, "..", "action.yml"), "utf8"));
   const { inputs, outputs } = rootManifest;
 
-  it("declares automatic_autoapprove and run with review-only defaults", () => {
-    expect(inputs.automatic_autoapprove).toMatchObject({
+  it("declares automatic_approve and run with review-only defaults", () => {
+    expect(inputs.automatic_approve).toMatchObject({
       required: false,
       default: "false",
     });
+    expect(inputs.automatic_autoapprove).toBeUndefined();
     expect(inputs.run).toMatchObject({ required: false, default: "auto" });
   });
 
@@ -736,8 +738,8 @@ describe("inputs and outputs that choose what runs", () => {
   });
 
   it.each([
-    ["automatic_risk_assessment", "automatic_autoapprove"],
-    ["risk_assessment", "automatic_autoapprove"],
+    ["automatic_risk_assessment", "automatic_approve"],
+    ["risk_assessment", "automatic_approve"],
     ["risk_pr_number", "autoapprove_pr_number"],
     ["risk_factory_api_key", "autoapprove_factory_api_key"],
     ["risk_api_base_url", "autoapprove_api_base_url"],

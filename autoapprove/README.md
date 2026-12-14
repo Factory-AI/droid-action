@@ -144,17 +144,17 @@ the workflow.
 ## Bundled with the review
 
 The full action runs the same steps after its review when
-`automatic_autoapprove` is `true`, so one step does both:
+`automatic_approve` is `true`, so one step does both:
 
 ```yaml
 - uses: Factory-AI/droid-action@main
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
     automatic_review: true
-    automatic_autoapprove: true
+    automatic_approve: true
 ```
 
-Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_autoapprove: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table. `automatic_risk_assessment`, `risk_assessment`, `run: risk`, `@droid risk`, and `risk_*` inputs/outputs are deprecated aliases that remain supported with warnings.
+Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_approve: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table. `automatic_risk_assessment`, `risk_assessment`, `run: risk`, `@droid risk`, and `risk_*` inputs/outputs are deprecated aliases that remain supported with warnings.
 
 The assessment starts once the review's steps have ended and its GitHub App
 token is revoked. The review's model session has run with the pull request
@@ -171,7 +171,7 @@ request, that pull request is the one assessed.
 The inputs are this sub-action's with an `autoapprove_` prefix: `autoapprove_pr_number`,
 `autoapprove_api_base_url`, `autoapprove_judge_api_base_url`, `autoapprove_dry_run`,
 `autoapprove_manual`. They apply
-whatever `automatic_autoapprove` says: turning automatic runs off still
+whatever `automatic_approve` says: turning automatic runs off still
 leaves manual ones, which use them too. `factory_api_key` is shared with the
 review unless `autoapprove_factory_api_key` is set, which only the autoapprove steps use
 (for an `autoapprove_api_base_url` that does not accept the review's key). There is
