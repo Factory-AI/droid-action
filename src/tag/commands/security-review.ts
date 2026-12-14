@@ -117,6 +117,7 @@ export async function prepareSecurityReviewMode({
     githubToken,
     headRevision,
     incrementalBaseSha: lifecycle.incrementalBaseSha,
+    reviewBaseSha: process.env.REVIEW_BASE_SHA,
     priorSummary: lifecycle,
   });
 

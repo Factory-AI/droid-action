@@ -26,9 +26,10 @@ import { redactCredentials } from "../../utils/redact-credentials";
 import {
   normalizePatchPath,
   pathsFromDiffHeader,
-  reviewPathsFromDiff,
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
+import { prepareReviewBaseRef } from "../../core/review/base-ref";
+import { createGitRunner } from "../../utils/git";
 import {
   collectCommentPages,
   createCommentTrust,
@@ -361,7 +362,9 @@ export async function storeDescription(
 }
 
 /**
- * Pre-compute all review artifacts (diff, comments, description) in parallel.
+ * Pre-compute all review artifacts (diff, comments, description) in parallel,
+ * and make the base commit's REVIEW.md files available to the review passes
+ * (see `prepareReviewBaseRef`).
  */
 export async function computeReviewArtifacts(opts: {
   baseRef: string;
@@ -375,16 +378,14 @@ export async function computeReviewArtifacts(opts: {
   githubToken?: string;
   headRevision?: string | null;
   incrementalBaseSha?: string;
+  /** The PR's base commit, exported to the review passes as FACTORY_REVIEW_BASE_REF. */
+  reviewBaseSha?: string;
   commentTrust?: ReturnType<typeof createCommentTrust>;
   priorSummary?: Pick<
     Awaited<ReturnType<typeof prepareReviewLifecycle>>,
     "state" | "priorSummaryAuthor"
   >;
-}): Promise<
-  ReviewArtifacts & {
-    selectedPaths: { paths: string[]; hasChanges: boolean };
-  }
-> {
+}): Promise<ReviewArtifacts> {
   let originalDiff: string | undefined;
   let actualBase = "";
   let incrementalUsed = false;
@@ -415,17 +416,23 @@ export async function computeReviewArtifacts(opts: {
     ),
     storeDescription(opts.title, opts.body, opts.tempDir),
   ]);
+  // After the diff, which may have used the API alone: the passes read
+  // REVIEW.md from this commit whichever way the diff was computed.
+  const token = opts.githubToken;
+  prepareReviewBaseRef(
+    createGitRunner(
+      process.cwd(),
+      token ? { args: ghAuthenticatedGit([]), env: { GH_TOKEN: token } } : {},
+    ),
+    opts.reviewBaseSha,
+    { branch: opts.baseRef },
+  );
   // Tests and legacy callers may provide a virtual filesystem writer.
   let rawDiff: string | undefined;
   try {
     rawDiff = await readFile(diffPath, "utf8");
   } catch {
-    return {
-      diffPath,
-      commentsPath,
-      descriptionPath,
-      selectedPaths: { paths: [], hasChanges: false },
-    };
+    return { diffPath, commentsPath, descriptionPath };
   }
   const config = reviewConfigFromEnvironment();
   const skipped: Array<{ path: string; reason: string }> = [];
@@ -561,13 +568,5 @@ export async function computeReviewArtifacts(opts: {
       });
     }
   }
-  return {
-    diffPath,
-    commentsPath,
-    descriptionPath,
-    selectedPaths: {
-      paths: reviewPathsFromDiff(filtered),
-      hasChanges: Boolean(filtered.trim()),
-    },
-  };
+  return { diffPath, commentsPath, descriptionPath };
 }

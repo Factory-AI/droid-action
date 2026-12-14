@@ -2,7 +2,13 @@ import { record } from "../validated/finding";
 import { normalizeFinding } from "../validated/finding";
 import type { ReviewFinding, ReviewSeverity } from "../validated/types";
 import { redactSecrets } from "../render/helpers";
+import { outputBytes } from "../render/budget";
 import { reviewCheckNameFromEnvironment } from "../config";
+import {
+  closedTitle,
+  isClosedStateFinding as closed,
+  isDroppableStateFinding as droppable,
+} from "../state-retention";
 
 export const SUMMARY_MARKER = "<!-- droid-review-summary:v1 -->";
 const SUMMARY_MARKER_PATTERN =
@@ -50,6 +56,11 @@ export type ReviewState = {
   diffHash?: string;
   /** Completed security analysis, bound to the reviewed source revision. */
   securityReviewedHead?: string;
+  /**
+   * Set once closed findings have been dropped for room, and kept from then
+   * on: only their threads still hold them.
+   */
+  closedDropped?: boolean;
 };
 export type FindingMarker = {
   id: string;
@@ -257,26 +268,98 @@ export function summaryMarkerIn(body: string): string | undefined {
     SUMMARY_MARKER_PATTERN.test(comment),
   );
 }
-export function encodeReviewState(state: ReviewState): string {
-  return jsonMarker("droid-review-state:v1", {
-    ...state,
-    findings: state.findings.map((item) =>
-      item.finding
-        ? {
-            ...item,
-            id: item.finding.id,
-            sev: item.finding.severity,
-            path: undefined,
-            line: undefined,
-            title: undefined,
-            body: undefined,
-            finding: { ...item.finding, state: item.state },
-          }
-        : item,
-    ),
-  });
+/**
+ * Backstop for the closed findings in the hidden state, for writers that store
+ * state without `fitReviewOutput` (state replacement, tracking-comment updates,
+ * GitLab pause and resume notes). Summaries drop further, oldest thread-backed
+ * first, only when they need the room.
+ */
+export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
+
+function markerBytes(value: unknown): number {
+  // jsonMarker writes <, > and & as six-byte \u escapes.
+  const json = JSON.stringify(value);
+  return outputBytes(json) + 5 * (json.match(/[<>&]/g)?.length ?? 0);
 }
 
+/**
+ * Closed findings keep only what deduplication, reopening, and later-round
+ * context read. Their full text already lives in the review thread or in the
+ * summary that reported them.
+ */
+function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
+  const finding = item.finding;
+  if (!finding) return item;
+  if (closed(item))
+    return {
+      state: item.state,
+      threadId: item.threadId,
+      thread: item.threadId === undefined ? item.thread : undefined,
+      commentId: item.commentId,
+      finding: {
+        id: finding.id,
+        title: closedTitle(finding.title),
+        severity: finding.severity,
+        category: finding.category,
+        ...(finding.security
+          ? { security: true, securitySeverity: finding.securitySeverity }
+          : {}),
+        path: finding.path,
+        ...(finding.oldPath ? { oldPath: finding.oldPath } : {}),
+        line: finding.line,
+        side: finding.side,
+        body: "",
+        ...(finding.outside_diff ? { outside_diff: true } : {}),
+        ...(finding.fixedIn ? { fixedIn: finding.fixedIn } : {}),
+      },
+    };
+  return {
+    ...item,
+    id: finding.id,
+    sev: finding.severity,
+    path: undefined,
+    line: undefined,
+    title: undefined,
+    body: undefined,
+    finding: { ...finding, state: item.state },
+  };
+}
+
+/**
+ * Drops closed findings, oldest first, until they fit their budget.
+ * Droppable thread-backed ones go first because the next post reloads them
+ * from their threads, and a finding Droid marked fixed is rebuilt as resolved
+ * from its fixed reply. Open findings and pending work on a thread are never
+ * dropped.
+ */
+function boundedFindings(state: ReviewState): Record<string, unknown>[] {
+  const items = state.findings.map(persistedItem);
+  const bytes = state.findings.map((item, index) =>
+    closed(item) ? markerBytes(items[index]) + 1 : 0,
+  );
+  let total = bytes.reduce((sum, size) => sum + size, 0);
+  if (total <= MAX_CLOSED_STATE_BYTES) return items;
+  const order = state.findings
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => closed(item))
+    .sort((a, b) => Number(droppable(b.item)) - Number(droppable(a.item)));
+  const dropped = new Set<number>();
+  for (const { index } of order) {
+    if (total <= MAX_CLOSED_STATE_BYTES) break;
+    total -= bytes[index]!;
+    dropped.add(index);
+  }
+  return items.filter((_, index) => !dropped.has(index));
+}
+
+export function encodeReviewState(state: ReviewState): string {
+  const findings = boundedFindings(state);
+  return jsonMarker("droid-review-state:v1", {
+    ...state,
+    findings,
+    ...(findings.length < state.findings.length ? { closedDropped: true } : {}),
+  });
+}
 /** Only owned persisted state, never validator/model input, carries lifecycle metadata. */
 function persistedFinding(value: unknown): ReviewFinding | undefined {
   const data = record(value);
@@ -413,6 +496,7 @@ export function decodeReviewState(body: string): ReviewState | null {
     value.autoRunCount >= 0
       ? { autoRunCount: value.autoRunCount }
       : {}),
+    ...(value.closedDropped === true ? { closedDropped: true } : {}),
   };
 }
 export function encodeFindingMarker(marker: FindingMarker): string {

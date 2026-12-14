@@ -489,7 +489,7 @@ describe("shared rendering helpers", () => {
     expect(
       friendlyReviewError("generic failure", "github", "output_too_large")
         .message,
-    ).toBe("This change is too large to review in one run.");
+    ).toBe("The review summary is larger than GitHub allows in one comment.");
 
     expect(
       friendlyReviewError("generic failure", "github", "model_policy_blocked")
