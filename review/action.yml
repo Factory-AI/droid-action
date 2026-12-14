@@ -642,7 +642,8 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_CANDIDATES_PATH: ${{ inputs.review_candidates_path }}
-        # The runner evaluates step env even when the step will be skipped.
+        # GitHub reads this environment variable before deciding whether to skip
+        # the step. If preparation stopped early, it may not have written JSON.
         REVIEW_DEPTH: ${{ fromJSON(steps.prompt.outputs.review_config_json || '{}').review_depth }}
         REVIEW_MODEL: ${{ steps.prompt.outputs.review_model }}
         REASONING_EFFORT: ${{ steps.prompt.outputs.review_reasoning_effort }}

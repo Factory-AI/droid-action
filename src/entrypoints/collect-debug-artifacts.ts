@@ -21,7 +21,8 @@ export function githubDebugArtifactSources(
   runnerTemp: string,
 ): DebugArtifactSource[] {
   const sources: DebugArtifactSource[] = [];
-  // A failed CLI setup can leave HOME unset. Do not substitute the account home.
+  // If CLI setup did not supply a home, don't use the runner account's home.
+  // It may contain unrelated logs or sessions.
   if (home && path.isAbsolute(home)) {
     const factoryDir = path.join(home, ".factory");
     sources.push(
