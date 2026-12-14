@@ -10,22 +10,26 @@ import {
   RISK_JUDGE_SKILL_NAME,
   RISK_SESSION_TAG,
   RiskError,
-  VALID_DROID_SESSION_ID,
+  parseDroidSessionId,
   type PrRiskEvidenceWorkspace,
   type PullRequestRiskSnapshot,
   type RiskIncremental,
   type RiskJudge,
   type RiskJudgeAttempt,
+  type RiskJudgeSession,
+  type RiskJudgeSessionOutcome,
   type RiskScoreRanges,
-  type RiskSessionMode,
   type RiskVerdictField,
 } from "./types";
+
 import {
   compilePrRiskVerdictSchema,
   describePrRiskContract,
   extractJsonCandidates,
   type PrRiskVerdict,
 } from "./verdict";
+
+export type { RiskJudgeSession, RiskJudgeSessionOutcome };
 
 const execFileAsync = promisify(execFile);
 const MAX_DROID_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -56,12 +60,6 @@ export type DroidRiskJudgeInvocation = {
   timeoutMs: number;
 };
 
-export type RiskJudgeSessionOutcome = {
-  sessionMode: RiskSessionMode;
-  resumedFromSessionId: string | null;
-  fallbackReason: string | null;
-};
-
 export type RunPrRiskJudgeOptions = {
   judge: RiskJudge;
   evidence: PrRiskEvidenceWorkspace;
@@ -71,12 +69,11 @@ export type RunPrRiskJudgeOptions = {
   env: NodeJS.ProcessEnv;
   droidBinary?: string;
   /**
-   * Eligible Pass 2 validator session ID to fork into a fresh judge session.
-   * Ignored for incremental judgments; falls back to standalone on fork error.
+   * How the judge session starts (standalone, or forked from a verified
+   * Pass 2 validator session). Ignored for incremental judgments; falls back
+   * to standalone on fork error.
    */
-  resumeSessionId?: string;
-  /** Recorded when standalone was chosen before invoking the judge (e.g. cli_version_skew). */
-  preForkFallbackReason?: string;
+  session?: RiskJudgeSession;
   onAttempt?: (attempt: RiskJudgeAttempt) => void;
   onSessionOutcome?: (outcome: RiskJudgeSessionOutcome) => void;
   executeDroid?: (input: DroidRiskJudgeInvocation) => Promise<string>;
@@ -421,17 +418,18 @@ export async function runPrRiskJudge(
   };
 
   const forkSessionId =
-    !incremental &&
-    options.resumeSessionId &&
-    VALID_DROID_SESSION_ID.test(options.resumeSessionId)
-      ? options.resumeSessionId
+    !incremental && options.session?.mode === "fork"
+      ? parseDroidSessionId(options.session.sessionId)
       : undefined;
 
   if (!forkSessionId) {
     return runStandalone({
       sessionMode: "standalone",
       resumedFromSessionId: null,
-      fallbackReason: options.preForkFallbackReason ?? null,
+      fallbackReason:
+        options.session?.mode === "standalone"
+          ? (options.session.fallbackReason ?? null)
+          : null,
     });
   }
 
@@ -508,14 +506,15 @@ export async function runPrRiskJudge(
     "<root>: return exactly one JSON object",
   ];
   let retryArgs: string[];
-  if (firstFork.sessionId && VALID_DROID_SESSION_ID.test(firstFork.sessionId)) {
+  const forkedSessionId = parseDroidSessionId(firstFork.sessionId);
+  if (forkedSessionId) {
     const retryPromptPath = join(dirname(skillPath), "RETRY.md");
     await writeFile(
       retryPromptPath,
       buildStrictRetrySection(retryFeedback, judge.scores, contract),
       "utf8",
     );
-    retryArgs = buildSessionArgs("-s", firstFork.sessionId, retryPromptPath);
+    retryArgs = buildSessionArgs("-s", forkedSessionId, retryPromptPath);
   } else {
     const retrySkillPath = await writePrRiskSkill(
       evidence,

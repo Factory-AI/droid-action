@@ -497,7 +497,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
       judge,
       evidence: evidenceAt(evidenceRoot),
       env,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       onSessionOutcome: (outcome) => outcomes.push(outcome),
       executeDroid: async ({ args, cwd }) => {
         invocations.push(args);
@@ -536,7 +536,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
       },
       evidence: evidenceAt(evidenceRoot),
       env,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       executeDroid: async ({ args }) => {
         invocations.push(args);
         return execSummary(validVerdict, "sess_forked_top_001");
@@ -557,7 +557,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
       judge,
       evidence: evidenceAt(evidenceRoot),
       env,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       onSessionOutcome: (outcome) => outcomes.push(outcome),
       executeDroid: async ({ args }) => {
         invocations.push(args);
@@ -603,7 +603,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
       judge,
       evidence: evidenceAt(evidenceRoot),
       env,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       executeDroid: async ({ args }) => {
         invocations.push(args);
         const promptFile = args[args.indexOf("-f") + 1] ?? "";
@@ -634,7 +634,7 @@ describe("runPrRiskJudge in-session --fork and fallback", () => {
       judge,
       evidence: evidenceAt(evidenceRoot),
       env,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       onAttempt: (attempt) => attempts.push(attempt),
       onSessionOutcome: (outcome) => outcomes.push(outcome),
       executeDroid: async ({ args }) => {
@@ -692,7 +692,7 @@ printf '%s' '${execSummary(validVerdict, "standalone-after-exit")}'
       evidence: evidenceAt(evidenceRoot),
       env,
       droidBinary: brokenForkDroid,
-      resumeSessionId: VALIDATOR_SID,
+      session: { mode: "fork", sessionId: VALIDATOR_SID },
       onAttempt: (attempt) => attempts.push(attempt),
       onSessionOutcome: (outcome) => outcomes.push(outcome),
     });
@@ -736,7 +736,7 @@ wait "$child"
         evidence: evidenceAt(evidenceRoot),
         env,
         droidBinary: slowDroid,
-        resumeSessionId: VALIDATOR_SID,
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         onSessionOutcome: (outcome) => outcomes.push(outcome),
       }),
     ).rejects.toMatchObject({ reason: "judge_timeout" });
@@ -773,7 +773,7 @@ wait "$child"
         evidence: evidenceAt(evidenceRoot),
         env,
         droidBinary: slowJsonDroid,
-        resumeSessionId: VALIDATOR_SID,
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         onSessionOutcome: (outcome) => outcomes.push(outcome),
       }),
     ).rejects.toMatchObject({ reason: "judge_timeout" });
@@ -799,7 +799,7 @@ wait "$child"
         judge,
         evidence: evidenceAt(evidenceRoot),
         env,
-        resumeSessionId: VALIDATOR_SID,
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         onAttempt: (attempt) => attempts.push(attempt),
         onSessionOutcome: (outcome) => outcomes.push(outcome),
         executeDroid: async ({ args }) => {
@@ -853,7 +853,7 @@ wait "$child"
         judge,
         evidence: evidenceAt(evidenceRoot),
         env,
-        resumeSessionId: VALIDATOR_SID,
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         onSessionOutcome: (outcome) => schemaOutcomes.push(outcome),
         executeDroid: async ({ args }) => {
           schemaCalls.push(args);
@@ -878,7 +878,7 @@ wait "$child"
         judge,
         evidence: evidenceAt(evidenceRoot),
         env,
-        resumeSessionId: VALIDATOR_SID,
+        session: { mode: "fork", sessionId: VALIDATOR_SID },
         onSessionOutcome: (outcome) => timeoutOutcomes.push(outcome),
         executeDroid: async ({ args }) => {
           timeoutCalls.push(args);
