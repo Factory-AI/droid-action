@@ -12,19 +12,14 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   AutoapproveResultFileSchema,
-  AutoapproveSummaryMetaSchema,
   type AutoapproveResultFile,
-  type AutoapproveSummaryMeta,
 } from "../core/autoapprove/types";
 import {
   buildDroidRunOutput,
   resolveRunOutputPath,
   type DroidRunOutputV2,
 } from "../core/run-output";
-import {
-  autoapproveResultPath,
-  autoapproveSummaryMetaPath,
-} from "../github/autoapprove/event";
+import { autoapproveResultPath } from "../github/autoapprove/event";
 import { envWithFallback } from "../utils/env";
 
 function isMissingFileError(error: unknown): boolean {
@@ -71,9 +66,8 @@ export async function run(
   }
 
   let autoapproveResult: AutoapproveResultFile | null = null;
-  let autoapproveSummaryMeta: AutoapproveSummaryMeta | null = null;
 
-  // Read judge output files only when autoapprove_begin actually launched the
+  // Read the judge output file only when autoapprove_begin actually launched the
   // judge in this run, preventing stale files from an earlier step in the same job.
   if (
     envWithFallback(
@@ -89,12 +83,6 @@ export async function run(
         (raw) => AutoapproveResultFileSchema.parse(raw),
         "autoapprove result",
       );
-      const metaPath = autoapproveSummaryMetaPath(env);
-      autoapproveSummaryMeta = await readOptionalParsed(
-        metaPath,
-        (raw) => AutoapproveSummaryMetaSchema.parse(raw),
-        "autoapprove summary metadata",
-      );
     } catch (error) {
       core.warning(
         `Run summary could not resolve autoapprove artifact paths: ${String(error)}`,
@@ -105,7 +93,6 @@ export async function run(
   const output = buildDroidRunOutput({
     env,
     autoapproveResult,
-    autoapproveSummaryMeta,
     now,
   });
 

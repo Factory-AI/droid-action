@@ -43,7 +43,6 @@ const DEPRECATED_ACTION_INPUTS: ReadonlyArray<readonly [string, string]> = [
   ["risk_judge_api_base_url", "autoapprove_judge_api_base_url"],
   ["risk_dry_run", "autoapprove_dry_run"],
   ["risk_manual", "autoapprove_manual"],
-  ["risk_session_mode", "autoapprove_session_mode"],
 ];
 
 function warnDeprecatedActionInputs(env: NodeJS.ProcessEnv): void {

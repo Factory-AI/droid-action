@@ -61,50 +61,6 @@ export function parseDroidSessionId(
   return trimmed && VALID_DROID_SESSION_ID.test(trimmed) ? trimmed : undefined;
 }
 
-export const AUTOAPPROVE_SESSION_MODES = [
-  "in_session",
-  "standalone",
-  "standalone_fallback",
-] as const;
-export type AutoapproveSessionMode = (typeof AUTOAPPROVE_SESSION_MODES)[number];
-
-export const AUTOAPPROVE_SESSION_MODE_INPUTS = ["auto", "standalone"] as const;
-export type AutoapproveSessionModeInput =
-  (typeof AUTOAPPROVE_SESSION_MODE_INPUTS)[number];
-
-/** How a judge run starts: standalone, or forked from a verified review session. */
-export type AutoapproveJudgeSession =
-  | { mode: "fork"; sessionId: string }
-  | { mode: "standalone"; fallbackReason?: string };
-
-export type AutoapproveJudgeSessionOutcome = {
-  sessionMode: AutoapproveSessionMode;
-  resumedFromSessionId: string | null;
-  fallbackReason: string | null;
-};
-
-/** Review-pass facts used to decide whether its validator session can be forked. */
-export type ReviewSessionHandoff = {
-  sessionId: string;
-  pr?: number;
-  headSha?: string;
-  baseSha?: string;
-  cliVersion?: string;
-  cliCustom?: boolean;
-};
-
-/**
- * Local-only sibling metadata written next to result.json by autoapprove_assess
- * for run_summary. Never sent to the settle endpoint.
- */
-export const AutoapproveSummaryMetaSchema = z.object({
-  resumedFromSessionId: z.string().min(1).nullable(),
-  fallbackReason: z.string().min(1).nullable(),
-});
-export type AutoapproveSummaryMeta = z.infer<
-  typeof AutoapproveSummaryMetaSchema
->;
-
 export const AutoapproveRunSchema = z.object({
   runner: z.string().min(1),
   trigger: z.string().min(1).optional(),

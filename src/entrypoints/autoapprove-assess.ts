@@ -31,13 +31,11 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   assessPullRequest,
-  resolveAutoapproveJudgeSession,
   type AssessPullRequestOptions,
 } from "../core/autoapprove/assess";
 import { readDroidCliVersion } from "../utils/droid-cli";
 import {
   describeFailure,
-  parseFlag,
   parsePositiveInt,
   readAutoapprovePlan,
   requiredEnv,
@@ -52,15 +50,11 @@ import {
   failureReason,
   type AutoapproveIncremental,
   type AutoapproveResultFile,
-  type AutoapproveSessionModeInput,
-  type AutoapproveSummaryMeta,
-  type ReviewSessionHandoff,
 } from "../core/autoapprove/types";
 import { createOctokit } from "../github/api/client";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
-  autoapproveSummaryMetaPath,
 } from "../github/autoapprove/event";
 import { fetchPullRequestAutoapproveSummary } from "../github/data/autoapprove";
 import { envWithFallback } from "../utils/env";
@@ -87,37 +81,9 @@ const OfflineJudgeSchema = AutoapproveJudgeSchema.omit({ sha256: true }).extend(
 );
 
 type AssessInputs = {
-  options: Omit<AssessPullRequestOptions, "env" | "session">;
+  options: Omit<AssessPullRequestOptions, "env">;
   resultPath: string;
-  summaryMetaPath?: string;
-  reviewSession?: ReviewSessionHandoff;
-  sessionMode?: AutoapproveSessionModeInput;
 };
-
-function parseAutoapproveSessionModeInput(
-  value: string | undefined,
-): AutoapproveSessionModeInput {
-  return value?.trim().toLowerCase() === "standalone" ? "standalone" : "auto";
-}
-
-function readReviewSession(
-  env: NodeJS.ProcessEnv,
-): ReviewSessionHandoff | undefined {
-  const sessionId = envWithFallback(
-    env,
-    "AUTOAPPROVE_RESUME_SESSION_ID",
-    "RISK_RESUME_SESSION_ID",
-  );
-  if (!sessionId) return undefined;
-  return {
-    sessionId,
-    pr: parsePositiveInt(env.REVIEW_PR_NUMBER),
-    headSha: env.REVIEW_HEAD_SHA?.trim() || undefined,
-    baseSha: env.REVIEW_BASE_SHA?.trim() || undefined,
-    cliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
-    cliCustom: parseFlag(env.REVIEW_CLI_CUSTOM),
-  };
-}
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   // Without this run's own install, the `droid` on PATH may be one an earlier
@@ -146,11 +112,6 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       ),
     },
     resultPath: autoapproveResultPath(env),
-    summaryMetaPath: autoapproveSummaryMetaPath(env),
-    reviewSession: readReviewSession(env),
-    sessionMode: parseAutoapproveSessionModeInput(
-      envWithFallback(env, "AUTOAPPROVE_SESSION_MODE", "RISK_SESSION_MODE"),
-    ),
   };
 }
 
@@ -297,39 +258,21 @@ export async function run(
     inputs.options.droidBinary,
     env,
   );
-  const session = resolveAutoapproveJudgeSession({
-    plan: inputs.options.plan,
-    mode: inputs.sessionMode,
-    reviewSession: inputs.reviewSession,
-    autoapproveCliVersion: droidCliVersion,
+  const { result, shadow } = await assessPullRequest({
+    ...inputs.options,
+    env,
   });
-  const {
-    result,
-    shadow,
-    session: sessionOutcome,
-  } = await assessPullRequest({ ...inputs.options, session, env });
   await writePrivateJson(inputs.resultPath, {
     ...(droidCliVersion ? { droidCliVersion } : {}),
     result,
     ...(shadow ? { shadow } : {}),
   } satisfies AutoapproveResultFile);
 
-  if (!offline && inputs.summaryMetaPath) {
-    const meta: AutoapproveSummaryMeta = {
-      resumedFromSessionId: sessionOutcome?.resumedFromSessionId ?? null,
-      fallbackReason: sessionOutcome?.fallbackReason ?? null,
-    };
-    await writePrivateJson(inputs.summaryMetaPath, meta);
-    if (sessionOutcome?.sessionMode) {
-      core.setOutput("autoapprove_session_mode", sessionOutcome.sessionMode);
-    }
-  }
-
   // The verdict itself stays in the result file; the log only says whether
   // there is one.
   console.log(
     result.status === "judged"
-      ? `The PR autoapprove judge answered for ${inputs.options.plan.headSha} after ${result.attempts.length} attempt(s)${sessionOutcome ? ` (${sessionOutcome.sessionMode})` : ""}.`
+      ? `The PR autoapprove judge answered for ${inputs.options.plan.headSha} after ${result.attempts.length} attempt(s).`
       : `No PR autoapprove verdict for ${inputs.options.plan.headSha} (${result.reason}).`,
   );
   if (shadow) {

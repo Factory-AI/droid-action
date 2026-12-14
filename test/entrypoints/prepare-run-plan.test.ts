@@ -613,16 +613,12 @@ describe("prepare's run plan", () => {
       process.env.AUTOMATIC_AUTOAPPROVE = "true";
       process.env.ALL_INPUTS = JSON.stringify({
         risk_dry_run: "true",
-        risk_session_mode: "standalone",
         risk_api_base_url: "https://example.test",
       });
       context = pullRequest("opened");
       await run();
       expect(events).toContain(
         "warning:risk_dry_run is deprecated; use autoapprove_dry_run",
-      );
-      expect(events).toContain(
-        "warning:risk_session_mode is deprecated; use autoapprove_session_mode",
       );
       expect(events).toContain(
         "warning:risk_api_base_url is deprecated; use autoapprove_api_base_url",

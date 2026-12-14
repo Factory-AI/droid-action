@@ -22,7 +22,6 @@ describe("frozen review executable workflow boundary", () => {
       output.review_cli_sha256,
     );
     expect(output.review_cli_version.length).toBeGreaterThan(0);
-    expect(output.review_cli_custom).toBe("true");
   });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));

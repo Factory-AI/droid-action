@@ -142,11 +142,8 @@ describe.each(variants)(
       const assess = step("assess");
       for (const name of [
         "RISK_JUDGE_API_BASE_URL",
-        "RISK_RESUME_SESSION_ID",
-        "RISK_SESSION_MODE",
         "RISK_PLAN_PATH",
         "RISK_RESULT_PATH",
-        "RISK_SUMMARY_META_PATH",
       ]) {
         expect(assess.env?.[name]).toBe("");
         expect(assess.run).toContain(`-u ${name}`);
@@ -510,51 +507,21 @@ describe("autoapprove inside the full action", () => {
       expect(JSON.stringify(candidate)).not.toContain("risk_setup_error");
   });
 
-  it("wires Pass 2 --fork eligibility, CLI version-skew inputs, and summary-meta path into autoapprove_assess", () => {
+  it("runs autoapprove_assess standalone without review session handoff and wires review/autoapprove SHAs into run_summary", () => {
     const assess = autoapprove.find(
       (candidate) => candidate.id === "autoapprove_assess",
     );
-    expect(assess?.env?.AUTOAPPROVE_SESSION_MODE).toBe(
-      "${{ inputs.autoapprove_session_mode != 'auto' && inputs.autoapprove_session_mode || inputs.risk_session_mode || inputs.autoapprove_session_mode }}",
-    );
-    expect(assess?.env?.REVIEW_CLI_VERSION).toBe(
-      "${{ steps.review_cli.outputs.review_cli_version }}",
-    );
-    expect(assess?.env?.REVIEW_CLI_CUSTOM).toBe(
-      "${{ steps.review_cli.outputs.review_cli_custom }}",
-    );
-    expect(assess?.env?.AUTOAPPROVE_SUMMARY_META_PATH).toBe(
-      "${{ runner.temp }}/pr-risk/summary-meta.json",
-    );
-    expect(assess?.env?.REVIEW_PR_NUMBER).toBe(
-      "${{ steps.prepare.outputs.pr_number }}",
-    );
-    expect(assess?.env?.REVIEW_HEAD_SHA).toBe(
-      "${{ steps.prepare.outputs.review_head_sha }}",
-    );
-    expect(assess?.env?.REVIEW_BASE_SHA).toBe(
-      "${{ steps.prepare.outputs.review_base_sha }}",
-    );
-    const resumeExpr = assess?.env?.AUTOAPPROVE_RESUME_SESSION_ID ?? "";
-    for (const fragment of [
-      "steps.prepare.outputs.run_code_review == 'true'",
-      "steps.prepare.outputs.review_security_only != 'true'",
-      "steps.prepare.outputs.review_skipped != 'true'",
-      "steps.prepare.outputs.review_incremental_base_sha == ''",
-      "steps.post_review.outputs.review_posted == 'true'",
-      "steps.droid_validator.outputs.conclusion == 'success'",
-      "steps.prepare.outputs.pr_number != ''",
-      "steps.prepare.outputs.pr_number == steps.autoapprove_begin.outputs.pr_number",
-      "steps.prepare.outputs.review_head_sha == steps.autoapprove_begin.outputs.head_sha",
-      "steps.prepare.outputs.review_base_sha != ''",
-      "steps.prepare.outputs.review_base_sha == steps.autoapprove_begin.outputs.base_sha",
-      "inputs.autoapprove_factory_api_key == ''",
-      "inputs.risk_factory_api_key == ''",
-      "inputs.autoapprove_judge_api_base_url == ''",
-      "inputs.risk_judge_api_base_url == ''",
-      "steps.droid_validator.outputs.session_id",
+    for (const removed of [
+      "AUTOAPPROVE_SESSION_MODE",
+      "AUTOAPPROVE_RESUME_SESSION_ID",
+      "AUTOAPPROVE_SUMMARY_META_PATH",
+      "REVIEW_CLI_VERSION",
+      "REVIEW_CLI_CUSTOM",
+      "REVIEW_PR_NUMBER",
+      "REVIEW_HEAD_SHA",
+      "REVIEW_BASE_SHA",
     ]) {
-      expect(resumeExpr).toContain(fragment);
+      expect(assess?.env?.[removed]).toBeUndefined();
     }
     const summary = rootSteps.at(-1)!;
     expect(summary.env?.SUMMARY_REVIEW_HEAD_SHA).toBe(
@@ -563,9 +530,14 @@ describe("autoapprove inside the full action", () => {
     expect(summary.env?.SUMMARY_REVIEW_BASE_SHA).toBe(
       "${{ steps.prepare.outputs.review_base_sha }}",
     );
+    expect(summary.env?.SUMMARY_REVIEW_CLI_VERSION).toBe(
+      "${{ steps.review_cli.outputs.review_cli_version }}",
+    );
     expect(summary.env?.SUMMARY_AUTOAPPROVE_BASE_SHA).toBe(
       "${{ steps.autoapprove_begin.outputs.base_sha }}",
     );
+    expect(summary.env?.SUMMARY_AUTOAPPROVE_SESSION_MODE).toBeUndefined();
+    expect(summary.env?.AUTOAPPROVE_SUMMARY_META_PATH).toBeUndefined();
   });
 
   it("starts only after the review's App token is revoked, and never reads it", () => {
@@ -772,7 +744,6 @@ describe("inputs and outputs that choose what runs", () => {
     ["risk_judge_api_base_url", "autoapprove_judge_api_base_url"],
     ["risk_dry_run", "autoapprove_dry_run"],
     ["risk_manual", "autoapprove_manual"],
-    ["risk_session_mode", "autoapprove_session_mode"],
   ])(
     "keeps %s as a deprecated alias of %s that defaults to unset",
     (deprecated, canonical) => {
@@ -785,11 +756,11 @@ describe("inputs and outputs that choose what runs", () => {
     },
   );
 
-  it("declares autoapprove_session_mode with auto default and exposes canonical and deprecated outputs", () => {
-    expect(inputs.autoapprove_session_mode).toMatchObject({
-      required: false,
-      default: "auto",
-    });
+  it("exposes canonical and deprecated autoapprove outputs and omits removed session_mode inputs/outputs", () => {
+    expect(inputs.autoapprove_session_mode).toBeUndefined();
+    expect(inputs.risk_session_mode).toBeUndefined();
+    expect(outputs.autoapprove_session_mode).toBeUndefined();
+    expect(outputs.risk_session_mode).toBeUndefined();
     expect(outputs.run_capabilities?.value).toBe(
       "${{ steps.prepare.outputs.run_capabilities }}",
     );
@@ -802,9 +773,6 @@ describe("inputs and outputs that choose what runs", () => {
     expect(outputs.autoapprove_head_sha?.value).toBe(
       "${{ steps.autoapprove_begin.outputs.head_sha }}",
     );
-    expect(outputs.autoapprove_session_mode?.value).toBe(
-      "${{ steps.autoapprove_assess.outputs.autoapprove_session_mode }}",
-    );
     expect(outputs.run_output_path?.value).toBe(
       "${{ steps.run_summary.outputs.run_output_path }}",
     );
@@ -812,7 +780,6 @@ describe("inputs and outputs that choose what runs", () => {
       ["risk_action", "autoapprove_action"],
       ["risk_outcome", "autoapprove_outcome"],
       ["risk_head_sha", "autoapprove_head_sha"],
-      ["risk_session_mode", "autoapprove_session_mode"],
     ] as const) {
       const canonicalValue = outputs[canonical]?.value;
       expect(canonicalValue).toBeDefined();
