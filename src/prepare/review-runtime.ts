@@ -15,21 +15,21 @@ const entrypoints = {
   revoke: "../entrypoints/revoke-github-token.ts",
   steward: "../steward/postrun.ts",
   run_summary: "../entrypoints/run-summary.ts",
-  // The risk action's last step, which no review action runs.
-  settle: "../entrypoints/risk-settle.ts",
-  // The full action's risk steps, which run after its review.
-  risk_begin: "../entrypoints/risk-begin.ts",
-  risk_token: "../entrypoints/get-token.ts",
-  risk_assess: "../entrypoints/risk-assess.ts",
+  // The autoapprove action's last step, which no review action runs.
+  settle: "../entrypoints/autoapprove-settle.ts",
+  // The full action's autoapprove steps, which run after its review.
+  autoapprove_begin: "../entrypoints/autoapprove-begin.ts",
+  autoapprove_token: "../entrypoints/get-token.ts",
+  autoapprove_assess: "../entrypoints/autoapprove-assess.ts",
 };
 type RuntimeKind = keyof typeof entrypoints;
 
-/** Every script the full action's risk steps run. */
-export const RISK_RUNTIME_KINDS = [
+/** Every script the full action's autoapprove steps run. */
+export const AUTOAPPROVE_RUNTIME_KINDS = [
   "settle",
-  "risk_begin",
-  "risk_token",
-  "risk_assess",
+  "autoapprove_begin",
+  "autoapprove_token",
+  "autoapprove_assess",
 ] as const satisfies readonly RuntimeKind[];
 
 /** Optional full-action end-of-run summary script, frozen in isolation. */
@@ -38,7 +38,7 @@ export const RUN_SUMMARY_RUNTIME_KINDS = [
 ] as const satisfies readonly RuntimeKind[];
 
 const NON_DEFAULT_RUNTIME_KINDS: readonly RuntimeKind[] = [
-  ...RISK_RUNTIME_KINDS,
+  ...AUTOAPPROVE_RUNTIME_KINDS,
   ...RUN_SUMMARY_RUNTIME_KINDS,
 ];
 
@@ -47,7 +47,7 @@ const sha256 = (value: Uint8Array) =>
 
 /**
  * Freeze executable code before either review pass can edit action files.
- * Without `kinds`, only mandatory review entrypoints are frozen (no risk
+ * Without `kinds`, only mandatory review entrypoints are frozen (no autoapprove
  * scripts and no optional full-action run summary).
  */
 export async function freezeReviewRuntime(

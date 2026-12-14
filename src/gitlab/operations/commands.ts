@@ -175,8 +175,8 @@ export async function dispatchGitlabCommand(options: {
         parsed.command === "security" || parsed.command === "security-full",
       securityFull: parsed.command === "security-full",
     };
-  if (parsed.command === "risk") {
-    await respond("Risk assessment isn't available in this workflow.");
+  if (parsed.command === "autoapprove") {
+    await respond("Autoapprove isn't available in this workflow.");
     return { handled: true };
   }
   if (parsed.command === "help" || (parsed.command === "unknown" && !thread)) {
