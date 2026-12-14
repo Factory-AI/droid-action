@@ -45,7 +45,7 @@ const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const RISK_VERDICT_FIELD_MODES = ["required", "omitted"] as const;
 
-export const VALID_DROID_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const VALID_DROID_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
 export function parseDroidSessionId(
   value: string | undefined | null,

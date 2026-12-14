@@ -38,6 +38,7 @@ import { readDroidCliVersion } from "../utils/droid-cli";
 import {
   describeFailure,
   parseFlag,
+  parsePositiveInt,
   readRiskPlan,
   requiredEnv,
   writePrivateJson,
@@ -101,10 +102,9 @@ function readReviewSession(
 ): ReviewSessionHandoff | undefined {
   const sessionId = env.RISK_RESUME_SESSION_ID?.trim();
   if (!sessionId) return undefined;
-  const prRaw = env.REVIEW_PR_NUMBER?.trim();
   return {
     sessionId,
-    pr: prRaw && /^[1-9][0-9]*$/.test(prRaw) ? Number(prRaw) : undefined,
+    pr: parsePositiveInt(env.REVIEW_PR_NUMBER),
     headSha: env.REVIEW_HEAD_SHA?.trim() || undefined,
     baseSha: env.REVIEW_BASE_SHA?.trim() || undefined,
     cliVersion: env.REVIEW_CLI_VERSION?.trim() || undefined,
@@ -166,6 +166,7 @@ async function offlineInputs(
   const { judge: judgePath, repo, pr } = values;
   const repoDir = values["repo-dir"];
   const droidBinary = values["droid-binary"];
+  const prNumber = parsePositiveInt(pr);
   const [owner, name, ...rest] = repo?.split("/") ?? [];
   if (
     !judgePath ||
@@ -174,8 +175,7 @@ async function offlineInputs(
     !name ||
     rest.length > 0 ||
     !repoDir ||
-    !pr ||
-    !/^[1-9][0-9]*$/.test(pr) ||
+    prNumber === undefined ||
     (values.head === undefined) !== (values.base === undefined) ||
     (values.head !== undefined &&
       !CommitShaSchema.safeParse(values.head).success) ||
@@ -222,7 +222,6 @@ async function offlineInputs(
       );
     }
   }
-  const prNumber = Number(pr);
   const live = await fetchPullRequestRiskSummary({
     octokits: createOctokit(token),
     repository: { owner, repo: name },

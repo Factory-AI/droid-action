@@ -32,6 +32,15 @@ export function describeFailure(error: unknown): string {
 export function parseFlag(value: string | undefined): boolean {
   return value?.trim().toLowerCase() === "true";
 }
+
+export function parsePositiveInt(
+  value: string | undefined,
+): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed || !/^[1-9][0-9]*$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 /** Writes JSON only its owner can read: these files carry the served judge. */
 export async function writePrivateJson(
   path: string,

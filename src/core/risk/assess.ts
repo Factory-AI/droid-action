@@ -77,34 +77,32 @@ export function resolveRiskJudgeSession({
   if (mode === "standalone") {
     return { mode: "standalone", fallbackReason: "mode_standalone" };
   }
-  const candidate = parseDroidSessionId(reviewSession?.sessionId);
-  const enforcedIncremental =
-    plan.incremental !== undefined && plan.incremental.mode !== "shadow";
-  if (enforcedIncremental) {
-    return candidate
-      ? { mode: "standalone", fallbackReason: "incremental_judge" }
-      : { mode: "standalone" };
-  }
-  if (!candidate) {
+  const candidate = reviewSession
+    ? parseDroidSessionId(reviewSession.sessionId)
+    : undefined;
+  if (!reviewSession || !candidate) {
     return { mode: "standalone" };
   }
+  if (plan.incremental && plan.incremental.mode !== "shadow") {
+    return { mode: "standalone", fallbackReason: "incremental_judge" };
+  }
   if (
-    reviewSession?.pr !== plan.pr ||
-    reviewSession?.headSha?.trim() !== plan.headSha ||
-    reviewSession?.baseSha?.trim() !== plan.baseSha
+    reviewSession.pr !== plan.pr ||
+    reviewSession.headSha?.trim() !== plan.headSha ||
+    reviewSession.baseSha?.trim() !== plan.baseSha
   ) {
     console.warn(
       "Skipping in-session risk judge fork because reviewed PR or comparison differs from the risk assignment; running standalone.",
     );
     return { mode: "standalone", fallbackReason: "comparison_mismatch" };
   }
-  if (reviewSession?.cliCustom) {
+  if (reviewSession.cliCustom) {
     console.warn(
       "Skipping in-session risk judge fork because review used a custom Droid CLI; running standalone.",
     );
     return { mode: "standalone", fallbackReason: "cli_version_skew" };
   }
-  const reviewVersion = reviewSession?.cliVersion?.trim() ?? "";
+  const reviewVersion = reviewSession.cliVersion?.trim() ?? "";
   const riskVersion = riskCliVersion?.trim() ?? "";
   if (!reviewVersion || !riskVersion || reviewVersion !== riskVersion) {
     console.warn(
@@ -282,9 +280,6 @@ async function finishJudgment(
               headSha: plan.headSha,
               evidence,
               checks: verdict.checks,
-              changedPaths: evidence.incremental.focus.paths.map(
-                ({ path }) => path,
-              ),
               env,
             })
           : undefined;

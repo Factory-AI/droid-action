@@ -21,15 +21,12 @@ import {
   type RiskScoreRanges,
   type RiskVerdictField,
 } from "./types";
-
 import {
   compilePrRiskVerdictSchema,
   describePrRiskContract,
   extractJsonCandidates,
   type PrRiskVerdict,
 } from "./verdict";
-
-export type { RiskJudgeSession, RiskJudgeSessionOutcome };
 
 const execFileAsync = promisify(execFile);
 const MAX_DROID_OUTPUT_BYTES = 16 * 1024 * 1024;
