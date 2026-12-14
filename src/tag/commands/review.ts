@@ -123,6 +123,7 @@ export async function prepareReviewMode({
     githubToken,
     headRevision,
     incrementalBaseSha: lifecycle.incrementalBaseSha,
+    reviewBaseSha: process.env.REVIEW_BASE_SHA,
     priorSummary: lifecycle,
     commentTrust,
   });
@@ -133,8 +134,6 @@ export async function prepareReviewMode({
     repo: context.repository.repo,
     baseRef: prData.baseRefName,
     tempDir,
-    diffPath: reviewArtifacts.diffPath,
-    selectedPaths: reviewArtifacts.selectedPaths,
   });
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";
