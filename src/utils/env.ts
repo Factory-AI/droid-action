@@ -13,3 +13,15 @@ export function pickEnv(
   }
   return picked;
 }
+
+/** Reads a canonical env var, falling back to its deprecated alias when blank. */
+export function envWithFallback(
+  env: NodeJS.ProcessEnv,
+  canonical: string,
+  deprecated: string,
+): string | undefined {
+  const primary = env[canonical]?.trim();
+  if (primary) return primary;
+  const fallback = env[deprecated]?.trim();
+  return fallback || undefined;
+}

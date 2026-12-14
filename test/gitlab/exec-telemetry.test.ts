@@ -113,4 +113,61 @@ describe("collectExecTelemetry", () => {
     expect(out.totalDurationMs).toBe(700000);
     await fs.rm(tmp, { recursive: true, force: true });
   });
+
+  it("extracts structured error_code from error and result events without letting transient errors override completion", async () => {
+    expect(
+      extractPassTelemetry([
+        '{"type":"system","subtype":"init","session_id":"s1"}',
+        '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}',
+        '{"type":"error","source":"cli","message":"Exec failed"}',
+      ]),
+    ).toMatchObject({
+      sessionId: "s1",
+      errorCode: "usage_limit",
+    });
+
+    expect(
+      extractPassTelemetry([
+        '{"type":"result","is_error":true,"error_code":"context_too_large","duration_ms":500,"num_turns":2}',
+      ]),
+    ).toMatchObject({
+      durationMs: 500,
+      numTurns: 2,
+      errorCode: "context_too_large",
+    });
+
+    // A successful completion clears any earlier transient error_code.
+    expect(
+      extractPassTelemetry([
+        '{"type":"error","source":"agent_loop","error_code":"rate_limit","message":"429"}',
+        '{"type":"completion","numTurns":4,"durationMs":1200,"session_id":"s2"}',
+      ]),
+    ).toMatchObject({
+      sessionId: "s2",
+      numTurns: 4,
+      errorCode: null,
+    });
+
+    // Unknown future error_code values degrade to null instead of throwing.
+    expect(
+      extractPassTelemetry([
+        '{"type":"error","source":"cli","error_code":"future_unknown_code","message":"oops"}',
+      ]),
+    ).toBeNull();
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "droid-tele-err-"));
+    const p1 = path.join(tmp, "p1.jsonl");
+    const p2 = path.join(tmp, "p2.jsonl");
+    await fs.writeFile(
+      p1,
+      '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}',
+    );
+    await fs.writeFile(p2, "");
+    const collected = await collectExecTelemetry({
+      pass1LogPath: p1,
+      pass2LogPath: p2,
+    });
+    expect(collected.errorCode).toBe("usage_limit");
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
 });

@@ -7,6 +7,7 @@
  * which both renderers parse and never display.
  */
 
+import { friendlyReviewError } from "../../core/review/render";
 import {
   formatCostUsd,
   formatDurationMs,
@@ -80,6 +81,19 @@ export function buildTrackingCommentBody(
       lines.push("");
       lines.push(counts.join(" · "));
     }
+  }
+
+  if (
+    options.state === "failure" &&
+    (options.errorDetails || options.errorCode)
+  ) {
+    const friendly = friendlyReviewError(
+      options.errorDetails ?? "",
+      "bitbucket",
+      options.errorCode ?? undefined,
+    );
+    lines.push("");
+    lines.push(`${friendly.message} ${friendly.retry}`);
   }
 
   if (options.state === "failure" && options.errorDetails) {

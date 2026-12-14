@@ -55,6 +55,7 @@ import {
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
+const START = "5".repeat(40);
 const FIX = "c".repeat(40);
 const finding = normalizeFinding({
   id: "f-retry",
@@ -81,7 +82,7 @@ const mr: GitlabMr = {
   target_project_id: 42,
   draft: false,
   work_in_progress: false,
-  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: BASE },
+  diff_refs: { head_sha: HEAD, base_sha: BASE, start_sha: START },
   web_url: "https://gitlab.com/group/repo/-/merge_requests/7",
   created_at: "2026-10-28T00:00:00Z",
   updated_at: "2026-10-28T00:00:00Z",
@@ -124,6 +125,8 @@ function setup(
     command?: string;
     thread?: boolean;
     actorRole?: number;
+    actorState?: string;
+    actorExpiresAt?: string;
     botRole?: number;
     protected?: boolean;
     defaultBranch?: string;
@@ -149,12 +152,27 @@ function setup(
   } = {},
 ) {
   const trigger = note(20, options.command ?? "@droid help", 5);
+  const reporterNote = {
+    ...note(21, "Reporter-only context", 6),
+    system: true,
+  };
+  const inlineNote = {
+    ...note(22, "Developer inline context", 5),
+    type: "DiffNote",
+  };
   const discussion = {
     id: "discussion-1",
     individual_note: false,
     notes: [
-      { ...root, resolvable: true, resolved: options.humanResolved ?? false },
-      ...(options.thread ? [trigger] : []),
+      {
+        ...root,
+        resolvable: true,
+        resolved: options.humanResolved ?? false,
+        resolved_by: options.humanResolved
+          ? { id: 6, username: "reporter", name: "Reporter resolver metadata" }
+          : null,
+      },
+      ...(options.thread ? [reporterNote, trigger, inlineNote] : []),
     ],
   };
   const notes = [
@@ -163,6 +181,8 @@ function setup(
       `${SUMMARY_MARKER}\n${encodeReviewState(options.noState ? { head: "", findings: [] } : { ...state, head: options.priorHead ?? state.head })}`,
     ),
     trigger,
+    reporterNote,
+    inlineNote,
   ];
   let sourceBranchReads = 0;
   let mrReads = 0;
@@ -170,7 +190,14 @@ function setup(
     if (url.pathname === "/api/v4/user")
       return json({ id: 1, username: "droid" });
     if (/\/members\/all\/5$/.test(url.pathname))
-      return json({ access_level: options.actorRole ?? 40 });
+      return json({
+        access_level: options.actorRole ?? 40,
+        id: 5,
+        state: options.actorState ?? "active",
+        expires_at: options.actorExpiresAt,
+      });
+    if (/\/members\/all\/6$/.test(url.pathname))
+      return json({ id: 6, access_level: 20, state: "active" });
     if (/\/members\/all\/1$/.test(url.pathname))
       return json({ access_level: options.botRole ?? 40 });
     if (/\/projects\/42$/.test(url.pathname))
@@ -678,22 +705,29 @@ describe("GitLab review UX v2", () => {
 });
 
 describe("GitLab command bridge", () => {
-  it("fetches the actual note author and refuses non-writers before execution", async () => {
-    const t = setup({ command: "@droid fix", actorRole: 20 });
-    const execute = mock(async () => "");
-    await expect(
-      dispatchGitlabCommand({
-        client: t.client,
-        projectId: 42,
-        mr,
-        config: config(),
-        noteId: 20,
-        execute,
-      }),
-    ).rejects.toThrow("Developer");
-    expect(execute).not.toHaveBeenCalled();
-    expect(t.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
-  });
+  it.each([
+    { actorRole: 20 },
+    { actorRole: 30, actorState: "blocked" },
+    { actorRole: 30, actorExpiresAt: "2000-01-01" },
+  ])(
+    "refuses an unauthorized trigger before execution (%j)",
+    async (options) => {
+      const t = setup({ command: "@droid fix", ...options });
+      const execute = mock(async () => "");
+      await expect(
+        dispatchGitlabCommand({
+          client: t.client,
+          projectId: 42,
+          mr,
+          config: config(),
+          noteId: 20,
+          execute,
+        }),
+      ).rejects.toThrow("Developer");
+      expect(execute).not.toHaveBeenCalled();
+      expect(t.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    },
+  );
 
   it("parses security alias/full reviews without executing a command model", async () => {
     const t = setup({ command: "@droid review --full migration locks" });
@@ -732,6 +766,7 @@ describe("GitLab command bridge", () => {
     const t = setup({
       command: "@droid why does this lose retries?",
       thread: true,
+      humanResolved: true,
     });
     const execute = mock<CommandExecution>(
       async () => "The connection has no retry callback.",
@@ -746,15 +781,55 @@ describe("GitLab command bridge", () => {
     });
     expect(result.handled).toBe(true);
     expect(execute.mock.calls[0]?.[1]).toBe("answer");
+    const prompt = execute.mock.calls[0]?.[0] ?? "";
+    expect(prompt).toContain("why does this lose retries?");
+    expect(prompt).toContain(root.body.split("\n")[0]!);
+    expect(prompt).toContain("Developer inline context");
+    expect(prompt).not.toContain("Reporter-only context");
+    expect(prompt).not.toContain("Reporter resolver metadata");
+    expect(prompt).not.toContain('"resolved_by"');
+    expect(
+      t.requests
+        .filter((r) => r.path.includes("/members/all/"))
+        .map((r) => r.path),
+    ).toEqual([
+      "/api/v4/projects/42/members/all/5",
+      "/api/v4/projects/42/members/all/6",
+    ]);
     expect(t.requests.find((r) => r.method === "POST")?.path).toContain(
       "/discussions/discussion-1/notes",
     );
   });
 
-  it("answers @droid risk with one line and runs nothing", async () => {
-    const t = setup({ command: "@droid risk" });
-    const execute = mock(async () => "");
-    const result = await dispatchGitlabCommand({
+  it.each(["@droid autoapprove", "@droid risk"])(
+    "answers %s with one line and runs nothing",
+    async (command) => {
+      const t = setup({ command });
+      const execute = mock(async () => "");
+      const result = await dispatchGitlabCommand({
+        client: t.client,
+        projectId: 42,
+        mr,
+        config: config(),
+        noteId: 20,
+        execute,
+      });
+      expect(result.handled).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      const posted = t.requests.filter((r) => r.method === "POST");
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.body.body).toStartWith(
+        "Autoapprove isn't available in this workflow.",
+      );
+    },
+  );
+
+  it("passes the same filtered thread to the fix model", async () => {
+    const t = setup({ command: "@droid fix", thread: true });
+    const execute = mock<CommandExecution>(async () => {
+      throw new Error("stop after inspecting the prompt");
+    });
+    await dispatchGitlabCommand({
       client: t.client,
       projectId: 42,
       mr,
@@ -762,13 +837,10 @@ describe("GitLab command bridge", () => {
       noteId: 20,
       execute,
     });
-    expect(result.handled).toBe(true);
-    expect(execute).not.toHaveBeenCalled();
-    const posted = t.requests.filter((r) => r.method === "POST");
-    expect(posted).toHaveLength(1);
-    expect(posted[0]?.body.body).toStartWith(
-      "Risk assessment isn't available in this workflow.",
-    );
+    expect(execute.mock.calls[0]?.[1]).toBe("fix");
+    const prompt = execute.mock.calls[0]?.[0] ?? "";
+    expect(prompt).toContain("Developer inline context");
+    expect(prompt).not.toContain("Reporter-only context");
   });
 
   it("pause persists a versioned state marker without deleting previous review", async () => {
@@ -956,6 +1028,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       REVIEW_POST_RESULTS_PATH: path.join(directory, "results.json"),
       REVIEW_VALIDATED_PATH: path.join(directory, "validated.json"),
       GITLAB_TOKEN: "test-token",
+      // Not a git checkout, so the base-ref helper never reaches a real remote.
+      CI_PROJECT_DIR: directory,
       REVIEW_UX_V2: "true",
       REVIEW_MODEL: "gpt-5.4",
       HOME: directory,
@@ -997,7 +1071,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     }
   }
 
-  it("applies scoped review guidelines from the GitLab target branch in both passes", async () => {
+  it("applies the target-branch review guidelines in both passes and leaves REVIEW.md to the CLI", async () => {
     const options = {
       noState: true,
       guidelines: "# Global target rules",
@@ -1015,27 +1089,23 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           await fs.readFile(path.join(directory, "state.json"), "utf8"),
         );
         expect(prepared.reviewGuidelines).toEqual({
-          source: "repository review guidelines@main",
+          source: ".factory/skills/review-guidelines/SKILL.md@main",
           path: path.join(directory, "review_guidelines.md"),
         });
         const body = await fs.readFile(prepared.reviewGuidelines.path, "utf8");
-        expect(body).toContain(options.guidelines);
-        expect(body).toContain(
-          '### Scope: `"src/"`\n\nUse the scoped src rule.',
-        );
-        const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
+        expect(body).toBe(options.guidelines);
+        const block = `<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n${body}\n</review-guidelines>`;
         const promptPath = path.join(directory, "prompt.txt");
-        expect(await fs.readFile(promptPath, "utf8")).toContain(block);
+        const candidates = await fs.readFile(promptPath, "utf8");
+        expect(candidates).toContain(block);
+        expect(candidates).not.toContain(options.scopedGuidelines);
+        const reviewMdReads = () =>
+          t.requests.filter((request) =>
+            decodeURIComponent(request.path).includes("REVIEW.md"),
+          );
+        expect(reviewMdReads()).toEqual([]);
 
-        const targetReads = () =>
-          t.requests
-            .map((request) => decodeURIComponent(request.path))
-            .filter((request) => request.includes("/src/REVIEW.md/raw"));
-        expect(targetReads()).toEqual([
-          "/api/v4/projects/42/repository/files/src/REVIEW.md/raw?ref=main",
-        ]);
-
-        options.scopedGuidelines = "Wrong scoped snapshot.";
+        options.guidelines = "# Changed remote rules";
         await fs.writeFile(
           prepared.candidatesPath,
           JSON.stringify({ comments: [] }),
@@ -1043,8 +1113,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
         expect(validator).toContain(block);
-        expect(validator).not.toContain("Wrong scoped snapshot.");
-        expect(targetReads()).toHaveLength(1);
+        expect(validator).not.toContain("Changed remote rules");
+        expect(reviewMdReads()).toEqual([]);
       } finally {
         policy.mockRestore();
       }
@@ -1074,6 +1144,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(shim).toContain(
         'DROID_LIFECYCLE_AWARD_CONTEXT=\'{"projectId":"42","mrIid":7,"id":3}\'',
       );
+      expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${START}'`);
       const [candidates, validator] = reviewPassTagsFromShim(shim);
       for (const [tag, pass] of [
         [candidates, "candidates"],
@@ -1118,14 +1189,16 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
-  it("retains target-branch guidelines and lifecycle state across both real prepare passes", async () => {
+  it("shares filtered comments and retains guidelines and lifecycle state across both prepare passes", async () => {
     const options = {
+      command: "@droid review --full",
       noState: true,
       guidelines:
         "---\nname: review-guidelines\n---\n# Target rules\n- Flag swallowed errors.",
     };
     const t = setup(options);
     await environment(async (directory) => {
+      process.env.DROID_TRIGGER_NOTE_ID = "20";
       const policy = spyOn(
         modelPolicy,
         "applyModelPolicyFallback",
@@ -1143,6 +1216,20 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         expect(prepared.reviewState.head).toBe("");
         const promptPath = path.join(directory, "prompt.txt");
         const candidates = await fs.readFile(promptPath, "utf8");
+        const comments = await fs.readFile(prepared.commentsPath, "utf8");
+        expect(candidates).toContain(prepared.commentsPath);
+        expect(JSON.parse(comments).map((n: GitlabNote) => n.id)).toEqual([
+          1, 20, 22,
+        ]);
+        // Manual review authorizes the trigger before the artifact reuses its membership.
+        expect(
+          t.requests
+            .filter((r) => r.path.includes("/members/all/"))
+            .map((r) => r.path),
+        ).toEqual([
+          "/api/v4/projects/42/members/all/5",
+          "/api/v4/projects/42/members/all/6",
+        ]);
         expect(candidates).toContain(
           "# Target rules\n- Flag swallowed errors.",
         );
@@ -1163,6 +1250,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         );
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
+        expect(validator).toContain(prepared.commentsPath);
+        expect(await fs.readFile(prepared.commentsPath, "utf8")).toBe(comments);
         expect(validator).toContain("# Target rules\n- Flag swallowed errors.");
         expect(validator).not.toContain("Wrong second snapshot");
         expect(validator).toContain("findingResolutions");
@@ -2518,6 +2607,34 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         }
       });
     });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        process.env.DROID_PASS1_LOG!,
+        '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+      );
+      process.env.DROID_SUCCESS = "false";
+      await finishRun();
+      const completed = t.requests.filter((r) => r.method === "PUT").at(-1)
+        ?.body.body;
+      expect(completed).toContain("Droid couldn't finish this review.");
+      expect(completed).toContain(
+        "A rate limit or usage quota stopped this review.",
+      );
+    });
+  });
 
   for (const mode of ["legacy", "nonreview", "nostate"])
     it(`finalizer status head: preserves ${mode} early-exit behavior without a binding`, async () => {

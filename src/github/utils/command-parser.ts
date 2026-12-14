@@ -5,6 +5,7 @@
  * this file owns the GitHub-payload-aware context extraction.
  */
 
+import * as core from "@actions/core";
 import type { GitHubContext } from "../context";
 import {
   parseDroidCommand,
@@ -15,6 +16,18 @@ import {
 
 export type { DroidCommand, ParsedCommand };
 export { parseDroidCommand, parseDroidMentions };
+
+/** Emits a deprecation warning when a command was invoked via a deprecated alias. */
+export function warnDeprecatedCommand(
+  command: ParsedCommand | null | undefined,
+): void {
+  if (
+    command?.command === "autoapprove" &&
+    command.deprecatedAlias === "risk"
+  ) {
+    core.warning("@droid risk is deprecated; use @droid autoapprove");
+  }
+}
 
 /** The PR or issue description the event carries. */
 export function descriptionOf(context: GitHubContext): string | null {
@@ -28,10 +41,12 @@ export function descriptionOf(context: GitHubContext): string | null {
 
 /**
  * PR prose is reviewed data, not authorization to mutate branches or state,
- * or to request a manual risk assessment.
+ * or to request a manual autoapprove run.
  */
 export function asBodyCommand(command: ParsedCommand): ParsedCommand {
-  return ["fix", "resolve", "pause", "resume", "risk"].includes(command.command)
+  return ["fix", "resolve", "pause", "resume", "autoapprove"].includes(
+    command.command,
+  )
     ? { ...command, command: "unknown", location: "body" }
     : { ...command, location: "body" };
 }
@@ -49,7 +64,12 @@ export function extractCommandFromContext(
   }
 
   const description = descriptionOf(context);
-  const bodyCommand = description ? parseDroidCommand(description) : null;
+  // A description cannot request an autoapprove run, so its
+  // `@droid autoapprove` (or deprecated `@droid risk`) must not hide a
+  // command the description does carry.
+  const bodyCommand = description
+    ? parseDroidCommand(description, { prose: ["autoapprove"] })
+    : null;
   if (bodyCommand) return asBodyCommand(bodyCommand);
 
   if (context.eventName === "issue_comment" && "comment" in context.payload) {

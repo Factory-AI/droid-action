@@ -30,7 +30,7 @@ import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   buildTrackingCommentBody,
-  resolveTrackingOwner,
+  resolvePrepareIdentities,
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
 import {
@@ -38,11 +38,12 @@ import {
   selectIteration,
   writeAzureDevopsReviewArtifacts,
 } from "../azure-devops/data/review-artifacts";
+import { checkoutDetached } from "../azure-devops/git";
+import { createGitRunner, type GitRunner } from "../utils/git";
 import {
-  checkoutDetached,
-  createGitRunner,
-  type GitRunner,
-} from "../azure-devops/git";
+  prepareReviewBaseRef,
+  REVIEW_BASE_REF_ENV,
+} from "../core/review/base-ref";
 import {
   generateAzureDevopsCandidatesPrompt,
   type AzureDevopsReviewPromptContext,
@@ -201,11 +202,13 @@ export async function run(
   if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
 
   const threads = await client.listThreads(pullRequestId);
+  const { trackingOwnerId, postingAccountId } =
+    await resolvePrepareIdentities(client);
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
     threads,
-    ownerId: await resolveTrackingOwner(client),
+    ownerId: trackingOwnerId,
     body: buildTrackingCommentBody({
       state: "running",
       pipelineUrl: ctx.build.url,
@@ -248,6 +251,7 @@ export async function run(
     git,
     pr,
     threads,
+    postingAccountId,
     range,
     outDir,
   });
@@ -289,13 +293,19 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
+    [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+      git,
+      iteration.targetRefCommit.commitId,
+      {
+        branch: state.targetBranch,
+      },
+    ),
   });
 
   const reviewGuidelines = state.targetBranch
     ? await prepareReviewGuidelines({
         ref: state.targetBranch,
         promptsDir: outDir,
-        diffPath: artifacts.diffPath,
         read: (filePath, ref) => client.getFileAtBranch(filePath, ref),
       })
     : undefined;
