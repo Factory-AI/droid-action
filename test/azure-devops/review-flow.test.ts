@@ -302,6 +302,7 @@ describe("azure-devops-prepare", () => {
       "utf8",
     );
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-premium'");
+    expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${repo.target}'`);
     expect(shim).toContain('"platform":"azure-devops"');
     expect(shim).toContain('"runId":"4521"');
     const [candidates, validator] = reviewPassTagsFromShim(shim);
@@ -332,16 +333,18 @@ describe("azure-devops-prepare", () => {
       "review_guidelines.md",
     );
     expect(state.reviewGuidelines).toEqual({
-      source: "repository review guidelines@main",
+      source: ".factory/skills/review-guidelines/SKILL.md@main",
       path: stored,
     });
-    const body = fs.readFileSync(stored, "utf8");
-    expect(body).toContain("# Web rules\n- Flag swallowed errors.");
-    expect(body).toContain(
-      "Scope: entire repository (root REVIEW.md)\n\nRoot review rule.",
+    expect(fs.readFileSync(stored, "utf8")).toBe(
+      "# Web rules\n- Flag swallowed errors.",
     );
-    const block = `<review-guidelines source="repository review guidelines@main">\n${body}\n</review-guidelines>`;
-    expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(block);
+    const block =
+      '<review-guidelines source=".factory/skills/review-guidelines/SKILL.md@main">\n# Web rules\n- Flag swallowed errors.\n</review-guidelines>';
+    const candidatesPrompt = fs.readFileSync(state.promptPath!, "utf8");
+    expect(candidatesPrompt).toContain(block);
+    // The CLI loads REVIEW.md from the base commit; the action never inlines it.
+    expect(candidatesPrompt).not.toContain("Root review rule.");
 
     fs.writeFileSync(
       state.candidatesPath!,
@@ -441,7 +444,32 @@ describe("azure-devops-prepare", () => {
     expect(content).toContain(
       "azure-devops-prepare failed with token [REDACTED]",
     );
+    expect(content).toContain(
+      "An unexpected error stopped the review. Check the job details, then re-run the pipeline to retry.",
+    );
     expect(content).not.toContain(SERVICES_ENV.SYSTEM_ACCESSTOKEN);
+  });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const fake = fakeAdo();
+    const env = envFor();
+    await prepare(deps(env, fake));
+    const dir = path.dirname(env.DROID_PROMPT_FILE!);
+    fs.writeFileSync(
+      path.join(dir, "pass1-output.jsonl"),
+      '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+    );
+    const errorFile = path.join(dir, "droid-error.txt");
+    fs.writeFileSync(errorFile, "droid exec pass 1 (candidates) failed\n");
+    const body = await updateTracking({
+      env: { ...env, DROID_SUCCESS: "false", DROID_ERROR_FILE: errorFile },
+      fetch: fake.fetch,
+    });
+    expect(body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    );
+    expect(body).toContain("droid exec pass 1 (candidates) failed");
+    expect(body).not.toContain("@droid");
   });
 
   it("never publishes an error file the passes swapped for a symlink", async () => {

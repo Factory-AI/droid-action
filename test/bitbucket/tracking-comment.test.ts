@@ -82,6 +82,32 @@ describe("buildTrackingCommentBody", () => {
   });
 });
 
+describe("failure explanation", () => {
+  it("explains a structured failure code above the raw details, with a pipeline retry", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      errorDetails: "droid exec pass 1 (candidates) failed",
+      errorCode: "usage_limit",
+    });
+    const friendly =
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.";
+    expect(body).toContain(friendly);
+    expect(body.indexOf(friendly)).toBeLessThan(
+      body.indexOf("**Error details**"),
+    );
+    expect(body).not.toContain("@droid");
+  });
+
+  it("classifies the error text when no failure code was reported", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      errorDetails: "HTTP 401 Unauthorized",
+    });
+    expect(body).toContain("The Factory API key is missing or expired.");
+    expect(body).not.toContain("@droid");
+  });
+});
+
 describe("findOwnTrackingComment", () => {
   const body = buildTrackingCommentBody({ state: "running" });
 

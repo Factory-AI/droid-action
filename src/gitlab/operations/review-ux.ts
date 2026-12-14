@@ -162,6 +162,7 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
       repositoryUrl: input.repositoryUrl,
       jobUrl: input.jobUrl,
       error: error.message,
+      errorCode: error.errorCode,
       findings: input.findings,
       reviewState: input.reviewState,
     };

@@ -17,17 +17,22 @@ import {
   resolveReviewUxConfig,
 } from "../../src/core/review/config";
 import { isManualReviewRequest } from "../../src/github/utils/review-intent";
-import { WORKFLOW_DIFFERS_WARNING_TITLE } from "../../src/prepare/risk-run";
+import { WORKFLOW_DIFFERS_WARNING_TITLE } from "../../src/prepare/autoapprove-run";
 import type { GitHubContext } from "../../src/github/context";
 import { createMockAutomationContext, createMockContext } from "../mockContext";
 
 const ENV_KEYS = [
+  "AUTOAPPROVE_STEPS_AVAILABLE",
   "RISK_STEPS_AVAILABLE",
+  "AUTOMATIC_APPROVE",
   "AUTOMATIC_RISK_ASSESSMENT",
   "RISK_ASSESSMENT",
   "RUN_MODE",
+  "AUTOAPPROVE_PR_NUMBER",
   "RISK_PR_NUMBER",
+  "AUTOAPPROVE_DRY_RUN",
   "RISK_DRY_RUN",
+  "ALL_INPUTS",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
   "SCOPE_APP_TOKEN",
   "OVERRIDE_GITHUB_TOKEN",
@@ -91,7 +96,7 @@ describe("prepare's run plan", () => {
     preparedContext = undefined;
     saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
     for (const key of ENV_KEYS) delete process.env[key];
-    process.env.RISK_STEPS_AVAILABLE = "true";
+    process.env.AUTOAPPROVE_STEPS_AVAILABLE = "true";
     process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://token.example.test";
 
     const octokit = {
@@ -192,69 +197,69 @@ describe("prepare's run plan", () => {
     }
   });
 
-  const riskFrozen = () =>
-    frozen.some((kinds) => kinds === runtime.RISK_RUNTIME_KINDS);
+  const autoapproveFrozen = () =>
+    frozen.some((kinds) => kinds === runtime.AUTOAPPROVE_RUNTIME_KINDS);
 
   it("leaves a review-only install exactly as it was", async () => {
     context = pullRequest("synchronize");
     await run();
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "false",
-      risk_manual: "false",
+      run_autoapprove: "false",
+      autoapprove_manual: "false",
       contains_trigger: "true",
     });
-    expect(riskFrozen()).toBe(false);
+    expect(autoapproveFrozen()).toBe(false);
     expect(events).toContain("tag");
   });
 
   it("exits before tag setup with contains_trigger=false when the plan turns the review off", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RUN_MODE = "risk";
+    process.env.AUTOMATIC_APPROVE = "true";
+    process.env.RUN_MODE = "autoapprove";
     context = pullRequest("synchronize");
     await run();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "true",
-      risk_manual: "false",
+      run_autoapprove: "true",
+      autoapprove_manual: "false",
       contains_trigger: "false",
     });
-    expect(outputs.run_reason).toContain("run: risk");
+    expect(outputs.run_reason).toContain("run: autoapprove");
     expect(events).not.toContain("trigger");
     expect(events).not.toContain("tag");
-    expect(riskFrozen()).toBe(true);
+    expect(autoapproveFrozen()).toBe(true);
   });
 
-  it("leaves an @droid risk comment to tag mode, and freezes nothing, where risk assessment is not opted in", async () => {
-    context = prComment("@droid risk");
+  it("leaves an @droid autoapprove comment to tag mode, and freezes nothing, where autoapprove is not opted in", async () => {
+    context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "false",
-      risk_manual: "false",
+      run_autoapprove: "false",
+      autoapprove_manual: "false",
       contains_trigger: "true",
     });
     expect(events).toContain("tag");
-    expect(riskFrozen()).toBe(false);
+    expect(autoapproveFrozen()).toBe(false);
     expect(reactions).toHaveLength(0);
   });
 
   it("checks a comment's actor for write access before it plans a manual assessment", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    context = prComment("@droid risk");
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "true",
-      risk_manual: "true",
+      run_autoapprove: "true",
+      autoapprove_manual: "true",
       contains_trigger: "false",
     });
     expect(events.indexOf("write")).toBeGreaterThanOrEqual(0);
     expect(events.indexOf("write")).toBeLessThan(
-      events.indexOf("output:run_risk"),
+      events.indexOf("output:run_autoapprove"),
     );
     expect(events.indexOf("actor")).toBeLessThan(
-      events.indexOf("output:run_risk"),
+      events.indexOf("output:run_autoapprove"),
     );
     expect(reactions).toEqual([
       {
@@ -268,43 +273,43 @@ describe("prepare's run plan", () => {
     expect(events).not.toContain("tag");
   });
 
-  // The prepare sub-action hands off to the caller's steps and has no risk
-  // steps, so a risk request there stays a tag-mode command.
-  it("plans no assessment where the action has no risk steps", async () => {
-    delete process.env.RISK_STEPS_AVAILABLE;
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RISK_PR_NUMBER = "31";
-    context = prComment("@droid risk");
+  // The prepare sub-action hands off to the caller's steps and has no
+  // autoapprove steps, so an autoapprove request there stays a tag-mode command.
+  it("plans no assessment where the action has no autoapprove steps", async () => {
+    delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
+    process.env.AUTOMATIC_APPROVE = "true";
+    process.env.AUTOAPPROVE_PR_NUMBER = "31";
+    context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "false",
+      run_autoapprove: "false",
       contains_trigger: "true",
     });
     expect(events).toContain("tag");
-    expect(riskFrozen()).toBe(false);
+    expect(autoapproveFrozen()).toBe(false);
     expect(reactions).toHaveLength(0);
   });
 
   it("assesses nothing for a comment whose actor cannot write", async () => {
     hasWrite = false;
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    context = prComment("@droid risk");
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = prComment("@droid autoapprove");
     await run();
     expect(events).toContain("exit");
-    expect(outputs.run_risk).toBe("false");
-    expect(outputs.risk_manual).toBe("false");
+    expect(outputs.run_autoapprove).toBe("false");
+    expect(outputs.autoapprove_manual).toBe("false");
     expect(reactions).toHaveLength(0);
   });
 
-  it("assesses nothing, and answers nothing, for a deleted @droid risk comment", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    context = prComment("@droid risk", "deleted");
+  it("assesses nothing, and answers nothing, for a deleted @droid autoapprove comment", async () => {
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = prComment("@droid autoapprove", "deleted");
     await run();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "false",
-      risk_manual: "false",
+      run_autoapprove: "false",
+      autoapprove_manual: "false",
       contains_trigger: "false",
     });
     expect(reactions).toHaveLength(0);
@@ -318,11 +323,11 @@ describe("prepare's run plan", () => {
         throw new Error("Workflow initiated by non-human actor");
       }),
     );
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    context = prComment("@droid risk");
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = prComment("@droid autoapprove");
     await run();
     expect(events).toContain("exit");
-    expect(outputs.run_risk).toBe("false");
+    expect(outputs.run_autoapprove).toBe("false");
     expect(reactions).toHaveLength(0);
   });
 
@@ -333,10 +338,10 @@ describe("prepare's run plan", () => {
     await run();
     expect(outputs).toMatchObject({
       run_review: "manual",
-      run_risk: "true",
-      run_capabilities: "review,risk",
+      run_autoapprove: "true",
+      run_capabilities: "review,autoapprove",
     });
-    expect(riskFrozen()).toBe(true);
+    expect(autoapproveFrozen()).toBe(true);
     const prepared = preparedContext!;
     const skip = (manual: boolean) =>
       automaticReviewSkipReason({
@@ -351,8 +356,8 @@ describe("prepare's run plan", () => {
     expect(skip(isManualReviewRequest(prepared))).toBeNull();
   });
 
-  it("reviews a push with run: review,risk where automatic_review and automatic_risk_assessment are off", async () => {
-    process.env.RUN_MODE = "risk, review";
+  it("reviews a push with run: review,autoapprove where automatic_review and automatic_approve are off", async () => {
+    process.env.RUN_MODE = "autoapprove, review";
     spies.push(
       spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
     );
@@ -360,31 +365,31 @@ describe("prepare's run plan", () => {
     await run();
     expect(outputs).toMatchObject({
       run_review: "manual",
-      run_risk: "true",
-      run_capabilities: "review,risk",
+      run_autoapprove: "true",
+      run_capabilities: "review,autoapprove",
       contains_trigger: "true",
     });
-    expect(riskFrozen()).toBe(true);
+    expect(autoapproveFrozen()).toBe(true);
     expect(preparedContext?.inputs.automaticReview).toBe(true);
     expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
     expect(isManualReviewRequest(preparedContext!)).toBe(true);
   });
 
-  it("implies risk enablement and freezes risk runtime for run: risk without automatic_risk_assessment", async () => {
-    process.env.RUN_MODE = "risk";
+  it("implies autoapprove enablement and freezes autoapprove runtime for run: autoapprove without automatic_approve", async () => {
+    process.env.RUN_MODE = "autoapprove";
     context = pullRequest("opened");
     await run();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "true",
-      run_capabilities: "risk",
+      run_autoapprove: "true",
+      run_capabilities: "autoapprove",
       contains_trigger: "false",
     });
-    expect(riskFrozen()).toBe(true);
+    expect(autoapproveFrozen()).toBe(true);
   });
 
   it("leaves automatic_review off for run: auto", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     spies.push(
       spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
     );
@@ -397,10 +402,13 @@ describe("prepare's run plan", () => {
   });
 
   it("keeps run: auto's review subject to the allowlist", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = pullRequest("synchronize");
     await run();
-    expect(outputs).toMatchObject({ run_review: "auto", run_risk: "true" });
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_autoapprove: "true",
+    });
     expect(isManualReviewRequest(preparedContext!)).toBe(false);
   });
 
@@ -415,20 +423,18 @@ describe("prepare's run plan", () => {
 
   it("skips the assessment with a warning, and still reviews, when the job cannot mint an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     context = pullRequest("opened");
     await run();
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "false",
-      risk_manual: "false",
+      run_autoapprove: "false",
+      autoapprove_manual: "false",
       contains_trigger: "true",
     });
     expect(
       events.some((event) =>
-        event.startsWith(
-          "warning:Risk assessment skipped: needs id-token: write:",
-        ),
+        event.startsWith("warning:Autoapprove skipped: needs id-token: write:"),
       ),
     ).toBe(true);
     expect(events).toContain("trigger");
@@ -437,14 +443,14 @@ describe("prepare's run plan", () => {
     expect(comments).toHaveLength(0);
   });
 
-  it("answers an @droid risk comment that cannot start for lack of an OIDC token", async () => {
+  it("answers an @droid autoapprove comment that cannot start for lack of an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    context = prComment("@droid risk");
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = prComment("@droid autoapprove");
     await run();
     expect(outputs).toMatchObject({
-      run_risk: "false",
-      risk_manual: "false",
+      run_autoapprove: "false",
+      autoapprove_manual: "false",
       contains_trigger: "false",
     });
     expect(comments).toEqual([
@@ -452,7 +458,7 @@ describe("prepare's run plan", () => {
         owner: "test-owner",
         repo: "test-repo",
         issue_number: 7,
-        body: "The risk assessment couldn't start: the workflow job needs `permissions: id-token: write`.",
+        body: "Autoapprove couldn't start: the workflow job needs `permissions: id-token: write`.",
       } as any,
     ]);
     expect(reactions).toHaveLength(0);
@@ -463,11 +469,11 @@ describe("prepare's run plan", () => {
   // read-only token, which needs OIDC.
   it("skips a dry run too when the job cannot mint an OIDC token", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RISK_DRY_RUN = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
+    process.env.AUTOAPPROVE_DRY_RUN = "true";
     context = pullRequest("opened");
     await run();
-    expect(outputs.run_risk).toBe("false");
+    expect(outputs.run_autoapprove).toBe("false");
     expect(events.some((event) => event.includes("id-token"))).toBe(true);
     expect(jobFailed()).toBe(false);
   });
@@ -476,32 +482,32 @@ describe("prepare's run plan", () => {
     ["a comment", () => prComment("thanks")],
     ["a dispatch", () => createMockAutomationContext()],
   ])(
-    "freezes no risk script for %s that asks for no assessment, without automatic_risk_assessment",
+    "freezes no autoapprove script for %s that asks for no assessment, without automatic_approve",
     async (_name, build) => {
       context = build();
       await run();
-      expect(riskFrozen()).toBe(false);
+      expect(autoapproveFrozen()).toBe(false);
       expect(frozen).toEqual([undefined, runtime.RUN_SUMMARY_RUNTIME_KINDS]);
     },
   );
 
-  it("assesses a dispatch with risk_pr_number as a manual request", async () => {
-    process.env.RISK_PR_NUMBER = "31";
+  it("assesses a dispatch with autoapprove_pr_number as a manual request", async () => {
+    process.env.AUTOAPPROVE_PR_NUMBER = "31";
     context = createMockAutomationContext();
     await run();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "true",
-      risk_manual: "true",
+      run_autoapprove: "true",
+      autoapprove_manual: "true",
       contains_trigger: "false",
     });
-    expect(riskFrozen()).toBe(true);
+    expect(autoapproveFrozen()).toBe(true);
     expect(events).not.toContain("write");
   });
 
-  // The risk steps mint the judge's token themselves.
-  it("mints no review token for a dispatch's risk request", async () => {
-    process.env.RISK_PR_NUMBER = "31";
+  // The autoapprove steps mint the judge's token themselves.
+  it("mints no review token for a dispatch's autoapprove request", async () => {
+    process.env.AUTOAPPROVE_PR_NUMBER = "31";
     const setup = spyOn(token, "setupGitHubToken").mockRejectedValue(
       new Error("Could not fetch an OIDC token"),
     );
@@ -511,53 +517,153 @@ describe("prepare's run plan", () => {
     expect(setup).not.toHaveBeenCalled();
     expect(outputs).toMatchObject({
       run_review: "off",
-      run_risk: "true",
-      risk_manual: "true",
+      run_autoapprove: "true",
+      autoapprove_manual: "true",
       contains_trigger: "false",
     });
     expect(outputs.github_token).toBeUndefined();
     expect(jobFailed()).toBe(false);
   });
 
-  it("reads the deprecated risk_assessment as automatic_risk_assessment, with a warning", async () => {
-    process.env.RISK_ASSESSMENT = "true";
-    context = pullRequest("opened");
-    await run();
-    expect(outputs.run_risk).toBe("true");
-    expect(events).toContain(
-      "warning:risk_assessment is deprecated; use automatic_risk_assessment",
-    );
-    expect(riskFrozen()).toBe(true);
+  describe("deprecated risk aliases", () => {
+    it("reads the deprecated risk_assessment as automatic_approve, with a warning", async () => {
+      process.env.RISK_ASSESSMENT = "true";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs.run_autoapprove).toBe("true");
+      expect(events).toContain(
+        "warning:risk_assessment is deprecated; use automatic_approve",
+      );
+      expect(autoapproveFrozen()).toBe(true);
+    });
+
+    it("reads the deprecated automatic_risk_assessment as automatic_approve, with a warning", async () => {
+      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs.run_autoapprove).toBe("true");
+      expect(events).toContain(
+        "warning:automatic_risk_assessment is deprecated; use automatic_approve",
+      );
+      expect(autoapproveFrozen()).toBe(true);
+    });
+
+    it("reads the deprecated risk_pr_number as autoapprove_pr_number, with a warning", async () => {
+      process.env.RISK_PR_NUMBER = "31";
+      context = createMockAutomationContext();
+      await run();
+      expect(outputs).toMatchObject({
+        run_review: "off",
+        run_autoapprove: "true",
+        autoapprove_manual: "true",
+      });
+      expect(events).toContain(
+        "warning:risk_pr_number is deprecated; use autoapprove_pr_number",
+      );
+      expect(autoapproveFrozen()).toBe(true);
+    });
+
+    it("accepts deprecated run: risk as autoapprove, with a warning", async () => {
+      process.env.RUN_MODE = "risk";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs).toMatchObject({
+        run_review: "off",
+        run_autoapprove: "true",
+        run_capabilities: "autoapprove",
+        contains_trigger: "false",
+      });
+      expect(events).toContain(
+        "warning:run: risk is deprecated; use autoapprove",
+      );
+      expect(autoapproveFrozen()).toBe(true);
+    });
+
+    it("accepts deprecated @droid risk PR comment as manual autoapprove, with a warning", async () => {
+      process.env.AUTOMATIC_APPROVE = "true";
+      context = prComment("@droid risk");
+      await run();
+      expect(outputs).toMatchObject({
+        run_review: "off",
+        run_autoapprove: "true",
+        autoapprove_manual: "true",
+        contains_trigger: "false",
+      });
+      expect(events).toContain(
+        "warning:@droid risk is deprecated; use @droid autoapprove",
+      );
+    });
+
+    it("does not emit a deprecation warning when `risk` only appears inside inline code before autoapprove", async () => {
+      process.env.AUTOMATIC_APPROVE = "true";
+      context = prComment("@droid `risk` autoapprove");
+      await run();
+      expect(outputs).toMatchObject({
+        run_review: "off",
+        run_autoapprove: "true",
+        autoapprove_manual: "true",
+        contains_trigger: "false",
+      });
+      expect(events).not.toContain(
+        "warning:@droid risk is deprecated; use @droid autoapprove",
+      );
+    });
+
+    it("emits deprecation warnings for deprecated risk_* action inputs passed via ALL_INPUTS", async () => {
+      process.env.AUTOMATIC_APPROVE = "true";
+      process.env.ALL_INPUTS = JSON.stringify({
+        risk_dry_run: "true",
+        risk_api_base_url: "https://example.test",
+      });
+      context = pullRequest("opened");
+      await run();
+      expect(events).toContain(
+        "warning:risk_dry_run is deprecated; use autoapprove_dry_run",
+      );
+      expect(events).toContain(
+        "warning:risk_api_base_url is deprecated; use autoapprove_api_base_url",
+      );
+    });
+
+    it("still enables autoapprove steps when only legacy RISK_STEPS_AVAILABLE is set", async () => {
+      delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
+      process.env.RISK_STEPS_AVAILABLE = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs.run_autoapprove).toBe("true");
+      expect(autoapproveFrozen()).toBe(true);
+    });
   });
 
-  it.each(["both", "sometimes", "security", "auto,risk"])(
-    "fails prepare on an invalid run value %p even without automatic_risk_assessment",
+  it.each(["both", "sometimes", "security", "auto,autoapprove"])(
+    "fails prepare on an invalid run value %p even without automatic_approve",
     async (badRun) => {
       process.env.RUN_MODE = badRun;
       context = pullRequest("opened");
       await run();
       expect(events).toContain("exit");
       expect(outputs.prepare_error).toContain(
-        "The run input must be auto, all, or a comma-separated list of review, risk",
+        "The run input must be auto, all, or a comma-separated list of review, autoapprove",
       );
-      expect(outputs.run_risk).toBeUndefined();
+      expect(outputs.run_autoapprove).toBeUndefined();
     },
   );
 
-  it("drops risk from run_capabilities when id-token: write is missing", async () => {
+  it("drops autoapprove from run_capabilities when id-token: write is missing", async () => {
     delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    process.env.RUN_MODE = "review,risk";
+    process.env.RUN_MODE = "review,autoapprove";
     context = pullRequest("opened");
     await run();
     expect(outputs).toMatchObject({
       run_review: "manual",
-      run_risk: "false",
+      run_autoapprove: "false",
       run_capabilities: "review",
     });
   });
 
-  it("ignores RUN_MODE and does not freeze run_summary when risk steps are not available (prepare sub-action)", async () => {
-    delete process.env.RISK_STEPS_AVAILABLE;
+  it("ignores RUN_MODE and does not freeze run_summary when autoapprove steps are not available (prepare sub-action)", async () => {
+    delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
     process.env.RUN_MODE = "both";
     context = pullRequest("opened");
     await run();
@@ -565,14 +671,14 @@ describe("prepare's run plan", () => {
     expect(frozen).not.toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "false",
+      run_autoapprove: "false",
       run_capabilities: "review",
       contains_trigger: "true",
     });
   });
 
-  it("isolates optional run_summary freeze failures so mandatory review and risk setup still succeed", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+  it("isolates optional run_summary freeze failures so mandatory review and autoapprove setup still succeed", async () => {
+    process.env.AUTOMATIC_APPROVE = "true";
     spies.push(
       spyOn(runtime, "freezeReviewRuntime").mockImplementation(
         async (kinds?: readonly string[]) => {
@@ -589,7 +695,7 @@ describe("prepare's run plan", () => {
     expect(jobFailed()).toBe(false);
     expect(frozen).toContain(undefined);
     expect(frozen).toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
-    expect(frozen).toContain(runtime.RISK_RUNTIME_KINDS);
+    expect(frozen).toContain(runtime.AUTOAPPROVE_RUNTIME_KINDS);
     expect(
       events.some((event) =>
         event.includes(
@@ -599,8 +705,8 @@ describe("prepare's run plan", () => {
     ).toBe(true);
     expect(outputs).toMatchObject({
       run_review: "auto",
-      run_risk: "true",
-      run_capabilities: "review,risk",
+      run_autoapprove: "true",
+      run_capabilities: "review,autoapprove",
       contains_trigger: "true",
     });
     expect(events).toContain("tag");
@@ -623,8 +729,8 @@ describe("prepare's run plan", () => {
         event.startsWith(`warning:${WORKFLOW_DIFFERS_WARNING_TITLE}:`),
       );
 
-    it("says the risk assessment was skipped when one was planned", async () => {
-      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    it("says the autoapprove assessment was skipped when one was planned", async () => {
+      process.env.AUTOMATIC_APPROVE = "true";
       skipExchange();
       context = pullRequest("opened");
       await run();
@@ -658,12 +764,15 @@ describe("prepare's run plan", () => {
     const beforeExit = () => events.slice(0, events.indexOf("exit"));
 
     it("still asks Factory, as a failed run", async () => {
-      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+      process.env.AUTOMATIC_APPROVE = "true";
       failTokenSetup();
       context = pullRequest("synchronize");
       await run();
-      expect(beforeExit()).toContain("output:run_risk");
-      expect(outputs).toMatchObject({ run_risk: "true", risk_manual: "false" });
+      expect(beforeExit()).toContain("output:run_autoapprove");
+      expect(outputs).toMatchObject({
+        run_autoapprove: "true",
+        autoapprove_manual: "false",
+      });
       expect(outputs.prepare_error).toContain("Failed to setup GitHub token");
     });
 
@@ -681,14 +790,14 @@ describe("prepare's run plan", () => {
   });
 
   it("still asks Factory, as a failed run, when prepare fails before planning", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    process.env.AUTOMATIC_APPROVE = "true";
     configFailure = new Error("synthetic configuration failure");
     context = pullRequest("synchronize");
     await run();
     expect(events).toContain("exit");
     expect(outputs).toMatchObject({
-      run_risk: "true",
-      risk_manual: "false",
+      run_autoapprove: "true",
+      autoapprove_manual: "false",
       prepare_error: "synthetic configuration failure",
     });
   });

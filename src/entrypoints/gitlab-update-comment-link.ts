@@ -151,6 +151,7 @@ async function run(): Promise<void> {
         ? {}
         : {
             error: errorDetails ?? "Review did not produce validated results",
+            errorCode: telemetry.errorCode ?? undefined,
           }),
       durationSeconds: telemetry.totalDurationMs
         ? telemetry.totalDurationMs / 1000
