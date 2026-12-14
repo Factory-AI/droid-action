@@ -1,5 +1,7 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { RenderOptions, ReviewRenderInput } from "./types";
+import { isDroppableStateFinding } from "../state-retention";
+import { redactSecrets } from "./helpers";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
 export const MAX_REVIEW_OUTPUT_BYTES = 60 * 1024;
@@ -12,7 +14,7 @@ const SUGGESTION_NOTICE =
 export class ReviewOutputBudgetError extends Error {
   constructor() {
     super(
-      "The review's essential finding identities and state exceed the output limit. Split the change into smaller reviews; no truncated state was published.",
+      "The review's essential finding identities and state exceed the output limit; no truncated state was published.",
     );
     this.name = "ReviewOutputBudgetError";
   }
@@ -21,11 +23,17 @@ export function outputBytes(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-/** Only prose is truncated. Never apply this to replacement code or identities. */
+/**
+ * Only prose is truncated. Never apply this to replacement code or identities.
+ * Redaction runs on the whole text first, because a cut inside a credential
+ * leaves a prefix the redactor no longer recognizes.
+ */
 export function truncateReviewText(value: string, bytes: number): string {
   if (outputBytes(value) <= bytes) return value;
   if (bytes <= 0) return "";
-  return `${Buffer.from(value)
+  const redacted = redactSecrets(value);
+  if (outputBytes(redacted) <= bytes) return redacted;
+  return `${Buffer.from(redacted)
     .subarray(0, bytes)
     .toString("utf8")
     .replace(/\uFFFD$/, "")}… [shortened]`;
@@ -141,7 +149,10 @@ function compactInput(
       outputBytes(input.previousBody) < 20 * 1024
         ? input.previousBody
         : undefined,
-    error: input.error ? truncateReviewText(input.error, quota * 2) : undefined,
+    // The error's class phrase must survive so the failure is explained right.
+    error: input.error
+      ? truncateReviewText(input.error, Math.max(quota * 2, 200))
+      : undefined,
     skipReason: input.skipReason
       ? truncateReviewText(input.skipReason, quota)
       : undefined,
@@ -181,19 +192,118 @@ function compactInput(
       : undefined,
   };
 }
+const hiddenOnly = new WeakSet<ReviewRenderInput>();
+/**
+ * Trims only the hidden state copy of open findings that have an inline
+ * thread, which holds their full text. Nothing visible changes.
+ */
+function trimHiddenState(input: ReviewRenderInput): ReviewRenderInput {
+  if (!input.reviewState) return input;
+  const trimmed: ReviewRenderInput = {
+    ...input,
+    reviewState: {
+      ...input.reviewState,
+      findings: input.reviewState.findings.map((item) =>
+        item.state === "open" &&
+        item.finding &&
+        (item.threadId !== undefined ||
+          item.finding.threadId !== undefined ||
+          item.finding.threadUrl !== undefined)
+          ? {
+              ...item,
+              finding: {
+                ...item.finding,
+                body: truncateReviewText(item.finding.body, 400),
+                why: "",
+                verification: "",
+                agent_prompt: truncateReviewText(
+                  item.finding.agent_prompt,
+                  400,
+                ),
+                suggestion: undefined,
+              },
+            }
+          : item,
+      ),
+    },
+  };
+  hiddenOnly.add(trimmed);
+  return trimmed;
+}
+/** Whether a renderer must tell readers that visible review context was shortened. */
+export function contextShortened(
+  compact: ReviewRenderInput,
+  input: ReviewRenderInput,
+): boolean {
+  return compact !== input && !hiddenOnly.has(compact);
+}
 /** Re-render compact structured data, never slice already-rendered Markdown/JSON. */
 export function fitReviewOutput(
   input: ReviewRenderInput,
   render: (input: ReviewRenderInput) => string,
   compactionNotice = NOTICE,
+  maxBytes = MAX_REVIEW_OUTPUT_BYTES,
 ): string {
   const initial = render(input);
-  if (outputBytes(initial) <= MAX_REVIEW_OUTPUT_BYTES) return initial;
-  for (const stage of [1, 2, 3]) {
-    const result = `${render(compactInput(input, stage))}${compactionNotice ? `\n\n${compactionNotice}` : ""}`;
-    if (outputBytes(result) <= MAX_REVIEW_OUTPUT_BYTES) return result;
+  if (outputBytes(initial) <= maxBytes) return initial;
+  const hidden = trimHiddenState(input);
+  const notice = compactionNotice ? `\n\n${compactionNotice}` : "";
+  // Without state, stage 0 would only re-render the input that just failed.
+  for (const stage of input.reviewState ? [0, 1, 2, 3] : [1, 2, 3]) {
+    // Compact once per stage so dropping state records cannot change the
+    // visible quota; the rendered size then only shrinks as more are dropped.
+    const base = stage === 0 ? hidden : compactInput(hidden, stage);
+    const result = withFewestClosedDropped(
+      base,
+      (candidate) =>
+        stage === 0 ? render(candidate) : `${render(candidate)}${notice}`,
+      maxBytes,
+    );
+    if (result !== undefined) return result;
   }
   throw new ReviewOutputBudgetError();
+}
+
+/** Drops the fewest oldest droppable closed records that make `base` fit. */
+function withFewestClosedDropped(
+  base: ReviewRenderInput,
+  renderStage: (candidate: ReviewRenderInput) => string,
+  maxBytes: number,
+): string | undefined {
+  const fits = (value: string) => outputBytes(value) <= maxBytes;
+  const state = base.reviewState;
+  // State order is oldest first, so slicing from the front drops the oldest.
+  const droppable = state
+    ? state.findings.flatMap((item, index) =>
+        isDroppableStateFinding(item) ? [index] : [],
+      )
+    : [];
+  const without = (count: number): ReviewRenderInput => {
+    if (!state || count === 0) return base;
+    const drop = new Set(droppable.slice(0, count));
+    const next = {
+      ...base,
+      reviewState: {
+        ...state,
+        findings: state.findings.filter((_, i) => !drop.has(i)),
+        closedDropped: true,
+      },
+    };
+    if (hiddenOnly.has(base)) hiddenOnly.add(next);
+    return next;
+  };
+  const first = renderStage(base);
+  if (fits(first)) return first;
+  if (!droppable.length || !fits(renderStage(without(droppable.length))))
+    return undefined;
+  let lo = 1;
+  let hi = droppable.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(renderStage(without(mid)))) hi = mid;
+    else lo = mid + 1;
+  }
+  return renderStage(without(lo));
 }
 export function fitInlineOutput(
   finding: ReviewFinding,

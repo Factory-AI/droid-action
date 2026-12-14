@@ -280,7 +280,7 @@ inputs:
     required: false
     default: "false"
   run:
-    description: "What runs when automatic_risk_assessment is 'true': auto (decide from the event), review (no automatic risk assessment), risk (no review; assess on opened, reopened, ready_for_review and synchronize) or both (review as a manual request, then assess on those events and on an @droid review comment). Ignored otherwise. Use this instead of an if: on the step, which also stops the assessment."
+    description: "What this step runs: auto (default; decide from the event and automatic_risk_assessment), all (every supported capability; currently review and risk), or a comma-separated list of review, risk (for example review, risk, or review,risk). An explicit run value that names risk enables risk assessment without setting automatic_risk_assessment: true. Use this instead of an if: on the step, which also stops the assessment."
     required: false
     default: "auto"
   risk_assessment:
@@ -311,6 +311,10 @@ inputs:
     description: "Set to 'true' to make the run an explicit request to risk-assess. Defaults to true for workflow_dispatch."
     required: false
     default: ${{ github.event_name == 'workflow_dispatch' }}
+  risk_session_mode:
+    description: "How the PR risk judge runs after a full review: auto (default; fork the Pass 2 validator session when eligible and CLI versions match, falling back to standalone otherwise) or standalone (always run a fresh judge session)."
+    required: false
+    default: "auto"
 outputs:
   github_token:
     description: "The GitHub token used by the action. A Factory Droid App token the action minted is revoked when the action finishes, so later steps that need a token should pass their own github_token."
@@ -331,6 +335,15 @@ outputs:
   risk_head_sha:
     description: "The head commit Factory named for a risk hold or judge run."
     value: ${{ steps.risk_begin.outputs.head_sha }}
+  run_capabilities:
+    description: "Comma-separated canonical list of capabilities planned for this workflow run (for example review, risk, review,risk, or empty)."
+    value: ${{ steps.prepare.outputs.run_capabilities }}
+  risk_session_mode:
+    description: "How the risk judge executed: in_session, standalone, standalone_fallback, or empty when no judge ran."
+    value: ${{ steps.risk_assess.outputs.risk_session_mode }}
+  run_output_path:
+    description: "Absolute path under runner.temp to droid-run-output.json written by the local run summary step, or empty if skipped."
+    value: ${{ steps.run_summary.outputs.run_output_path }}
 
 runs:
   using: "composite"
@@ -2018,6 +2031,14 @@ runs:
         RISK_JUDGE_API_BASE_URL: ${{ inputs.risk_judge_api_base_url }}
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        RISK_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json
+        RISK_RESUME_SESSION_ID: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.prepare.outputs.review_skipped != 'true' && steps.prepare.outputs.review_incremental_base_sha == '' && steps.post_review.outputs.review_posted == 'true' && steps.droid_validator.outputs.conclusion == 'success' && steps.prepare.outputs.pr_number != '' && steps.prepare.outputs.pr_number == steps.risk_begin.outputs.pr_number && steps.prepare.outputs.review_head_sha != '' && steps.prepare.outputs.review_head_sha == steps.risk_begin.outputs.head_sha && steps.prepare.outputs.review_base_sha != '' && steps.prepare.outputs.review_base_sha == steps.risk_begin.outputs.base_sha && inputs.risk_factory_api_key == '' && inputs.risk_judge_api_base_url == '' && steps.droid_validator.outputs.session_id || '' }}
+        REVIEW_PR_NUMBER: ${{ steps.prepare.outputs.pr_number }}
+        REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
+        REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
+        REVIEW_CLI_VERSION: ${{ steps.review_cli.outputs.review_cli_version }}
+        REVIEW_CLI_CUSTOM: ${{ steps.review_cli.outputs.review_cli_custom }}
+        RISK_SESSION_MODE: ${{ inputs.risk_session_mode }}
     # The two steps below run in an environment holding only what is named
     # here.
 
@@ -2110,3 +2131,114 @@ runs:
         RISK_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RISK_LEASE_TOKEN: ${{ steps.risk_begin.outputs.lease_token }}
+
+    # Strictly non-fatal, local-only end-of-run summary. Runs from a copy
+    # frozen in prepare before any model session started, verifies SHA-256
+    # (warning and exiting 0 on refusal), holds zero secrets or OIDC tokens,
+    # makes zero HTTP calls, and writes structured metadata/IDs/scores to
+    # `${{ runner.temp }}/droid-run-output.json` (0600).
+    - name: Write local run summary
+      id: run_summary
+      if: always() && !cancelled() && steps.prepare.outputs.review_run_summary_publisher_path != ''
+      continue-on-error: true
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
+      run: |
+        set -euo pipefail
+        refuse() { echo "::warning::Run summary: $1"; exit 0; }
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        for pair in "${TRUSTED_TAIL_PATH:-}=${TRUSTED_TAIL_SHA256:-}" "${TRUSTED_RUNTIME_PATH:-}=${TRUSTED_RUNTIME_SHA256:-}"; do
+          path=${pair%=*} expected=${pair##*=}
+          case "$path" in /*) ;; *) refuse "the frozen script or runtime is unavailable; no mutable fallback will run" ;; esac
+          [ -f "$path" ] && [ ! -L "$path" ] || refuse "the frozen script or runtime is missing or a symlink; refusing to execute"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || refuse "the frozen script or runtime has no digest; refusing to execute"
+          actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
+          [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
+        done
+        /usr/bin/env -i \
+          PATH=/usr/bin:/bin \
+          RUNNER_TEMP="${RUNNER_TEMP:-}" \
+          GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
+          GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" \
+          GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" \
+          GITHUB_EVENT_ACTION="${GITHUB_EVENT_ACTION:-}" \
+          GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+          GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
+          SUMMARY_PR_NUMBER="${SUMMARY_PR_NUMBER:-}" \
+          SUMMARY_HEAD_SHA="${SUMMARY_HEAD_SHA:-}" \
+          SUMMARY_BASE_SHA="${SUMMARY_BASE_SHA:-}" \
+          SUMMARY_RUN_INPUT="${SUMMARY_RUN_INPUT:-}" \
+          SUMMARY_RUN_CAPABILITIES="${SUMMARY_RUN_CAPABILITIES:-}" \
+          SUMMARY_AUTOMATIC_RISK="${SUMMARY_AUTOMATIC_RISK:-}" \
+          SUMMARY_RISK_MANUAL="${SUMMARY_RISK_MANUAL:-}" \
+          SUMMARY_RUN_REASON="${SUMMARY_RUN_REASON:-}" \
+          SUMMARY_RUN_CODE_REVIEW="${SUMMARY_RUN_CODE_REVIEW:-}" \
+          SUMMARY_REVIEW_HEAD_SHA="${SUMMARY_REVIEW_HEAD_SHA:-}" \
+          SUMMARY_REVIEW_BASE_SHA="${SUMMARY_REVIEW_BASE_SHA:-}" \
+          SUMMARY_REVIEW_SECURITY_ONLY="${SUMMARY_REVIEW_SECURITY_ONLY:-}" \
+          SUMMARY_REVIEW_INCREMENTAL_BASE_SHA="${SUMMARY_REVIEW_INCREMENTAL_BASE_SHA:-}" \
+          SUMMARY_REVIEW_SKIPPED="${SUMMARY_REVIEW_SKIPPED:-}" \
+          SUMMARY_REVIEW_POSTED="${SUMMARY_REVIEW_POSTED:-}" \
+          SUMMARY_REVIEW_CLI_VERSION="${SUMMARY_REVIEW_CLI_VERSION:-}" \
+          SUMMARY_PASS1_CONCLUSION="${SUMMARY_PASS1_CONCLUSION:-}" \
+          SUMMARY_PASS1_SESSION_ID="${SUMMARY_PASS1_SESSION_ID:-}" \
+          SUMMARY_VALIDATOR_CONCLUSION="${SUMMARY_VALIDATOR_CONCLUSION:-}" \
+          SUMMARY_VALIDATOR_SESSION_ID="${SUMMARY_VALIDATOR_SESSION_ID:-}" \
+          SUMMARY_RISK_BEGIN_ACTION="${SUMMARY_RISK_BEGIN_ACTION:-}" \
+          SUMMARY_RISK_OUTCOME="${SUMMARY_RISK_OUTCOME:-}" \
+          SUMMARY_RISK_HEAD_SHA="${SUMMARY_RISK_HEAD_SHA:-}" \
+          SUMMARY_RISK_BASE_SHA="${SUMMARY_RISK_BASE_SHA:-}" \
+          SUMMARY_RISK_SESSION_MODE="${SUMMARY_RISK_SESSION_MODE:-}" \
+          SUMMARY_RISK_DRY_RUN="${SUMMARY_RISK_DRY_RUN:-}" \
+          RISK_RESULT_PATH="${RISK_RESULT_PATH:-}" \
+          RISK_SUMMARY_META_PATH="${RISK_SUMMARY_META_PATH:-}" \
+          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
+          || echo "::warning::Run summary exited non-zero (non-fatal)"
+      env:
+        TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_run_summary_publisher_path }}
+        TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_run_summary_publisher_sha256 }}
+        TRUSTED_RUNTIME_PATH: ${{ steps.prepare.outputs.review_runtime_path }}
+        TRUSTED_RUNTIME_SHA256: ${{ steps.prepare.outputs.review_runtime_sha256 }}
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_TEMP: ${{ runner.temp }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        GITHUB_EVENT_ACTION: ${{ github.event.action }}
+        GITHUB_RUN_ID: ${{ github.run_id }}
+        GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        SUMMARY_PR_NUMBER: ${{ steps.risk_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        SUMMARY_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha || steps.prepare.outputs.review_head_sha || github.event.pull_request.head.sha || '' }}
+        SUMMARY_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
+        SUMMARY_RUN_INPUT: ${{ inputs.run }}
+        SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
+        SUMMARY_AUTOMATIC_RISK: ${{ inputs.automatic_risk_assessment == 'true' || inputs.risk_assessment == 'true' }}
+        SUMMARY_RISK_MANUAL: ${{ steps.prepare.outputs.risk_manual == 'true' || inputs.risk_manual == 'true' }}
+        SUMMARY_RUN_REASON: ${{ steps.prepare.outputs.run_reason }}
+        SUMMARY_RUN_CODE_REVIEW: ${{ steps.prepare.outputs.run_code_review }}
+        SUMMARY_REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
+        SUMMARY_REVIEW_BASE_SHA: ${{ steps.prepare.outputs.review_base_sha }}
+        SUMMARY_REVIEW_SECURITY_ONLY: ${{ steps.prepare.outputs.review_security_only }}
+        SUMMARY_REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prepare.outputs.review_incremental_base_sha }}
+        SUMMARY_REVIEW_SKIPPED: ${{ steps.prepare.outputs.review_skipped }}
+        SUMMARY_REVIEW_POSTED: ${{ steps.post_review.outputs.review_posted }}
+        SUMMARY_REVIEW_CLI_VERSION: ${{ steps.review_cli.outputs.review_cli_version }}
+        SUMMARY_PASS1_CONCLUSION: ${{ steps.droid.outputs.conclusion }}
+        SUMMARY_PASS1_SESSION_ID: ${{ steps.droid.outputs.session_id }}
+        SUMMARY_VALIDATOR_CONCLUSION: ${{ steps.droid_validator.outputs.conclusion }}
+        SUMMARY_VALIDATOR_SESSION_ID: ${{ steps.droid_validator.outputs.session_id }}
+        SUMMARY_RISK_BEGIN_ACTION: ${{ steps.risk_begin.outputs.action }}
+        SUMMARY_RISK_OUTCOME: ${{ steps.risk_settle.outputs.outcome || steps.risk_begin.outputs.outcome }}
+        SUMMARY_RISK_HEAD_SHA: ${{ steps.risk_begin.outputs.head_sha }}
+        SUMMARY_RISK_BASE_SHA: ${{ steps.risk_begin.outputs.base_sha }}
+        SUMMARY_RISK_SESSION_MODE: ${{ steps.risk_assess.outputs.risk_session_mode }}
+        SUMMARY_RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
+        RISK_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
+        RISK_SUMMARY_META_PATH: ${{ runner.temp }}/pr-risk/summary-meta.json

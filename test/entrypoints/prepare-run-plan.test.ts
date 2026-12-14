@@ -326,13 +326,17 @@ describe("prepare's run plan", () => {
     expect(reactions).toHaveLength(0);
   });
 
-  it("reviews as a manual request with run: both, past the event allowlist", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RUN_MODE = "both";
+  it("reviews as a manual request with run: all, past the event allowlist", async () => {
+    process.env.RUN_MODE = "all";
     reviewInputs = { review_auto_triggers: "opened,reopened,ready_for_review" };
     context = pullRequest("synchronize");
     await run();
-    expect(outputs).toMatchObject({ run_review: "manual", run_risk: "true" });
+    expect(outputs).toMatchObject({
+      run_review: "manual",
+      run_risk: "true",
+      run_capabilities: "review,risk",
+    });
+    expect(riskFrozen()).toBe(true);
     const prepared = preparedContext!;
     const skip = (manual: boolean) =>
       automaticReviewSkipReason({
@@ -347,9 +351,8 @@ describe("prepare's run plan", () => {
     expect(skip(isManualReviewRequest(prepared))).toBeNull();
   });
 
-  it("reviews a push with run: both where automatic_review is off", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RUN_MODE = "both";
+  it("reviews a push with run: review,risk where automatic_review and automatic_risk_assessment are off", async () => {
+    process.env.RUN_MODE = "risk, review";
     spies.push(
       spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
     );
@@ -358,11 +361,26 @@ describe("prepare's run plan", () => {
     expect(outputs).toMatchObject({
       run_review: "manual",
       run_risk: "true",
+      run_capabilities: "review,risk",
       contains_trigger: "true",
     });
+    expect(riskFrozen()).toBe(true);
     expect(preparedContext?.inputs.automaticReview).toBe(true);
     expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
     expect(isManualReviewRequest(preparedContext!)).toBe(true);
+  });
+
+  it("implies risk enablement and freezes risk runtime for run: risk without automatic_risk_assessment", async () => {
+    process.env.RUN_MODE = "risk";
+    context = pullRequest("opened");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "off",
+      run_risk: "true",
+      run_capabilities: "risk",
+      contains_trigger: "false",
+    });
+    expect(riskFrozen()).toBe(true);
   });
 
   it("leaves automatic_review off for run: auto", async () => {
@@ -463,7 +481,7 @@ describe("prepare's run plan", () => {
       context = build();
       await run();
       expect(riskFrozen()).toBe(false);
-      expect(frozen).toEqual([undefined]);
+      expect(frozen).toEqual([undefined, runtime.RUN_SUMMARY_RUNTIME_KINDS]);
     },
   );
 
@@ -512,42 +530,81 @@ describe("prepare's run plan", () => {
     expect(riskFrozen()).toBe(true);
   });
 
-  it("fails prepare on an unknown run value, where run is read", async () => {
-    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-    process.env.RUN_MODE = "sometimes";
-    context = pullRequest("opened");
-    await run();
-    expect(events).toContain("exit");
-    expect(outputs.prepare_error).toContain(
-      "The run input must be auto, review, risk or both",
-    );
-    expect(outputs.run_risk).toBeUndefined();
-  });
-
-  it.each([
-    [
-      "a pull request",
-      () => pullRequest("opened"),
-      { run_review: "auto", run_risk: "false", contains_trigger: "true" },
-    ],
-    [
-      "a dispatch with risk_pr_number",
-      () => {
-        process.env.RISK_PR_NUMBER = "31";
-        return createMockAutomationContext();
-      },
-      { run_review: "off", run_risk: "true", risk_manual: "true" },
-    ],
-  ])(
-    "ignores an unknown run value without automatic_risk_assessment, for %s",
-    async (_name, build, expected) => {
-      process.env.RUN_MODE = "sometimes";
-      context = build();
+  it.each(["both", "sometimes", "security", "auto,risk"])(
+    "fails prepare on an invalid run value %p even without automatic_risk_assessment",
+    async (badRun) => {
+      process.env.RUN_MODE = badRun;
+      context = pullRequest("opened");
       await run();
-      expect(jobFailed()).toBe(false);
-      expect(outputs).toMatchObject(expected);
+      expect(events).toContain("exit");
+      expect(outputs.prepare_error).toContain(
+        "The run input must be auto, all, or a comma-separated list of review, risk",
+      );
+      expect(outputs.run_risk).toBeUndefined();
     },
   );
+
+  it("drops risk from run_capabilities when id-token: write is missing", async () => {
+    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    process.env.RUN_MODE = "review,risk";
+    context = pullRequest("opened");
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "manual",
+      run_risk: "false",
+      run_capabilities: "review",
+    });
+  });
+
+  it("ignores RUN_MODE and does not freeze run_summary when risk steps are not available (prepare sub-action)", async () => {
+    delete process.env.RISK_STEPS_AVAILABLE;
+    process.env.RUN_MODE = "both";
+    context = pullRequest("opened");
+    await run();
+    expect(jobFailed()).toBe(false);
+    expect(frozen).not.toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_risk: "false",
+      run_capabilities: "review",
+      contains_trigger: "true",
+    });
+  });
+
+  it("isolates optional run_summary freeze failures so mandatory review and risk setup still succeed", async () => {
+    process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+    spies.push(
+      spyOn(runtime, "freezeReviewRuntime").mockImplementation(
+        async (kinds?: readonly string[]) => {
+          frozen.push(kinds);
+          if (kinds === runtime.RUN_SUMMARY_RUNTIME_KINDS) {
+            throw new Error("synthetic summary build failure");
+          }
+          return {};
+        },
+      ),
+    );
+    context = pullRequest("opened");
+    await run();
+    expect(jobFailed()).toBe(false);
+    expect(frozen).toContain(undefined);
+    expect(frozen).toContain(runtime.RUN_SUMMARY_RUNTIME_KINDS);
+    expect(frozen).toContain(runtime.RISK_RUNTIME_KINDS);
+    expect(
+      events.some((event) =>
+        event.includes(
+          "Could not freeze optional run_summary publisher (non-fatal): synthetic summary build failure",
+        ),
+      ),
+    ).toBe(true);
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_risk: "true",
+      run_capabilities: "review,risk",
+      contains_trigger: "true",
+    });
+    expect(events).toContain("tag");
+  });
 
   describe("when the token exchange skips the action for a changed workflow file", () => {
     // The real setup exits the process after the callback; throwing here

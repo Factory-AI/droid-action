@@ -50,6 +50,7 @@ import {
   decodeReviewMarker,
 } from "../core/review/markers";
 import type { ReviewFinding } from "../core/review/validated/types";
+import { lastFixedIn } from "../core/review/state-retention";
 import {
   renderInlineComment,
   renderReviewBody,
@@ -371,12 +372,30 @@ export async function postGitHubReview(options: {
 }
 
 export async function run(
+  options: Parameters<typeof postReview>[0] = {},
+): Promise<ReviewPostResults> {
+  const failed: { finish?: (error: string) => Promise<unknown> } = {};
+  try {
+    return await postReview(options, failed);
+  } catch (error) {
+    // The later steps reload the lifecycle without these findings, so a
+    // validated blocking finding would stop blocking the check. A run that
+    // is already completed is left as it is.
+    await failed.finish?.(errorMessage(error)).catch(() => {
+      core.warning("Droid could not finish the failed review.");
+    });
+    throw error;
+  }
+}
+
+async function postReview(
   options: {
     context?: ParsedGitHubContext;
     client?: GitHubReviewCreateClient;
     octokit?: Octokits;
     reviewSession?: ReviewSessionIdentity;
-  } = {},
+  },
+  failed: { finish?: (error: string) => Promise<unknown> },
 ): Promise<ReviewPostResults> {
   let context = options.context ?? parseGitHubContext();
   const target = options.context ? undefined : authoritativeReviewTarget();
@@ -482,22 +501,39 @@ export async function run(
   let unchangedSuggestions = 0;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
+    failed.finish = (error) => {
+      // As in the failed summary tiers: a failed review keeps the previous
+      // state, so a retry on the same head is not skipped as unchanged.
+      lifecycle.state = lifecycle.previousState || { head: "", findings: [] };
+      return finishReviewLifecycle({
+        octokit,
+        run: lifecycle,
+        input: { state: "failed", findings },
+        error,
+      });
+    };
     await advanceReviewLifecycle({
       octokit,
       run: lifecycle,
       name: "Posting review",
     });
-    threads =
-      (await optionalGitHubOperation(
-        () =>
-          listDroidThreads({
-            octokit,
-            owner: lifecycle.owner,
-            repo: lifecycle.repo,
-            prNumber: lifecycle.prNumber,
-          }),
-        lifecycleWarning(lifecycle),
-      )) ?? [];
+    const listed = await optionalGitHubOperation(
+      () =>
+        listDroidThreads({
+          octokit,
+          owner: lifecycle.owner,
+          repo: lifecycle.repo,
+          prNumber: lifecycle.prNumber,
+        }),
+      lifecycleWarning(lifecycle),
+    );
+    // A dropped closed record comes back only from its thread, so without
+    // the threads a dismissed finding raised again would be posted as new.
+    if (!listed && lifecycle.state.closedDropped)
+      throw new Error(
+        "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
+      );
+    threads = listed ?? [];
     const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {
       if (previous.some((finding) => finding.id === thread.findingId)) continue;
@@ -505,6 +541,13 @@ export async function run(
       const remembered = lifecycle.state.findings.find(
         (finding) => finding.id === thread.findingId,
       );
+      // A record dropped from state comes back as resolved only when Droid
+      // both resolved the thread and replied that it was fixed; a person
+      // resolving the thread is a dismissal, as it is for a kept record.
+      const fixedIn =
+        !remembered && thread.resolved && thread.resolvedByDroid
+          ? lastFixedIn(thread.comments)
+          : undefined;
       previous.push({
         ...normalizeFinding({
           id: marker.id,
@@ -521,7 +564,10 @@ export async function run(
         }),
         threadId: thread.nodeId,
         threadUrl: thread.url,
-        state: remembered?.state || (thread.resolved ? "dismissed" : "open"),
+        state:
+          remembered?.state ||
+          (fixedIn ? "resolved" : thread.resolved ? "dismissed" : "open"),
+        ...(fixedIn ? { fixedIn } : {}),
         isNew: false,
       });
     }
@@ -577,8 +623,14 @@ export async function run(
       changedPaths: new Set(changedReviewLines(priorDiff ?? diff).keys()),
     });
     const currentIds = new Set(findings.map((finding) => finding.id));
-    findings = reconciled.findings.map((finding) => {
-      const thread = threads.find((thread) => thread.findingId === finding.id);
+    findings = reconciled.findings.map((record) => {
+      const thread = threads.find((thread) => thread.findingId === record.id);
+      // Compact closed records keep no discussion link, so a reopened
+      // finding takes it from its live thread.
+      const finding =
+        thread && !record.threadUrl
+          ? { ...record, threadUrl: thread.url }
+          : record;
       // The live location is on the current head, so apply it only after
       // eligibility has used the previous reviewed head's coordinates.
       if (
@@ -892,12 +944,16 @@ export async function run(
         head,
         lifecycleWarning(lifecycle),
       );
-    await finishReviewLifecycle({
+    const findingsListed = await finishReviewLifecycle({
       octokit,
       run: lifecycle,
       input,
       error: posted.failures[0]?.error,
     });
+    if (!findingsListed && results.fallbackPosted > 0)
+      throw new Error(
+        `github-post-review: the review summary on the pull request does not list every finding from this run without an inline comment (${results.fallbackPosted} in this run).`,
+      );
   }
   console.log(
     `Posted ${results.posted}/${parsed.approved.length} inline comments ` +
