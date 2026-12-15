@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -7,10 +7,17 @@ import {
   type BitbucketPrepareState,
 } from "../../src/bitbucket/state";
 
+const ENV_KEYS = ["DROID_STATE_FILE", "BITBUCKET_HOSTED"] as const;
+let saved: Record<string, string | undefined> = {};
 let dir: string | undefined;
+beforeEach(() => {
+  saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+});
 afterEach(async () => {
-  delete process.env.DROID_STATE_FILE;
-  delete process.env.BITBUCKET_HOSTED;
+  for (const k of ENV_KEYS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
   if (dir) await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -22,6 +29,7 @@ describe("writeState", () => {
     await fs.writeFile(shared, "{}");
     await fs.symlink(shared, link);
     process.env.DROID_STATE_FILE = link;
+    delete process.env.BITBUCKET_HOSTED;
     await writeState({
       shouldRunReview: false,
       trackingCommentId: 99,

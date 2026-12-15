@@ -23,7 +23,10 @@ import {
 } from "../../src/bitbucket/operations/tracking-comment";
 import { TRUNCATED_DIFF_NOTE } from "../../src/bitbucket/prompts";
 import { stateFilePath } from "../../src/bitbucket/state";
-import { ReviewConfigError } from "../../src/core/review/config";
+import {
+  REVIEW_CONFIG_KEYS,
+  ReviewConfigError,
+} from "../../src/core/review/config";
 import {
   APP_TS_DC_DIFF,
   APP_TS_DIFF,
@@ -255,7 +258,9 @@ function startDataCenter(fake: Omit<Fake, "server">): Fake {
   return state;
 }
 
-const ENV_KEYS = [
+// Every variable the steps read, so none leaks in from the runner. A name
+// listed twice would save the already-cleared value, hence the Set.
+const ENV_KEYS = new Set([
   "DROID_WORK_DIR",
   "BITBUCKET_WORKSPACE",
   "BITBUCKET_REPO_SLUG",
@@ -320,7 +325,9 @@ const ENV_KEYS = [
   "GIT_CONFIG_KEY_0",
   "GIT_CONFIG_VALUE_0",
   "DROID_PREPARE_ERROR_FILE",
-];
+  // Hosted runs read every review setting under its upper-case name.
+  ...REVIEW_CONFIG_KEYS.map((key) => key.toUpperCase()),
+]);
 
 let tmp: string;
 let saved: Record<string, string | undefined>;
@@ -1919,7 +1926,7 @@ describe("Bitbucket hosted review steps", () => {
       await fs.mkdir(bin);
       await fs.writeFile(
         path.join(bin, "droid"),
-        `#!/bin/sh\n{ echo probe; env | grep '^GIT_CONFIG_'; } >> '${log}'\nexit 0\n`,
+        `#!/bin/sh\n{ echo probe; env | grep -E '^GIT_CONFIG_(COUNT|KEY_0|VALUE_0)='; } >> '${log}'\nexit 0\n`,
         { mode: 0o755 },
       );
       Object.assign(process.env, {
