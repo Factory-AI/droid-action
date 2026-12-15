@@ -86,6 +86,9 @@ function droppedReason(
   ) {
     return `${finding.severity} is below review_severity_threshold ${config.review_severity_threshold}`;
   }
+  // Applies only to a finding with a security severity. The Bitbucket passes
+  // report security findings as "[P1] [security] Title" with no such level,
+  // so today only review_severity_threshold filters them.
   if (
     finding.security &&
     finding.securitySeverity &&
@@ -141,9 +144,11 @@ export async function run(
       `${parsed.skipped.length} unusable.`,
   );
 
+  const ctx = parseBitbucketContext();
   // The diff artifact from prepare is exactly what the passes reviewed. A
   // hosted run passes the copy it kept where the session cannot write.
-  const diffPath = process.env.REVIEW_DIFF_PATH || state.diffPath;
+  const diffPath =
+    (ctx.hosted && process.env.REVIEW_DIFF_PATH) || state.diffPath;
   let index: Map<string, FileLineIndex> | null = null;
   if (diffPath) {
     try {
@@ -155,7 +160,6 @@ export async function run(
     }
   }
 
-  const ctx = parseBitbucketContext();
   // A hosted run's settings, as prepare resolved them.
   const config = ctx.hosted ? reviewConfigFromEnvironment() : null;
   const approved = config

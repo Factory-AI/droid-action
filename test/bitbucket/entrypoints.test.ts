@@ -440,6 +440,26 @@ const VALIDATED = [
 ];
 
 describe("Bitbucket Cloud review steps", () => {
+  it("anchors a CI run's comments from the state's diff, whatever REVIEW_DIFF_PATH names", async () => {
+    const f = useCloud();
+    await prepare(deps);
+    const other = path.join(tmp, "other.diff");
+    await fs.writeFile(
+      other,
+      "diff --git a/elsewhere.ts b/elsewhere.ts\n--- a/elsewhere.ts\n+++ b/elsewhere.ts\n@@ -1 +1 @@\n-a\n+b\n",
+    );
+    process.env.REVIEW_DIFF_PATH = other;
+    await writeValidated(VALIDATED);
+    await postReview({ retryDelayMs: 0 });
+    const inline = reqs(f, "POST", "/pullrequests/42/comments")
+      .map((r) => r.body.inline)
+      .filter(Boolean);
+    expect(inline).toEqual([
+      { path: "src/app.ts", to: 3 },
+      { path: "src/app.ts", from: 2 },
+    ]);
+  });
+
   it("runs prepare → post → final update against the API", async () => {
     const f = useCloud();
     process.env.BUILD_STATUS = "true";
@@ -1949,7 +1969,7 @@ describe("Bitbucket hosted review steps", () => {
     ).toEqual([expect.stringContaining("c is unused")]);
   });
 
-  it("posts security findings at security_severity_threshold, and counts only what it posts", async () => {
+  it("applies security_severity_threshold only to findings that carry a security severity (the Bitbucket passes emit none today), and counts only what it posts", async () => {
     const f = useHosted({ reviewYaml: "security_severity_threshold: high\n" });
     await prepare(deps);
     const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");

@@ -39,8 +39,9 @@
 # REVIEW_DRAFTS, REVIEW_IGNORE_PATHS, REVIEW_SEVERITY_THRESHOLD,
 # SECURITY_SEVERITY_THRESHOLD and the rest). A nonblank value overrides the
 # file; a blank one leaves the file's value. To clear a list, such as
-# REVIEW_IGNORE_PATHS, set it to [] or off. before and after read
-# FACTORY_SKIP_FORK_STATUS and
+# REVIEW_IGNORE_PATHS, set it to [] or off. SECURITY_SEVERITY_THRESHOLD has
+# no effect yet: the review passes give security findings no such level.
+# before and after read FACTORY_SKIP_FORK_STATUS and
 # REVIEW_JOB_URL, the link shown with the review, which after can change (to
 # link the session, say). validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and runs the droid on its PATH with
