@@ -4,6 +4,7 @@ import {
   buildTrackingCommentBody,
   findOwnTrackingComment,
 } from "../../src/bitbucket/operations/tracking-comment";
+import { REVIEW_ERROR_CODES } from "../../src/core/review/render/error-codes";
 
 describe("buildTrackingCommentBody", () => {
   it("starts every state with the hidden marker and uses no raw HTML", () => {
@@ -105,6 +106,47 @@ describe("failure explanation", () => {
     });
     expect(body).toContain("The Factory API key is missing or expired.");
     expect(body).not.toContain("@droid");
+  });
+});
+
+describe("failure explanation in a hosted run", () => {
+  const hostedFailure = (errorCode?: (typeof REVIEW_ERROR_CODES)[number]) =>
+    buildTrackingCommentBody({
+      state: "failure",
+      hosted: true,
+      errorDetails: "something went wrong",
+      errorCode,
+    });
+
+  it.each([...REVIEW_ERROR_CODES, undefined])(
+    "never tells the user to re-run a pipeline (%s)",
+    (errorCode) => {
+      const body = hostedFailure(errorCode);
+      expect(body).not.toMatch(/pipeline/i);
+      if (errorCode === "fork_secrets_unavailable") {
+        expect(body).toContain("documented fork workflow");
+      } else {
+        expect(body).toMatch(/[Cc]omment `@droid review`/);
+      }
+    },
+  );
+
+  it("recommends a comment for an unexpected error", () => {
+    expect(hostedFailure()).toContain(
+      "An unexpected error stopped the review. Check the job details, then comment `@droid review` to retry.",
+    );
+  });
+
+  it("keeps the pipeline retry when the run is not hosted", () => {
+    expect(
+      buildTrackingCommentBody({
+        state: "failure",
+        hosted: false,
+        errorDetails: "something went wrong",
+      }),
+    ).toContain(
+      "An unexpected error stopped the review. Check the job details, then re-run the pipeline to retry.",
+    );
   });
 });
 

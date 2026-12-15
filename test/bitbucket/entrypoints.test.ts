@@ -937,18 +937,26 @@ describe("Bitbucket Cloud review steps", () => {
     expect(body).not.toContain("@droid");
   });
 
-  it("explains the failure code the caller passed, with no pass logs", async () => {
+  it("ignores DROID_ERROR_CODE outside a hosted run and uses the pass log's code", async () => {
     const f = useCloud();
     await prepare(deps);
+    const pass1 = path.join(tmp, "pass1.jsonl");
+    await fs.writeFile(
+      pass1,
+      '{"type":"error","source":"agent_loop","error_code":"timeout","message":"Timed out"}\n',
+    );
+    process.env.DROID_PASS1_LOG = pass1;
     process.env.DROID_SUCCESS = "false";
     process.env.DROID_ERROR_CODE = "usage_limit";
-    await writeErrorFile("The review session failed.");
+    await writeErrorFile("droid exec pass 1 (candidates) failed");
 
     await updateComment({ retryDelayMs: 0 });
 
-    expect(f.comments[0]!.body).toContain(
-      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    const body = f.comments[0]!.body;
+    expect(body).toContain(
+      "The review timed out before it could finish. Re-run the pipeline to retry.",
     );
+    expect(body).not.toContain("quota");
   });
 
   it("never publishes a file the error path was symlinked to", async () => {
@@ -1597,6 +1605,22 @@ describe("Bitbucket hosted review steps", () => {
       ["INPROGRESS", HOSTED_KEY, "Droid Review"],
       ["FAILED", HOSTED_KEY, "Droid Review"],
     ]);
+  });
+
+  it("explains a failure code the caller passed and recommends a comment, not a pipeline", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_CODE = "usage_limit";
+    await writeErrorFile("The review session failed.");
+
+    await updateComment({ retryDelayMs: 0 });
+
+    const body = f.comments[0]!.body;
+    expect(body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then comment `@droid review` to retry.",
+    );
+    expect(body).not.toContain("pipeline");
   });
 
   it("skips a pull request that moved on from the event's head, before any status or comment", async () => {

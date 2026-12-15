@@ -7,9 +7,9 @@
  *
  * Env: DROID_SUCCESS ("false" on failure), DROID_ERROR_FILE (read only if
  * it is a regular file, capped and redacted),
- * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (a failure code the
- * caller already knows, used over the one in the pass logs), plus the
- * credentials.
+ * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (hosted runs only: a
+ * failure code the caller already knows, used over the one in the pass
+ * logs), plus the credentials.
  */
 
 import { createBitbucketClient } from "../bitbucket/api/client";
@@ -120,8 +120,10 @@ export async function run(
     errorDetails,
     errorCode: success
       ? null
-      : (parseReviewErrorCode(process.env.DROID_ERROR_CODE) ??
-        telemetry.errorCode),
+      : ((ctx.hosted
+          ? parseReviewErrorCode(process.env.DROID_ERROR_CODE)
+          : undefined) ?? telemetry.errorCode),
+    hosted: ctx.hosted !== null,
     securityReviewRan: state.securityReviewEnabled,
     diffTruncated: state.diffTruncated === true,
     telemetry: {
