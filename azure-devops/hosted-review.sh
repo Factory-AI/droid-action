@@ -397,11 +397,14 @@ before() {
     -c safe.directory="$clone" -C "$clone" rev-parse --verify --quiet HEAD 2>/dev/null)" ||
     clone_head=
 
+  # The pull request's commits, which prepare writes and checkout_head
+  # indexes into the clone.
+  local pack="$WORK_DIR/review.pack"
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
   PATH="$PATH:/usr/local/bin" run_entrypoint azure-devops-prepare.ts \
     DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
-    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" DROID_REVIEW_PACK="$WORK_DIR/review.pack" \
+    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" DROID_REVIEW_PACK="$pack" \
     DROID_CLONE_DIR="$clone" DROID_CLONE_HEAD="$clone_head"
   local status=$?
   if [ "$status" -ne 0 ]; then
@@ -430,9 +433,9 @@ before() {
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
   # The pack stays in the work directory, which only this user can read.
-  checkout_head "$clone" "${AZURE_DEVOPS_HEAD_SHA,,}" "$WORK_DIR/review.pack" ||
+  checkout_head "$clone" "${AZURE_DEVOPS_HEAD_SHA,,}" "$pack" ||
     fail "Could not check out the pull request head."
-  rm -f "$WORK_DIR/review.pack"
+  rm -f "$pack"
   mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }
