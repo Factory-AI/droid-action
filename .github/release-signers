@@ -4,3 +4,4 @@
 # as a signing key; otherwise neither site shows the tag as Verified.
 # Changes take effect once merged into the default branch.
 droid@factory.ai ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIILtQ1TQgfvwWutp/GsGO9vh+0pzVlNBcee+sunDwtXN
+droid@factory.ai ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKx6LKmnDab0mrc8AHX70P9QvmGaBGUoZhJscetQBQ+7
