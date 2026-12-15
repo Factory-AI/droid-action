@@ -50,6 +50,13 @@
 set -uo pipefail
 
 PART="${1:-}"
+case "$PART" in
+  before | validate | after) ;;
+  *)
+    echo "usage: azure-devops/run-review.sh before|validate|after" >&2
+    exit 2
+    ;;
+esac
 : "${RUNNER_TEMP:?must be a directory only this run uses}"
 if [ "$PART" != validate ]; then
   : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
@@ -111,11 +118,13 @@ load_state() {
 # The caller may have put the token in the clone's config; the session must
 # not find it there.
 drop_credential_config() {
-  local key
-  git config --local --name-only --get-regexp '^http\..*extraheader$' 2>/dev/null |
-    sort -u | while read -r key; do
-    git config --local --unset-all "$key"
-  done
+  local keys key
+  # Exit status 1 means no such key.
+  keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')" ||
+    [ $? -eq 1 ] || return 1
+  while read -r key; do
+    [ -z "$key" ] || git config --local --unset-all "$key" || return 1
+  done < <(printf '%s\n' "$keys" | sort -u)
 }
 
 before() {
@@ -164,8 +173,9 @@ before() {
 }
 
 validate() {
-  # after then finds this run's outcome only.
-  rm -f "$ERROR_FILE"
+  # after then finds this run's outcome only, and no results the validator
+  # did not write.
+  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH"
   if [ ! -f "$STATE_FILE" ]; then
     echo "No prepared run ($STATE_FILE is missing); nothing to do."
     exit 0
@@ -223,7 +233,7 @@ after() {
   if [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it
     # opened needs closing.
-    if ! grep -q -e '"reviewStatus": {' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
+    if ! grep -q -e '"reviewStatusName": "' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
       echo "before ended before it set a status; nothing to do."
       exit 0
     fi
@@ -260,10 +270,4 @@ after() {
   fi
 }
 
-case "$PART" in
-  before | validate | after) "$PART" ;;
-  *)
-    echo "usage: azure-devops/run-review.sh before|validate|after" >&2
-    exit 2
-    ;;
-esac
+"$PART"

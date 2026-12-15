@@ -58,11 +58,10 @@ export async function fetchPullRequestHead(
   git: GitRunner,
   pullRequestId: number,
   headSha: string,
-  options: { attempts?: number; sleep?: (ms: number) => Promise<void> } = {},
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise((r) => setTimeout(r, ms)),
 ): Promise<void> {
-  const attempts = options.attempts ?? 4;
-  const sleep =
-    options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const attempts = 4;
   const refs = `refs/droid-review/pull/${pullRequestId}`;
   const errors: string[] = [];
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -83,6 +82,15 @@ export async function fetchPullRequestHead(
     `Could not fetch pull request head ${headSha} after ${attempts} attempts` +
       (errors.length ? `: ${errors.at(-1)}` : "."),
   );
+}
+
+/**
+ * Fetches a commit the clone may not have, such as a target branch commit
+ * pushed after the clone was made. ensureCommit reports one still missing.
+ */
+export function fetchMissingCommit(git: GitRunner, sha: string): void {
+  if (git(["cat-file", "-e", `${sha}^{commit}`]).status === 0) return;
+  git(["fetch", "--no-tags", "--quiet", "origin", sha]);
 }
 
 /**

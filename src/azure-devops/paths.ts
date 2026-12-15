@@ -3,7 +3,7 @@ import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 import type { ReviewUxConfig } from "../core/review/config";
 import { redactSecrets } from "../utils/redact-credentials";
-import { azureDevopsSecretValues } from "./token";
+import { azureDevopsSecretValues, isAzureDevopsHosted } from "./token";
 
 /**
  * Files shared by the Azure DevOps review steps. Each step is its own
@@ -108,12 +108,8 @@ export type AzureDevopsPrepareState = {
   validatorSkippedReason?: string;
   /** Hosted runs: the resolved `.factory/review.yaml` settings. */
   reviewConfig?: ReviewUxConfig | null;
-  /** Hosted runs: the pull request status prepare set to pending. */
-  reviewStatus?: {
-    name: string;
-    iterationId: number;
-    targetUrl: string | null;
-  } | null;
+  /** Hosted runs: the name of the pull request status prepare set to pending. */
+  reviewStatusName?: string | null;
 };
 
 export async function writeState(
@@ -133,7 +129,7 @@ export async function writeHostedErrorFile(
   error: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  if (env.AZURE_DEVOPS_HOSTED !== "true" || !env.DROID_ERROR_FILE) return;
+  if (!isAzureDevopsHosted(env) || !env.DROID_ERROR_FILE) return;
   const message = error instanceof Error ? error.message : String(error);
   await fs
     .writeFile(

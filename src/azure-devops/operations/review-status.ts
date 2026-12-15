@@ -1,5 +1,4 @@
 import type { AzureDevopsClient } from "../api/client";
-import type { AzureDevopsPrepareState } from "../paths";
 import type { AdoPullRequestStatusState } from "../types";
 
 const DESCRIPTIONS: Record<AdoPullRequestStatusState, string> = {
@@ -12,7 +11,11 @@ const DESCRIPTIONS: Record<AdoPullRequestStatusState, string> = {
 export function postReviewStatus(
   client: AzureDevopsClient,
   pullRequestId: number,
-  status: NonNullable<AzureDevopsPrepareState["reviewStatus"]>,
+  status: {
+    name: string;
+    iterationId: number | null;
+    targetUrl: string | null;
+  },
   state: AdoPullRequestStatusState,
 ): Promise<unknown> {
   return client.createPullRequestStatus(pullRequestId, {
@@ -20,6 +23,6 @@ export function postReviewStatus(
     description: DESCRIPTIONS[state],
     ...(status.targetUrl ? { targetUrl: status.targetUrl } : {}),
     context: { genre: "factory", name: status.name },
-    iterationId: status.iterationId,
+    ...(status.iterationId !== null ? { iterationId: status.iterationId } : {}),
   });
 }

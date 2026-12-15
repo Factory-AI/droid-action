@@ -29,7 +29,7 @@ case "$*" in
       skip)
         printf '{\\n  "shouldRunReview": false\\n}' > "$DROID_STATE_FILE" ;;
       fail-after-status)
-        printf '{\\n  "shouldRunReview": false,\\n  "reviewStatus": {\\n    "name": "Droid Review"\\n  }\\n}' > "$DROID_STATE_FILE"
+        printf '{\\n  "shouldRunReview": false,\\n  "reviewStatusName": "Droid Review"\\n}' > "$DROID_STATE_FILE"
         echo "Could not fetch the pull request head" > "$DROID_ERROR_FILE"
         exit 1 ;;
       fail-early)
@@ -38,7 +38,7 @@ case "$*" in
         exit 1 ;;
       crash) exit 3 ;;
       *)
-        printf '{\\n  "shouldRunReview": true,\\n  "reviewStatus": {\\n    "name": "Droid Review"\\n  }\\n}' > "$DROID_STATE_FILE"
+        printf '{\\n  "shouldRunReview": true,\\n  "reviewStatusName": "Droid Review"\\n}' > "$DROID_STATE_FILE"
         printf "export RESOLVED_MODEL='openai-latest-fast'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_SESSION_TAG_VALIDATOR='tag-v'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\n" "\${STUB_BASE-${BASE}}" > "$DROID_RESOLVED_ENV_FILE"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
         echo "diff --git a/app.ts b/app.ts" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
@@ -63,7 +63,8 @@ exit 0
 const DROID_STUB = `#!/usr/bin/env bash
 echo "droid $*" >> "__STUB_DIR__/calls.log"
 /usr/bin/env > "__STUB_DIR__/validator.env"
-echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json" 2>/dev/null
+[ -e "__STUB_DIR__/droid-writes-nothing" ] ||
+  echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json"
 exit 0
 `;
 
@@ -203,6 +204,7 @@ function machine() {
   };
   return {
     run,
+    root,
     checkout,
     runnerTemp,
     factoryDir,
@@ -393,5 +395,47 @@ describe("azure-devops/run-review.sh after (hosted)", () => {
     const run = m.run("after");
     expect(run.status).toBe(0);
     expect(run.entrypoints).toEqual([]);
+  });
+});
+
+describe("azure-devops/run-review.sh fixes (hosted)", () => {
+  it.each([
+    ["review", 0],
+    ["skip", 78],
+  ])(
+    "runs a %s on a clone that holds no credential header",
+    (STUB_RUN, code) => {
+      const m = machine();
+      spawnSync("git", [
+        "-C",
+        m.checkout,
+        "config",
+        "--unset-all",
+        "http.https://dev.azure.com/.extraheader",
+      ]);
+      expect(m.run("before", { STUB_RUN }).status).toBe(code);
+    },
+  );
+
+  it("refuses an unknown part before checking the environment", () => {
+    const m = machine();
+    const run = m.run("befor" as "before", {
+      RUNNER_TEMP: "",
+      AZURE_DEVOPS_PAT: "",
+    });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain(
+      "usage: azure-devops/run-review.sh before|validate|after",
+    );
+  });
+
+  it("never posts validated findings the validator did not write", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(m.validatedFile, "planted by the session");
+    fs.writeFileSync(path.join(m.root, "droid-writes-nothing"), "");
+    expect(m.run("validate").status).toBe(0);
+    expect(fs.existsSync(m.validatedFile)).toBe(false);
+    expect(m.run("after").calls).toContain("post pat=set validated= ");
   });
 });

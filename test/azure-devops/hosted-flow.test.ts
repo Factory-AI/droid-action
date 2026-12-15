@@ -83,6 +83,11 @@ function pullRequest(fx: Fixture, over: Record<string, unknown> = {}) {
     sourceRefName: "refs/heads/feature",
     targetRefName: "refs/heads/main",
     lastMergeSourceCommit: { commitId: fx.source },
+    repository: {
+      id: REPOSITORY_ID,
+      name: "web-app",
+      project: { id: PROJECT_ID, name: "Fabrikam Web" },
+    },
     ...over,
   };
 }
@@ -93,6 +98,7 @@ function hostedAdo(
     pr?: Record<string, unknown>;
     config?: string;
     configItem?: Record<string, unknown>;
+    iteration?: Record<string, unknown>;
   } = {},
 ) {
   const fake = createFakeAdo();
@@ -154,6 +160,7 @@ function hostedAdo(
           sourceRefCommit: { commitId: fx.source },
           targetRefCommit: { commitId: fx.target },
           commonRefCommit: { commitId: fx.common },
+          ...options.iteration,
         },
       ],
     }),
@@ -234,11 +241,8 @@ describe("azure-devops-prepare in hosted mode", () => {
       pullRequestId: 17,
       iterationId: 2,
       headSha: fx.source,
-      reviewStatus: {
-        name: "Droid Review (web)",
-        iterationId: 2,
-        targetUrl: JOB_URL,
-      },
+      repository: "Fabrikam Web/web-app",
+      reviewStatusName: "Droid Review (web)",
     });
     expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
     expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
@@ -264,6 +268,25 @@ describe("azure-devops-prepare in hosted mode", () => {
       .filter((r) => r.method === "POST")
       .map((r) => r.url.split("?")[0]!.split("/").at(-1));
     expect(order).toEqual(["statuses", "threads"]);
+  });
+
+  it("fetches a target branch commit pushed after the clone was made", async () => {
+    const fx = createHostedRepo();
+    write(fx.origin, "later.ts", "pushed after the clone\n");
+    git(fx.origin, "add", ".");
+    git(fx.origin, "commit", "-q", "-m", "main moved again");
+    const later = git(fx.origin, "rev-parse", "HEAD");
+    const fake = hostedAdo(fx, {
+      iteration: {
+        targetRefCommit: { commitId: later },
+        commonRefCommit: undefined,
+      },
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(true);
+    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
+      "+line2 changed",
+    );
   });
 
   it("leaves files review_ignore_paths matches out of the reviewed diff", async () => {
@@ -507,7 +530,7 @@ describe("azure-devops-prepare in Azure Pipelines", () => {
     expect(fs.readFileSync(state.diffPath!, "utf8")).toContain("dist/out.js");
     expect(configReads(fake.requests)).toEqual([]);
     expect(statuses(fake)).toEqual([]);
-    expect(state.reviewStatus).toBeUndefined();
+    expect(state.reviewStatusName).toBeUndefined();
   });
 });
 

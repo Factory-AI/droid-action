@@ -46,13 +46,20 @@ export function isUnexpandedMacro(value: string | undefined | null): boolean {
   return typeof value === "string" && UNEXPANDED_MACRO.test(value.trim());
 }
 
+/** Factory runs the review outside Azure Pipelines. */
+export function isAzureDevopsHosted(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.AZURE_DEVOPS_HOSTED === "true";
+}
+
 export function setupAzureDevopsAuth(
   env: NodeJS.ProcessEnv = process.env,
 ): AzureDevopsAuth {
   const pat = env.AZURE_DEVOPS_PAT?.trim();
   // Factory's hosted runs post as the bot account only; a job token left in
   // the runner's environment must never pick the author.
-  if (env.AZURE_DEVOPS_HOSTED === "true") {
+  if (isAzureDevopsHosted(env)) {
     if (!pat) {
       throw new Error(
         "Missing AZURE_DEVOPS_PAT: hosted Azure DevOps reviews need the bot account's token.",
@@ -118,7 +125,10 @@ export const AZURE_DEVOPS_TOKEN_ENV_VARS = [
 /**
  * Git settings that send the token as a Basic `http.extraheader` through
  * the GIT_CONFIG_* environment, so it never lands on a command line, in the
- * clone's config or in a remote URL. Appends to settings already there.
+ * clone's config or in a remote URL. Appends to settings already there,
+ * after an empty value that drops any header set before it: the caller
+ * may pass the same token as a header, and a request with two
+ * Authorization headers is refused.
  */
 export function gitAuthEnvironment(
   auth: AzureDevopsAuth,
@@ -127,9 +137,11 @@ export function gitAuthEnvironment(
   const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
   const index = Number.isInteger(count) && count > 0 ? count : 0;
   return {
-    GIT_CONFIG_COUNT: String(index + 1),
+    GIT_CONFIG_COUNT: String(index + 2),
     [`GIT_CONFIG_KEY_${index}`]: "http.extraheader",
-    [`GIT_CONFIG_VALUE_${index}`]: `AUTHORIZATION: ${authorizationHeader(auth)}`,
+    [`GIT_CONFIG_VALUE_${index}`]: "",
+    [`GIT_CONFIG_KEY_${index + 1}`]: "http.extraheader",
+    [`GIT_CONFIG_VALUE_${index + 1}`]: `AUTHORIZATION: ${authorizationHeader(auth)}`,
   };
 }
 

@@ -25,7 +25,7 @@ import {
 } from "../core/review/validated/diff";
 import { parseValidatedReview } from "../core/review/validated/parse";
 import { shouldIgnoreReviewPath } from "../core/review/config";
-import { isAzureDevopsHosted } from "../azure-devops/context";
+import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
 export async function run(

@@ -16,6 +16,7 @@ import { AzureDevopsClient } from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   azureDevopsSecretValues,
+  isAzureDevopsHosted,
   setupAzureDevopsAuth,
 } from "../azure-devops/token";
 import {
@@ -29,7 +30,7 @@ import {
   type AzureDevopsPostTarget,
 } from "../azure-devops/operations/post-target";
 import { postReviewStatus } from "../azure-devops/operations/review-status";
-import { isAzureDevopsHosted } from "../azure-devops/context";
+
 import { redactSecrets } from "../utils/redact-credentials";
 import {
   postResultsFilePath,
@@ -51,11 +52,11 @@ export async function run(
   const env = deps.env ?? process.env;
   const state = await readState(env);
   // Set only on hosted runs, once prepare put the status at pending.
-  const reviewStatus = isAzureDevopsHosted(env) ? state?.reviewStatus : null;
+  const statusName = isAzureDevopsHosted(env) ? state?.reviewStatusName : null;
   const hasTrackingThread = Boolean(
     state?.shouldRunReview && state.trackingThreadId && state.trackingCommentId,
   );
-  if (!state || !state.pullRequestId || (!hasTrackingThread && !reviewStatus)) {
+  if (!state || !state.pullRequestId || (!hasTrackingThread && !statusName)) {
     console.log("No tracking thread to update.");
     return null;
   }
@@ -78,14 +79,23 @@ export async function run(
       body = await updateTrackingThread(env, state, target, client, success);
     } catch (error) {
       // The status still has to leave pending.
-      if (!reviewStatus) throw error;
+      if (!statusName) throw error;
       trackingError = error;
     }
   }
-  if (reviewStatus) {
+  if (statusName) {
     const outcome = success ? "succeeded" : "failed";
-    await postReviewStatus(client, target.pullRequestId, reviewStatus, outcome);
-    console.log(`Set pull request status ${reviewStatus.name} to ${outcome}.`);
+    await postReviewStatus(
+      client,
+      target.pullRequestId,
+      {
+        name: statusName,
+        iterationId: state.iterationId,
+        targetUrl: state.buildUrl,
+      },
+      outcome,
+    );
+    console.log(`Set pull request status ${statusName} to ${outcome}.`);
   }
   if (trackingError) throw trackingError;
   return body;

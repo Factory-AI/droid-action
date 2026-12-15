@@ -12,6 +12,7 @@ import {
   writeHostedErrorFile,
   writeState,
 } from "../azure-devops/paths";
+import { isAzureDevopsHosted } from "../azure-devops/token";
 import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 function ensure<T>(value: T | null | undefined, name: string): T {
@@ -52,7 +53,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     // The hosted state file is not the session's to write, and a session
     // that left no candidates failed, as on GitHub.
-    if (env.AZURE_DEVOPS_HOSTED === "true") {
+    if (isAzureDevopsHosted(env)) {
       throw new Error(
         `The review session did not write valid candidates to ${candidatesPath}: ${message}`,
       );

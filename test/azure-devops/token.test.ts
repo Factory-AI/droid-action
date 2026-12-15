@@ -81,16 +81,57 @@ describe("setupAzureDevopsAuth in hosted mode", () => {
 });
 
 describe("gitAuthEnvironment", () => {
-  it("adds the Basic header after git settings already in the environment", () => {
+  it("replaces any header set before it with the Basic header, keeping other settings", () => {
     expect(
       gitAuthEnvironment(
         { kind: "pat", token: "bot" },
         { GIT_CONFIG_COUNT: "1" },
       ),
     ).toEqual({
-      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_COUNT: "3",
       GIT_CONFIG_KEY_1: "http.extraheader",
-      GIT_CONFIG_VALUE_1: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
+      GIT_CONFIG_VALUE_1: "",
+      GIT_CONFIG_KEY_2: "http.extraheader",
+      GIT_CONFIG_VALUE_2: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
     });
+  });
+
+  it("makes git send only its Authorization header when the caller set one too", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen.push(req.headers.get("authorization") ?? "");
+        return new Response("", { status: 401 });
+      },
+    });
+    try {
+      const proc = Bun.spawn(
+        ["git", "ls-remote", `http://127.0.0.1:${server.port}/repo`],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: "/nonexistent",
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "http.extraheader",
+            GIT_CONFIG_VALUE_0: "AUTHORIZATION: Basic caller",
+            ...gitAuthEnvironment(
+              { kind: "pat", token: "bot" },
+              { GIT_CONFIG_COUNT: "1" },
+            ),
+          },
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      );
+      await proc.exited;
+    } finally {
+      server.stop(true);
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    for (const header of seen)
+      expect(header).toBe(`Basic ${Buffer.from(":bot").toString("base64")}`);
   });
 });

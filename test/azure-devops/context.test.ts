@@ -163,9 +163,12 @@ describe("parseAzureDevopsContext in hosted mode", () => {
     });
     expect(ctx.collectionUri).toBe("https://dev.azure.com/acme");
     expect(ctx.repository.id).toBe("repo-1");
-    expect(ctx.pullRequest).toMatchObject({ id: 17, isFork: false });
+    expect(ctx.pullRequest).toMatchObject({
+      id: 17,
+      isFork: false,
+      sourceCommitId: "a".repeat(40),
+    });
     expect(ctx.hosted).toEqual({
-      headSha: "a".repeat(40),
       triggerCommentId: null,
       botId: null,
       statusName: "Droid Review",

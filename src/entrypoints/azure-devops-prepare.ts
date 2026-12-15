@@ -52,6 +52,7 @@ import {
 import {
   checkoutDetached,
   diffCommits,
+  fetchMissingCommit,
   fetchPullRequestHead,
 } from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
@@ -147,7 +148,7 @@ export async function run(
 ): Promise<AzureDevopsPrepareState> {
   const env = deps.env ?? process.env;
   const ctx = parseAzureDevopsContext(env);
-  const repository = `${ctx.project.name}/${ctx.repository.name}`;
+  let repository = `${ctx.project.name}/${ctx.repository.name}`;
 
   let state: AzureDevopsPrepareState = {
     shouldRunReview: false,
@@ -218,6 +219,11 @@ export async function run(
   const hosted = ctx.hosted;
   let reviewUx: ReviewUxConfig | null = null;
   if (hosted) {
+    // The hosted variables name the project and repository by id only.
+    if (pr.repository?.project) {
+      repository = `${pr.repository.project.name}/${pr.repository.name}`;
+      state = { ...state, repository };
+    }
     // Read before the draft check, which the file's review_drafts decides.
     reviewUx = await loadAzureDevopsReviewConfig(client, pr, env);
     const reason = automaticReviewSkipReason({
@@ -246,8 +252,9 @@ export async function run(
     diff: string;
   } | null = null;
   if (hosted && reviewUx) {
+    const headSha = ctx.pullRequest!.sourceCommitId!;
     const current = pr.lastMergeSourceCommit?.commitId?.toLowerCase();
-    if (current && current !== hosted.headSha) {
+    if (current && current !== headSha) {
       return skip(
         `pull request head moved on to ${current}; a newer run reviews it`,
       );
@@ -263,14 +270,16 @@ export async function run(
     }
     const iteration = selectIteration(
       await client.listIterations(pullRequestId),
-      hosted.headSha,
+      headSha,
     );
     const git =
       deps.git ??
       createGitRunner(process.cwd(), { env: gitAuthEnvironment(auth, env) });
-    await fetchPullRequestHead(git, pullRequestId, hosted.headSha, {
-      sleep: deps.sleep,
-    });
+    await fetchPullRequestHead(git, pullRequestId, headSha, deps.sleep);
+    fetchMissingCommit(
+      git,
+      (iteration.commonRefCommit ?? iteration.targetRefCommit).commitId,
+    );
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);
     const config = reviewUx;
@@ -287,14 +296,23 @@ export async function run(
       return skip("all changed files are excluded by review_ignore_paths");
     }
     hostedReview = { git, iteration, range, diff: files.diff };
-    const reviewStatus = {
-      name: hosted.statusName,
-      iterationId: iteration.id,
-      targetUrl: ctx.build.url,
-    };
-    await postReviewStatus(client, pullRequestId, reviewStatus, "pending");
+    await postReviewStatus(
+      client,
+      pullRequestId,
+      {
+        name: hosted.statusName,
+        iterationId: iteration.id,
+        targetUrl: ctx.build.url,
+      },
+      "pending",
+    );
     // Saved at once, so a failure from here on ends the status as failed.
-    state = { ...state, reviewConfig: reviewUx, reviewStatus };
+    state = {
+      ...state,
+      iterationId: iteration.id,
+      reviewConfig: reviewUx,
+      reviewStatusName: hosted.statusName,
+    };
     await writeState(state, env);
   }
 

@@ -1,5 +1,6 @@
 import { FULL_COMMIT_SHA } from "../utils/git";
-import { isUnexpandedMacro } from "./token";
+import { DEFAULT_REVIEW_CHECK_NAME } from "../core/review/config";
+import { isAzureDevopsHosted, isUnexpandedMacro } from "./token";
 import {
   detectHosting,
   normalizeCollectionUri,
@@ -58,22 +59,12 @@ export type ParsedAzureDevopsContext = {
 };
 
 export type HostedAzureDevopsSettings = {
-  /** The pull request head the event was sent for. */
-  headSha: string;
   /** The `@droid review` comment that started a manual run, if any. */
   triggerCommentId: string | null;
   /** The identity id the bot token must act as, when the caller names one. */
   botId: string | null;
   statusName: string;
 };
-
-export const DEFAULT_REVIEW_STATUS_NAME = "Droid Review";
-
-export function isAzureDevopsHosted(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return env.AZURE_DEVOPS_HOSTED === "true";
-}
 
 function optional(env: NodeJS.ProcessEnv, name: string): string | null {
   const value = env[name]?.trim();
@@ -169,11 +160,10 @@ function parseHostedContext(env: NodeJS.ProcessEnv): ParsedAzureDevopsContext {
     },
     user: { name: null, email: null },
     hosted: {
-      headSha,
       triggerCommentId: optional(env, "DROID_TRIGGER_COMMENT_ID"),
       botId: optional(env, "DROID_BOT_LOGIN"),
       statusName:
-        optional(env, "REVIEW_STATUS_NAME") ?? DEFAULT_REVIEW_STATUS_NAME,
+        optional(env, "REVIEW_STATUS_NAME") ?? DEFAULT_REVIEW_CHECK_NAME,
     },
     inputs: parseInputs(env),
   };
