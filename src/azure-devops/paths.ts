@@ -1,6 +1,9 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
+import type { ReviewUxConfig } from "../core/review/config";
+import { redactSecrets } from "../utils/redact-credentials";
+import { azureDevopsSecretValues } from "./token";
 
 /**
  * Files shared by the Azure DevOps review steps. Each step is its own
@@ -103,6 +106,14 @@ export type AzureDevopsPrepareState = {
   reviewGuidelines?: StoredReviewGuidelines | null;
   /** Set when Pass 1 left no usable candidates, so Pass 2 never really ran. */
   validatorSkippedReason?: string;
+  /** Hosted runs: the resolved `.factory/review.yaml` settings. */
+  reviewConfig?: ReviewUxConfig | null;
+  /** Hosted runs: the pull request status prepare set to pending. */
+  reviewStatus?: {
+    name: string;
+    iterationId: number;
+    targetUrl: string | null;
+  } | null;
 };
 
 export async function writeState(
@@ -112,6 +123,24 @@ export async function writeState(
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+}
+
+/**
+ * Hosted runs report why a step failed through the file DROID_ERROR_FILE
+ * names, which the final step shows on the tracking thread.
+ */
+export async function writeHostedErrorFile(
+  error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (env.AZURE_DEVOPS_HOSTED !== "true" || !env.DROID_ERROR_FILE) return;
+  const message = error instanceof Error ? error.message : String(error);
+  await fs
+    .writeFile(
+      env.DROID_ERROR_FILE,
+      `${redactSecrets(message, azureDevopsSecretValues(env))}\n`,
+    )
+    .catch(() => {});
 }
 
 export async function readState(

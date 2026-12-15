@@ -7,7 +7,11 @@
 
 import * as fs from "fs/promises";
 import { generateAzureDevopsValidatorPrompt } from "../azure-devops/prompts";
-import { readState, writeState } from "../azure-devops/paths";
+import {
+  readState,
+  writeHostedErrorFile,
+  writeState,
+} from "../azure-devops/paths";
 import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 function ensure<T>(value: T | null | undefined, name: string): T {
@@ -46,6 +50,13 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     console.log(`Pass 1 produced ${parsed.comments.length} candidates`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // The hosted state file is not the session's to write, and a session
+    // that left no candidates failed, as on GitHub.
+    if (env.AZURE_DEVOPS_HOSTED === "true") {
+      throw new Error(
+        `The review session did not write valid candidates to ${candidatesPath}: ${message}`,
+      );
+    }
     console.error(`Pass 1 candidates JSON is invalid or missing: ${message}`);
     await fs.writeFile(
       promptPath,
@@ -75,8 +86,9 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  run().catch(async (error) => {
     console.error("azure-devops-prepare-validator failed:", error);
+    await writeHostedErrorFile(error);
     process.exit(1);
   });
 }

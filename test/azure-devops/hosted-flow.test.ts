@@ -1,0 +1,682 @@
+import { afterAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { run as prepare } from "../../src/entrypoints/azure-devops-prepare";
+import { run as prepareValidator } from "../../src/entrypoints/azure-devops-prepare-validator";
+import { run as postReview } from "../../src/entrypoints/azure-devops-post-review";
+import { run as updateTracking } from "../../src/entrypoints/azure-devops-update-comment-link";
+import type { AzureDevopsPrepareState } from "../../src/azure-devops/paths";
+import { createGitRunner } from "../../src/utils/git";
+import {
+  SERVICES_ENV,
+  createFakeAdo,
+  git,
+  json,
+  tempDir,
+  type RecordedRequest,
+} from "./helpers";
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const PROJECT_ID = "6ce954b1-ce1f-45d1-b94d-e6bf2464ba2c";
+const REPOSITORY_ID = "3411ebc1-d5aa-464f-9615-0b527bc66719";
+const PR_PATH = `/${PROJECT_ID}/_apis/git/repositories/${REPOSITORY_ID}/pullRequests/17`;
+const BOT_ID = "9a3f0c2e-0000-4000-8000-00000000d01d";
+const JOB_URL = "https://app.factory.ai/automations/a1";
+
+function write(dir: string, file: string, content: string) {
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, file), content);
+}
+
+/**
+ * The target repository as Azure Repos serves it, and Factory's clone of it.
+ * The pull request's commits are reachable only through refs/pull/17/merge,
+ * as a fork's are, so the clone does not have them.
+ */
+function createHostedRepo() {
+  const origin = tempDir("ado-origin-");
+  dirs.push(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "config", "user.email", "test@example.com");
+  git(origin, "config", "user.name", "Test");
+  write(origin, "app.ts", "line1\nline2\nline3\n");
+  git(origin, "add", ".");
+  git(origin, "commit", "-q", "-m", "base");
+  const common = git(origin, "rev-parse", "HEAD");
+  git(origin, "checkout", "-q", "-b", "feature");
+  write(origin, "app.ts", "line1\nline2 changed\nline3\n");
+  // Left out by the default review_ignore_paths.
+  write(origin, "dist/out.js", "bundle\n");
+  git(origin, "add", "-A");
+  git(origin, "commit", "-q", "-m", "feature");
+  const source = git(origin, "rev-parse", "HEAD");
+  git(origin, "checkout", "-q", "main");
+  write(origin, "main-only.ts", "target change\n");
+  git(origin, "add", ".");
+  git(origin, "commit", "-q", "-m", "main moved");
+  const target = git(origin, "rev-parse", "HEAD");
+  git(origin, "checkout", "-q", "-b", "merge");
+  git(origin, "merge", "-q", "--no-ff", "-m", "merge", "feature");
+  git(origin, "update-ref", "refs/pull/17/merge", "HEAD");
+  git(origin, "checkout", "-q", "main");
+  git(origin, "branch", "-q", "-D", "merge", "feature");
+
+  const clone = tempDir("ado-clone-");
+  dirs.push(clone);
+  git(clone, "clone", "-q", origin, ".");
+  return { origin, clone, common, source, target };
+}
+
+type Fixture = ReturnType<typeof createHostedRepo>;
+
+function pullRequest(fx: Fixture, over: Record<string, unknown> = {}) {
+  return {
+    pullRequestId: 17,
+    status: "active",
+    isDraft: false,
+    title: "Change line2",
+    description: "",
+    sourceRefName: "refs/heads/feature",
+    targetRefName: "refs/heads/main",
+    lastMergeSourceCommit: { commitId: fx.source },
+    ...over,
+  };
+}
+
+function hostedAdo(
+  fx: Fixture,
+  options: {
+    pr?: Record<string, unknown>;
+    config?: string;
+    configItem?: Record<string, unknown>;
+  } = {},
+) {
+  const fake = createFakeAdo();
+  fake.on("GET", PR_PATH, () => json(pullRequest(fx, options.pr)));
+  fake.on("GET", "/refs", (_req, url) => {
+    expect(url.searchParams.get("filter")).toBe("heads/main");
+    return json({
+      value: [
+        { name: "refs/heads/main-old", objectId: fx.common },
+        { name: "refs/heads/main", objectId: fx.target },
+      ],
+    });
+  });
+  fake.on("GET", "/items", (_req, url) => {
+    const isConfig =
+      url.searchParams.get("path") === "/.factory/review.yaml" &&
+      url.searchParams.get("versionDescriptor.versionType") === "commit";
+    if (isConfig) {
+      expect(url.searchParams.get("versionDescriptor.version")).toBe(fx.target);
+      if (options.configItem) return json(options.configItem);
+      if (options.config !== undefined) {
+        return json({ gitObjectType: "blob", content: options.config });
+      }
+    }
+    return json({ message: "not found" }, 404);
+  });
+  fake.on("GET", "/contoso/_apis/connectionData", () =>
+    json({ authenticatedUser: { id: BOT_ID } }),
+  );
+  fake.on("GET", `${PR_PATH}/threads`, () => json({ value: [], count: 0 }));
+  const created = new Map<number, object>();
+  fake.on("POST", `${PR_PATH}/threads`, (req) => {
+    const sent = req.body as { comments: object[] };
+    const id = 51 + created.size;
+    const thread = {
+      ...sent,
+      id,
+      comments: sent.comments.map((c, i) => ({
+        ...c,
+        id: i + 1,
+        author: { id: BOT_ID },
+      })),
+    };
+    created.set(id, thread);
+    return json(thread);
+  });
+  fake.on("GET", /\/threads\/\d+$/, (_req, url) => {
+    const thread = created.get(Number(url.pathname.split("/").at(-1)));
+    return thread ? json(thread) : json({ message: "not found" }, 404);
+  });
+  fake.on("PATCH", /\/threads\/\d+\/comments\/1$/, (req) =>
+    json({ id: 1, ...(req.body as object) }),
+  );
+  fake.on("GET", `${PR_PATH}/iterations`, () =>
+    json({
+      value: [
+        {
+          id: 2,
+          sourceRefCommit: { commitId: fx.source },
+          targetRefCommit: { commitId: fx.target },
+          commonRefCommit: { commitId: fx.common },
+        },
+      ],
+    }),
+  );
+  fake.on("GET", `${PR_PATH}/iterations/2/changes`, () =>
+    json({
+      changeEntries: [
+        { changeTrackingId: 7, item: { path: "/app.ts" }, changeType: "edit" },
+        {
+          changeTrackingId: 8,
+          item: { path: "/dist/out.js" },
+          changeType: "add",
+        },
+      ],
+    }),
+  );
+  fake.on("POST", `${PR_PATH}/statuses`, () => json({ id: 1 }));
+  return fake;
+}
+
+function hostedEnv(fx: Fixture, extra: Record<string, string> = {}) {
+  const prompts = tempDir("ado-hosted-prompts-");
+  dirs.push(prompts);
+  return {
+    // Pipelines variables a runner could leak; hosted runs never read them.
+    ...SERVICES_ENV,
+    BUILD_REASON: "Manual",
+    SYSTEM_PULLREQUEST_ISFORK: "True",
+    SYSTEM_PULLREQUEST_PULLREQUESTID: "99",
+    AZURE_DEVOPS_HOSTED: "true",
+    AZURE_DEVOPS_ORG_URL: "https://dev.azure.com/contoso/",
+    AZURE_DEVOPS_PROJECT_ID: PROJECT_ID,
+    AZURE_DEVOPS_REPOSITORY_ID: REPOSITORY_ID,
+    AZURE_DEVOPS_PR_ID: "17",
+    AZURE_DEVOPS_HEAD_SHA: fx.source,
+    AZURE_DEVOPS_RUN_ID: "run-1",
+    AZURE_DEVOPS_PAT: "bot-pat",
+    REVIEW_JOB_URL: JOB_URL,
+    DROID_PROMPT_FILE: path.join(prompts, "droid-prompt.txt"),
+    ...extra,
+  } as NodeJS.ProcessEnv;
+}
+
+function deps(
+  fx: Fixture,
+  env: NodeJS.ProcessEnv,
+  fake: ReturnType<typeof createFakeAdo>,
+  models: Array<{ model?: string }> = [],
+) {
+  return {
+    env,
+    fetch: fake.fetch,
+    git: createGitRunner(fx.clone),
+    resolveModel: async (cfg: { model?: string; reasoningEffort?: string }) => {
+      models.push(cfg);
+      return cfg;
+    },
+    sleep: async () => {},
+  };
+}
+
+const posts = (fake: ReturnType<typeof createFakeAdo>, suffix: string) =>
+  fake.requests.filter((r) => r.method === "POST" && r.url.includes(suffix));
+const statuses = (fake: ReturnType<typeof createFakeAdo>) =>
+  posts(fake, "/statuses").map((r) => r.body as Record<string, any>);
+const configReads = (requests: RecordedRequest[]) =>
+  requests.filter((r) => r.url.includes("review.yaml"));
+
+describe("azure-devops-prepare in hosted mode", () => {
+  it("reviews the pull request the hosted variables name, ignoring Pipelines variables", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx, { REVIEW_STATUS_NAME: "Droid Review (web)" });
+    const state = await prepare(deps(fx, env, fake));
+
+    expect(state).toMatchObject({
+      shouldRunReview: true,
+      pullRequestId: 17,
+      iterationId: 2,
+      headSha: fx.source,
+      reviewStatus: {
+        name: "Droid Review (web)",
+        iterationId: 2,
+        targetUrl: JOB_URL,
+      },
+    });
+    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
+    expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
+      fx.source,
+    );
+    // The bot's PAT, never the job token Pipelines variables would supply.
+    for (const request of fake.requests) {
+      expect(request.headers.Authorization).toBe(
+        `Basic ${Buffer.from(":bot-pat").toString("base64")}`,
+      );
+    }
+    const status = posts(fake, "/statuses")[0]!;
+    expect(status.url).toContain("api-version=6.0-preview.1");
+    expect(status.body).toEqual({
+      state: "pending",
+      description: "Droid is reviewing this pull request.",
+      targetUrl: JOB_URL,
+      context: { genre: "factory", name: "Droid Review (web)" },
+      iterationId: 2,
+    });
+    // The status is pending before the tracking thread is opened.
+    const order = fake.requests
+      .filter((r) => r.method === "POST")
+      .map((r) => r.url.split("?")[0]!.split("/").at(-1));
+    expect(order).toEqual(["statuses", "threads"]);
+  });
+
+  it("leaves files review_ignore_paths matches out of the reviewed diff", async () => {
+    const fx = createHostedRepo();
+    const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
+    const diff = fs.readFileSync(state.diffPath!, "utf8");
+    expect(diff).toContain("+line2 changed");
+    expect(diff).not.toContain("dist/out.js");
+    expect(state.reviewConfig?.review_ignore_paths).toContain("**/dist/**");
+  });
+
+  it("skips with GitLab's reason when every changed file is ignored, before any status", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      config: 'review_ignore_paths: ["**/*.ts", "dist/**"]\n',
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toBe(
+      "all changed files are excluded by review_ignore_paths",
+    );
+    expect(statuses(fake)).toEqual([]);
+    expect(posts(fake, "/threads")).toEqual([]);
+  });
+
+  it("skips an automatic run on a draft after reading the target branch's config, posting nothing", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { pr: { isDraft: true } });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toBe("draft PR. Comment @droid review to run anyway.");
+    expect(configReads(fake.requests)).toHaveLength(1);
+    expect(fake.requests.every((r) => r.method === "GET")).toBe(true);
+  });
+
+  it("reviews a draft when the target branch's review_drafts is true", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      pr: { isDraft: true },
+      config: "review_drafts: true\n",
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(true);
+  });
+
+  it("reviews a draft on an @droid review run", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { pr: { isDraft: true } });
+    const env = hostedEnv(fx, { DROID_TRIGGER_COMMENT_ID: "12" });
+    expect((await prepare(deps(fx, env, fake))).shouldRunReview).toBe(true);
+  });
+
+  it("never reads review_drafts from the clone, which holds the change under review", async () => {
+    const fx = createHostedRepo();
+    write(fx.clone, ".factory/review.yaml", "review_drafts: true\n");
+    const fake = hostedAdo(fx, { pr: { isDraft: true } });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.reason).toBe("draft PR. Comment @droid review to run anyway.");
+  });
+
+  it("runs an @droid review run when AUTOMATIC_REVIEW is false, and skips an automatic one", async () => {
+    const fx = createHostedRepo();
+    const manual = hostedAdo(fx);
+    const reviewed = await prepare(
+      deps(
+        fx,
+        hostedEnv(fx, {
+          AUTOMATIC_REVIEW: "false",
+          DROID_TRIGGER_COMMENT_ID: "12",
+        }),
+        manual,
+      ),
+    );
+    expect(reviewed.shouldRunReview).toBe(true);
+
+    const automatic = hostedAdo(fx);
+    const skipped = await prepare(
+      deps(fx, hostedEnv(fx, { AUTOMATIC_REVIEW: "false" }), automatic),
+    );
+    expect(skipped.reason).toBe("automatic-review-disabled");
+    expect(automatic.requests).toEqual([]);
+  });
+
+  it("skips a head the pull request has moved on from, before fetching or setting a status", async () => {
+    const fx = createHostedRepo();
+    const newer = "c".repeat(40);
+    const fake = hostedAdo(fx, {
+      pr: { lastMergeSourceCommit: { commitId: newer } },
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toContain(`moved on to ${newer}`);
+    expect(statuses(fake)).toEqual([]);
+    expect(git(fx.clone, "for-each-ref", "refs/droid-review/").trim()).toBe("");
+  });
+
+  it("fails without a status when the head cannot be fetched", async () => {
+    const fx = createHostedRepo();
+    const missing = "d".repeat(40);
+    const fake = hostedAdo(fx, {
+      pr: { lastMergeSourceCommit: { commitId: missing } },
+    });
+    fake.on("GET", `${PR_PATH}/iterations`, () => json({ value: [] }));
+    const env = hostedEnv(fx, { AZURE_DEVOPS_HEAD_SHA: missing });
+    let waits = 0;
+    await expect(
+      prepare({
+        ...deps(fx, env, fake),
+        sleep: async () => {
+          waits++;
+        },
+        // Iterations for the missing head: the fetch is what fails.
+        fetch: (url, init) =>
+          url.includes("/iterations")
+            ? Promise.resolve(
+                json({
+                  value: [
+                    {
+                      id: 3,
+                      sourceRefCommit: { commitId: missing },
+                      targetRefCommit: { commitId: fx.target },
+                    },
+                  ],
+                }),
+              )
+            : fake.fetch(url, init),
+      }),
+    ).rejects.toThrow(`Could not fetch pull request head ${missing}`);
+    expect(waits).toBe(3);
+    expect(statuses(fake)).toEqual([]);
+  });
+
+  it("refuses a bot token that is not DROID_BOT_LOGIN's identity, before any status", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx, {
+      DROID_BOT_LOGIN: "11111111-2222-4333-8444-555555555555",
+    });
+    await expect(prepare(deps(fx, env, fake))).rejects.toThrow(
+      "DROID_BOT_LOGIN is 11111111-2222-4333-8444-555555555555",
+    );
+    expect(statuses(fake)).toEqual([]);
+
+    const same = hostedAdo(fx);
+    const ok = hostedEnv(fx, { DROID_BOT_LOGIN: BOT_ID.toUpperCase() });
+    expect((await prepare(deps(fx, ok, same))).shouldRunReview).toBe(true);
+  });
+
+  it("lets non-empty settings win over the file, and the file over defaults", async () => {
+    const fx = createHostedRepo();
+    const fromFile: Array<{ model?: string }> = [];
+    const shallow = await prepare(
+      deps(
+        fx,
+        hostedEnv(fx),
+        hostedAdo(fx, {
+          config: "review_depth: shallow\nautomatic_security_review: true\n",
+        }),
+        fromFile,
+      ),
+    );
+    expect(shallow.securityReviewEnabled).toBe(true);
+    const fromSettings: Array<{ model?: string }> = [];
+    const deep = await prepare(
+      deps(
+        fx,
+        hostedEnv(fx, {
+          REVIEW_DEPTH: "deep",
+          AUTOMATIC_SECURITY_REVIEW: "false",
+        }),
+        hostedAdo(fx, {
+          config: "review_depth: shallow\nautomatic_security_review: true\n",
+        }),
+        fromSettings,
+      ),
+    );
+    expect(deep.securityReviewEnabled).toBe(false);
+    const defaults: Array<{ model?: string }> = [];
+    await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx), defaults));
+    expect(fromFile[0]!.model).not.toBe(defaults[0]!.model);
+    expect(fromSettings[0]).toEqual(defaults[0]!);
+  });
+
+  it.each([
+    ["invalid", { config: "review_depth: [" }, "is not valid YAML"],
+    [
+      "unknown",
+      { config: "no_such_setting: 1\n" },
+      "unknown configuration setting",
+    ],
+    [
+      "oversized",
+      { config: `# ${"x".repeat(64 * 1024)}\n` },
+      "file exceeds 64 KiB",
+    ],
+    [
+      "symlinked",
+      { configItem: { gitObjectType: "blob", isSymLink: true, content: "x" } },
+      "not a symlink or submodule",
+    ],
+    [
+      "submodule",
+      { configItem: { gitObjectType: "commit" } },
+      "not a symlink or submodule",
+    ],
+  ])(
+    "fails the run on an %s config file, before any status",
+    async (_name, options, message) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx, options);
+      await expect(prepare(deps(fx, hostedEnv(fx), fake))).rejects.toThrow(
+        message,
+      );
+      expect(statuses(fake)).toEqual([]);
+    },
+  );
+});
+
+describe("azure-devops-prepare in Azure Pipelines", () => {
+  it("reads no config file and reviews every changed file, as before", async () => {
+    const fx = createHostedRepo();
+    git(fx.origin, "checkout", "-q", "refs/pull/17/merge");
+    const fake = hostedAdo(fx);
+    const prompts = tempDir("ado-ci-prompts-");
+    dirs.push(prompts);
+    const env = {
+      ...SERVICES_ENV,
+      SYSTEM_PULLREQUEST_SOURCECOMMITID: fx.source,
+      BUILD_SOURCESDIRECTORY: fx.origin,
+      DROID_PROMPT_FILE: path.join(prompts, "droid-prompt.txt"),
+      DROID_TRIGGER_COMMENT_ID: "12",
+      REVIEW_STATUS_NAME: "Droid Review",
+    } as NodeJS.ProcessEnv;
+    const state = await prepare({
+      env,
+      fetch: fake.fetch,
+      resolveModel: async (cfg) => cfg,
+      setupSettings: async () => {},
+    });
+    expect(state.shouldRunReview).toBe(true);
+    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain("dist/out.js");
+    expect(configReads(fake.requests)).toEqual([]);
+    expect(statuses(fake)).toEqual([]);
+    expect(state.reviewStatus).toBeUndefined();
+  });
+});
+
+const VALIDATED = (fx: Fixture) =>
+  JSON.stringify({
+    meta: { headSha: fx.source },
+    results: [
+      {
+        status: "approved",
+        comment: { path: "app.ts", line: 2, side: "RIGHT", body: "[P1] Bad" },
+      },
+      {
+        status: "approved",
+        comment: {
+          path: "dist/out.js",
+          line: 1,
+          side: "RIGHT",
+          body: "[P1] Built",
+        },
+      },
+    ],
+  });
+
+describe("azure-devops-post-review in hosted mode", () => {
+  it("drops findings on ignored paths and reads the copies the env names", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    // What the session wrote, which after must not read directly.
+    fs.writeFileSync(state.validatedPath!, "not json");
+    const copy = path.join(tempDir("ado-after-"), "review_validated.json");
+    dirs.push(path.dirname(copy));
+    fs.writeFileSync(copy, VALIDATED(fx));
+
+    fake.requests.length = 0;
+    const results = await postReview({
+      env: { ...env, REVIEW_VALIDATED_PATH: copy },
+      fetch: fake.fetch,
+    });
+    expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
+    const bodies = posts(fake, "/threads").map(
+      (r) => (r.body as any).threadContext?.filePath,
+    );
+    expect(bodies).toEqual(["/app.ts"]);
+  });
+
+  it("posts findings on every path in Azure Pipelines", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    const { AZURE_DEVOPS_HOSTED: _, ...ciEnv } = env;
+    Object.assign(ciEnv, {
+      SYSTEM_PULLREQUEST_PULLREQUESTID: "17",
+      BUILD_REPOSITORY_ID: REPOSITORY_ID,
+    });
+    fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+    // A CI state file never carries the resolved config.
+    expect(state.reviewConfig).not.toBeNull();
+    fake.requests.length = 0;
+    const results = await postReview({ env: ciEnv, fetch: fake.fetch });
+    expect(results).toMatchObject({ approved: 2, skipped: 0, failed: 0 });
+    expect(results!.posted + results!.fallbackPosted).toBe(2);
+  });
+});
+
+describe("azure-devops-prepare-validator in hosted mode", () => {
+  it("fails instead of writing the state file when the session left no candidates", async () => {
+    const fx = createHostedRepo();
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
+    const before = fs.readFileSync(
+      path.join(path.dirname(env.DROID_PROMPT_FILE!), ".droid-state.json"),
+      "utf8",
+    );
+    await expect(prepareValidator(env)).rejects.toThrow(
+      `did not write valid candidates to ${state.candidatesPath}`,
+    );
+    expect(
+      fs.readFileSync(
+        path.join(path.dirname(env.DROID_PROMPT_FILE!), ".droid-state.json"),
+        "utf8",
+      ),
+    ).toBe(before);
+  });
+});
+
+describe("azure-devops-update-comment-link in hosted mode", () => {
+  it.each([
+    ["true", "succeeded", "Droid finished reviewing this pull request."],
+    ["false", "failed", "Droid could not finish reviewing this pull request."],
+  ])(
+    "with DROID_SUCCESS=%s sets the status to %s",
+    async (success, state, description) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx, { REVIEW_STATUS_NAME: "Droid Review (web)" });
+      await prepare(deps(fx, env, fake));
+      fake.requests.length = 0;
+      await updateTracking({
+        env: { ...env, DROID_SUCCESS: success },
+        fetch: fake.fetch,
+      });
+      expect(statuses(fake)).toEqual([
+        {
+          state,
+          description,
+          targetUrl: JOB_URL,
+          context: { genre: "factory", name: "Droid Review (web)" },
+          iterationId: 2,
+        },
+      ]);
+      expect(fake.requests.some((r) => r.method === "PATCH")).toBe(true);
+    },
+  );
+
+  it("fails the status a before that failed after setting it left pending", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    const stateFile = path.join(
+      path.dirname(env.DROID_PROMPT_FILE!),
+      ".droid-state.json",
+    );
+    const state = JSON.parse(
+      fs.readFileSync(stateFile, "utf8"),
+    ) as AzureDevopsPrepareState;
+    // As saved right after the pending status, before the tracking thread.
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        ...state,
+        shouldRunReview: false,
+        trackingThreadId: null,
+        trackingCommentId: null,
+      }),
+    );
+    fake.requests.length = 0;
+    await updateTracking({
+      env: { ...env, DROID_SUCCESS: "false" },
+      fetch: fake.fetch,
+    });
+    expect(statuses(fake).map((s) => s.state)).toEqual(["failed"]);
+    expect(posts(fake, "/threads")).toEqual([]);
+  });
+
+  it("still sets the status when the tracking thread cannot be updated", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.on("GET", "/contoso/_apis/connectionData", () =>
+      json({ message: "down" }, 500),
+    );
+    const failing = createFakeAdo();
+    failing.on("GET", /\/threads/, () => json({ message: "down" }, 400));
+    failing.on("GET", "/contoso/_apis/connectionData", () =>
+      json({ authenticatedUser: { id: BOT_ID } }),
+    );
+    failing.on("PATCH", /comments/, () => json({ message: "down" }, 400));
+    failing.on("POST", `${PR_PATH}/threads`, () =>
+      json({ message: "down" }, 400),
+    );
+    failing.on("POST", `${PR_PATH}/statuses`, () => json({ id: 2 }));
+    await expect(
+      updateTracking({ env, fetch: failing.fetch }),
+    ).rejects.toThrow();
+    expect(statuses(failing).map((s) => s.state)).toEqual(["succeeded"]);
+  });
+});

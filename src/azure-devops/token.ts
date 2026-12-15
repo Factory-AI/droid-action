@@ -50,6 +50,16 @@ export function setupAzureDevopsAuth(
   env: NodeJS.ProcessEnv = process.env,
 ): AzureDevopsAuth {
   const pat = env.AZURE_DEVOPS_PAT?.trim();
+  // Factory's hosted runs post as the bot account only; a job token left in
+  // the runner's environment must never pick the author.
+  if (env.AZURE_DEVOPS_HOSTED === "true") {
+    if (!pat) {
+      throw new Error(
+        "Missing AZURE_DEVOPS_PAT: hosted Azure DevOps reviews need the bot account's token.",
+      );
+    }
+    return { kind: "pat", token: pat };
+  }
   // The shipped pipeline always maps AZURE_DEVOPS_PAT, so an unexpanded
   // macro just means the optional variable was never defined.
   if (pat && !isUnexpandedMacro(pat)) {
@@ -104,6 +114,24 @@ export const AZURE_DEVOPS_TOKEN_ENV_VARS = [
   "AZURE_DEVOPS_PAT",
   "AZURE_DEVOPS_EXT_PAT",
 ] as const;
+
+/**
+ * Git settings that send the token as a Basic `http.extraheader` through
+ * the GIT_CONFIG_* environment, so it never lands on a command line, in the
+ * clone's config or in a remote URL. Appends to settings already there.
+ */
+export function gitAuthEnvironment(
+  auth: AzureDevopsAuth,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
+  const index = Number.isInteger(count) && count > 0 ? count : 0;
+  return {
+    GIT_CONFIG_COUNT: String(index + 1),
+    [`GIT_CONFIG_KEY_${index}`]: "http.extraheader",
+    [`GIT_CONFIG_VALUE_${index}`]: `AUTHORIZATION: ${authorizationHeader(auth)}`,
+  };
+}
 
 export function withoutAzureDevopsTokens(
   env: NodeJS.ProcessEnv,

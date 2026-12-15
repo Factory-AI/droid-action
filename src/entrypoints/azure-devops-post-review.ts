@@ -24,6 +24,8 @@ import {
   type FileLineIndex,
 } from "../core/review/validated/diff";
 import { parseValidatedReview } from "../core/review/validated/parse";
+import { shouldIgnoreReviewPath } from "../core/review/config";
+import { isAzureDevopsHosted } from "../azure-devops/context";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
 export async function run(
@@ -60,7 +62,15 @@ export async function run(
     );
   }
 
-  const validatedPath = state.validatedPath ?? validatedFilePath(env);
+  // A hosted after reads copies of what the session wrote, never the
+  // session's own files, which the env names.
+  const hosted = isAzureDevopsHosted(env);
+  const validatedPath = hosted
+    ? validatedFilePath(env)
+    : (state.validatedPath ?? validatedFilePath(env));
+  const diffPath = hosted
+    ? (env.REVIEW_DIFF_PATH ?? state.diffPath)
+    : state.diffPath;
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -86,11 +96,9 @@ export async function run(
   });
 
   let diffIndex: Map<string, FileLineIndex> | null = null;
-  if (state.diffPath) {
+  if (diffPath) {
     try {
-      diffIndex = buildUnifiedDiffIndex(
-        await fs.readFile(state.diffPath, "utf8"),
-      );
+      diffIndex = buildUnifiedDiffIndex(await fs.readFile(diffPath, "utf8"));
     } catch (error) {
       console.warn(
         "Could not read the PR diff; posting without a line index:",
@@ -99,8 +107,21 @@ export async function run(
     }
   }
 
+  const reviewConfig = hosted ? state.reviewConfig : null;
+  const comments = reviewConfig
+    ? parsed.approved.filter(
+        (comment) => !shouldIgnoreReviewPath(comment.path, reviewConfig),
+      )
+    : parsed.approved;
+  const ignored = parsed.approved.length - comments.length;
+  if (ignored) {
+    console.log(
+      `Dropped ${ignored} finding(s) on paths review_ignore_paths matches.`,
+    );
+  }
+
   let changes: AdoIterationChange[] = [];
-  if (parsed.approved.length > 0) {
+  if (comments.length > 0) {
     try {
       changes = await client.listIterationChanges(pullRequestId, iterationId);
     } catch (error) {
@@ -119,7 +140,7 @@ export async function run(
     iterationId,
     changes,
     diffIndex,
-    comments: parsed.approved,
+    comments,
   });
 
   const results: ReviewPostResults = {
@@ -128,7 +149,7 @@ export async function run(
     approved: parsed.approvedCount,
     rejected: parsed.rejectedCount,
     failed: result.failures.length,
-    skipped: parsed.skipped.length,
+    skipped: parsed.skipped.length + ignored,
     summaryBody: parsed.summaryBody,
     failures: result.failures,
   };
@@ -136,17 +157,17 @@ export async function run(
   await fs.mkdir(path.dirname(resultsPath), { recursive: true });
   await fs.writeFile(resultsPath, JSON.stringify(results, null, 2));
   console.log(
-    `Posted ${results.posted}/${parsed.approved.length} inline threads ` +
+    `Posted ${results.posted}/${comments.length} inline threads ` +
       `(${results.fallbackPosted} as general comments) on PR !${pullRequestId}.`,
   );
 
   if (
-    parsed.approved.length > 0 &&
+    comments.length > 0 &&
     results.posted === 0 &&
     results.fallbackPosted === 0
   ) {
     throw new Error(
-      `azure-devops-post-review: all ${parsed.approved.length} approved comments failed to post. ` +
+      `azure-devops-post-review: all ${comments.length} approved comments failed to post. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
   }
@@ -154,7 +175,7 @@ export async function run(
     // Some findings reached the PR, so the review is not a failure, but the
     // build should say it is incomplete so someone re-queues it.
     console.log(
-      `##vso[task.logissue type=warning]${results.failed} of ${parsed.approved.length} approved findings could not be posted. ` +
+      `##vso[task.logissue type=warning]${results.failed} of ${comments.length} approved findings could not be posted. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
     console.log("##vso[task.complete result=SucceededWithIssues;]");

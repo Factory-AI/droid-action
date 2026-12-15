@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# Droid review of an Azure Repos pull request outside Azure Pipelines, called
+# by Factory one part at a time through azure-devops/run-review.sh:
+#
+#   azure-devops/run-review.sh before     # before the session
+#   azure-devops/run-review.sh validate   # after the session, also when it failed
+#   azure-devops/run-review.sh after      # after validate, also when it failed
+#
+# before prepares the pull request in the clone it runs in (the target
+# repository): it reads the target branch's .factory/review.yaml through the
+# API, fetches the head into refs/droid-review/, sets the pull request status
+# REVIEW_STATUS_NAME (default "Droid Review") to pending, opens the tracking
+# thread and writes the session's prompt to
+# $RUNNER_TEMP/droid-prompts/droid-prompt.txt. The REVIEW_MODEL= and
+# REASONING_EFFORT= lines of $RUNNER_TEMP/azure-devops-review/state hold the
+# model to run the session with, and its REVIEW_BASE_SHA= line the commit to
+# run the session's droid with as FACTORY_REVIEW_BASE_REF (40 zeros when
+# empty), so REVIEW.md is never read from the change under review. validate
+# runs the validator pass, and after posts the findings, updates the tracking
+# thread and sets the status to succeeded or failed.
+#
+# Every part needs RUNNER_TEMP, an absolute path only this run uses, the same
+# in each. before and after also need AZURE_DEVOPS_PAT, the bot account's
+# token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
+# AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA,
+# and take AZURE_DEVOPS_RUN_ID, REVIEW_JOB_URL, REVIEW_STATUS_NAME,
+# DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
+# DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run, which reviews
+# drafts and runs when AUTOMATIC_REVIEW is false), plus the review settings
+# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR
+# and SESSION_FACTORY_ENV. validate needs FACTORY_API_KEY,
+# SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and drops any Azure DevOps
+# token it is given. after posts the review only with
+# VALIDATE_RESULT=succeeded. When the session failed, set
+# SESSION_ERROR_MESSAGE (and optionally SESSION_ERROR_CODE) in validate and
+# after; when validate failed without writing its own error, set
+# VALIDATE_ERROR_MESSAGE (and optionally VALIDATE_ERROR_CODE) in after.
+#
+# before exits 78 when there is nothing to review (a draft, automatic review
+# turned off, a head the pull request has moved on from, only ignored files):
+# skip the session then; validate and after do nothing, and no status was
+# set. Any other non-zero exit is a failure, and
+# $RUNNER_TEMP/azure-devops-review/before-error then holds the reason, unless
+# before failed setting itself up. Run after even when before failed: it sets
+# the status to failed once before has set it to pending.
+#
+# The token stays in before and after, and before removes any credential
+# header from the clone's git config. With SESSION_USER set, run before and
+# after as root, as github/run-review.sh describes.
+set -uo pipefail
+
+PART="${1:-}"
+: "${RUNNER_TEMP:?must be a directory only this run uses}"
+if [ "$PART" != validate ]; then
+  : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
+fi
+if [ "$PART" = before ]; then
+  : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
+    "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
+fi
+DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+
+export AZURE_DEVOPS_HOSTED=true FACTORY_AUTOMATION=true
+PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
+# Written by before and after only.
+STATE_DIR="$RUNNER_TEMP/azure-devops-review"
+STATE_FILE="$STATE_DIR/state"
+BEFORE_ERROR_FILE="$STATE_DIR/before-error"
+# Written by validate, as the session user.
+ERROR_FILE="$PROMPTS_DIR/azure-devops-review-error"
+export DROID_STATE_FILE="$STATE_DIR/prepare.json"
+export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
+export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
+export REVIEW_VALIDATED_PATH="$PROMPTS_DIR/review_validated.json"
+export REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
+WORK_DIR=
+
+# Pass tokens in the environment, not as arguments: any user can read a
+# command line in /proc.
+run_entrypoint() {
+  local file="$1"
+  shift
+  env "$@" TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/$file"
+}
+
+fail() {
+  echo "$1" >&2
+  case "$PART" in
+    before) printf '%s\n' "$1" >"$BEFORE_ERROR_FILE" ;;
+    validate) printf '%s\n' "$1" >"$ERROR_FILE" ;;
+  esac
+  exit 1
+}
+
+finish() {
+  local code=$?
+  [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
+  exit "$code"
+}
+trap finish EXIT
+
+load_state() {
+  local name
+  for name in REVIEW_MODEL REASONING_EFFORT REVIEW_BASE_SHA DROID_SESSION_TAG_VALIDATOR; do
+    export "$name=$(sed -n "s/^$name=//p" "$STATE_FILE" | tail -n 1)"
+  done
+}
+
+# The caller may have put the token in the clone's config; the session must
+# not find it there.
+drop_credential_config() {
+  local key
+  git config --local --name-only --get-regexp '^http\..*extraheader$' 2>/dev/null |
+    sort -u | while read -r key; do
+    git config --local --unset-all "$key"
+  done
+}
+
+before() {
+  if [ "$SPLIT_USERS" = true ]; then
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+  fi
+  # New directories, so nothing another user left in them is written through.
+  mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d)" || exit 1
+  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+
+  # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
+  # prepare asks which models it can run.
+  PATH="$PATH:/usr/local/bin" run_entrypoint azure-devops-prepare.ts \
+    DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
+    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh"
+  local status=$?
+  drop_credential_config || fail "Could not remove credentials from the clone's git config."
+  if [ "$status" -ne 0 ]; then
+    [ -s "$BEFORE_ERROR_FILE" ] ||
+      printf 'Preparing the review failed with exit status %s.\n' "$status" >"$BEFORE_ERROR_FILE"
+    exit 1
+  fi
+  if ! grep -q '"shouldRunReview": true' "$DROID_STATE_FILE"; then
+    echo "Nothing to review."
+    exit "$NOTHING_TO_REVIEW"
+  fi
+
+  # shellcheck disable=SC1091
+  . "$WORK_DIR/resolved-env.sh" || fail "Could not read the review settings prepare chose."
+  copy_review_droids ||
+    fail "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
+  cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
+    fail "Could not keep a copy of the pull request diff for posting."
+  printf '%s\n' "REVIEW_MODEL=${RESOLVED_MODEL:-}" \
+    "REASONING_EFFORT=${RESOLVED_REASONING_EFFORT:-}" \
+    "REVIEW_BASE_SHA=${FACTORY_REVIEW_BASE_REF:-}" \
+    "DROID_SESSION_TAG_VALIDATOR=${DROID_SESSION_TAG_VALIDATOR:-}" >"$WORK_DIR/state" ||
+    fail "Could not save the prepared run."
+  if [ "$SPLIT_USERS" = true ]; then
+    # Git is done, so the session may have the clone and its files.
+    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$(git rev-parse --show-toplevel)" ||
+      fail "Could not hand the clone and prompts over to $SESSION_USER."
+  fi
+  mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
+  echo "Ready for the session: prompt $DROID_PROMPT_FILE."
+}
+
+validate() {
+  # after then finds this run's outcome only.
+  rm -f "$ERROR_FILE"
+  if [ ! -f "$STATE_FILE" ]; then
+    echo "No prepared run ($STATE_FILE is missing); nothing to do."
+    exit 0
+  fi
+  load_state
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    echo "The review session failed; skipping the validator pass."
+    exit 0
+  fi
+  unset AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT
+  local name
+  for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
+    [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
+  done
+  WORK_DIR="$(mktemp -d)" || exit 1
+  install_bun "$WORK_DIR" || fail "Could not install bun."
+  run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" || {
+    [ -s "$ERROR_FILE" ] || fail "Could not prepare the validator pass."
+    exit 1
+  }
+
+  local -a args=(exec -f "$DROID_PROMPT_FILE"
+    --enabled-tools "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
+    --output-format stream-json --skip-permissions-unsafe)
+  if [ -n "$REVIEW_MODEL" ]; then args+=(--model "$REVIEW_MODEL"); fi
+  if [ -n "$REASONING_EFFORT" ]; then args+=(--reasoning-effort "$REASONING_EFFORT"); fi
+  if [ -n "$DROID_SESSION_TAG_VALIDATOR" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
+  # An allowlisted environment, so nothing else this part was given reaches
+  # the validator's droid, which runs with the session droid's settings.
+  local -a validator_env=(-i PATH="$PATH:/usr/local/bin" HOME="$HOME"
+    FACTORY_API_KEY="$FACTORY_API_KEY" FACTORY_ENV="$SESSION_FACTORY_ENV"
+    FACTORY_DROID_AUTO_UPDATE_ENABLED=false
+    FACTORY_REVIEW_BASE_REF="${REVIEW_BASE_SHA:-0000000000000000000000000000000000000000}")
+  if [ -n "${FACTORY_API_BASE_URL:-}" ]; then
+    validator_env+=(FACTORY_API_BASE_URL="$FACTORY_API_BASE_URL")
+  fi
+  env "${validator_env[@]}" droid "${args[@]}" 2>&1 | tee "$PROMPTS_DIR/pass2-output.jsonl" ||
+    fail "The validator pass failed."
+}
+
+after() {
+  WORK_DIR="$(mktemp -d)" || exit 1
+  # The session could have planted git config that runs commands, in the
+  # clone or a parent directory, and after needs neither.
+  export GIT_DIR=/dev/null
+  cd "$WORK_DIR" || exit 1
+  if [ ! -f "$DROID_STATE_FILE" ]; then
+    echo "No prepared run ($DROID_STATE_FILE is missing); nothing to do."
+    exit 0
+  fi
+  if [ "$SPLIT_USERS" = true ]; then
+    check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
+  fi
+  local error=
+  if [ ! -f "$STATE_FILE" ]; then
+    # before failed or was stopped. Only a status it set or a thread it
+    # opened needs closing.
+    if ! grep -q -e '"reviewStatus": {' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
+      echo "before ended before it set a status; nothing to do."
+      exit 0
+    fi
+    error="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
+    error="${error:-Droid was stopped while preparing the review.}"
+  elif [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    error="${SESSION_ERROR_MESSAGE:-The review session failed (${SESSION_ERROR_CODE}).}"
+  elif [ -z "${VALIDATE_RESULT:-}" ]; then
+    error="VALIDATE_RESULT is required to post the review."
+  elif [ "$VALIDATE_RESULT" != succeeded ]; then
+    # Read as SESSION_USER: root would follow a link the session planted.
+    error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
+    error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed${VALIDATE_ERROR_CODE:+ (${VALIDATE_ERROR_CODE})}.}}"
+  else
+    read_session_file "$REVIEW_VALIDATED_PATH" "$SESSION_FILE_MAX_BYTES" \
+      >"$WORK_DIR/review_validated.json" 2>/dev/null || rm -f "$WORK_DIR/review_validated.json"
+    run_entrypoint azure-devops-post-review.ts \
+      REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
+      REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" ||
+      error="Posting the review failed; see the run log."
+  fi
+  printf '%s\n' "$error" >"$WORK_DIR/error"
+  local success=true
+  if [ -n "$error" ]; then success=false; fi
+  run_entrypoint azure-devops-update-comment-link.ts DROID_SUCCESS="$success" \
+    DROID_ERROR_FILE="$WORK_DIR/error" DROID_PASS1_LOG="$WORK_DIR/no-log" \
+    DROID_PASS2_LOG="$WORK_DIR/no-log" || {
+    echo "Could not update the tracking thread or the pull request status." >&2
+    exit 1
+  }
+  if [ -n "$error" ]; then
+    echo "$error" >&2
+    exit 1
+  fi
+}
+
+case "$PART" in
+  before | validate | after) "$PART" ;;
+  *)
+    echo "usage: azure-devops/run-review.sh before|validate|after" >&2
+    exit 2
+    ;;
+esac

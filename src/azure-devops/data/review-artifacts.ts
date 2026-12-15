@@ -17,6 +17,10 @@ import type {
   AdoThread,
 } from "../types";
 import type { GitRunner } from "../../utils/git";
+import {
+  normalizePatchPath,
+  pathsFromDiffHeader,
+} from "../../core/review/validated/diff";
 import { diffCommits, ensureCommit, mergeBase } from "../git";
 
 export type ExistingComment = {
@@ -136,6 +140,36 @@ export function resolveDiffRange(
   return { base: mergeBase(git, target, head), head };
 }
 
+/**
+ * Splits a unified diff into its files and drops the ones `isIgnored`
+ * matches, by new path, or old path for a deletion.
+ */
+export function filterDiffFiles(
+  diff: string,
+  isIgnored: (filePath: string) => boolean,
+): { diff: string; reviewed: string[]; ignored: string[] } {
+  const reviewed: string[] = [];
+  const ignored: string[] = [];
+  const kept = diff
+    .split(/(?=^diff --git )/m)
+    .filter((block) => {
+      if (!block.startsWith("diff --git ")) return true;
+      const headers = block.split("\n@@", 1)[0]!;
+      const oldHeader = /^--- (.+)$/m.exec(headers)?.[1];
+      const newHeader = /^\+\+\+ (.+)$/m.exec(headers)?.[1];
+      const paths = pathsFromDiffHeader(headers.split("\n", 1)[0]!);
+      const filePath =
+        (newHeader ? normalizePatchPath(newHeader) : paths.newPath) ??
+        (oldHeader ? normalizePatchPath(oldHeader) : paths.oldPath);
+      if (!filePath) return true;
+      const skip = isIgnored(filePath);
+      (skip ? ignored : reviewed).push(filePath);
+      return !skip;
+    })
+    .join("");
+  return { diff: kept, reviewed, ignored };
+}
+
 export async function writeAzureDevopsReviewArtifacts(opts: {
   git: GitRunner;
   pr: AdoPullRequest;
@@ -143,11 +177,14 @@ export async function writeAzureDevopsReviewArtifacts(opts: {
   postingAccountId: string | null;
   range: { base: string; head: string };
   outDir: string;
+  /** The diff, when the caller has already computed or filtered it. */
+  diff?: string;
 }): Promise<ReviewArtifactPaths> {
   return writeReviewArtifacts(
     opts.outDir,
     {
-      diff: diffCommits(opts.git, opts.range.base, opts.range.head),
+      diff:
+        opts.diff ?? diffCommits(opts.git, opts.range.base, opts.range.head),
       comments: flattenThreads(opts.threads, opts.postingAccountId),
       description: buildDescriptionContent(opts.pr),
     },

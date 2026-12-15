@@ -1,0 +1,397 @@
+import { afterAll, describe, expect, it } from "bun:test";
+import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "../..");
+const PAT = "ado_bot_pat_secret";
+const BASE = "b".repeat(40);
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+/**
+ * Stub `bun` (entrypoints), `env` and `droid` binaries record how
+ * hosted-review.sh drives them, so every part runs without network, models
+ * or root. STUB_RUN picks what prepare made of the pull request.
+ */
+const BUN_STUB = `#!/usr/bin/env bash
+. "__STUB_DIR__/stub.env"
+echo "bun $*" >> "$STUB_LOG"
+case "$*" in
+  *azure-devops-prepare.ts)
+    echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE" >> "$STUB_LOG"
+    run="\${STUB_RUN:-review}"
+    case "$run" in
+      skip)
+        printf '{\\n  "shouldRunReview": false\\n}' > "$DROID_STATE_FILE" ;;
+      fail-after-status)
+        printf '{\\n  "shouldRunReview": false,\\n  "reviewStatus": {\\n    "name": "Droid Review"\\n  }\\n}' > "$DROID_STATE_FILE"
+        echo "Could not fetch the pull request head" > "$DROID_ERROR_FILE"
+        exit 1 ;;
+      fail-early)
+        printf '{\\n  "shouldRunReview": false\\n}' > "$DROID_STATE_FILE"
+        echo "The token is not DROID_BOT_LOGIN's" > "$DROID_ERROR_FILE"
+        exit 1 ;;
+      crash) exit 3 ;;
+      *)
+        printf '{\\n  "shouldRunReview": true,\\n  "reviewStatus": {\\n    "name": "Droid Review"\\n  }\\n}' > "$DROID_STATE_FILE"
+        printf "export RESOLVED_MODEL='openai-latest-fast'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_SESSION_TAG_VALIDATOR='tag-v'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\n" "\${STUB_BASE-${BASE}}" > "$DROID_RESOLVED_ENV_FILE"
+        echo "candidates prompt" > "$DROID_PROMPT_FILE"
+        echo "diff --git a/app.ts b/app.ts" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
+        ;;
+    esac
+    ;;
+  *azure-devops-prepare-validator.ts)
+    echo "validator-prompt pat=\${AZURE_DEVOPS_PAT:-unset} hosted=$AZURE_DEVOPS_HOSTED" >> "$STUB_LOG"
+    [ -z "\${STUB_VALIDATOR_FAIL:-}" ] || { echo "no candidates" > "$DROID_ERROR_FILE"; exit 1; }
+    ;;
+  *azure-devops-post-review.ts)
+    echo "post pat=\${AZURE_DEVOPS_PAT:+set} validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH") git_dir=$GIT_DIR" >> "$STUB_LOG"
+    [ -z "\${STUB_POST_FAIL:-}" ] || exit 1
+    ;;
+  *azure-devops-update-comment-link.ts)
+    echo "finish success=$DROID_SUCCESS error=[$(cat "$DROID_ERROR_FILE")]" >> "$STUB_LOG"
+    ;;
+esac
+exit 0
+`;
+
+const DROID_STUB = `#!/usr/bin/env bash
+echo "droid $*" >> "__STUB_DIR__/calls.log"
+/usr/bin/env > "__STUB_DIR__/validator.env"
+echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json" 2>/dev/null
+exit 0
+`;
+
+// Any user can read env(1)'s arguments in /proc/<pid>/cmdline.
+const ENV_STUB = `#!/usr/bin/env bash
+echo "env $*" >> "__STUB_DIR__/calls.log"
+exec /usr/bin/env "$@"
+`;
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+function filesUnder(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name));
+}
+
+function machine() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ado-hosted-run-"));
+  dirs.push(root);
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  const runnerTemp = path.join(root, "runner-temp");
+  fs.mkdirSync(runnerTemp);
+  for (const [name, stub] of Object.entries({
+    bun: BUN_STUB,
+    env: ENV_STUB,
+    droid: DROID_STUB.replaceAll("$RUNNER_TEMP_FOR_STUB", runnerTemp),
+  }))
+    fs.writeFileSync(
+      path.join(bin, name),
+      stub.replaceAll("__STUB_DIR__", root),
+      { mode: 0o755 },
+    );
+  const action = path.join(root, "action");
+  fs.mkdirSync(path.join(action, "azure-devops"), { recursive: true });
+  fs.mkdirSync(path.join(action, "lib"));
+  for (const file of [
+    "azure-devops/run-review.sh",
+    "azure-devops/hosted-review.sh",
+    "lib/factory-run.sh",
+  ])
+    fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
+  fs.cpSync(
+    path.join(REPO_ROOT, ".factory/droids"),
+    path.join(action, ".factory/droids"),
+    { recursive: true },
+  );
+  const checkout = path.join(root, "checkout");
+  fs.mkdirSync(checkout);
+  spawnSync("git", ["init", "-q", checkout]);
+  // How a caller that cloned with the token leaves it in the clone.
+  spawnSync("git", [
+    "-C",
+    checkout,
+    "config",
+    "http.https://dev.azure.com/.extraheader",
+    `AUTHORIZATION: Basic ${PAT}`,
+  ]);
+  const home = path.join(root, "home");
+  const factoryDir = path.join(root, "session-home/factory-config");
+  const tmp = path.join(root, "tmp");
+  fs.mkdirSync(tmp);
+  const log = path.join(root, "calls.log");
+  const validatorEnvFile = path.join(root, "validator.env");
+  const stateDir = path.join(runnerTemp, "azure-devops-review");
+  const prompts = path.join(runnerTemp, "droid-prompts");
+
+  const run = (
+    part: "before" | "validate" | "after",
+    env: Record<string, string> = {},
+  ) => {
+    fs.writeFileSync(log, "");
+    fs.rmSync(validatorEnvFile, { force: true });
+    fs.writeFileSync(
+      path.join(root, "stub.env"),
+      Object.entries({ STUB_LOG: log, ...env })
+        .filter(([name]) => name.startsWith("STUB_"))
+        .map(([name, value]) => `export ${name}=${shellQuote(value)}\n`)
+        .join(""),
+    );
+    const result = spawnSync(
+      "bash",
+      [path.join(action, "azure-devops/run-review.sh"), part],
+      {
+        encoding: "utf8",
+        cwd: checkout,
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          HOME: home,
+          TMPDIR: tmp,
+          RUNNER_TEMP: runnerTemp,
+          AZURE_DEVOPS_PAT: PAT,
+          AZURE_DEVOPS_ORG_URL: "https://dev.azure.com/acme",
+          AZURE_DEVOPS_PROJECT_ID: "project-1",
+          AZURE_DEVOPS_REPOSITORY_ID: "repo-1",
+          AZURE_DEVOPS_PR_ID: "17",
+          AZURE_DEVOPS_HEAD_SHA: "a".repeat(40),
+          SESSION_FACTORY_DIR: factoryDir,
+          SESSION_FACTORY_ENV: "session-env",
+          FACTORY_API_KEY: "fk-123",
+          VALIDATE_RESULT: "succeeded",
+          ...env,
+        },
+      },
+    );
+    const calls = fs.readFileSync(log, "utf8");
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      calls,
+      entrypoints: calls
+        .split("\n")
+        .filter((l) => l.startsWith("bun "))
+        .map((l) =>
+          l.replace(
+            `bun --config=/dev/null --env-file=/dev/null run ${action}/`,
+            "",
+          ),
+        ),
+      validatorEnv: fs.existsSync(validatorEnvFile)
+        ? Object.fromEntries(
+            fs
+              .readFileSync(validatorEnvFile, "utf8")
+              .trim()
+              .split("\n")
+              .map((line) => [
+                line.slice(0, line.indexOf("=")),
+                line.slice(line.indexOf("=") + 1),
+              ]),
+          )
+        : undefined,
+    };
+  };
+  return {
+    run,
+    checkout,
+    runnerTemp,
+    factoryDir,
+    prompts,
+    stateFile: path.join(stateDir, "state"),
+    beforeErrorFile: path.join(stateDir, "before-error"),
+    errorFile: path.join(prompts, "azure-devops-review-error"),
+    validatedFile: path.join(prompts, "review_validated.json"),
+    stateDir,
+  };
+}
+
+describe("azure-devops/run-review.sh before (hosted)", () => {
+  it("prepares the review and leaves the token nowhere the session can read", () => {
+    const m = machine();
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([
+      "bun install --frozen-lockfile",
+      "src/entrypoints/azure-devops-prepare.ts",
+    ]);
+    expect(run.calls).toContain(
+      `prepare hosted=true pat=set cwd=${m.checkout} state=${path.join(m.stateDir, "prepare.json")}`,
+    );
+    for (const call of run.calls
+      .split("\n")
+      .filter((l) => l.startsWith("env ")))
+      expect(call).not.toContain(PAT);
+    expect(run.stdout + run.stderr).not.toContain(PAT);
+    const readable = [
+      ...filesUnder(m.runnerTemp),
+      ...filesUnder(m.factoryDir),
+      ...filesUnder(path.join(m.checkout, ".git")),
+    ];
+    expect(readable).toContain(m.stateFile);
+    for (const file of readable)
+      expect(fs.readFileSync(file, "utf8")).not.toContain(PAT);
+    expect(fs.readFileSync(m.stateFile, "utf8")).toBe(
+      `REVIEW_MODEL=openai-latest-fast\nREASONING_EFFORT=high\nREVIEW_BASE_SHA=${BASE}\nDROID_SESSION_TAG_VALIDATOR=tag-v\n`,
+    );
+    expect(
+      fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
+    ).toBe(true);
+  });
+
+  it("tells the caller to skip the session when there is nothing to review", () => {
+    const m = machine();
+    const run = m.run("before", { STUB_RUN: "skip" });
+    expect(run.status).toBe(78);
+    expect(fs.existsSync(m.stateFile)).toBe(false);
+    expect(fs.existsSync(m.beforeErrorFile)).toBe(false);
+    // Still nothing for the session to find.
+    expect(
+      fs.readFileSync(path.join(m.checkout, ".git/config"), "utf8"),
+    ).not.toContain(PAT);
+    expect(m.run("after").calls).toBe("");
+  });
+
+  it.each([
+    ["fail-after-status", "Could not fetch the pull request head\n"],
+    ["crash", "Preparing the review failed with exit status 3.\n"],
+  ])(
+    "leaves the reason for after when prepare fails (%s)",
+    (STUB_RUN, error) => {
+      const m = machine();
+      const run = m.run("before", { STUB_RUN });
+      expect(run.status).toBe(1);
+      expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(error);
+      expect(fs.existsSync(m.stateFile)).toBe(false);
+    },
+  );
+
+  it.each([
+    "RUNNER_TEMP",
+    "AZURE_DEVOPS_PAT",
+    "SESSION_FACTORY_DIR",
+    "SESSION_FACTORY_ENV",
+  ])("fails before doing anything without %s", (name) => {
+    const m = machine();
+    const run = m.run("before", { [name]: "" });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(name);
+    expect(run.entrypoints).toEqual([]);
+  });
+});
+
+describe("azure-devops/run-review.sh validate (hosted)", () => {
+  it("runs the validator without the token, in an allowlisted environment", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const run = m.run("validate", {
+      SYSTEM_ACCESSTOKEN: "pipeline-token",
+      CALLER_SETTING: "kept out",
+    });
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-prepare-validator.ts",
+    ]);
+    expect(run.calls).toContain("validator-prompt pat=unset hosted=true");
+    expect(run.calls).toContain(
+      "--model openai-latest-fast --reasoning-effort high --tag tag-v",
+    );
+    const { PWD, SHLVL, _, ...validatorEnv } = run.validatorEnv!;
+    expect(validatorEnv).toEqual({
+      PATH: expect.any(String),
+      HOME: expect.any(String),
+      FACTORY_API_KEY: "fk-123",
+      FACTORY_ENV: "session-env",
+      FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
+      FACTORY_REVIEW_BASE_REF: BASE,
+    });
+  });
+
+  it("gives the validator a base that never resolves when prepare found none", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_BASE: "" }).status).toBe(0);
+    const run = m.run("validate");
+    expect(run.status).toBe(0);
+    expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
+      UNRESOLVABLE_REVIEW_BASE_REF,
+    );
+  });
+
+  it("runs nothing without FACTORY_API_KEY and leaves after the reason", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(m.errorFile, "stale error\n");
+    const run = m.run("validate", { FACTORY_API_KEY: "" });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(fs.readFileSync(m.errorFile, "utf8")).toBe(
+      "FACTORY_API_KEY is required for the validator pass.\n",
+    );
+  });
+});
+
+describe("azure-devops/run-review.sh after (hosted)", () => {
+  it("posts the session's validated findings and the diff before kept", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    expect(m.run("validate").status).toBe(0);
+    // The session rewrites the diff it was given; after posts against before's copy.
+    fs.writeFileSync(path.join(m.prompts, "pr.diff"), "planted\n");
+    const run = m.run("after");
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-post-review.ts",
+      "src/entrypoints/azure-devops-update-comment-link.ts",
+    ]);
+    expect(run.calls).toContain(
+      `post pat=set validated=approved diff=${path.join(m.stateDir, "pr.diff")}:diff --git a/app.ts b/app.ts git_dir=/dev/null`,
+    );
+    expect(run.calls).toContain("finish success=true error=[]");
+  });
+
+  it.each([
+    [
+      { SESSION_ERROR_MESSAGE: "The review timed out." },
+      "The review timed out.",
+    ],
+    [{ VALIDATE_RESULT: "failed" }, "no candidates"],
+    [{ STUB_POST_FAIL: "1" }, "Posting the review failed; see the run log."],
+  ])("sets the status to failed instead of posting (%p)", (env, error) => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    m.run("validate", { STUB_VALIDATOR_FAIL: "1" });
+    const run = m.run("after", env);
+    expect(run.status).toBe(1);
+    expect(run.calls).toContain(`finish success=false error=[${error}]`);
+  });
+
+  it("fails the status before set when before failed", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_RUN: "fail-after-status" }).status).toBe(1);
+    const run = m.run("after");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-update-comment-link.ts",
+    ]);
+    expect(run.calls).toContain(
+      "finish success=false error=[Could not fetch the pull request head]",
+    );
+  });
+
+  it("does nothing when before failed before setting a status", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_RUN: "fail-early" }).status).toBe(1);
+    const run = m.run("after");
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([]);
+  });
+});

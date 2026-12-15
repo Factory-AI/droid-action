@@ -1,3 +1,4 @@
+import { FULL_COMMIT_SHA } from "../utils/git";
 import { isUnexpandedMacro } from "./token";
 import {
   detectHosting,
@@ -40,6 +41,8 @@ export type ParsedAzureDevopsContext = {
     webUrl: string;
   } | null;
   user: { name: string | null; email: string | null };
+  /** Set when Factory runs the review outside Azure Pipelines (AZURE_DEVOPS_HOSTED=true). */
+  hosted: HostedAzureDevopsSettings | null;
   inputs: {
     automaticReview: boolean;
     automaticSecurityReview: boolean;
@@ -54,6 +57,24 @@ export type ParsedAzureDevopsContext = {
   };
 };
 
+export type HostedAzureDevopsSettings = {
+  /** The pull request head the event was sent for. */
+  headSha: string;
+  /** The `@droid review` comment that started a manual run, if any. */
+  triggerCommentId: string | null;
+  /** The identity id the bot token must act as, when the caller names one. */
+  botId: string | null;
+  statusName: string;
+};
+
+export const DEFAULT_REVIEW_STATUS_NAME = "Droid Review";
+
+export function isAzureDevopsHosted(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.AZURE_DEVOPS_HOSTED === "true";
+}
+
 function optional(env: NodeJS.ProcessEnv, name: string): string | null {
   const value = env[name]?.trim();
   if (!value || isUnexpandedMacro(value)) return null;
@@ -64,7 +85,9 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = optional(env, name);
   if (!value) {
     throw new Error(
-      `Missing required Azure Pipelines variable: ${name}. Are you running inside an Azure Pipelines job?`,
+      isAzureDevopsHosted(env)
+        ? `Missing required hosted Azure DevOps environment variable: ${name}.`
+        : `Missing required Azure Pipelines variable: ${name}. Are you running inside an Azure Pipelines job?`,
     );
   }
   return value;
@@ -76,9 +99,90 @@ function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean) {
   return value === "true";
 }
 
+function parseInputs(
+  env: NodeJS.ProcessEnv,
+): ParsedAzureDevopsContext["inputs"] {
+  return {
+    automaticReview: flag(env, "AUTOMATIC_REVIEW", true),
+    automaticSecurityReview: flag(env, "AUTOMATIC_SECURITY_REVIEW", false),
+    reviewDepth: optional(env, "REVIEW_DEPTH") ?? "deep",
+    reviewModel: optional(env, "REVIEW_MODEL") ?? "",
+    reasoningEffort: optional(env, "REASONING_EFFORT") ?? "",
+    includeSuggestions: flag(env, "INCLUDE_SUGGESTIONS", true),
+    reviewDrafts: flag(env, "REVIEW_DRAFTS", false),
+    securityBlockOnCritical: flag(env, "SECURITY_BLOCK_ON_CRITICAL", true),
+    securityBlockOnHigh: flag(env, "SECURITY_BLOCK_ON_HIGH", false),
+    settings: optional(env, "DROID_SETTINGS") ?? "",
+  };
+}
+
+/**
+ * Factory's hosted runs name the pull request with variables of their own and
+ * never read Azure Pipelines' variables, so a stray one in the runner's
+ * environment cannot pick the repository or pull request.
+ */
+function parseHostedContext(env: NodeJS.ProcessEnv): ParsedAzureDevopsContext {
+  const collectionUri = normalizeCollectionUri(
+    required(env, "AZURE_DEVOPS_ORG_URL"),
+  );
+  const projectId = required(env, "AZURE_DEVOPS_PROJECT_ID");
+  const repositoryId = required(env, "AZURE_DEVOPS_REPOSITORY_ID");
+  const prIdRaw = required(env, "AZURE_DEVOPS_PR_ID");
+  // parseInt would read "7junk" as 7; no Pipelines run vouches for the value.
+  if (!/^[1-9]\d{0,9}$/.test(prIdRaw)) {
+    throw new Error("AZURE_DEVOPS_PR_ID must be a positive pull request id.");
+  }
+  const prId = Number(prIdRaw);
+  const headSha = required(env, "AZURE_DEVOPS_HEAD_SHA").toLowerCase();
+  if (!FULL_COMMIT_SHA.test(headSha)) {
+    throw new Error("AZURE_DEVOPS_HEAD_SHA must be a full commit SHA.");
+  }
+  const repoWebUrl = `${collectionUri}/${encodeURIComponent(projectId)}/_git/${encodeURIComponent(repositoryId)}`;
+  return {
+    collectionUri,
+    hosting: detectHosting(collectionUri),
+    project: { id: projectId, name: projectId },
+    repository: {
+      id: repositoryId,
+      name: repositoryId,
+      provider: null,
+      webUrl: repoWebUrl,
+    },
+    build: {
+      id: optional(env, "AZURE_DEVOPS_RUN_ID"),
+      number: null,
+      reason: null,
+      url: optional(env, "REVIEW_JOB_URL"),
+      jobId: null,
+      jobUrl: null,
+      jobAttempt: null,
+      sourceVersion: null,
+      sourcesDirectory: null,
+    },
+    pullRequest: {
+      id: prId,
+      sourceBranch: null,
+      targetBranch: null,
+      sourceCommitId: headSha,
+      isFork: false,
+      webUrl: `${repoWebUrl}/pullrequest/${prId}`,
+    },
+    user: { name: null, email: null },
+    hosted: {
+      headSha,
+      triggerCommentId: optional(env, "DROID_TRIGGER_COMMENT_ID"),
+      botId: optional(env, "DROID_BOT_LOGIN"),
+      statusName:
+        optional(env, "REVIEW_STATUS_NAME") ?? DEFAULT_REVIEW_STATUS_NAME,
+    },
+    inputs: parseInputs(env),
+  };
+}
+
 export function parseAzureDevopsContext(
   env: NodeJS.ProcessEnv = process.env,
 ): ParsedAzureDevopsContext {
+  if (isAzureDevopsHosted(env)) return parseHostedContext(env);
   const collectionUri = normalizeCollectionUri(
     optional(env, "SYSTEM_COLLECTIONURI") ??
       required(env, "SYSTEM_TEAMFOUNDATIONCOLLECTIONURI"),
@@ -139,23 +243,20 @@ export function parseAzureDevopsContext(
       name: optional(env, "BUILD_REQUESTEDFOR"),
       email: optional(env, "BUILD_REQUESTEDFOREMAIL"),
     },
-    inputs: {
-      automaticReview: flag(env, "AUTOMATIC_REVIEW", true),
-      automaticSecurityReview: flag(env, "AUTOMATIC_SECURITY_REVIEW", false),
-      reviewDepth: optional(env, "REVIEW_DEPTH") ?? "deep",
-      reviewModel: optional(env, "REVIEW_MODEL") ?? "",
-      reasoningEffort: optional(env, "REASONING_EFFORT") ?? "",
-      includeSuggestions: flag(env, "INCLUDE_SUGGESTIONS", true),
-      reviewDrafts: flag(env, "REVIEW_DRAFTS", false),
-      securityBlockOnCritical: flag(env, "SECURITY_BLOCK_ON_CRITICAL", true),
-      securityBlockOnHigh: flag(env, "SECURITY_BLOCK_ON_HIGH", false),
-      settings: optional(env, "DROID_SETTINGS") ?? "",
-    },
+    hosted: null,
+    inputs: parseInputs(env),
   };
 }
 
 /** Why this build must not run a review, or null when it should. */
 export function reviewSkipReason(ctx: ParsedAzureDevopsContext): string | null {
+  if (ctx.hosted) {
+    // Pipelines' checks guard secrets it withholds from fork builds; a hosted
+    // run's fork trust is the caller's. `@droid review` runs regardless.
+    return ctx.inputs.automaticReview || ctx.hosted.triggerCommentId
+      ? null
+      : "automatic-review-disabled";
+  }
   if (ctx.build.reason !== "PullRequest" || !ctx.pullRequest) {
     return `not-pull-request-build (Build.Reason=${ctx.build.reason ?? "unset"})`;
   }

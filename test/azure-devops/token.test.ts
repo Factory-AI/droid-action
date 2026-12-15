@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   MissingAzureDevopsTokenError,
   UnexpandedAzureDevopsTokenError,
+  gitAuthEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../../src/azure-devops/token";
@@ -58,5 +59,38 @@ describe("withoutAzureDevopsTokens", () => {
         FACTORY_API_KEY: "k",
       }),
     ).toEqual({ FACTORY_API_KEY: "k" });
+  });
+});
+
+describe("setupAzureDevopsAuth in hosted mode", () => {
+  it("uses the bot's AZURE_DEVOPS_PAT and never a job token", () => {
+    expect(
+      setupAzureDevopsAuth({
+        AZURE_DEVOPS_HOSTED: "true",
+        SYSTEM_ACCESSTOKEN: "job",
+        AZURE_DEVOPS_PAT: "bot",
+      }),
+    ).toEqual({ kind: "pat", token: "bot" });
+    expect(() =>
+      setupAzureDevopsAuth({
+        AZURE_DEVOPS_HOSTED: "true",
+        SYSTEM_ACCESSTOKEN: "job",
+      }),
+    ).toThrow("Missing AZURE_DEVOPS_PAT");
+  });
+});
+
+describe("gitAuthEnvironment", () => {
+  it("adds the Basic header after git settings already in the environment", () => {
+    expect(
+      gitAuthEnvironment(
+        { kind: "pat", token: "bot" },
+        { GIT_CONFIG_COUNT: "1" },
+      ),
+    ).toEqual({
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_1: "http.extraheader",
+      GIT_CONFIG_VALUE_1: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
+    });
   });
 });

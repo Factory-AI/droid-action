@@ -24,12 +24,18 @@ import {
   resolveOwnTrackingThread,
   resolveTrackingOwner,
 } from "../azure-devops/operations/tracking-thread";
-import { resolvePostTarget } from "../azure-devops/operations/post-target";
+import {
+  resolvePostTarget,
+  type AzureDevopsPostTarget,
+} from "../azure-devops/operations/post-target";
+import { postReviewStatus } from "../azure-devops/operations/review-status";
+import { isAzureDevopsHosted } from "../azure-devops/context";
 import { redactSecrets } from "../utils/redact-credentials";
 import {
   postResultsFilePath,
   promptsDir,
   readState,
+  type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
@@ -44,19 +50,54 @@ export async function run(
 ): Promise<string | null> {
   const env = deps.env ?? process.env;
   const state = await readState(env);
-  if (
-    !state ||
-    !state.shouldRunReview ||
-    !state.pullRequestId ||
-    !state.trackingThreadId ||
-    !state.trackingCommentId
-  ) {
+  // Set only on hosted runs, once prepare put the status at pending.
+  const reviewStatus = isAzureDevopsHosted(env) ? state?.reviewStatus : null;
+  const hasTrackingThread = Boolean(
+    state?.shouldRunReview && state.trackingThreadId && state.trackingCommentId,
+  );
+  if (!state || !state.pullRequestId || (!hasTrackingThread && !reviewStatus)) {
     console.log("No tracking thread to update.");
     return null;
   }
 
   const target = resolvePostTarget(state, env);
   const success = env.DROID_SUCCESS !== "false";
+  const client = new AzureDevopsClient({
+    collectionUri: target.collectionUri,
+    project: target.project,
+    repositoryId: target.repositoryId,
+    auth: setupAzureDevopsAuth(env),
+    apiVersion: azureDevopsApiVersion(env),
+    fetch: deps.fetch,
+  });
+
+  let body: string | null = null;
+  let trackingError: unknown = null;
+  if (hasTrackingThread) {
+    try {
+      body = await updateTrackingThread(env, state, target, client, success);
+    } catch (error) {
+      // The status still has to leave pending.
+      if (!reviewStatus) throw error;
+      trackingError = error;
+    }
+  }
+  if (reviewStatus) {
+    const outcome = success ? "succeeded" : "failed";
+    await postReviewStatus(client, target.pullRequestId, reviewStatus, outcome);
+    console.log(`Set pull request status ${reviewStatus.name} to ${outcome}.`);
+  }
+  if (trackingError) throw trackingError;
+  return body;
+}
+
+async function updateTrackingThread(
+  env: NodeJS.ProcessEnv,
+  state: AzureDevopsPrepareState,
+  target: AzureDevopsPostTarget,
+  client: AzureDevopsClient,
+  success: boolean,
+): Promise<string> {
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
       env.DROID_PASS1_LOG || path.join(promptsDir(env), "pass1-output.jsonl"),
@@ -93,22 +134,14 @@ export async function run(
     },
   });
 
-  const client = new AzureDevopsClient({
-    collectionUri: target.collectionUri,
-    project: target.project,
-    repositoryId: target.repositoryId,
-    auth: setupAzureDevopsAuth(env),
-    apiVersion: azureDevopsApiVersion(env),
-    fetch: deps.fetch,
-  });
   const outcome = success ? "success" : "failure";
   const own = await resolveOwnTrackingThread({
     client,
     pullRequestId: target.pullRequestId,
     ownerId: await resolveTrackingOwner(client),
     hint: {
-      threadId: state.trackingThreadId,
-      commentId: state.trackingCommentId,
+      threadId: state.trackingThreadId!,
+      commentId: state.trackingCommentId!,
     },
   });
   if (!own) {

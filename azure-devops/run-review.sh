@@ -14,7 +14,14 @@
 #
 # Agent requirements: Linux or macOS (x64/arm64) with bash, git, curl;
 # unzip too when bun is not preinstalled.
+#
+# With an argument (before, validate or after), runs one part of a review
+# Factory hosts outside Azure Pipelines; see azure-devops/hosted-review.sh.
 set -uo pipefail
+
+if [ "$#" -gt 0 ]; then
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/hosted-review.sh" "$@"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DROID_ACTION_DIR="${DROID_ACTION_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"

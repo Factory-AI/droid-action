@@ -22,9 +22,19 @@ import {
   shortRefName,
 } from "../azure-devops/context";
 import {
+  gitAuthEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../azure-devops/token";
+import {
+  automaticReviewSkipReason,
+  shouldIgnoreReviewPath,
+  type ReviewUxConfig,
+} from "../core/review/config";
+import { loadAzureDevopsReviewConfig } from "../azure-devops/operations/review-config";
+import { postReviewStatus } from "../azure-devops/operations/review-status";
+import { normalizeAzureIdentityId } from "../azure-devops/identity";
+import type { AdoIteration } from "../azure-devops/types";
 import { AzureDevopsClient } from "../azure-devops/api/client";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
@@ -34,11 +44,16 @@ import {
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
 import {
+  filterDiffFiles,
   resolveDiffRange,
   selectIteration,
   writeAzureDevopsReviewArtifacts,
 } from "../azure-devops/data/review-artifacts";
-import { checkoutDetached } from "../azure-devops/git";
+import {
+  checkoutDetached,
+  diffCommits,
+  fetchPullRequestHead,
+} from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
 import {
   prepareReviewBaseRef,
@@ -54,6 +69,7 @@ import {
   promptsDir,
   resolvedEnvShimPath,
   validatedFilePath,
+  writeHostedErrorFile,
   writeState,
   type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
@@ -110,6 +126,8 @@ export type PrepareDeps = {
     reasoningEffort?: string;
   }) => Promise<{ model?: string; reasoningEffort?: string }>;
   setupSettings?: (settings: string | undefined) => Promise<void>;
+  /** Waits between attempts to fetch the pull request head (hosted runs). */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 async function defaultResolveModel(cfg: {
@@ -176,12 +194,15 @@ export async function run(
       `with ${auth.kind === "pat" ? "AZURE_DEVOPS_PAT" : "System.AccessToken"}.`,
   );
 
-  try {
-    await (deps.setupSettings ?? setupDroidSettings)(
-      ctx.inputs.settings || undefined,
-    );
-  } catch (error) {
-    console.warn("Failed to set up droid settings; using defaults:", error);
+  // A hosted session's droid settings are the caller's, in its own directory.
+  if (!ctx.hosted) {
+    try {
+      await (deps.setupSettings ?? setupDroidSettings)(
+        ctx.inputs.settings || undefined,
+      );
+    } catch (error) {
+      console.warn("Failed to set up droid settings; using defaults:", error);
+    }
   }
 
   const client = new AzureDevopsClient({
@@ -194,16 +215,92 @@ export async function run(
   });
 
   const pr = await client.getPullRequest(pullRequestId);
-  // Publishing a draft does not re-run build policies, so under a blocking
-  // policy a skipped draft run would let the PR merge unreviewed.
-  if (pr.isDraft && !ctx.inputs.reviewDrafts) {
+  const hosted = ctx.hosted;
+  let reviewUx: ReviewUxConfig | null = null;
+  if (hosted) {
+    // Read before the draft check, which the file's review_drafts decides.
+    reviewUx = await loadAzureDevopsReviewConfig(client, pr, env);
+    const reason = automaticReviewSkipReason({
+      config: reviewUx,
+      draft: pr.isDraft === true,
+      manual: hosted.triggerCommentId !== null,
+    });
+    if (reason) return skip(reason);
+  } else if (pr.isDraft && !ctx.inputs.reviewDrafts) {
+    // Publishing a draft does not re-run build policies, so under a blocking
+    // policy a skipped draft run would let the PR merge unreviewed.
     return skip("draft-pull-request");
   }
   if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
+  const securityReview =
+    reviewUx?.automatic_security_review ?? ctx.inputs.automaticSecurityReview;
+  const reviewDepth = reviewUx?.review_depth ?? ctx.inputs.reviewDepth;
+  state = { ...state, securityReviewEnabled: securityReview };
+
+  let identities: Awaited<ReturnType<typeof resolvePrepareIdentities>> | null =
+    null;
+  let hostedReview: {
+    git: GitRunner;
+    iteration: AdoIteration;
+    range: { base: string; head: string };
+    diff: string;
+  } | null = null;
+  if (hosted && reviewUx) {
+    const current = pr.lastMergeSourceCommit?.commitId?.toLowerCase();
+    if (current && current !== hosted.headSha) {
+      return skip(
+        `pull request head moved on to ${current}; a newer run reviews it`,
+      );
+    }
+    identities = await resolvePrepareIdentities(client);
+    if (
+      hosted.botId &&
+      normalizeAzureIdentityId(hosted.botId) !== identities.postingAccountId
+    ) {
+      throw new Error(
+        `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
+      );
+    }
+    const iteration = selectIteration(
+      await client.listIterations(pullRequestId),
+      hosted.headSha,
+    );
+    const git =
+      deps.git ??
+      createGitRunner(process.cwd(), { env: gitAuthEnvironment(auth, env) });
+    await fetchPullRequestHead(git, pullRequestId, hosted.headSha, {
+      sleep: deps.sleep,
+    });
+    const range = resolveDiffRange(git, iteration);
+    checkoutDetached(git, range.head);
+    const config = reviewUx;
+    const files = filterDiffFiles(
+      diffCommits(git, range.base, range.head),
+      (p) => shouldIgnoreReviewPath(p, config),
+    );
+    if (files.ignored.length) {
+      console.log(
+        `Leaving ${files.ignored.length} file(s) matched by review_ignore_paths out of the review.`,
+      );
+    }
+    if (!files.reviewed.length) {
+      return skip("all changed files are excluded by review_ignore_paths");
+    }
+    hostedReview = { git, iteration, range, diff: files.diff };
+    const reviewStatus = {
+      name: hosted.statusName,
+      iterationId: iteration.id,
+      targetUrl: ctx.build.url,
+    };
+    await postReviewStatus(client, pullRequestId, reviewStatus, "pending");
+    // Saved at once, so a failure from here on ends the status as failed.
+    state = { ...state, reviewConfig: reviewUx, reviewStatus };
+    await writeState(state, env);
+  }
 
   const threads = await client.listThreads(pullRequestId);
   const { trackingOwnerId, postingAccountId } =
-    await resolvePrepareIdentities(client);
+    identities ?? (await resolvePrepareIdentities(client));
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
@@ -214,7 +311,7 @@ export async function run(
       pipelineUrl: ctx.build.url,
       jobUrl: ctx.build.jobUrl,
       triggerUsername: ctx.user.name,
-      securityReviewRan: ctx.inputs.automaticSecurityReview,
+      securityReviewRan: securityReview,
     }),
   });
   console.log(
@@ -233,15 +330,19 @@ export async function run(
   };
   await writeState(state, env);
 
-  const iterations = await client.listIterations(pullRequestId);
-  const iteration = selectIteration(
-    iterations,
-    ctx.pullRequest!.sourceCommitId,
-  );
-  const git =
-    deps.git ?? createGitRunner(ctx.build.sourcesDirectory ?? process.cwd());
-  const range = resolveDiffRange(git, iteration);
-  checkoutDetached(git, range.head);
+  let git: GitRunner;
+  let iteration: AdoIteration;
+  let range: { base: string; head: string };
+  if (hostedReview) {
+    ({ git, iteration, range } = hostedReview);
+  } else {
+    const iterations = await client.listIterations(pullRequestId);
+    iteration = selectIteration(iterations, ctx.pullRequest!.sourceCommitId);
+    git =
+      deps.git ?? createGitRunner(ctx.build.sourcesDirectory ?? process.cwd());
+    range = resolveDiffRange(git, iteration);
+    checkoutDetached(git, range.head);
+  }
   console.log(
     `Reviewing iteration ${iteration.id}: ${range.base.slice(0, 12)}..${range.head.slice(0, 12)}`,
   );
@@ -254,18 +355,19 @@ export async function run(
     postingAccountId,
     range,
     outDir,
+    diff: hostedReview?.diff,
   });
 
   const reviewConfig = resolveReviewConfig({
     reviewModel: ctx.inputs.reviewModel,
     reasoningEffort: ctx.inputs.reasoningEffort,
-    reviewDepth: ctx.inputs.reviewDepth,
+    reviewDepth,
   });
   const resolved = await (deps.resolveModel ?? defaultResolveModel)(
     reviewConfig,
   );
   console.log(
-    `Resolved review config: depth=${ctx.inputs.reviewDepth} => ` +
+    `Resolved review config: depth=${reviewDepth} => ` +
       `model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
   );
 
@@ -281,7 +383,7 @@ export async function run(
         platform: "azure-devops",
         repo: repository,
         pr: pullRequestId,
-        securityReview: ctx.inputs.automaticSecurityReview,
+        securityReview,
         runId: ctx.build.id,
         runAttempt: ctx.build.jobAttempt,
         actionSha,
@@ -322,7 +424,7 @@ export async function run(
     candidatesPath: candidatesFilePath(env),
     validatedPath: validatedFilePath(env),
     includeSuggestions: ctx.inputs.includeSuggestions,
-    securityReviewEnabled: ctx.inputs.automaticSecurityReview,
+    securityReviewEnabled: securityReview,
     repoGuidelines: reviewGuidelines,
   };
 
@@ -355,8 +457,9 @@ export async function run(
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  run().catch(async (error) => {
     console.error("azure-devops-prepare failed:", error);
+    await writeHostedErrorFile(error);
     process.exit(1);
   });
 }

@@ -50,6 +50,42 @@ export function diffCommits(git: GitRunner, base: string, head: string) {
 }
 
 /**
+ * Fetches the pull request head into refs of the review's own, first by SHA,
+ * then through the merge ref, which also carries a fork's commits. The merge
+ * ref can trail a push, so each attempt waits a little longer.
+ */
+export async function fetchPullRequestHead(
+  git: GitRunner,
+  pullRequestId: number,
+  headSha: string,
+  options: { attempts?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const attempts = options.attempts ?? 4;
+  const sleep =
+    options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const refs = `refs/droid-review/pull/${pullRequestId}`;
+  const errors: string[] = [];
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    for (const refspec of [
+      `+${headSha}:${refs}/head`,
+      `+refs/pull/${pullRequestId}/merge:${refs}/merge`,
+    ]) {
+      const result = git(["fetch", "--no-tags", "--quiet", "origin", refspec]);
+      if (result.status !== 0) errors.push(result.stderr.trim());
+      if (git(["cat-file", "-e", `${headSha}^{commit}`]).status === 0) {
+        run(git, ["update-ref", `${refs}/head`, headSha], "update-ref");
+        return;
+      }
+    }
+    if (attempt < attempts) await sleep(2000 * attempt);
+  }
+  throw new Error(
+    `Could not fetch pull request head ${headSha} after ${attempts} attempts` +
+      (errors.length ? `: ${errors.at(-1)}` : "."),
+  );
+}
+
+/**
  * The PR build checks out the merge commit, whose line numbers can differ
  * from the source branch; the review anchors to source-branch lines.
  */
