@@ -105,7 +105,7 @@ factory_run_validator() {
   if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
   local factory_env="$3"
   (
-    keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL)$'
+    keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL|FACTORY_REVIEW_BASE_REF)$'
     for name in $(compgen -e); do
       [[ "$name" =~ $keep ]] || unset "$name"
     done

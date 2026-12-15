@@ -34,7 +34,7 @@ case "$*" in
         [ -n "\${STUB_KILL_BEFORE:-}" ] && { kill -9 "$PPID"; exit 0; }
         mkdir -p "$(dirname "$DROID_PROMPT_FILE")"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
-        printf "export RESOLVED_MODEL='openai-latest-premium'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_REVIEW_HEAD_SHA='%s'\\nexport DROID_SESSION_TAG_VALIDATOR='{\\"pass\\":\\"validator\\"}'\\n" "$STUB_PREPARED_HEAD" > "$DROID_RESOLVED_ENV_FILE"
+        printf "export RESOLVED_MODEL='openai-latest-premium'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_REVIEW_HEAD_SHA='%s'\\nexport DROID_SESSION_TAG_VALIDATOR='{\\"pass\\":\\"validator\\"}'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\n" "$STUB_PREPARED_HEAD" "$STUB_BASE_REF" > "$DROID_RESOLVED_ENV_FILE"
         ;;
     esac
     if [ -n "\${STUB_STATUS_WRITTEN:-}" ] && [ -n "\${DROID_STATUS_WRITTEN_FILE:-}" ]; then
@@ -172,7 +172,12 @@ function machine() {
   ) => {
     fs.writeFileSync(log, "");
     fs.rmSync(validatorEnv, { force: true });
-    const stub = { STUB_LOG: log, STUB_PREPARED_HEAD: head, ...env };
+    const stub = {
+      STUB_LOG: log,
+      STUB_PREPARED_HEAD: head,
+      STUB_BASE_REF: base,
+      ...env,
+    };
     fs.writeFileSync(
       path.join(root, "stub.env"),
       Object.entries(stub)
@@ -453,6 +458,14 @@ describe("gitlab/run-review.sh validate", () => {
         fs.readFileSync(`${m.prompts}/review_validated.json`, "utf8"),
       ).toBe("approved\n");
     }
+  });
+
+  it("gives the validator the trusted review base, so it reads no REVIEW.md from the merge request", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const r = m.run("validate");
+    expect(r.status).toBe(0);
+    expect(r.validatorEnv).toContain(`FACTORY_REVIEW_BASE_REF=${m.base}\n`);
   });
 
   it("fails when the session wrote no usable candidates", () => {
