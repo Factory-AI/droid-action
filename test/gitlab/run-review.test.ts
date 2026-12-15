@@ -78,6 +78,9 @@ if [ "$1" = fetch ]; then
   fi
   exit $status
 fi
+case " $* " in
+  *" checkout "*) echo "git $* header=\${GIT_CONFIG_KEY_0-}:\${GIT_CONFIG_VALUE_0-}" >> "$STUB_LOG" ;;
+esac
 exec /usr/bin/git "$@"
 `;
 
@@ -342,6 +345,54 @@ describe("gitlab/run-review.sh before", () => {
     expect(r.calls).toContain(`runuser test -x ${path.dirname(m.prompts)}\n`);
     // A run directory the session user can enter passes this check.
     expect(m.run("before", sessionUser).stderr).not.toContain("cannot enter");
+  });
+
+  it("refuses droid-action inside the clone it hands over, before opening a review", () => {
+    const m = machine();
+    const action = path.join(m.root, "action");
+    const inside = path.join(m.checkout, "action");
+    fs.renameSync(action, inside);
+    fs.symlinkSync(inside, action);
+    const r = m.run("before", { SESSION_USER: "nobody" });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(
+      `${fs.realpathSync(inside)} is inside the clone, which before hands over to SESSION_USER.`,
+    );
+  });
+
+  it("refuses a run directory inside the clone it hands over, before opening a review", () => {
+    const m = machine();
+    const inside = path.join(fs.realpathSync(m.checkout), "runner-temp");
+    fs.mkdirSync(inside);
+    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: inside });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(`${inside} is inside the clone`);
+    // Outside the clone, as machine() lays it out, passes this check.
+    expect(m.run("before", { SESSION_USER: "nobody" }).stderr).not.toContain(
+      "is inside the clone",
+    );
+  });
+
+  it("refuses a clone with no origin remote, before opening a review", () => {
+    const m = machine();
+    git(m.checkout, "remote", "rename", "origin", "upstream");
+    const r = m.run("before");
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(r.stderr).toContain("The clone has no origin remote.");
+  });
+
+  it("checks the merge request head out with the token header for origin only", () => {
+    const m = machine();
+    const r = m.run("before");
+    expect(r.status).toBe(0);
+    // A partial clone's checkout fetches missing blobs from origin.
+    expect(r.calls).toContain(
+      `checkout -q --detach refs/droid/mr-head header=http.${m.origin}.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")}\n`,
+    );
+    expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
 
   it("removes a credential header the clone's config kept", () => {

@@ -214,7 +214,9 @@ close_stopped_before() {
 # The config key that sends git_auth_header to origin only, not to other
 # remotes such as a partial clone's other promisors.
 git_auth_key() {
-  printf 'http.%s.extraheader' "$(git remote get-url origin)"
+  local origin
+  origin="$(git remote get-url origin)" || return 1
+  printf 'http.%s.extraheader' "$origin"
 }
 
 # The HTTP header that authenticates git to GitLab with GITLAB_TOKEN.
@@ -266,10 +268,22 @@ check_searchable() {
   fi
 }
 
+# before hands the clone over to SESSION_USER, so neither droid-action nor
+# RUNNER_TEMP may be inside it.
+check_outside_clone() {
+  local top dir
+  top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
+  for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP"; do
+    case "$dir/" in "$top"/*)
+      echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2 && return 1 ;;
+    esac
+  done
+}
+
 before() {
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
-      check_searchable "$RUNNER_TEMP" || exit 1
+      check_searchable "$RUNNER_TEMP" && check_outside_clone || exit 1
   fi
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
@@ -316,7 +330,10 @@ before() {
     fail "The merge request's head moved from $GITLAB_HEAD_SHA to ${DROID_REVIEW_HEAD_SHA:-an unknown commit} before the review started; a newer run reviews it."
 
   fetch_mr_head
-  git -c advice.detachedHead=false checkout -q --detach "$MR_REF" ||
+  # A partial clone fetches missing blobs from origin during the checkout.
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="$key" \
+    GIT_CONFIG_VALUE_0="$(git_auth_header)" GIT_TERMINAL_PROMPT=0 \
+    git -c advice.detachedHead=false checkout -q --detach "$MR_REF" ||
     fail "Could not check out $GITLAB_HEAD_SHA in the clone."
   drop_credential_config ||
     fail "Could not remove credential headers from the clone's git config."
