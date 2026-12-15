@@ -827,7 +827,9 @@ async function run(): Promise<void> {
         ...(triggerNoteId ? { DROID_TRIGGER_NOTE_ID: triggerNoteId } : {}),
         // start_sha is the target branch's head for this diff version.
         [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
-          createGitRunner(process.env.CI_PROJECT_DIR || process.cwd()),
+          createGitRunner(
+            (!context.hosted && process.env.CI_PROJECT_DIR) || process.cwd(),
+          ),
           artifacts.mr.diff_refs?.start_sha,
           { branch: targetBranch },
         ),

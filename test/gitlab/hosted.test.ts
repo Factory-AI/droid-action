@@ -31,6 +31,7 @@ import { run as postRun } from "../../src/entrypoints/gitlab-post-review";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
 import { DROID_TRACKING_MARKER } from "../../src/gitlab/operations/tracking-note";
 import * as droidSettings from "../../base-action/src/setup-droid-settings";
+import * as gitUtils from "../../src/utils/git";
 import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
 import {
   json,
@@ -77,6 +78,7 @@ const note = (id: number, body: string, author = 1): GitlabNote => ({
 let server: FakeServer | undefined;
 let savedEnv: NodeJS.ProcessEnv;
 let tmp: string;
+let cwd: string;
 
 beforeEach(async () => {
   savedEnv = { ...process.env };
@@ -84,9 +86,10 @@ beforeEach(async () => {
     if (/^(CI_|GITLAB_|DROID_|REVIEW_|AUTOMATIC_|ALLOWED_)/.test(key))
       delete process.env[key];
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), "gitlab-hosted-"));
-  // Not a git checkout: the base-ref lookup fails fast instead of fetching
-  // the fake start SHA from this repository's real remote.
-  process.env.CI_PROJECT_DIR = tmp;
+  // Not a git checkout: the hosted base-ref lookup fails fast instead of
+  // fetching the fake start SHA from this repository's real remote.
+  cwd = process.cwd();
+  process.chdir(tmp);
 });
 
 afterEach(async () => {
@@ -95,6 +98,7 @@ afterEach(async () => {
   for (const key of Object.keys(process.env))
     if (!(key in savedEnv)) delete process.env[key];
   Object.assign(process.env, savedEnv);
+  process.chdir(cwd);
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
@@ -730,6 +734,22 @@ describe("hosted GitLab drafts", () => {
     expect(await fs.readFile(process.env.DROID_PROMPT_FILE!, "utf8")).toContain(
       "group/repo",
     );
+  });
+
+  it("reads the review base in the hosted clone, not an inherited CI_PROJECT_DIR", async () => {
+    fakeGitlab();
+    const ciCheckout = path.join(tmp, "ci-checkout");
+    await fs.mkdir(ciCheckout);
+    hostedEnv({ CI_PROJECT_DIR: ciCheckout });
+    const runners = spyOn(gitUtils, "createGitRunner");
+    try {
+      expect((await prepared()).shouldRunReview).toBe(true);
+      const dirs = runners.mock.calls.map(([dir]) => dir);
+      expect(dirs).toContain(process.cwd());
+      expect(dirs).not.toContain(ciCheckout);
+    } finally {
+      runners.mockRestore();
+    }
   });
 
   it("reviews a draft when a @droid review note asks for it", async () => {
