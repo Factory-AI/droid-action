@@ -86,8 +86,8 @@ export function buildTrackingCommentBody(
       options.errorCode ?? undefined,
     );
     // A hosted run has no pipeline to re-run, and droid-action does not know
-    // which events the automation listens to; the failed status names the
-    // retry.
+    // which events the automation listens to, so the comment gives the cause
+    // and no retry instruction.
     lines.push(
       "",
       options.hosted
