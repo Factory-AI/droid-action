@@ -154,13 +154,7 @@ export function filterDiffFiles(
     .split(/(?=^diff --git )/m)
     .filter((block) => {
       if (!block.startsWith("diff --git ")) return true;
-      const headers = block.split("\n@@", 1)[0]!;
-      const oldHeader = /^--- (.+)$/m.exec(headers)?.[1];
-      const newHeader = /^\+\+\+ (.+)$/m.exec(headers)?.[1];
-      const paths = pathsFromDiffHeader(headers.split("\n", 1)[0]!);
-      const filePath =
-        (newHeader ? normalizePatchPath(newHeader) : paths.newPath) ??
-        (oldHeader ? normalizePatchPath(oldHeader) : paths.oldPath);
+      const filePath = diffBlockPath(block.split("\n@@", 1)[0]!);
       if (!filePath) return true;
       const skip = isIgnored(filePath);
       if (skip) ignored++;
@@ -171,6 +165,45 @@ export function filterDiffFiles(
   return { diff: kept, reviewed, ignored };
 }
 
+/**
+ * A file block's path, from the lines that name it unambiguously first: a
+ * pure rename or a binary file has no ---/+++ lines, and a path with " b/"
+ * in it splits the `diff --git` line in the wrong place.
+ */
+function diffBlockPath(headers: string): string | null {
+  const field = (name: string) => {
+    const value = new RegExp(`^${name} (.+)$`, "m").exec(headers)?.[1];
+    if (value === undefined) return null;
+    // Unprefixed, so only the quoting is undone.
+    return value.startsWith('"')
+      ? normalizePatchPath(`"b/${value.slice(1)}`)
+      : value.replace(/\r$/, "");
+  };
+  const patchPath = (marker: string) => {
+    const value = new RegExp(`^${marker} (.+)$`, "m").exec(headers)?.[1];
+    return value === undefined ? null : normalizePatchPath(value);
+  };
+  const line = headers.split("\n", 1)[0]!.slice("diff --git ".length);
+  const half = (line.length - 1) / 2;
+  const samePath =
+    !line.startsWith('"') &&
+    line[half] === " " &&
+    line.startsWith("a/") &&
+    line.slice(half + 1).startsWith("b/") &&
+    line.slice(2, half) === line.slice(half + 3)
+      ? line.slice(half + 3)
+      : null;
+  const paths = pathsFromDiffHeader(headers.split("\n", 1)[0]!);
+  return (
+    field("rename to") ??
+    field("copy to") ??
+    patchPath("\\+\\+\\+") ??
+    patchPath("---") ??
+    samePath ??
+    paths.newPath ??
+    paths.oldPath
+  );
+}
 export async function writeAzureDevopsReviewArtifacts(opts: {
   git: GitRunner;
   pr: AdoPullRequest;

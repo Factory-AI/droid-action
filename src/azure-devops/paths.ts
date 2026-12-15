@@ -118,7 +118,10 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+  // Replaced whole, so a step stopped mid-write never leaves a truncated file.
+  const partial = `${filePath}.${process.pid}.partial`;
+  await fs.writeFile(partial, JSON.stringify(state, null, 2));
+  await fs.rename(partial, filePath);
 }
 
 /**

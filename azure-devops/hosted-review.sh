@@ -29,15 +29,16 @@
 # drafts and runs when AUTOMATIC_REVIEW is false), plus the review settings
 # (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR
 # and SESSION_FACTORY_ENV. validate needs FACTORY_API_KEY,
-# SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and drops any Azure DevOps
-# token it is given. after posts the review only with
+# SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and fails when given an Azure
+# DevOps token (AZURE_DEVOPS_PAT, SYSTEM_ACCESSTOKEN, AZURE_DEVOPS_EXT_PAT). after posts the review only with
 # VALIDATE_RESULT=succeeded. When the session failed, set
 # SESSION_ERROR_MESSAGE (and optionally SESSION_ERROR_CODE) in validate and
 # after; when validate failed without writing its own error, set
 # VALIDATE_ERROR_MESSAGE (and optionally VALIDATE_ERROR_CODE) in after.
 #
-# before exits 78 when there is nothing to review (a draft, automatic review
-# turned off, a head the pull request has moved on from, only ignored files):
+# before exits 78 when there is nothing to review (a pull request that is not
+# active, a draft, automatic review turned off, a head the pull request has
+# moved on from, no changed files or only ignored files):
 # skip the session then; validate and after do nothing, and no status was
 # set. Any other non-zero exit is a failure, and
 # $RUNNER_TEMP/azure-devops-review/before-error then holds the reason, unless
@@ -69,7 +70,7 @@ DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
 . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 
-export AZURE_DEVOPS_HOSTED=true FACTORY_AUTOMATION=true
+export AZURE_DEVOPS_HOSTED=true
 PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
 # Written by before and after only.
 STATE_DIR="$RUNNER_TEMP/azure-devops-review"
@@ -131,9 +132,13 @@ before() {
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
   fi
+  # validate reads the state as the session user, whatever umask the caller set.
+  umask 022
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d)" || exit 1
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+  # A URL-scoped header the caller left would win over the bot's for git.
+  drop_credential_config || fail "Could not remove credentials from the clone's git config."
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
@@ -141,7 +146,6 @@ before() {
     DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh"
   local status=$?
-  drop_credential_config || fail "Could not remove credentials from the clone's git config."
   if [ "$status" -ne 0 ]; then
     [ -s "$BEFORE_ERROR_FILE" ] ||
       printf 'Preparing the review failed with exit status %s.\n' "$status" >"$BEFORE_ERROR_FILE"
@@ -173,9 +177,16 @@ before() {
 }
 
 validate() {
+  # validate runs as the session user, which can read this process's initial
+  # environment in /proc however early a token is unset, and the bot's
+  # token can write to the pull request.
+  local token
+  for token in AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT; do
+    [ -z "${!token:-}" ] || fail "$token must not be passed to validate; only before and after take the token."
+  done
   # after then finds this run's outcome only, and no results the validator
   # did not write.
-  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH"
+  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not remove an earlier validator result."
   if [ ! -f "$STATE_FILE" ]; then
     echo "No prepared run ($STATE_FILE is missing); nothing to do."
     exit 0
@@ -185,7 +196,6 @@ validate() {
     echo "The review session failed; skipping the validator pass."
     exit 0
   fi
-  unset AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT
   local name
   for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
@@ -203,18 +213,26 @@ validate() {
   if [ -n "$REVIEW_MODEL" ]; then args+=(--model "$REVIEW_MODEL"); fi
   if [ -n "$REASONING_EFFORT" ]; then args+=(--reasoning-effort "$REASONING_EFFORT"); fi
   if [ -n "$DROID_SESSION_TAG_VALIDATOR" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
-  # An allowlisted environment, so nothing else this part was given reaches
-  # the validator's droid, which runs with the session droid's settings.
-  local -a validator_env=(-i PATH="$PATH:/usr/local/bin" HOME="$HOME"
-    FACTORY_API_KEY="$FACTORY_API_KEY" FACTORY_ENV="$SESSION_FACTORY_ENV"
-    FACTORY_DROID_AUTO_UPDATE_ENABLED=false
-    FACTORY_REVIEW_BASE_REF="${REVIEW_BASE_SHA:-0000000000000000000000000000000000000000}")
-  if [ -n "${FACTORY_API_BASE_URL:-}" ]; then
-    validator_env+=(FACTORY_API_BASE_URL="$FACTORY_API_BASE_URL")
-  fi
-  env "${validator_env[@]}" droid "${args[@]}" 2>&1 | tee "$PROMPTS_DIR/pass2-output.jsonl" ||
+  run_validator "${args[@]}" 2>&1 | tee "$PROMPTS_DIR/pass2-output.jsonl" ||
     fail "The validator pass failed."
 }
+
+# Runs droid with an allowlisted environment, so nothing else this part was
+# given reaches the validator's droid, which runs with the session droid's
+# settings. The environment is built in a subshell rather than passed to
+# env(1), whose arguments, the Factory key among them, any user can read.
+run_validator() (
+  local path="$PATH:/usr/local/bin" home="$HOME" api_key="$FACTORY_API_KEY"
+  local factory_env="$SESSION_FACTORY_ENV" api_base="${FACTORY_API_BASE_URL:-}"
+  local base="${REVIEW_BASE_SHA:-0000000000000000000000000000000000000000}"
+  local name
+  while read -r name; do unset -f "$name"; done < <(declare -Fx | sed 's/^declare -fx //')
+  while read -r name; do unset "$name" 2>/dev/null; done < <(compgen -e)
+  export PATH="$path" HOME="$home" FACTORY_API_KEY="$api_key" FACTORY_ENV="$factory_env" \
+    FACTORY_DROID_AUTO_UPDATE_ENABLED=false FACTORY_REVIEW_BASE_REF="$base"
+  if [ -n "$api_base" ]; then export FACTORY_API_BASE_URL="$api_base"; fi
+  exec droid "$@"
+)
 
 after() {
   WORK_DIR="$(mktemp -d)" || exit 1

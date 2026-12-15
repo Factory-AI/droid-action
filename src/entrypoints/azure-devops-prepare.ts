@@ -224,6 +224,8 @@ export async function run(
       repository = `${pr.repository.project.name}/${pr.repository.name}`;
       state = { ...state, repository };
     }
+    // A finished pull request needs no config, and its target may be gone.
+    if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
     // Read before the draft check, which the file's review_drafts decides.
     reviewUx = await loadAzureDevopsReviewConfig(client, pr, env);
     const reason = automaticReviewSkipReason({
@@ -253,12 +255,6 @@ export async function run(
   } | null = null;
   if (hosted && reviewUx) {
     const headSha = ctx.pullRequest!.sourceCommitId!;
-    const current = pr.lastMergeSourceCommit?.commitId?.toLowerCase();
-    if (current && current !== headSha) {
-      return skip(
-        `pull request head moved on to ${current}; a newer run reviews it`,
-      );
-    }
     const [ids, iterations] = await Promise.all([
       resolvePrepareIdentities(client),
       client.listIterations(pullRequestId),
@@ -270,6 +266,19 @@ export async function run(
     ) {
       throw new Error(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
+      );
+    }
+    // A push adds an iteration at once, while lastMergeSourceCommit waits
+    // for the merge, so only a later iteration shows the head is stale.
+    const latest = iterations
+      .reduce((a, b) => (b.id > a.id ? b : a), iterations[0]!)
+      ?.sourceRefCommit?.commitId?.toLowerCase();
+    const reviewed = iterations.some(
+      (it) => it.sourceRefCommit?.commitId?.toLowerCase() === headSha,
+    );
+    if (reviewed && latest && latest !== headSha) {
+      return skip(
+        `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
     const iteration = selectIteration(iterations, headSha);
@@ -300,6 +309,15 @@ export async function run(
       );
     }
     hostedReview = { git, iteration, range, diff: files.diff };
+    // Saved before the status is set, so after can end a pending status even
+    // when prepare stops while setting it.
+    state = {
+      ...state,
+      iterationId: iteration.id,
+      reviewConfig: reviewUx,
+      reviewStatusName: hosted.statusName,
+    };
+    await writeState(state, env);
     await postReviewStatus(
       client,
       pullRequestId,
@@ -310,14 +328,6 @@ export async function run(
       },
       "pending",
     );
-    // Saved at once, so a failure from here on ends the status as failed.
-    state = {
-      ...state,
-      iterationId: iteration.id,
-      reviewConfig: reviewUx,
-      reviewStatusName: hosted.statusName,
-    };
-    await writeState(state, env);
   }
 
   const threads = await client.listThreads(pullRequestId);

@@ -23,7 +23,7 @@ const BUN_STUB = `#!/usr/bin/env bash
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   *azure-devops-prepare.ts)
-    echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE" >> "$STUB_LOG"
+    echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE headers=$(git config --get-regexp 'extraheader' | wc -l | tr -d ' ')" >> "$STUB_LOG"
     run="\${STUB_RUN:-review}"
     case "$run" in
       skip)
@@ -159,7 +159,8 @@ function machine() {
           HOME: home,
           TMPDIR: tmp,
           RUNNER_TEMP: runnerTemp,
-          AZURE_DEVOPS_PAT: PAT,
+          // Never sent to validate.
+          ...(part === "validate" ? {} : { AZURE_DEVOPS_PAT: PAT }),
           AZURE_DEVOPS_ORG_URL: "https://dev.azure.com/acme",
           AZURE_DEVOPS_PROJECT_ID: "project-1",
           AZURE_DEVOPS_REPOSITORY_ID: "repo-1",
@@ -227,7 +228,7 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
       "src/entrypoints/azure-devops-prepare.ts",
     ]);
     expect(run.calls).toContain(
-      `prepare hosted=true pat=set cwd=${m.checkout} state=${path.join(m.stateDir, "prepare.json")}`,
+      `prepare hosted=true pat=set cwd=${m.checkout} state=${path.join(m.stateDir, "prepare.json")} headers=0`,
     );
     for (const call of run.calls
       .split("\n")
@@ -248,6 +249,21 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
     expect(
       fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
     ).toBe(true);
+  });
+
+  it("leaves the state readable by the session user under a restrictive umask", () => {
+    const m = machine();
+    const bashEnv = path.join(m.root, "umask.sh");
+    // The caller's umask, not the stubs'.
+    fs.writeFileSync(
+      bashEnv,
+      'case "$0" in */run-review.sh) umask 077 ;; esac\n',
+    );
+    expect(m.run("before", { BASH_ENV: bashEnv }).status).toBe(0);
+    for (const dir of [m.stateDir, m.prompts])
+      expect(fs.statSync(dir).mode & 0o055).toBe(0o055);
+    for (const file of [m.stateFile, path.join(m.stateDir, "prepare.json")])
+      expect(fs.statSync(file).mode & 0o044).toBe(0o044);
   });
 
   it("tells the caller to skip the session when there is nothing to review", () => {
@@ -295,10 +311,7 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
   it("runs the validator without the token, in an allowlisted environment", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
-    const run = m.run("validate", {
-      SYSTEM_ACCESSTOKEN: "pipeline-token",
-      CALLER_SETTING: "kept out",
-    });
+    const run = m.run("validate", { CALLER_SETTING: "kept out" });
     expect(run.status).toBe(0);
     expect(run.entrypoints).toEqual([
       "src/entrypoints/azure-devops-prepare-validator.ts",
@@ -316,6 +329,38 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
       FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
       FACTORY_REVIEW_BASE_REF: BASE,
     });
+    // Any user can read a process's arguments.
+    expect(run.calls).toContain("droid exec");
+    expect(run.calls).not.toContain("fk-123");
+  });
+
+  it.each(["AZURE_DEVOPS_PAT", "SYSTEM_ACCESSTOKEN", "AZURE_DEVOPS_EXT_PAT"])(
+    "refuses to run when given %s, naming it but not its value",
+    (name) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      fs.writeFileSync(m.validatedFile, "stale");
+      const run = m.run("validate", { [name]: "token-value-xyz" });
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
+      expect(run.calls).not.toContain("droid exec");
+      expect(run.stderr).toContain(name);
+      expect(run.stdout + run.stderr).not.toContain("token-value-xyz");
+      expect(fs.readFileSync(m.errorFile, "utf8")).toContain(name);
+      // Refused before anything else, so nothing was removed either.
+      expect(fs.readFileSync(m.validatedFile, "utf8")).toBe("stale");
+    },
+  );
+
+  it("runs no validator when it cannot remove an earlier result", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    // A directory rm -f cannot remove, left by the session.
+    fs.mkdirSync(path.join(m.validatedFile, "planted"), { recursive: true });
+    const run = m.run("validate");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.calls).not.toContain("droid exec");
   });
 
   it("gives the validator a base that never resolves when prepare found none", () => {

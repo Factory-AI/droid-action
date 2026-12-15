@@ -171,6 +171,13 @@ export async function run(
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
   }
+  if (results.failed > 0 && hosted) {
+    // No Pipelines agent reads the warning below, so the status says it.
+    throw new Error(
+      `azure-devops-post-review: ${results.failed} of ${comments.length} approved findings could not be posted. ` +
+        `First error: ${results.failures[0]?.error ?? "unknown"}`,
+    );
+  }
   if (results.failed > 0) {
     // Some findings reached the PR, so the review is not a failure, but the
     // build should say it is incomplete so someone re-queues it.
