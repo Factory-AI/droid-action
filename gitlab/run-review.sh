@@ -59,7 +59,7 @@
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change, and
-# RUNNER_TEMP and the directories above it searchable by others.
+# RUNNER_TEMP one SESSION_USER can enter.
 # before hands the clone and the prompts over to SESSION_USER after its git
 # work. after runs no git in the clone and reads what the session wrote as
 # SESSION_USER.
@@ -211,6 +211,12 @@ close_stopped_before() {
   exit 0
 }
 
+# The config key that sends git_auth_header to origin only, not to other
+# remotes such as a partial clone's other promisors.
+git_auth_key() {
+  printf 'http.%s.extraheader' "$(git remote get-url origin)"
+}
+
 # The HTTP header that authenticates git to GitLab with GITLAB_TOKEN.
 git_auth_header() {
   printf 'Authorization: Basic %s' "$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
@@ -220,13 +226,14 @@ git_auth_header() {
 # with the token in an HTTP header that only this git process sees, until it
 # is GITLAB_HEAD_SHA: GitLab updates the ref a little after a push.
 fetch_mr_head() {
-  local wait="${GITLAB_MR_REF_WAIT_SECONDS:-60}" deadline head='' auth remaining
+  local wait="${GITLAB_MR_REF_WAIT_SECONDS:-60}" deadline head='' auth key remaining
   deadline=$((SECONDS + 10#$wait))
   auth="$(git_auth_header)"
+  key="$(git_auth_key)" || fail "The clone has no origin remote."
   while :; do
     remaining=$((deadline - SECONDS))
     # A stalled connection gets the rest of the wait, and at least one try.
-    if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
+    if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="$key" \
       GIT_CONFIG_VALUE_0="$auth" GIT_TERMINAL_PROMPT=0 \
       timeout -k 5 "$((remaining > 10 ? remaining : 10))" \
       git fetch -q --no-tags origin "+refs/merge-requests/$GITLAB_MR_IID/head:$MR_REF"; then
@@ -251,18 +258,12 @@ drop_credential_config() {
   done
 }
 
-# The session user, which owns none of them, must be able to enter $1 and
-# every directory above it to read its prompts.
+# The session user must be able to enter $1 to read its prompts.
 check_searchable() {
-  local dir="$1"
-  while :; do
-    if ! ((8#$(stat -c '%a' -- "$dir") & 1)); then
-      echo "SESSION_USER $SESSION_USER cannot enter $dir; let others search it." >&2
-      return 1
-    fi
-    [ "$dir" = / ] && return
-    dir="$(dirname -- "$dir")"
-  done
+  if ! as_session_user test -x "$1"; then
+    echo "SESSION_USER $SESSION_USER cannot enter $1." >&2
+    return 1
+  fi
 }
 
 before() {
@@ -292,7 +293,9 @@ before() {
   local prepared="$WORK_DIR/prepare-state.json"
   # prepare fetches the target's base commit for its REVIEW.md files; the
   # header goes in its environment, as for fetch_mr_head.
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
+  local key
+  key="$(git_auth_key)" || fail "The clone has no origin remote."
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="$key" \
     GIT_CONFIG_VALUE_0="$(git_auth_header)" GIT_TERMINAL_PROMPT=0 \
     run_entrypoint gitlab-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \

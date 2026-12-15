@@ -81,6 +81,16 @@ fi
 exec /usr/bin/git "$@"
 `;
 
+// Runs the command as the current user. The session user's access to a
+// directory is STUB_SESSION_CANNOT_ENTER's to say, since the tests are not root.
+const RUNUSER_STUB = `#!/usr/bin/env bash
+. "__STUB_DIR__/stub.env"
+shift 3
+echo "runuser $*" >> "$STUB_LOG"
+if [ "$1" = test ] && [ -n "\${STUB_SESSION_CANNOT_ENTER:-}" ]; then exit 1; fi
+exec "$@"
+`;
+
 const DROID_STUB = `#!/usr/bin/env bash
 . "__STUB_DIR__/stub.env"
 env > "__STUB_DIR__/validator.env"
@@ -119,6 +129,7 @@ function machine() {
     bun: BUN_STUB,
     git: GIT_STUB,
     droid: DROID_STUB,
+    runuser: RUNUSER_STUB,
   }))
     fs.writeFileSync(
       path.join(bin, name),
@@ -283,7 +294,7 @@ describe("gitlab/run-review.sh before", () => {
       "origin +refs/merge-requests/1/head:refs/droid/mr-head",
     );
     expect(r.fetches[0]).toContain(
-      `header=http.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")}`,
+      `header=http.${m.origin}.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")}`,
     );
     expect(git(m.checkout, "rev-parse", "refs/droid/mr-head")).toBe(m.head);
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
@@ -307,7 +318,7 @@ describe("gitlab/run-review.sh before", () => {
     const r = m.run("before");
     expect(r.status).toBe(0);
     expect(r.calls).toContain(
-      `prepare git=1:http.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")} terminal=0\n`,
+      `prepare git=1:http.${m.origin}.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")} terminal=0\n`,
     );
     // Not on a command line, which any user can read.
     expect(r.calls).not.toMatch(/^bun .*Authorization/m);
@@ -318,13 +329,18 @@ describe("gitlab/run-review.sh before", () => {
     const m = machine();
     fs.chmodSync(m.root, 0o755);
     const sessionUser = { SESSION_USER: "nobody" };
-    fs.chmodSync(path.dirname(m.prompts), 0o700);
-    const r = m.run("before", sessionUser);
+    // Searchable by others, yet the session user cannot enter it (for
+    // example mode 0701 with the session user in the owning group).
+    fs.chmodSync(path.dirname(m.prompts), 0o711);
+    const r = m.run("before", {
+      ...sessionUser,
+      STUB_SESSION_CANNOT_ENTER: "1",
+    });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
     expect(r.stderr).toContain(`${SESSION_USER_LABEL} cannot enter`);
-    // A searchable run directory passes this check.
-    fs.chmodSync(path.dirname(m.prompts), 0o755);
+    expect(r.calls).toContain(`runuser test -x ${path.dirname(m.prompts)}\n`);
+    // A run directory the session user can enter passes this check.
     expect(m.run("before", sessionUser).stderr).not.toContain("cannot enter");
   });
 
