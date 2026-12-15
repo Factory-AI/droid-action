@@ -66,9 +66,11 @@ export function candidatesFilePath(): string {
   );
 }
 
-export function validatedFilePath(): string {
+/** `saved`: the path prepare recorded, which REVIEW_VALIDATED_PATH overrides. */
+export function validatedFilePath(saved?: string | null): string {
   return (
     process.env.REVIEW_VALIDATED_PATH ||
+    saved ||
     path.join(promptsDir(), "review_validated.json")
   );
 }

@@ -17,7 +17,6 @@ import type { BitbucketCloudClient } from "../api/cloud";
 export async function loadBitbucketReviewConfig(
   client: BitbucketCloudClient,
   targetBranch: string,
-  env: NodeJS.ProcessEnv = process.env,
 ): Promise<ReviewUxConfig> {
   const sha = await client.getBranchHead(targetBranch);
   if (!sha || !/^[0-9a-f]{40}$/i.test(sha)) {
@@ -38,7 +37,10 @@ export async function loadBitbucketReviewConfig(
       );
     }
     const raw = await client.getFileAtRef(REVIEW_CONFIG_PATH, sha);
-    if (raw !== null) fileConfig = parseReviewConfigYaml(raw);
+    if (raw === null) {
+      throw new ReviewConfigError("the file's contents could not be read");
+    }
+    fileConfig = parseReviewConfigYaml(raw);
   }
   return resolveReviewUxConfig({
     // Hosted runs review automatically unless the file or the automation
@@ -49,6 +51,6 @@ export async function loadBitbucketReviewConfig(
       automatic_security_review: false,
       ...fileConfig,
     },
-    inputs: reviewInputsFromEnvironment(env),
+    inputs: reviewInputsFromEnvironment(),
   });
 }

@@ -107,10 +107,13 @@ export async function run(
     );
   }
 
+  const ctx = parseBitbucketContext();
+  // A hosted run's after can link the session, which before could not.
+  const jobUrl = (ctx.hosted ? ctx.buildUrl : null) ?? state.buildUrl;
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",
     review,
-    pipelineUrl: state.buildUrl,
+    pipelineUrl: jobUrl,
     errorDetails,
     errorCode: success ? null : telemetry.errorCode,
     securityReviewRan: state.securityReviewEnabled,
@@ -124,7 +127,6 @@ export async function run(
     },
   });
 
-  const ctx = parseBitbucketContext();
   const target = resolvePostTarget(state, ctx);
   const client = createBitbucketClient(target, resolveBitbucketAuth(), options);
   const commentId = await ownTrackingCommentId(
@@ -149,10 +151,11 @@ export async function run(
       client,
       ctx.status,
       state.headSha,
-      state.buildUrl ?? state.prWebUrl,
+      jobUrl ?? state.prWebUrl,
       success ? "SUCCESSFUL" : "FAILED",
       success ? "Droid review finished" : "Droid review failed",
       state.sourceBranch,
+      ctx.hosted !== null,
     );
   }
 }

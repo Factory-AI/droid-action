@@ -234,7 +234,7 @@ function jenkinsChangeId(env: Env, variant: BitbucketVariant): number | null {
   return parsePrId(changeId, "CHANGE_ID");
 }
 
-function isBitbucketHosted(env: Env = process.env): boolean {
+function isBitbucketHosted(env: Env): boolean {
   return env.BITBUCKET_HOSTED === "true";
 }
 
@@ -260,6 +260,12 @@ function accountUuid(value: string | null): string | null {
 }
 
 function parseHostedContext(env: Env): BitbucketCloudContext {
+  const variant = opt(env, "BITBUCKET_VARIANT")?.toLowerCase();
+  if ((variant && variant !== "cloud") || opt(env, "BITBUCKET_SERVER_URL")) {
+    throw new BitbucketContextError(
+      "Hosted Bitbucket runs support Bitbucket Cloud only.",
+    );
+  }
   const workspace = requiredHosted(env, "BITBUCKET_WORKSPACE");
   const repoSlug = requiredHosted(env, "BITBUCKET_REPO_SLUG");
   const prId = Number(requiredHosted(env, "BITBUCKET_PR_ID", /^[1-9]\d*$/));

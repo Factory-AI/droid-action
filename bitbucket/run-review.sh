@@ -35,8 +35,9 @@
 # SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
 # `@droid review` comment run), DROID_BOT_LOGIN and the review settings
 # (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH, REVIEW_MODEL,
-# REASONING_EFFORT). before and after read REVIEW_JOB_URL and
-# FACTORY_SKIP_FORK_STATUS. validate needs FACTORY_API_KEY and
+# REASONING_EFFORT). before and after read FACTORY_SKIP_FORK_STATUS and
+# REVIEW_JOB_URL, the link shown with the review, which after can change (to
+# link the session, say). validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and runs the droid on its PATH with
 # FACTORY_ENV=$SESSION_FACTORY_ENV. after posts a review only with
 # VALIDATE_RESULT=succeeded, which says validate exited 0. When the session
@@ -113,6 +114,9 @@ NO_REVIEW_BASE=0000000000000000000000000000000000000000
 WORK_DIR=
 # The prepared state of a review this part opened and has yet to close.
 PENDING_STATE=
+# Removed once that review is closed, and kept until then so a later after
+# can retry.
+RECOVERY_DIR=
 
 export BITBUCKET_HOSTED=true DROID_ACTION_DIR
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
@@ -162,10 +166,13 @@ finalize() {
 finish() {
   local code=$?
   if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
-    if ! finalize false "$PENDING_STATE"; then
+    if finalize false "$PENDING_STATE"; then
+      if [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
+      if [ "$PART" = after ]; then : >"$CLOSED_FILE"; fi
+    else
       echo "warning: could not close the review" >&2
-    elif [ "$PART" = after ]; then
-      : >"$CLOSED_FILE"
+      # after closes it from what before left.
+      if [ "$PART" = before ]; then WORK_DIR=; fi
     fi
   fi
   if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
@@ -193,10 +200,11 @@ load_prepared() {
 # far, from what it left in $BEFORE_DIR.
 close_stopped_before() {
   if opened "$BEFORE_DIR/prepare-state.json"; then
-    cp "$BEFORE_DIR/prepare-state.json" "$WORK_DIR/prepare-state.json" || exit 1
-    rm -rf "$BEFORE_DIR"
-    PENDING_STATE="$WORK_DIR/prepare-state.json"
-    fail "Droid was stopped while preparing the review; nothing was posted."
+    PENDING_STATE="$BEFORE_DIR/prepare-state.json"
+    RECOVERY_DIR="$BEFORE_DIR"
+    local error
+    error="$(head -c 2000 "$BEFORE_DIR/error" 2>/dev/null)"
+    fail "${error:-Droid was stopped while preparing the review; nothing was posted.}"
   fi
   rm -rf "$BEFORE_DIR"
   echo "before was stopped before it opened a review; nothing to do."
@@ -228,15 +236,18 @@ fetch_pr_head() {
   url="$(repo_url "$DROID_PR_SOURCE_REPO")" ||
     fail "The clone's origin does not name $BITBUCKET_WORKSPACE/$BITBUCKET_REPO_SLUG; clone the target repository."
   deadline=$((SECONDS + 10#$wait))
+  # The first try gets at least 10 seconds, so even no wait makes one; a
+  # retry gets only what is left of the wait.
+  local limit=$((10#$wait > 10 ? 10#$wait : 10))
   while :; do
-    remaining=$((deadline - SECONDS))
-    # A stalled connection gets the rest of the wait, and at least one try.
-    GIT_TERMINAL_PROMPT=0 timeout -k 5 "$((remaining > 10 ? remaining : 10))" \
+    GIT_TERMINAL_PROMPT=0 timeout -k 5 "$limit" \
       git fetch -q --no-tags "$url" "+refs/heads/$DROID_PR_SOURCE_BRANCH:$PR_REF"
     if git cat-file -e "$BITBUCKET_COMMIT^{commit}" 2>/dev/null; then return 0; fi
     remaining=$((deadline - SECONDS))
     [ "$remaining" -gt 0 ] || break
     sleep "$((remaining < 5 ? remaining : 5))"
+    limit=$((deadline - SECONDS))
+    [ "$limit" -gt 0 ] || break
   done
   fail "Branch $DROID_PR_SOURCE_BRANCH of $DROID_PR_SOURCE_REPO did not reach $BITBUCKET_COMMIT within ${wait}s."
 }
@@ -268,6 +279,9 @@ before() {
     fail "The clone's remote URL holds credentials; clone without them."
   fi
 
+  # A header the clone kept would go out next to the caller's in every fetch.
+  drop_credential_config ||
+    fail "Could not remove credential headers from the clone's git config."
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
@@ -290,8 +304,6 @@ before() {
   fetch_pr_head
   git -c advice.detachedHead=false checkout -q --detach "$BITBUCKET_COMMIT" ||
     fail "Could not check out $BITBUCKET_COMMIT in the clone."
-  drop_credential_config ||
-    fail "Could not remove credential headers from the clone's git config."
   cp -- "$PROMPTS_DIR/pr.diff" "$DIFF_FILE" ||
     fail "Could not keep a copy of the pull request diff for posting."
   copy_review_droids ||
@@ -325,8 +337,7 @@ run_validator() {
     args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
   fi
   if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
-  local base factory_env="$SESSION_FACTORY_ENV"
-  base="$(sed -n 's/^REVIEW_BASE_SHA=//p' "$STATE_FILE" | tail -n 1)"
+  local base="${FACTORY_REVIEW_BASE_REF:-}" factory_env="$SESSION_FACTORY_ENV"
   (
     keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL)$'
     for name in $(compgen -e); do

@@ -26,6 +26,7 @@ case "$*" in
   install*) ;;
   *bitbucket-prepare.ts)
     echo "prepare cwd=$PWD workdir=$DROID_WORK_DIR token=\${DROID_BITBUCKET_TOKEN-unset} hosted=\${BITBUCKET_HOSTED-unset} prompt=$DROID_PROMPT_FILE" >> "$STUB_LOG"
+    echo "prepare clone-headers=$(/usr/bin/git config --local --get-regexp 'extraheader' >/dev/null && echo kept || echo none)" >> "$STUB_LOG"
     case "\${STUB_RUN:-review}" in
       draft)
         printf '{\\n  "shouldRunReview": false,\\n  "reason": "draft",\\n  "trackingCommentId": null\\n}' > "$DROID_STATE_FILE"
@@ -70,6 +71,11 @@ exit 0
 const GIT_STUB = `#!/usr/bin/env bash
 . "__STUB_DIR__/stub.env"
 if [ "$1" = fetch ]; then
+  if [ -n "\${STUB_STALL_LATER_FETCHES:-}" ] && [ -e "__STUB_DIR__/fetched" ]; then
+    echo "git $* stalled" >> "$STUB_LOG"
+    exec sleep 30
+  fi
+  : > "__STUB_DIR__/fetched"
   echo "git $* header=\${GIT_CONFIG_KEY_0-}:\${GIT_CONFIG_VALUE_0-}" >> "$STUB_LOG"
   /usr/bin/git "$@"
   status=$?
@@ -443,6 +449,66 @@ describe("bitbucket/run-review.sh before", () => {
     expect(closed.calls).toContain("stopped while preparing the review");
     expect(fs.existsSync(m.beforeDir)).toBe(false);
   });
+
+  it("keeps a stopped before's review until an after closes it", () => {
+    const m = machine();
+    m.run("before", { STUB_KILL_BEFORE: "1" });
+    expect(m.run("after", { STUB_FINALIZE_ERROR: "1" }).status).toBe(1);
+    expect(fs.existsSync(path.join(m.beforeDir, "prepare-state.json"))).toBe(
+      true,
+    );
+    const closed = m.run("after");
+    expect(closed.calls).toContain("finalize success=false");
+    expect(fs.existsSync(m.beforeDir)).toBe(false);
+  });
+
+  it("keeps a review whose close failed for after to close, with prepare's reason", () => {
+    const m = machine();
+    const r = m.run("before", { STUB_RUN: "crash", STUB_FINALIZE_ERROR: "1" });
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain("finalize success=false");
+    expect(fs.existsSync(path.join(m.beforeDir, "prepare-state.json"))).toBe(
+      true,
+    );
+    const failed = m.run("after", { STUB_FINALIZE_ERROR: "1" });
+    expect(failed.status).toBe(1);
+    expect(fs.existsSync(m.beforeDir)).toBe(true);
+    const closed = m.run("after");
+    expect(closed.status).toBe(1);
+    expect(closed.calls).toContain(
+      "finalize success=false state=" +
+        `${m.beforeDir}/prepare-state.json key=factory-droid-review ` +
+        "error=Invalid .factory/review.yaml: file exceeds 64 KiB",
+    );
+    expect(fs.existsSync(m.beforeDir)).toBe(false);
+    expect(m.run("after").entrypoints).toEqual([]);
+  });
+
+  it("removes the clone's credential header before prepare fetches anything", () => {
+    const m = machine();
+    git(
+      m.checkout,
+      "config",
+      "http.https://bitbucket.org/.extraheader",
+      "Authorization: Bearer secret",
+    );
+    const r = m.run("before");
+    expect(r.status).toBe(0);
+    expect(r.calls).toContain("prepare clone-headers=none");
+  });
+
+  it("starts no fetch once the wait is used up", () => {
+    const m = machine();
+    git(m.origin, "update-ref", "refs/heads/feature/c", m.base);
+    const started = Date.now();
+    const r = m.run("before", {
+      STUB_STALL_LATER_FETCHES: "1",
+      BITBUCKET_PR_REF_WAIT_SECONDS: "2",
+    });
+    expect(r.status).toBe(1);
+    expect(r.fetches).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(8_000);
+  }, 30_000);
 });
 
 describe("bitbucket/run-review.sh validate", () => {
@@ -484,6 +550,17 @@ describe("bitbucket/run-review.sh validate", () => {
     );
   });
 
+  it("gives the validator the review base prepare resolved", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(
+      m.stateFile,
+      fs.readFileSync(m.stateFile, "utf8").replace(BASE_REF, "c".repeat(40)),
+    );
+    const r = m.run("validate");
+    expect(r.status).toBe(0);
+    expect(r.validatorEnv).toContain(`FACTORY_REVIEW_BASE_REF=${BASE_REF}`);
+  });
   it("fails when the session wrote no usable candidates", () => {
     const m = machine();
     m.run("before");

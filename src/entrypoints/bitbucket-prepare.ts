@@ -27,6 +27,8 @@ import { loadBitbucketReviewConfig } from "../bitbucket/operations/review-config
 import {
   automaticReviewSkipReason,
   ReviewConfigError,
+  shouldIgnoreReviewPath,
+  type ReviewUxConfig,
 } from "../core/review/config";
 import {
   bitbucketGitAuthEnv,
@@ -85,6 +87,15 @@ export class MissingFactoryApiKeyError extends Error {
       "Missing FACTORY_API_KEY. Add your Factory API key as a secured CI variable named FACTORY_API_KEY.",
     );
     this.name = "MissingFactoryApiKeyError";
+  }
+}
+
+export class HeadMovedError extends Error {
+  constructor(from: string, to: string) {
+    super(
+      `The pull request moved on from ${from} to ${to} while the review was being prepared; a newer run reviews it.`,
+    );
+    this.name = "HeadMovedError";
   }
 }
 
@@ -198,7 +209,10 @@ export async function botAccountId(
   return ctx.hosted?.botLogin ?? (await client.getCurrentUserId());
 }
 
-/** Posts the run's build status; never fails the step. */
+/**
+ * Posts the run's build status. Never fails the step, except for a hosted
+ * run's final status, which its caller retries.
+ */
 export async function reportBuildStatus(
   client: BitbucketClient,
   identity: BuildStatusIdentity,
@@ -207,6 +221,7 @@ export async function reportBuildStatus(
   state: BitbucketBuildStatus["state"],
   description: string,
   sourceBranch: string | null,
+  hosted = false,
 ): Promise<void> {
   if (!sha || !url) {
     console.warn(
@@ -229,8 +244,10 @@ export async function reportBuildStatus(
       url,
       description,
       ...(sourceBranch ? { ref: `refs/heads/${sourceBranch}` } : {}),
+      ...(hosted && sourceBranch ? { refname: sourceBranch } : {}),
     });
   } catch (error) {
+    if (hosted && state !== "INPROGRESS") throw error;
     console.warn(
       `Could not post the ${identity.key} build status: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -316,7 +333,8 @@ export async function run(
       "Not a pull request build; skipping Droid review.",
     );
   }
-  if (!ctx.inputs.automaticReview && !manual) {
+  // A hosted run decides once its settings are validated, below.
+  if (!hosted && !ctx.inputs.automaticReview) {
     return skip(
       "automatic-review-disabled",
       "AUTOMATIC_REVIEW is disabled; skipping Droid review.",
@@ -343,6 +361,7 @@ export async function run(
     pr.sourceRepoFullName.toLowerCase() !== ctx.repoFullName.toLowerCase();
 
   let reviewDepth = ctx.inputs.reviewDepth;
+  let hostedConfig: ReviewUxConfig | null = null;
   let draftSkip: string | null =
     pr.draft && !ctx.inputs.reviewDrafts ? "draft" : null;
   if (hosted) {
@@ -359,6 +378,7 @@ export async function run(
       );
     }
     const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
+    hostedConfig = config;
     if (!config.automatic_review && !manual) {
       return skip(
         "automatic-review-disabled",
@@ -443,6 +463,7 @@ export async function run(
       "INPROGRESS",
       "Droid is reviewing",
       pr.sourceBranch || null,
+      hosted !== null,
     );
   }
 
@@ -453,7 +474,18 @@ export async function run(
     comments,
     postingAccountId,
     outDir: promptsDir(),
+    ignorePath: hostedConfig
+      ? (filePath) => shouldIgnoreReviewPath(filePath, hostedConfig)
+      : undefined,
   });
+  // The diff endpoint serves the pull request's head at the time of the
+  // request, which the checkout of the event's head must match.
+  if (hosted) {
+    const now = (await client.getPullRequest()).headSha;
+    if (now && !hosted.headSha.startsWith(now)) {
+      throw new HeadMovedError(hosted.headSha, now);
+    }
+  }
   if (artifacts.diffTruncated) {
     console.warn(
       "WARNING: Bitbucket truncated the pull request diff (server diff size limit); the review covers only part of the changes.",
@@ -499,6 +531,12 @@ export async function run(
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
     DROID_PR_SOURCE_BRANCH: pr.sourceBranch,
     DROID_PR_SOURCE_REPO: pr.sourceRepoFullName ?? ctx.repoFullName,
+    // The settings the post step applies to the findings.
+    ...(hostedConfig
+      ? {
+          REVIEW_CONFIG_JSON: JSON.stringify(hostedConfig),
+        }
+      : {}),
     // Jenkins and Bamboo clones keep no credentials, so the fetch of a base
     // commit that is not local needs the API credential.
     [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
@@ -565,13 +603,14 @@ export async function run(
  * Why prepare failed, for the hosted caller to report. Only errors whose
  * message is written for users: others can quote API responses.
  */
-async function writePrepareError(error: unknown): Promise<void> {
+export async function writePrepareError(error: unknown): Promise<void> {
   const file = process.env.DROID_PREPARE_ERROR_FILE;
   if (!file) return;
   const message =
     error instanceof ReviewConfigError ||
     error instanceof BitbucketContextError ||
-    error instanceof MissingFactoryApiKeyError
+    error instanceof MissingFactoryApiKeyError ||
+    error instanceof HeadMovedError
       ? error.message
       : "Preparing the review failed; see the run's log.";
   await fs.writeFile(file, message + "\n").catch(() => {});

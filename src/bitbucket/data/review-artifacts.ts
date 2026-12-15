@@ -6,6 +6,10 @@
 
 import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
+import {
+  normalizePatchPath,
+  pathsFromDiffHeader,
+} from "../../core/review/validated/diff";
 import { isOwnComment } from "../operations/tracking-comment";
 import type {
   BitbucketClient,
@@ -21,19 +25,52 @@ export function buildDescriptionContent(pr: BitbucketPullRequest): string {
   return `Title: ${pr.title}\n\n${pr.description}\n`;
 }
 
+/** `diff` without the files `ignored` matches, and the paths it dropped. */
+export function withoutIgnoredFiles(
+  diff: string,
+  ignored: (filePath: string) => boolean,
+): { diff: string; skipped: string[] } {
+  const skipped: string[] = [];
+  const kept = diff.split(/(?=^diff --git )/m).filter((block) => {
+    const headers = block.split("\n@@", 1)[0]!;
+    const oldHeader = /^--- (.+)$/m.exec(headers)?.[1];
+    const newHeader = /^\+\+\+ (.+)$/m.exec(headers)?.[1];
+    const paths = pathsFromDiffHeader(headers.split("\n", 1)[0]!);
+    const filePath =
+      (newHeader ? normalizePatchPath(newHeader) : paths.newPath) ??
+      (oldHeader ? normalizePatchPath(oldHeader) : paths.oldPath);
+    if (!filePath || !ignored(filePath)) return true;
+    skipped.push(filePath);
+    return false;
+  });
+  return { diff: kept.join(""), skipped };
+}
+
 export async function computeReviewArtifacts(opts: {
   client: BitbucketClient;
   pr: BitbucketPullRequest;
   comments: BitbucketComment[];
   postingAccountId: string | null;
   outDir: string;
+  /** Files to leave out of the diff the review sees. */
+  ignorePath?: (filePath: string) => boolean;
 }): Promise<BitbucketReviewArtifacts> {
-  const { client, pr, comments, postingAccountId, outDir } = opts;
+  const { client, pr, comments, postingAccountId, outDir, ignorePath } = opts;
   const diff = await client.getDiff();
+  let text = diff.text;
+  if (ignorePath) {
+    const filtered = withoutIgnoredFiles(text, ignorePath);
+    text = filtered.diff;
+    if (filtered.skipped.length > 0) {
+      console.log(
+        `Left ${filtered.skipped.length} file(s) matching review_ignore_paths out of the review.`,
+      );
+    }
+  }
   const paths = await writeReviewArtifacts(
     outDir,
     {
-      diff: diff.text,
+      diff: text,
       comments: comments.filter((comment) =>
         isOwnComment(comment, postingAccountId),
       ),

@@ -283,6 +283,7 @@ export class BitbucketCloudClient implements BitbucketClient {
           name: status.name,
           url: status.url,
           description: status.description,
+          ...(status.refname ? { refname: status.refname } : {}),
         },
       },
     );

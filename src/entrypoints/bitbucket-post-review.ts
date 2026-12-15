@@ -23,7 +23,17 @@ import {
   buildUnifiedDiffIndex,
   type FileLineIndex,
 } from "../core/review/validated/diff";
-import { parseValidatedReview } from "../core/review/validated/parse";
+import {
+  parseValidatedReview,
+  type ValidatedReviewComment,
+} from "../core/review/validated/parse";
+import { parseBitbucketContext } from "../bitbucket/context";
+import { normalizeFinding } from "../core/review/validated/finding";
+import {
+  reviewConfigFromEnvironment,
+  shouldIgnoreReviewPath,
+  type ReviewUxConfig,
+} from "../core/review/config";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
 /**
@@ -55,6 +65,37 @@ async function headChangedReason(
   return `reviewed at commit ${reviewedSha.slice(0, 12)}; the pull request has changed since`;
 }
 
+const SECURITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+
+/** Why `config` keeps an approved comment from being posted, if it does. */
+function droppedReason(
+  comment: ValidatedReviewComment,
+  config: ReviewUxConfig,
+): string | null {
+  if (shouldIgnoreReviewPath(comment.path, config)) {
+    return "the path matches review_ignore_paths";
+  }
+  // A legacy comment gives its severity as a [P1] prefix of its body.
+  const finding =
+    comment.finding ??
+    normalizeFinding({ path: comment.path, body: comment.body });
+  if (
+    Number(finding.severity.slice(1)) >
+    Number(config.review_severity_threshold.slice(1))
+  ) {
+    return `${finding.severity} is below review_severity_threshold ${config.review_severity_threshold}`;
+  }
+  if (
+    finding.security &&
+    finding.securitySeverity &&
+    SECURITY_RANK[finding.securitySeverity] >
+      SECURITY_RANK[config.security_severity_threshold]
+  ) {
+    return `security severity ${finding.securitySeverity} is below security_severity_threshold ${config.security_severity_threshold}`;
+  }
+  return null;
+}
+
 export async function run(
   options: { retryDelayMs?: number } = {},
 ): Promise<void> {
@@ -83,10 +124,7 @@ export async function run(
   }
 
   // A hosted run passes its own copy of what the session wrote.
-  const validatedPath =
-    process.env.REVIEW_VALIDATED_PATH ||
-    state.validatedPath ||
-    validatedFilePath();
+  const validatedPath = validatedFilePath(state.validatedPath);
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -116,8 +154,20 @@ export async function run(
     }
   }
 
+  const ctx = parseBitbucketContext();
+  // A hosted run's settings, as prepare resolved them.
+  const config = ctx.hosted ? reviewConfigFromEnvironment() : null;
+  const approved = config
+    ? parsed.approved.filter((comment) => {
+        const reason = droppedReason(comment, config);
+        if (reason)
+          console.log(`Not posting a finding on ${comment.path}: ${reason}.`);
+        return !reason;
+      })
+    : parsed.approved;
+
   const client = createBitbucketClient(
-    resolvePostTarget(state),
+    resolvePostTarget(state, ctx),
     resolveBitbucketAuth(),
     options,
   );
@@ -126,13 +176,13 @@ export async function run(
       ? { fromHash: state.baseSha, toHash: state.headSha }
       : null;
   const inlineBlockedReason =
-    parsed.approved.length > 0 && !client.pinsAnchorsToCommits
+    approved.length > 0 && !client.pinsAnchorsToCommits
       ? await headChangedReason(client, state.headSha)
       : null;
   if (inlineBlockedReason) console.warn(inlineBlockedReason);
   const result = await postReview({
     client,
-    comments: parsed.approved,
+    comments: approved,
     index,
     diffRefs,
     inlineBlockedReason,
@@ -141,7 +191,7 @@ export async function run(
   const results: ReviewPostResults = {
     posted: result.posted,
     fallbackPosted: result.fallbackPosted,
-    approved: parsed.approvedCount,
+    approved: parsed.approvedCount - (parsed.approved.length - approved.length),
     rejected: parsed.rejectedCount,
     failed: result.failures.length,
     skipped: parsed.skipped.length,
@@ -152,17 +202,17 @@ export async function run(
   await fs.mkdir(path.dirname(resultsPath), { recursive: true });
   await fs.writeFile(resultsPath, JSON.stringify(results, null, 2));
   console.log(
-    `Posted ${results.posted}/${parsed.approved.length} inline comments ` +
+    `Posted ${results.posted}/${approved.length} inline comments ` +
       `(${results.fallbackPosted} as regular comments) on PR #${state.prId}.`,
   );
 
   if (
-    parsed.approved.length > 0 &&
+    approved.length > 0 &&
     results.posted === 0 &&
     results.fallbackPosted === 0
   ) {
     throw new Error(
-      `bitbucket-post-review: all ${parsed.approved.length} approved comments failed to post. ` +
+      `bitbucket-post-review: all ${approved.length} approved comments failed to post. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
   }

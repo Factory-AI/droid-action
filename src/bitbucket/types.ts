@@ -85,6 +85,11 @@ export type BitbucketBuildStatus = {
   description?: string;
   /** Full name of the built ref, e.g. `refs/heads/feature`. Data Center only. */
   ref?: string;
+  /**
+   * The pull request's source branch, which links the status to the pull
+   * request. Cloud only.
+   */
+  refname?: string;
 };
 
 export interface BitbucketClient {
