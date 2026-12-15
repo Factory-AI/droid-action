@@ -428,6 +428,9 @@ needs and the files they write. Notable differences from the CI template:
   and `GITLAB_STATUS_SEND_REF=true` sends the merge request ref with it.
 - `before` exits 78 when there is nothing to review, including an event for
   a head the merge request has moved on from; skip the session then.
+- With `automatic_review` off, merge request events review nothing, also
+  when `automatic_security_review` is on; review and security command notes
+  still run.
 - The session's Factory profile, including any droid settings, is the
   caller's to set up; hosted runs do not apply `DROID_SETTINGS`.
 
