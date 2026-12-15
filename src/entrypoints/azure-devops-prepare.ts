@@ -329,8 +329,9 @@ export async function run(
     const clone = redacted(
       deps.git ??
         createGitRunner(cloneDir, {
-          // The clone's config could name a pager program.
-          args: ["--no-pager"],
+          // The clone's config could name a pager program, and its replace
+          // refs could change what HEAD^{commit} peels to.
+          args: ["--no-pager", "--no-replace-objects"],
           baseEnv: withoutAzureDevopsTokens(process.env),
         }),
     );

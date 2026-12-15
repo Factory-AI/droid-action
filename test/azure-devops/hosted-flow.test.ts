@@ -839,7 +839,7 @@ describe("azure-devops-prepare in hosted mode", () => {
     ).toEqual([]);
   });
 
-  it("runs the clone's git with no pager, whatever its config names", async () => {
+  it("runs the clone's git with no pager and no replace refs, whatever its config and refs name", async () => {
     const fx = createHostedRepo();
     const bin = tempDir("ado-git-");
     dirs.push(bin);
@@ -869,7 +869,8 @@ describe("azure-devops-prepare in hosted mode", () => {
       .filter((l) => l.startsWith(`${clone} `))
       .map((l) => l.slice(clone.length + 1));
     expect(calls.length).toBeGreaterThan(0);
-    for (const call of calls) expect(call).toStartWith("--no-pager ");
+    for (const call of calls)
+      expect(call).toStartWith("--no-pager --no-replace-objects ");
   });
 
   it("never reads droid-action's commit from the clone, whatever DROID_ACTION_DIR names", async () => {

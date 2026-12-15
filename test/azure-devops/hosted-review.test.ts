@@ -796,7 +796,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     );
     expect(chown).toBeGreaterThan(-1);
     expect(lines.indexOf(git[0]!)).toBeGreaterThan(chown);
-    const prefix = `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git --no-pager -C ${m.checkout} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false `;
+    const prefix = `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git --no-pager --no-replace-objects -C ${m.checkout} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false `;
     // Then each filter driver git's config names, here the system's.
     expect(git.map((l) => l.startsWith(prefix))).toEqual([
       true,
@@ -1032,6 +1032,50 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       ).toBe(m.head);
     },
   );
+
+  it("checks out the head's tree, whatever replace ref the clone has for it", () => {
+    const m = machine();
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "base",
+    );
+    // Another commit, whose tree has a file the head's has not.
+    fs.writeFileSync(path.join(m.checkout, "replaced.txt"), "not the head\n");
+    gitIn(m.checkout, "add", "replaced.txt");
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "-m",
+      "other",
+    );
+    const other = gitIn(m.checkout, "rev-parse", "HEAD")
+      .stdout.toString()
+      .trim();
+    gitIn(m.checkout, "reset", "-q", "--hard", "HEAD~1");
+    // update-ref, since git replace wants the head, which the clone lacks.
+    gitIn(m.checkout, "update-ref", `refs/replace/${m.head}`, other);
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(fs.existsSync(path.join(m.checkout, "replaced.txt"))).toBe(false);
+    expect(
+      gitIn(m.checkout, "--no-replace-objects", "rev-parse", "HEAD")
+        .stdout.toString()
+        .trim(),
+    ).toBe(m.head);
+  });
 
   it("checks out the head, not a branch named like its SHA", () => {
     const m = machine();

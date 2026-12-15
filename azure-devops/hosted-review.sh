@@ -243,8 +243,9 @@ checkout_head() {
   fi
   local ref="refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head"
   # No pager: the clone's config could name a program for it, and before's
-  # output may be a terminal.
-  local -a git=(env -i PATH="$PATH" HOME="$home" git --no-pager -C "$1"
+  # output may be a terminal. No replace refs: one for the head would make
+  # checkout write another commit's tree.
+  local -a git=(env -i PATH="$PATH" HOME="$home" git --no-pager --no-replace-objects -C "$1"
     -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false)
   while IFS= read -r -d '' key; do
     driver="${key%%$'\n'*}"
