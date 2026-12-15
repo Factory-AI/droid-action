@@ -2,16 +2,22 @@ name: Droid Auto Review
 
 on:
   pull_request:
-    types: [opened, ready_for_review, reopened]
+    types: [opened, synchronize, ready_for_review, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to risk-assess
+        required: true
+        type: number
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (inputs.pr_number && format('risk-{0}', inputs.pr_number)) || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 
 jobs:
   droid-review:
-    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
       pull-requests: write
@@ -25,10 +31,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run Droid Auto Review
-        uses: Factory-AI/droid-action@dev
+      - name: Run Droid Auto Review and Risk Assessment
+        uses: Factory-AI/droid-action@dev-internal
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           automatic_review: true
           automatic_security_review: true
+          review_auto_triggers: opened,reopened,ready_for_review
           allowed_bots: "dependabot,factory-droid"
+          automatic_risk_assessment: true
+          risk_pr_number: ${{ inputs.pr_number }}
+          risk_dry_run: ${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}

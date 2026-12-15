@@ -1,0 +1,23 @@
+# Factory review configuration, read from the default branch rather than the
+# pull request itself.
+rules:
+  # Every pull request is assessed and gets a risk comment, but none is
+  # approved by an assessment (shadow mode) unless a later rule says so. This
+  # repository is open source, so approval is opt-in per author.
+  - risk_assessment:
+      approve_pr: false
+      approve_risk_level: medium
+  # Pull requests these accounts open may be approved, up to the overall risk
+  # level of medium set above and never above what the organization allows.
+  - author:
+      - factory-andrew-yang
+      - markattar-factory
+      - factory-nizar
+      - factory-haotian-xu
+      # Automations pod
+      - jonathan-factory
+      - dvendrow
+      - eric-factory
+      - factory-ricky
+    risk_assessment:
+      approve_pr: true
