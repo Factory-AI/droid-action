@@ -1508,6 +1508,8 @@ describe("Bitbucket hosted review steps", () => {
         "https://app.factory.ai/automations/a1",
       ],
     ]);
+    // Prepare reuses the diff it fetched for the head check.
+    expect(reqs(f, "GET", "/pullrequests/42/diff")).toHaveLength(1);
     const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
     expect(shim).toContain("export DROID_PR_SOURCE_BRANCH='feature/c'");
     expect(shim).toContain("export DROID_PR_SOURCE_REPO='acme/web-app'");
