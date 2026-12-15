@@ -42,6 +42,19 @@ export function candidatesFilePath(
   );
 }
 
+/** The `comments` array of the candidates file Pass 1 wrote. */
+export async function readCandidateComments(file: string): Promise<unknown[]> {
+  const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+  const comments =
+    parsed && typeof parsed === "object"
+      ? (parsed as { comments?: unknown }).comments
+      : undefined;
+  if (!Array.isArray(comments)) {
+    throw new Error("Missing or invalid 'comments' array in candidates");
+  }
+  return comments;
+}
+
 export function validatedFilePath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
@@ -110,6 +123,8 @@ export type AzureDevopsPrepareState = {
   reviewConfig?: ReviewUxConfig | null;
   /** Hosted runs: the name of the pull request status prepare set to pending. */
   reviewStatusName?: string | null;
+  /** Hosted runs: the random id this run marks the tracking comment with. */
+  trackingRunId?: string | null;
 };
 
 export async function writeState(

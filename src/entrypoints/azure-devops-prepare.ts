@@ -14,6 +14,7 @@
  */
 
 import { spawnSync } from "child_process";
+import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -43,6 +44,7 @@ import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   buildTrackingCommentBody,
   resolvePrepareIdentities,
+  trackingRunMarker,
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
 import {
@@ -401,18 +403,24 @@ export async function run(
   const threads = await client.listThreads(pullRequestId);
   const { trackingOwnerId, postingAccountId } =
     identities ?? (await resolvePrepareIdentities(client));
+  const running = buildTrackingCommentBody({
+    state: "running",
+    pipelineUrl: ctx.build.url,
+    jobUrl: ctx.build.jobUrl,
+    triggerUsername: ctx.user.name,
+    securityReviewRan: securityReview,
+  });
+  // Hosted runs mark the one tracking thread as theirs, so a run that ends
+  // after a newer one started leaves the thread to the newer run.
+  const trackingRunId = hosted ? randomUUID() : null;
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
     threads,
     ownerId: trackingOwnerId,
-    body: buildTrackingCommentBody({
-      state: "running",
-      pipelineUrl: ctx.build.url,
-      jobUrl: ctx.build.jobUrl,
-      triggerUsername: ctx.user.name,
-      securityReviewRan: securityReview,
-    }),
+    body: trackingRunId
+      ? `${running}${trackingRunMarker(trackingRunId)}\n`
+      : running,
   });
   console.log(
     `${tracking.created ? "Created" : "Reused"} tracking thread ${tracking.threadId}`,
@@ -425,6 +433,7 @@ export async function run(
     shouldRunReview: true,
     trackingThreadId: tracking.threadId,
     trackingCommentId: tracking.commentId,
+    ...(trackingRunId ? { trackingRunId } : {}),
     sourceBranch: shortRefName(pr.sourceRefName),
     targetBranch: shortRefName(pr.targetRefName),
   };

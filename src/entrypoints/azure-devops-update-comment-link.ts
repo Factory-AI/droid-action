@@ -7,9 +7,11 @@
  * Env: DROID_SUCCESS ("false" on failure), DROID_ERROR_FILE (read only
  * if it is a regular file, then capped and redacted: the review passes can
  * rewrite the prompts directory it lives in),
- * DROID_PASS1_LOG / DROID_PASS2_LOG, plus the auth vars. The PR comes from
+ * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (hosted runs; used
+ * only when it is exactly a known error code), plus the auth vars. The PR comes from
  * the pipeline's variables, and the thread named in the state file is only
- * edited after checking that this identity wrote it.
+ * edited after checking that this identity wrote it (and, in hosted runs,
+ * that it still carries this run's marker).
  */
 
 import { AzureDevopsClient } from "../azure-devops/api/client";
@@ -22,8 +24,10 @@ import {
 import {
   buildTrackingCommentBody,
   createTrackingThread,
+  ownRunTrackingComment,
   resolveOwnTrackingThread,
   resolveTrackingOwner,
+  trackingRunMarker,
 } from "../azure-devops/operations/tracking-thread";
 import {
   resolvePostTarget,
@@ -32,6 +36,10 @@ import {
 import { postReviewStatus } from "../azure-devops/operations/review-status";
 
 import { redactSecrets } from "../utils/redact-credentials";
+import {
+  parseReviewErrorCode,
+  type ReviewErrorCode,
+} from "../core/review/render";
 import {
   postResultsFilePath,
   promptsDir,
@@ -114,7 +122,7 @@ async function updateTrackingThread(
   target: AzureDevopsPostTarget,
   client: AzureDevopsClient,
   { success, jobUrl }: { success: boolean; jobUrl: string | null },
-): Promise<string> {
+): Promise<string | null> {
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
       env.DROID_PASS1_LOG || path.join(promptsDir(env), "pass1-output.jsonl"),
@@ -140,7 +148,7 @@ async function updateTrackingThread(
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
     errorDetails: success ? null : await errorDetails(env),
-    errorCode: success ? null : telemetry.errorCode,
+    errorCode: success ? null : (telemetry.errorCode ?? callerErrorCode(env)),
     securityReviewRan: state.securityReviewEnabled,
     telemetry: {
       totalNumTurns: telemetry.totalNumTurns,
@@ -152,6 +160,33 @@ async function updateTrackingThread(
   });
 
   const outcome = success ? "success" : "failure";
+  if (isAzureDevopsHosted(env)) {
+    const own = await ownRunTrackingComment({
+      client,
+      pullRequestId: target.pullRequestId,
+      ownerId: await resolveTrackingOwner(client),
+      ref: {
+        threadId: state.trackingThreadId,
+        commentId: state.trackingCommentId,
+      },
+      runId: state.trackingRunId,
+    });
+    if (!own) {
+      console.log(
+        "The tracking thread no longer carries this run's marker: a newer run on the pull request, or a person, has written it since. Leaving it as it is.",
+      );
+      return null;
+    }
+    const marked = `${body}${trackingRunMarker(state.trackingRunId!)}\n`;
+    await client.updateComment(
+      target.pullRequestId,
+      own.threadId,
+      own.commentId,
+      marked,
+    );
+    console.log(`Updated tracking thread ${own.threadId} (state=${outcome}).`);
+    return marked;
+  }
   const own = await resolveOwnTrackingThread({
     client,
     pullRequestId: target.pullRequestId,
@@ -180,6 +215,17 @@ async function updateTrackingThread(
   );
   console.log(`Updated tracking thread ${own.threadId} (state=${outcome}).`);
   return body;
+}
+
+/**
+ * Hosted runs: the error code after was handed, only when it is exactly a
+ * known one. It picks fixed advice; none of its text is posted.
+ */
+function callerErrorCode(env: NodeJS.ProcessEnv): ReviewErrorCode | null {
+  const value = env.DROID_ERROR_CODE;
+  if (!isAzureDevopsHosted(env) || value === undefined) return null;
+  const code = parseReviewErrorCode(value);
+  return code !== undefined && code === value ? code : null;
 }
 
 async function errorDetails(env: NodeJS.ProcessEnv): Promise<string | null> {

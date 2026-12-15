@@ -16,6 +16,7 @@ import { resolvePostTarget } from "../azure-devops/operations/post-target";
 import {
   candidatesFilePath,
   postResultsFilePath,
+  readCandidateComments,
   readState,
   validatedFilePath,
 } from "../azure-devops/paths";
@@ -30,22 +31,13 @@ import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
 async function candidateCount(file: string): Promise<number> {
-  let comments: unknown;
   try {
-    comments = (
-      JSON.parse(await fs.readFile(file, "utf8")) as {
-        comments?: unknown;
-      } | null
-    )?.comments;
+    return (await readCandidateComments(file)).length;
   } catch {
-    comments = undefined;
-  }
-  if (!Array.isArray(comments)) {
     throw new Error(
       `azure-devops-post-review: could not read the review candidates from ${file}.`,
     );
   }
-  return comments.length;
 }
 
 export async function run(

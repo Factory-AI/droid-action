@@ -123,6 +123,45 @@ export function buildTrackingCommentBody(
 
 type TrackingRef = { threadId: number; commentId: number };
 
+/** Hosted runs: the hidden line naming the run that last wrote the comment. */
+export function trackingRunMarker(runId: string): string {
+  return `<!-- droid-run: ${runId} -->`;
+}
+
+const RUN_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Hosted runs: the tracking comment `ref` names, read in one request right
+ * before it is edited, when this identity wrote it and it still carries
+ * `runId`'s marker. Every run on a pull request reuses the one thread and
+ * marks it as its own, and a person can edit the marker away; either way the
+ * thread is no longer this run's to edit. Never searches or creates one.
+ */
+export async function ownRunTrackingComment(opts: {
+  client: AzureDevopsClient;
+  pullRequestId: number;
+  ownerId: string | null;
+  ref: { threadId: unknown; commentId: unknown };
+  runId: unknown;
+}): Promise<TrackingRef | null> {
+  const { client, pullRequestId, ownerId, ref, runId } = opts;
+  if (
+    typeof runId !== "string" ||
+    !RUN_ID.test(runId) ||
+    !Number.isInteger(ref.threadId) ||
+    (ref.threadId as number) <= 0
+  ) {
+    return null;
+  }
+  const thread = await client.getThread(pullRequestId, ref.threadId as number);
+  const own = ownTrackingComment(thread, ownerId);
+  if (!own || own.commentId !== ref.commentId) return null;
+  const content =
+    thread.comments?.find((c) => c.id === own.commentId)?.content ?? "";
+  return content.includes(trackingRunMarker(runId)) ? own : null;
+}
+
 /** The thread's first live comment when `ownerId` wrote it and it is tagged. */
 export function ownTrackingComment(
   thread: AdoThread | null | undefined,

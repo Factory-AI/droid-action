@@ -116,15 +116,30 @@ function parseHostedContext(env: NodeJS.ProcessEnv): ParsedAzureDevopsContext {
   const collectionUri = normalizeCollectionUri(
     required(env, "AZURE_DEVOPS_ORG_URL"),
   );
+  // Every request sends the token's Basic header to this URL.
+  let protocol = "";
+  try {
+    protocol = new URL(collectionUri).protocol;
+  } catch {
+    // Not a URL at all; refused below.
+  }
+  if (protocol !== "https:") {
+    throw new Error(
+      `AZURE_DEVOPS_ORG_URL must be an https URL, not ${collectionUri}.`,
+    );
+  }
   const projectId = required(env, "AZURE_DEVOPS_PROJECT_ID");
   const repositoryId = required(env, "AZURE_DEVOPS_REPOSITORY_ID");
-  const prIdRaw = required(env, "AZURE_DEVOPS_PR_ID");
+  // Taken as given, untrimmed: before uses these same values in git refs.
   // parseInt would read "7junk" as 7; no Pipelines run vouches for the value.
+  required(env, "AZURE_DEVOPS_PR_ID");
+  const prIdRaw = env.AZURE_DEVOPS_PR_ID!;
   if (!/^[1-9]\d{0,9}$/.test(prIdRaw)) {
     throw new Error("AZURE_DEVOPS_PR_ID must be a positive pull request id.");
   }
   const prId = Number(prIdRaw);
-  const headSha = required(env, "AZURE_DEVOPS_HEAD_SHA").toLowerCase();
+  required(env, "AZURE_DEVOPS_HEAD_SHA");
+  const headSha = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
   if (!FULL_COMMIT_SHA.test(headSha)) {
     throw new Error("AZURE_DEVOPS_HEAD_SHA must be a full commit SHA.");
   }

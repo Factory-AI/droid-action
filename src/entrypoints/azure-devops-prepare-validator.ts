@@ -8,6 +8,7 @@
 import * as fs from "fs/promises";
 import { generateAzureDevopsValidatorPrompt } from "../azure-devops/prompts";
 import {
+  readCandidateComments,
   readState,
   writeHostedErrorFile,
   writeState,
@@ -40,15 +41,8 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const candidatesPath = ensure(state.candidatesPath, "candidatesPath");
 
   try {
-    const parsed = JSON.parse(await fs.readFile(candidatesPath, "utf8"));
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !Array.isArray(parsed.comments)
-    ) {
-      throw new Error("Missing or invalid 'comments' array in candidates");
-    }
-    console.log(`Pass 1 produced ${parsed.comments.length} candidates`);
+    const comments = await readCandidateComments(candidatesPath);
+    console.log(`Pass 1 produced ${comments.length} candidates`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // The hosted state file is not the session's to write, and a session

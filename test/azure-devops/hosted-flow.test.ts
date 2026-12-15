@@ -144,9 +144,14 @@ function hostedAdo(
     json({ authenticatedUser: { id: BOT_ID } }),
   );
   fake.on("GET", `${PR_PATH}/threads`, () => json({ value: [], count: 0 }));
-  const created = new Map<number, object>();
+  type StoredThread = {
+    id: number;
+    isDeleted?: boolean;
+    comments: Array<{ id: number; content: string; author: { id: string } }>;
+  };
+  const created = new Map<number, StoredThread>();
   fake.on("POST", `${PR_PATH}/threads`, (req) => {
-    const sent = req.body as { comments: object[] };
+    const sent = req.body as { comments: Array<{ content: string }> };
     const id = 51 + created.size;
     const thread = {
       ...sent,
@@ -164,9 +169,12 @@ function hostedAdo(
     const thread = created.get(Number(url.pathname.split("/").at(-1)));
     return thread ? json(thread) : json({ message: "not found" }, 404);
   });
-  fake.on("PATCH", /\/threads\/\d+\/comments\/1$/, (req) =>
-    json({ id: 1, ...(req.body as object) }),
-  );
+  fake.on("PATCH", /\/threads\/\d+\/comments\/1$/, (req, url) => {
+    const thread = created.get(Number(url.pathname.split("/").at(-3)));
+    const content = (req.body as { content: string }).content;
+    if (thread) thread.comments[0]!.content = content;
+    return json({ id: 1, ...(req.body as object) });
+  });
   fake.on("GET", `${PR_PATH}/iterations`, () =>
     json({
       value: options.iterations ?? [
@@ -193,7 +201,7 @@ function hostedAdo(
     }),
   );
   fake.on("POST", `${PR_PATH}/statuses`, () => json({ id: 1 }));
-  return fake;
+  return { ...fake, threads: created };
 }
 
 function hostedEnv(fx: Fixture, extra: Record<string, string> = {}) {
@@ -312,6 +320,84 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it("refuses an http organization URL before any request carries the token", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx, {
+      AZURE_DEVOPS_ORG_URL: "http://dev.azure.com/contoso/",
+    });
+    await expect(prepare(deps(fx, env, fake))).rejects.toThrow(
+      "AZURE_DEVOPS_ORG_URL must be an https URL",
+    );
+    expect(fake.requests).toEqual([]);
+  });
+
+  it.each([
+    ["AZURE_DEVOPS_PR_ID", () => " 17", "positive pull request id"],
+    ["AZURE_DEVOPS_PR_ID", () => "17\n", "positive pull request id"],
+    [
+      "AZURE_DEVOPS_HEAD_SHA",
+      (fx: Fixture) => `${fx.source} `,
+      "full commit SHA",
+    ],
+  ])(
+    "refuses a padded %s, as before does, instead of trimming it",
+    async (name, value, message) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx, { [name]: value(fx) });
+      await expect(prepare(deps(fx, env, fake))).rejects.toThrow(message);
+      expect(fake.requests).toEqual([]);
+    },
+  );
+
+  it("keeps a target commit only the merge ref brought, when the server serves nothing by SHA", async () => {
+    const fx = createHostedRepo();
+    // main moves on after the clone, and the merge ref is rebuilt on it.
+    write(fx.origin, "later.ts", "pushed after the clone\n");
+    git(fx.origin, "add", ".");
+    git(fx.origin, "commit", "-q", "-m", "main moved again");
+    const later = git(fx.origin, "rev-parse", "HEAD");
+    git(fx.origin, "checkout", "-q", "-b", "merge2");
+    git(fx.origin, "merge", "-q", "--no-ff", "-m", "merge", fx.source);
+    git(fx.origin, "update-ref", "refs/pull/17/merge", "HEAD");
+    git(fx.origin, "checkout", "-q", "main");
+    const env = hostedEnv(fx);
+    const state = await prepare({
+      ...deps(
+        fx,
+        env,
+        hostedAdo(fx, { iteration: { targetRefCommit: { commitId: later } } }),
+      ),
+      fetchGit: fetchFrom(fx, {
+        intercept: (args) =>
+          args[0] === "fetch" && /^[0-9a-f]{40}$/.test(args.at(-1)!)
+            ? { status: 128, stdout: "", stderr: "not our ref" }
+            : undefined,
+      }),
+    });
+    expect(state.shouldRunReview).toBe(true);
+    // The session's base is the target commit, so the clone needs it.
+    expectPackCompletes(fx.clone, env, later);
+  });
+
+  it("refuses a clone whose path holds a newline, which the alternates file cannot name", async () => {
+    const fx = createHostedRepo();
+    const clone = `${fx.clone}\nx`;
+    fs.renameSync(fx.clone, clone);
+    dirs.push(clone);
+    const calls: GitCall[] = [];
+    const env = hostedEnv(fx, { DROID_CLONE_DIR: clone });
+    await expect(
+      prepare({
+        ...deps(fx, env, hostedAdo(fx)),
+        git: createGitRunner(clone),
+        fetchGit: fetchFrom(fx, { calls }),
+      }),
+    ).rejects.toThrow("newline");
+    expect(calls.filter((c) => c.args[0] === "fetch")).toEqual([]);
+  });
+
   it("reviews the pull request the hosted variables name, ignoring Pipelines variables", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -1669,4 +1755,137 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     ).rejects.toThrow();
     expect(statuses(failing).map((s) => s.state)).toEqual(["succeeded"]);
   });
+
+  const RUN_MARKER = /<!-- droid-run: ([0-9a-f-]{36}) -->/;
+  const patches = (fake: ReturnType<typeof createFakeAdo>) =>
+    fake.requests
+      .filter((r) => r.method === "PATCH")
+      .map((r) => (r.body as { content: string }).content);
+  const threadSearches = (fake: ReturnType<typeof createFakeAdo>) =>
+    fake.requests.filter(
+      (r) => r.method === "GET" && new URL(r.url).pathname.endsWith("/threads"),
+    );
+
+  it("marks the tracking comment with a random id of its own run, and edits it by the id its state names", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    const running = (
+      posts(fake, "/threads")[0]!.body as {
+        comments: Array<{ content: string }>;
+      }
+    ).comments[0]!.content;
+    const runId = running.match(RUN_MARKER)?.[1];
+    expect(runId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(running).not.toContain("run-1");
+    fake.requests.length = 0;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(patches(fake)).toHaveLength(1);
+    expect(patches(fake)[0]).toContain(`<!-- droid-run: ${runId} -->`);
+    expect(threadSearches(fake)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a newer run marked it as its own",
+      (c: string) =>
+        c.replace(
+          RUN_MARKER,
+          "<!-- droid-run: 00000000-0000-4000-8000-000000000000 -->",
+        ),
+    ],
+    [
+      "a person edited the marker away",
+      (c: string) => c.replace(RUN_MARKER, ""),
+    ],
+  ])(
+    "leaves the tracking thread alone when %s, and still sets its status",
+    async (_why, edit) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      await prepare(deps(fx, env, fake));
+      const thread = fake.threads.get(51)!;
+      thread.comments[0]!.content = edit(thread.comments[0]!.content);
+      fake.requests.length = 0;
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(patches(fake)).toEqual([]);
+      expect(posts(fake, "/threads")).toEqual([]);
+      expect(threadSearches(fake)).toEqual([]);
+      expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+    },
+  );
+
+  it("neither searches for nor creates a thread when the one its state names is gone", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.threads.get(51)!.isDeleted = true;
+    fake.requests.length = 0;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(patches(fake)).toEqual([]);
+    expect(posts(fake, "/threads")).toEqual([]);
+    expect(threadSearches(fake)).toEqual([]);
+    expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+  });
+
+  it("gives the fixed advice for a known error code, and nothing of the code's text", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    const errorFile = path.join(path.dirname(env.DROID_PROMPT_FILE!), "err");
+    fs.writeFileSync(errorFile, "The review session failed.\n");
+    fake.requests.length = 0;
+    await updateTracking({
+      env: {
+        ...env,
+        DROID_SUCCESS: "false",
+        DROID_ERROR_FILE: errorFile,
+        DROID_ERROR_CODE: "model_policy_blocked",
+      },
+      fetch: fake.fetch,
+    });
+    const body = patches(fake)[0]!;
+    expect(body).toContain(
+      "The selected model is not allowed by your organization's model policy.",
+    );
+    expect(body).not.toContain("model_policy_blocked");
+  });
+
+  it.each([
+    "free text <b>posted?</b>",
+    " model_policy_blocked",
+    "model_policy_blocked\n",
+    "MODEL_POLICY_BLOCKED",
+  ])(
+    "ignores an error code that is not exactly a known one (%p)",
+    async (code) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      await prepare(deps(fx, env, fake));
+      const errorFile = path.join(path.dirname(env.DROID_PROMPT_FILE!), "err");
+      fs.writeFileSync(errorFile, "The review session failed.\n");
+      fake.requests.length = 0;
+      await updateTracking({
+        env: {
+          ...env,
+          DROID_SUCCESS: "false",
+          DROID_ERROR_FILE: errorFile,
+          DROID_ERROR_CODE: code,
+        },
+        fetch: fake.fetch,
+      });
+      const body = patches(fake)[0]!;
+      expect(body).toContain("An unexpected error stopped the review.");
+      expect(body).not.toContain("model policy");
+      expect(body.toLowerCase()).not.toContain("model_policy_blocked");
+      expect(body).not.toContain("posted?");
+    },
+  );
 });

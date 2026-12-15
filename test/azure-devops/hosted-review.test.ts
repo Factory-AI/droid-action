@@ -75,7 +75,7 @@ case "$*" in
     [ -z "\${STUB_POST_FAIL:-}" ] || exit 1
     ;;
   *azure-devops-update-comment-link.ts)
-    echo "finish success=$DROID_SUCCESS error=[$(cat "$DROID_ERROR_FILE")]" >> "$STUB_LOG"
+    echo "finish success=$DROID_SUCCESS error=[$(cat "$DROID_ERROR_FILE")] code=[\${DROID_ERROR_CODE:-}]" >> "$STUB_LOG"
     ;;
 esac
 exit 0
@@ -200,7 +200,7 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string> = {},
-    options: { tty?: boolean } = {},
+    options: { tty?: boolean; cwd?: string } = {},
   ) => {
     const script = path.join(action, "azure-devops/run-review.sh");
     fs.writeFileSync(log, "");
@@ -223,7 +223,7 @@ function machine() {
         : [script, part],
       {
         encoding: "utf8",
-        cwd: checkout,
+        cwd: options.cwd ?? checkout,
         env: {
           PATH: `${bin}:/usr/bin:/bin`,
           HOME: home,
@@ -308,7 +308,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     // Nor does bun install, which runs droid-action's own scripts.
     expect(run.calls).toContain("install pat= git=\n");
     expect(run.entrypoints).toEqual([
-      "bun install --frozen-lockfile",
+      "bun install --frozen-lockfile --ignore-scripts",
       "src/entrypoints/azure-devops-prepare.ts",
     ]);
     const prepareCall = run.calls
@@ -340,6 +340,99 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(
       fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
     ).toBe(true);
+  });
+
+  it("refuses a HOME whose .bun/bin, which PATH gets first, links into the clone", () => {
+    const m = machine();
+    const tools = inClone(m, "tools");
+    fs.mkdirSync(path.join(m.home, ".bun"));
+    fs.symlinkSync(tools, path.join(m.home, ".bun/bin"));
+    for (const part of ["before", "after"] as const) {
+      const run = m.run(part);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("must be outside the clone");
+      expect(run.calls).toBe("");
+    }
+  });
+
+  it.each(["before", "validate", "after"] as const)(
+    "refuses variables that point git at another repository in %s, before running anything",
+    (part) => {
+      const m = machine();
+      for (const name of [
+        "GIT_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_INDEX_FILE",
+      ]) {
+        const run = m.run(part, { [name]: path.join(m.root, "elsewhere") });
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain(`${name} must not be set`);
+        expect(run.calls).toBe("");
+      }
+    },
+  );
+
+  it.each([
+    [
+      "core.sparseCheckout",
+      (m: Machine) =>
+        gitIn(m.checkout, "config", "core.sparseCheckout", "true"),
+    ],
+    [
+      "a skip-worktree entry",
+      (m: Machine) => {
+        fs.writeFileSync(path.join(m.checkout, "kept.ts"), "kept\n");
+        gitIn(m.checkout, "add", "kept.ts");
+        gitIn(m.checkout, "update-index", "--skip-worktree", "kept.ts");
+      },
+    ],
+  ])(
+    "refuses a sparse clone (%s) before preparing anything",
+    (_what, setUp) => {
+      const m = machine();
+      setUp(m);
+      const run = m.run("before");
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("sparse");
+      expect(run.entrypoints).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["AZURE_DEVOPS_PR_ID", () => " 17"],
+    ["AZURE_DEVOPS_PR_ID", () => "17\n"],
+    ["AZURE_DEVOPS_HEAD_SHA", (m: Machine) => `${m.head} `],
+  ])("refuses a padded %s before preparing anything", (name, value) => {
+    const m = machine();
+    const run = m.run("before", { [name]: value(m) });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(name);
+    expect(run.entrypoints).toEqual([]);
+  });
+
+  it("does nothing in validate with no clone and no prepared run, after refusing a token first", () => {
+    const m = machine();
+    fs.writeFileSync(
+      path.join(m.bin, "git"),
+      `#!/bin/sh\necho "git $*" >> '${path.join(m.root, "calls.log")}'\nexec ${GIT} "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.rmSync(m.checkout, { recursive: true });
+    const refused = m.run(
+      "validate",
+      { AZURE_DEVOPS_PAT: PAT },
+      { cwd: m.root },
+    );
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain(
+      "AZURE_DEVOPS_PAT must not be passed to validate",
+    );
+    expect(refused.calls).toBe("");
+    const run = m.run("validate", {}, { cwd: m.root });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("No prepared run");
+    expect(run.calls).toBe("");
   });
 
   it("leaves the state readable by the session user under a restrictive umask", () => {
@@ -1316,6 +1409,31 @@ describeLinux("azure-devops/run-review.sh after (hosted)", () => {
     expect(run.status).toBe(1);
     expect(run.calls).toContain(`finish success=false error=[${error}]`);
   });
+
+  it.each([
+    [
+      { SESSION_ERROR_CODE: "model_policy_blocked" },
+      "The review session failed.",
+    ],
+    [
+      {
+        VALIDATE_RESULT: "failed",
+        VALIDATE_ERROR_CODE: "model_policy_blocked",
+      },
+      "The validator pass failed.",
+    ],
+  ])(
+    "hands the update the error code apart from the error text (%p)",
+    (env, error) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const run = m.run("after", env);
+      expect(run.status).toBe(1);
+      expect(run.calls).toContain(
+        `finish success=false error=[${error}] code=[model_policy_blocked]`,
+      );
+    },
+  );
 
   it("fails the status before set when before failed", () => {
     const m = machine();

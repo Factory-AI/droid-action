@@ -18,12 +18,16 @@
 # run the session's droid with as FACTORY_REVIEW_BASE_REF (40 zeros when
 # empty), so REVIEW.md is never read from the change under review. validate
 # runs the validator pass, and after posts the findings, updates the tracking
-# thread and sets the status to succeeded or failed.
+# thread and sets the status to succeeded or failed. Every run on a pull
+# request reuses its one tracking thread, and before marks it with a random
+# id of its own; after edits it only while it still carries that marker, so
+# a run that ends after a newer one started leaves the thread to that run.
 #
 # Every part needs RUNNER_TEMP, an absolute path outside the clone that only
 # this run uses, the same in each; droid-action must be outside the clone
-# too. before and after also need AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
-# AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA,
+# too. before and after also need AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL (https), AZURE_DEVOPS_PROJECT_ID,
+# AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA
+# (exactly the id and the full SHA, with nothing around them),
 # and take AZURE_DEVOPS_RUN_ID, REVIEW_JOB_URL, REVIEW_STATUS_NAME,
 # DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
 # DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run, which reviews
@@ -35,7 +39,9 @@
 # VALIDATE_RESULT=succeeded. When the session failed, set
 # SESSION_ERROR_MESSAGE (and optionally SESSION_ERROR_CODE) in validate and
 # after; when validate failed without writing its own error, set
-# VALIDATE_ERROR_MESSAGE (and optionally VALIDATE_ERROR_CODE) in after.
+# VALIDATE_ERROR_MESSAGE (and optionally VALIDATE_ERROR_CODE) in after. An
+# error code only picks fixed advice in the tracking thread, and only when it
+# is exactly one droid-action knows; none of its text is posted.
 #
 # before exits 78 when there is nothing to review (a pull request that is not
 # active, a draft, automatic review turned off, a head the pull request has
@@ -62,7 +68,15 @@
 # describes, in a clone that is not a linked worktree. The caller makes the
 # clone in this run, before any session runs, and never reuses it: its config
 # and work tree are treated as hostile, but its objects are read as the
-# repository's.
+# repository's. It must not be a sparse checkout, and its path must not hold
+# a newline. No part takes a variable that points git at another repository
+# (the list in GIT_LOCATION_VARS below).
+#
+# Trust boundary: what the hosted caller sets (the environment, root's HOME
+# and PATH directories, RUNNER_TEMP and the paths it passes) is trusted to
+# follow this contract, and the checks on it guard against a mistake, not an
+# attacker. What is treated as hostile is the clone's config, the clone's
+# work tree and the content under review.
 #
 # Start run-review.sh as an absolute bash given the script's absolute path
 # (/bin/bash /path/to/droid-action/azure-devops/run-review.sh before), never
@@ -80,6 +94,16 @@ case "$PART" in
     exit 2
     ;;
 esac
+# Variables that point git at another repository, index or object store
+# than the one each command names. Every part runs git only on the clone or
+# on a repository of its own, so none may be set, whatever the part.
+GIT_LOCATION_VARS=(GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+  GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_CEILING_DIRECTORIES)
+for name in "${GIT_LOCATION_VARS[@]}"; do
+  [ -z "${!name+set}" ] || { echo "$name must not be set: every part runs git on the clone or on a repository of its own." >&2 && exit 1; }
+done
+unset name
 : "${RUNNER_TEMP:?must be a directory only this run uses}"
 # Entrypoints start in a directory of their own, not the caller's.
 case "$RUNNER_TEMP" in
@@ -106,7 +130,8 @@ if [ "$PART" != validate ]; then
     *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
   esac
   IFS=: read -r -a path_entries <<<"$PATH"
-  for entry in "${path_entries[@]}" "${HOME:-/}"; do
+  # lib/factory-run.sh puts $HOME/.bun/bin first on PATH.
+  for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
     case "$entry" in
       /*) ;;
       *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
@@ -290,6 +315,11 @@ before() {
   # The work directory is in the state directory, which the session can
   # never change, whatever TMPDIR is.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d -p "$STATE_DIR")" || exit 1
+  # As given, as prepare takes them: the head's ref is named after the id.
+  [[ ${AZURE_DEVOPS_PR_ID:-} =~ ^[1-9][0-9]{0,9}$ ]] ||
+    fail "AZURE_DEVOPS_PR_ID must be a positive pull request id, with nothing around it."
+  [[ ${AZURE_DEVOPS_HEAD_SHA:-} =~ ^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$ ]] ||
+    fail "AZURE_DEVOPS_HEAD_SHA must be a full commit SHA, with nothing around it."
   # Nothing below writes git config, so this holds until the session starts.
   ! token_in_git_config ||
     fail "The clone's git config holds the Azure DevOps token, or could not be read; pass the token to before and after in the environment only."
@@ -316,8 +346,18 @@ before() {
     } ||
       fail "The clone's git directory must be its own .git when SESSION_USER is set; a linked worktree's is not handed over with it."
   fi
+  # The session reviews the files the checkout writes, and a sparse checkout
+  # leaves some of the pull request's out.
+  local sparse skipped
+  sparse="$(git --no-pager config --type=bool core.sparseCheckout 2>/dev/null)"
+  skipped="$(git --no-pager -c core.fsmonitor=false ls-files -t -z | tr '\0' '\n' | grep -c '^S ')"
+  if [ "$sparse" = true ] || [ "${skipped:-0}" != 0 ]; then
+    fail "The clone is a sparse checkout, which would leave files of the pull request out of the session's tree; use a full checkout."
+  fi
+  # No package scripts: droid-action has none, and none may run with the
+  # token in this process's environment.
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" &&
-    env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile) || exit 1
+    env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile --ignore-scripts) || exit 1
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
@@ -436,7 +476,7 @@ after() {
   fi
   # As before's, in the state directory rather than TMPDIR.
   WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd "$WORK_DIR" || exit 1
-  local error=
+  local error='' code=''
   if [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it
     # opened needs closing.
@@ -447,13 +487,15 @@ after() {
     error="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
     error="${error:-Droid was stopped while preparing the review.}"
   elif [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
-    error="${SESSION_ERROR_MESSAGE:-The review session failed (${SESSION_ERROR_CODE}).}"
+    error="${SESSION_ERROR_MESSAGE:-The review session failed.}"
+    code="${SESSION_ERROR_CODE:-}"
   elif [ -z "${VALIDATE_RESULT:-}" ]; then
     error="VALIDATE_RESULT is required to post the review."
   elif [ "$VALIDATE_RESULT" != succeeded ]; then
     # Read as SESSION_USER: root would follow a link the session planted.
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
-    error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed${VALIDATE_ERROR_CODE:+ (${VALIDATE_ERROR_CODE})}.}}"
+    error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
+    code="${VALIDATE_ERROR_CODE:-}"
   else
     local name
     for name in validated candidates; do
@@ -470,7 +512,7 @@ after() {
   local success=true
   if [ -n "$error" ]; then success=false; fi
   run_entrypoint azure-devops-update-comment-link.ts DROID_SUCCESS="$success" \
-    DROID_ERROR_FILE="$WORK_DIR/error" DROID_PASS1_LOG="$WORK_DIR/no-log" \
+    DROID_ERROR_FILE="$WORK_DIR/error" DROID_ERROR_CODE="$code" DROID_PASS1_LOG="$WORK_DIR/no-log" \
     DROID_PASS2_LOG="$WORK_DIR/no-log" || {
     echo "Could not update the tracking thread or the pull request status." >&2
     exit 1

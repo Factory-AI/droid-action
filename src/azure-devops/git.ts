@@ -5,6 +5,7 @@ import {
   gitConfigEnvironment,
   type GitRunner,
 } from "../utils/git";
+import { normalizeCollectionUri } from "./api/config";
 
 export class CommitNotAvailableError extends Error {
   constructor(sha: string) {
@@ -97,7 +98,7 @@ export function repositoryFetchUrl(
       );
     }
   }
-  return `${orgUrl.replace(/\/+$/, "")}/${encodeURIComponent(project!)}/_git/${encodeURIComponent(repository!)}`;
+  return `${normalizeCollectionUri(orgUrl)}/${encodeURIComponent(project!)}/_git/${encodeURIComponent(repository!)}`;
 }
 
 /**
@@ -134,7 +135,7 @@ export function fetchAuthEnvironment(
       // A redirect would carry the header to wherever it points.
       ["http.followRedirects", "false"],
       [
-        `http.${orgUrl.replace(/\/+$/, "")}/.extraheader`,
+        `http.${normalizeCollectionUri(orgUrl)}/.extraheader`,
         `AUTHORIZATION: ${authorization}`,
       ],
     ],
@@ -188,6 +189,11 @@ export async function fetchReviewCommits(opts: {
       ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
       "rev-parse",
     ).trim();
+    if (objects.includes("\n")) {
+      throw new Error(
+        "The clone's path holds a newline, which git's alternates file cannot name.",
+      );
+    }
     fs.writeFileSync(
       path.join(opts.dir, "objects/info/alternates"),
       `${objects}\n`,
@@ -207,13 +213,16 @@ export async function fetchReviewCommits(opts: {
   }
   const fetch = (refspec: string) =>
     bare([...FETCH, opts.url, refspec], opts.authEnv);
-  const pin = (sha: string, name: string) => {
-    if (!hasCommit(bare, sha)) fetch(sha);
+  const keep = (sha: string, name: string) => {
     if (!hasCommit(bare, sha)) return false;
     run(bare, ["update-ref", `refs/droid/${name}`, sha], "update-ref");
     return true;
   };
-  opts.others.forEach((sha, i) => pin(sha, `commit-${i}`));
+  const unpinned = opts.others.flatMap((sha, i) => {
+    const name = `commit-${i}`;
+    if (!hasCommit(bare, sha)) fetch(sha);
+    return keep(sha, name) ? [] : [{ sha, name }];
+  });
 
   const sleep =
     opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -237,6 +246,12 @@ export async function fetchReviewCommits(opts: {
     }
   }
   run(bare, ["update-ref", "refs/droid/head", opts.headSha], "update-ref");
+  // A server that serves nothing by SHA still sends them with the merge ref,
+  // which the head may not have needed.
+  if (unpinned.some(({ sha }) => !hasCommit(bare, sha))) {
+    fetch(`refs/pull/${opts.pullRequestId}/merge`);
+  }
+  for (const { sha, name } of unpinned) keep(sha, name);
   // Every ref here: the head, the pinned commits and the clone's HEAD, whose
   // objects --local leaves out with everything else the clone has.
   const name = run(
