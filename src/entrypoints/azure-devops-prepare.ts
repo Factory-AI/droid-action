@@ -119,8 +119,10 @@ function probeModel(model: string, clone?: string): string {
   const env = { ...withoutAzureDevopsTokens(process.env) };
   const cwd = clone ? os.tmpdir() : undefined;
   if (clone) {
+    const inClone = (part: string) =>
+      part === clone || part.startsWith(`${clone}/`);
     for (const [name, value] of Object.entries(env)) {
-      if (value?.includes(clone)) delete env[name];
+      if (value?.split(":").some(inClone)) delete env[name];
     }
     env.PWD = cwd;
   }
@@ -327,6 +329,8 @@ export async function run(
     const clone = redacted(
       deps.git ??
         createGitRunner(cloneDir, {
+          // The clone's config could name a pager program.
+          args: ["--no-pager"],
           baseEnv: withoutAzureDevopsTokens(process.env),
         }),
     );

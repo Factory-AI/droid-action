@@ -17,6 +17,8 @@
 #
 # With an argument (before, validate or after), runs one part of a review
 # Factory hosts outside Azure Pipelines; see azure-devops/hosted-review.sh.
+# Factory starts it then as an absolute bash given this script's absolute
+# path, not through the shebang, which looks bash up in PATH.
 set -uo pipefail
 
 # No PATH lookup here: hosted-review.sh checks PATH before it runs anything.

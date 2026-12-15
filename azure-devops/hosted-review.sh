@@ -59,7 +59,17 @@
 # the head out as SESSION_USER, running no hooks, fsmonitor, filter drivers
 # or submodule updates, so the session sees LFS pointers. With
 # SESSION_USER set, run before and after as root, as github/run-review.sh
-# describes, in a clone that is not a linked worktree.
+# describes, in a clone that is not a linked worktree. The caller makes the
+# clone in this run, before any session runs, and never reuses it: its config
+# and work tree are treated as hostile, but its objects are read as the
+# repository's.
+#
+# Start run-review.sh as an absolute bash given the script's absolute path
+# (/bin/bash /path/to/droid-action/azure-devops/run-review.sh before), never
+# through its shebang, which looks bash up in PATH, with a PATH of absolute
+# directories outside the clone. before and after refuse a PATH or HOME in
+# the clone before running any command. run-review.sh runs this script with
+# that same bash; nothing else runs it.
 set -uo pipefail
 
 PART="${1:-}"
@@ -81,13 +91,17 @@ if [ "$PART" != validate ]; then
   # With the token in this environment, every command below is looked up in
   # PATH and reads its config from HOME, starting in the caller's directory,
   # the clone. So, using builtins only: no empty or relative PATH entry, and
-  # neither PATH nor HOME inside the repository around this directory.
+  # neither PATH nor HOME inside the repository around this directory, now
+  # or once the checkout has written the pull request's files.
   top="$(pwd -P)" || exit 1
   while [ "$top" != / ] && [ ! -e "$top/.git" ]; do
     top="${top%/*}"
     top="${top:-/}"
   done
   [ -e "$top/.git" ] || top=
+  case "$PATH${HOME:-}" in
+    *$'\n'*) echo "PATH and HOME must not hold a newline." >&2 && exit 1 ;;
+  esac
   case ":$PATH:" in
     *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
   esac
@@ -97,12 +111,25 @@ if [ "$PART" != validate ]; then
       /*) ;;
       *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
     esac
-    entry="$(cd "$entry" 2>/dev/null && pwd -P)" || continue
+    # A part that does not exist yet is compared as written, after its
+    # longest existing prefix is resolved.
+    rest=
+    while [ ! -d "$entry" ]; do
+      [ ! -L "$entry" ] ||
+        { echo "PATH and HOME must not hold a link to a missing directory, as $entry is." >&2 && exit 1; }
+      rest="/${entry##*/}$rest"
+      entry="${entry%/*}"
+      entry="${entry:-/}"
+    done
+    case "$rest/" in
+      */./* | */../*) echo "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." >&2 && exit 1 ;;
+    esac
+    entry="$(cd "$entry" && pwd -P)$rest" || exit 1
     case "$entry/" in
       "$top"/*) [ -z "$top" ] || { echo "PATH and HOME must be outside the clone, not $entry." >&2 && exit 1; } ;;
     esac
   done
-  unset top path_entries entry
+  unset top path_entries entry rest
 fi
 if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
@@ -170,7 +197,7 @@ token_in_git_config() {
   pat="${pat%"${pat##*[![:space:]]}"}"
   [ -n "$pat" ] || return 1
   basic="$(printf ':%s' "$pat" | base64 -w 0)" &&
-    git config --list -z --includes --show-scope >"$records" || return 0
+    git --no-pager config --list -z --includes --show-scope >"$records" || return 0
   if [ "$SPLIT_USERS" = true ]; then
     # The session's git reads its own user's global config, not root's.
     # No entry counts as unreadable; an entry with no home has no global
@@ -179,7 +206,7 @@ token_in_git_config() {
     home="$(cut -d: -f6 <<<"$home")"
     if [ -n "$home" ] && { [ -e "$home/.gitconfig" ] || [ -e "$home/.config/git/config" ]; }; then
       HOME="$home" XDG_CONFIG_HOME="$home/.config" \
-        git config --global --list -z --includes --show-scope >>"$records" || return 0
+        git --no-pager config --global --list -z --includes --show-scope >>"$records" || return 0
     fi
   fi
   # NUL-separated scope and entry pairs, so a value's newlines cannot pass
@@ -214,7 +241,10 @@ checkout_head() {
       home="$HOME"
     fi
   fi
-  local -a git=(env -i PATH="$PATH" HOME="$home" git -C "$1"
+  local ref="refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head"
+  # No pager: the clone's config could name a program for it, and before's
+  # output may be a terminal.
+  local -a git=(env -i PATH="$PATH" HOME="$home" git --no-pager -C "$1"
     -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false)
   while IFS= read -r -d '' key; do
     driver="${key%%$'\n'*}"
@@ -225,9 +255,11 @@ checkout_head() {
     git+=(-c "filter.$driver.clean=" -c "filter.$driver.smudge="
       -c "filter.$driver.process=" -c "filter.$driver.required=false")
   done < <(as_session_user "${git[@]}" config -z --get-regexp '^filter\..+\.(clean|smudge|process|required)$')
+  # By the full ref: a branch named like the SHA would win over the SHA.
   as_session_user "${git[@]}" index-pack --stdin <"$3" >/dev/null &&
-    as_session_user "${git[@]}" update-ref "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head" "$2" &&
-    as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules "$2"
+    as_session_user "${git[@]}" update-ref "$ref" "$2" &&
+    as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules "$ref" -- &&
+    [ "$(as_session_user "${git[@]}" rev-parse --verify --quiet 'HEAD^{commit}')" = "$2" ]
   status=$?
   [ -z "$made_home" ] || rm -rf "$made_home"
   return "$status"
@@ -263,7 +295,7 @@ before() {
   # The clone is handed to the session user whole, and after must still own
   # its state.
   local clone runner_temp
-  clone="$(git rev-parse --show-toplevel)" || fail "Could not find the clone."
+  clone="$(git --no-pager rev-parse --show-toplevel)" || fail "Could not find the clone."
   runner_temp="$(cd "$RUNNER_TEMP" && pwd -P)" || fail "Could not resolve RUNNER_TEMP."
   case "$runner_temp/" in
     "$clone"/*) fail "RUNNER_TEMP must be outside the clone, which the session is given." ;;
@@ -277,13 +309,14 @@ before() {
     # inside it; a linked worktree's lives in another repository.
     local git_dir common_dir
     {
-      git_dir="$(git rev-parse --absolute-git-dir)" &&
-        common_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" &&
+      git_dir="$(git --no-pager rev-parse --absolute-git-dir)" &&
+        common_dir="$(cd "$(git --no-pager rev-parse --git-common-dir)" && pwd -P)" &&
         [ "$git_dir" = "$clone/.git" ] && [ "$common_dir" = "$clone/.git" ]
     } ||
       fail "The clone's git directory must be its own .git when SESSION_USER is set; a linked worktree's is not handed over with it."
   fi
-  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" &&
+    env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile) || exit 1
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.

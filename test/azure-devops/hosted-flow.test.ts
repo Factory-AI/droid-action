@@ -805,6 +805,9 @@ describe("azure-devops-prepare in hosted mode", () => {
     process.chdir(fx.clone);
     process.env.PATH = `${bin}:${saved.PATH}`;
     process.env.DROID_CLONE_DIR = fx.clone;
+    process.env.DROID_TEST_IN_CLONE = `/usr/bin:${fx.clone}/node_modules/.bin`;
+    // Names the clone's path, but not a path in it.
+    process.env.DROID_TEST_SIBLING = `${fx.clone}-other`;
     delete process.env.FACTORY_API_KEY;
     try {
       const { resolveModel: _, ...rest } = deps(
@@ -826,9 +829,47 @@ describe("azure-devops-prepare in hosted mode", () => {
       .split("\n");
     const clone = fs.realpathSync(fx.clone);
     expect(`${probeCwd}/`.startsWith(`${clone}/`)).toBe(false);
+    expect(probeEnv).toContain(`DROID_TEST_SIBLING=${fx.clone}-other`);
     expect(
-      probeEnv.filter((l) => l.includes(fx.clone) || l.includes(clone)),
+      probeEnv.filter(
+        (l) =>
+          !l.startsWith("DROID_TEST_SIBLING=") &&
+          (l.includes(fx.clone) || l.includes(clone)),
+      ),
     ).toEqual([]);
+  });
+
+  it("runs the clone's git with no pager, whatever its config names", async () => {
+    const fx = createHostedRepo();
+    const bin = tempDir("ado-git-");
+    dirs.push(bin);
+    const log = path.join(bin, "calls");
+    const realGit = spawnSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\necho "$(pwd -P) $*" >> '${log}'\nexec '${realGit}' "$@"\n`,
+      { mode: 0o755 },
+    );
+    git(fx.clone, "config", "pager.rev-parse", "false");
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      const { git: _, ...rest } = deps(fx, hostedEnv(fx), hostedAdo(fx));
+      expect((await prepare(rest)).shouldRunReview).toBe(true);
+    } finally {
+      process.env.PATH = saved;
+    }
+    const clone = fs.realpathSync(fx.clone);
+    const calls = fs
+      .readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .filter((l) => l.startsWith(`${clone} `))
+      .map((l) => l.slice(clone.length + 1));
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call).toStartWith("--no-pager ");
   });
 
   it("never reads droid-action's commit from the clone, whatever DROID_ACTION_DIR names", async () => {

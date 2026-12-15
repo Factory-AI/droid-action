@@ -13,6 +13,13 @@ const BASE = "b".repeat(40);
 const BASH = spawnSync("sh", ["-c", "command -v bash"], {
   encoding: "utf8",
 }).stdout.trim();
+const GIT = spawnSync("sh", ["-c", "command -v git"], {
+  encoding: "utf8",
+}).stdout.trim();
+// util-linux's script(1), which gives the run a terminal for its output.
+const SCRIPT = spawnSync("sh", ["-c", "command -v script"], {
+  encoding: "utf8",
+}).stdout.trim();
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -29,6 +36,9 @@ const BUN_STUB = `#!/usr/bin/env bash
 . "__STUB_DIR__/stub.env"
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
+  install*)
+    echo "install pat=\${AZURE_DEVOPS_PAT:+set} git=\${GIT_CONFIG_COUNT:-}\${GIT_CONFIG_PARAMETERS:-}" >> "$STUB_LOG"
+    ;;
   *azure-devops-prepare.ts)
     echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE" >> "$STUB_LOG"
     run="\${STUB_RUN:-review}"
@@ -190,7 +200,9 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string> = {},
+    options: { tty?: boolean } = {},
   ) => {
+    const script = path.join(action, "azure-devops/run-review.sh");
     fs.writeFileSync(log, "");
     fs.rmSync(validatorEnvFile, { force: true });
     fs.writeFileSync(
@@ -201,8 +213,14 @@ function machine() {
         .join(""),
     );
     const result = spawnSync(
-      BASH,
-      [path.join(action, "azure-devops/run-review.sh"), part],
+      options.tty ? SCRIPT : BASH,
+      options.tty
+        ? [
+            "-qec",
+            `${shellQuote(BASH)} ${shellQuote(script)} ${part}`,
+            "/dev/null",
+          ]
+        : [script, part],
       {
         encoding: "utf8",
         cwd: checkout,
@@ -287,6 +305,8 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     const m = machine();
     const run = m.run("before");
     expect(run.status).toBe(0);
+    // Nor does bun install, which runs droid-action's own scripts.
+    expect(run.calls).toContain("install pat= git=\n");
     expect(run.entrypoints).toEqual([
       "bun install --frozen-lockfile",
       "src/entrypoints/azure-devops-prepare.ts",
@@ -604,6 +624,46 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       () => ({ HOME: "home" }),
       "PATH and HOME must hold absolute directories only, not home.",
     ],
+    [
+      "a PATH entry in the clone that does not exist yet",
+      (m: Machine) => ({
+        PATH: `${m.bin}:${path.join(m.checkout, "node_modules/.bin")}:/usr/bin:/bin`,
+      }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a HOME in the clone that does not exist yet",
+      (m: Machine) => ({ HOME: path.join(m.checkout, "later/home") }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a PATH entry linking to a directory that does not exist yet",
+      (m: Machine) => {
+        const link = path.join(m.root, "linked-later");
+        fs.symlinkSync(path.join(m.checkout, "later"), link);
+        return { PATH: `${m.bin}:${link}:/usr/bin:/bin` };
+      },
+      "PATH and HOME must not hold a link to a missing directory",
+    ],
+    [
+      "a PATH entry with .. where a directory does not exist yet",
+      (m: Machine) => ({
+        PATH: `${m.bin}:${m.root}/later/../checkout/tools:/usr/bin:/bin`,
+      }),
+      "PATH and HOME must not hold . or ..",
+    ],
+    [
+      "a newline in PATH",
+      (m: Machine) => ({
+        PATH: `${m.bin}:/usr/bin:/bin\n${inClone(m, "tools")}`,
+      }),
+      "PATH and HOME must not hold a newline.",
+    ],
+    [
+      "a newline in HOME",
+      (m: Machine) => ({ HOME: `${m.home}\n${inClone(m, "home")}` }),
+      "PATH and HOME must not hold a newline.",
+    ],
   ])(
     "refuses %s before running anything, in before and after",
     (_name, env, message) => {
@@ -732,19 +792,27 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     const git = lines.filter(
       (l) =>
         l.startsWith("runuser ") &&
-        / (index-pack|update-ref|checkout) /.test(l),
+        / (index-pack|update-ref|checkout|rev-parse) /.test(l),
     );
     expect(chown).toBeGreaterThan(-1);
     expect(lines.indexOf(git[0]!)).toBeGreaterThan(chown);
-    const prefix = `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git -C ${m.checkout} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false `;
+    const prefix = `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git --no-pager -C ${m.checkout} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false `;
     // Then each filter driver git's config names, here the system's.
-    expect(git.map((l) => l.startsWith(prefix))).toEqual([true, true, true]);
+    expect(git.map((l) => l.startsWith(prefix))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect(
-      git.map((l) => l.replace(/^.* (index-pack|update-ref|checkout) /, "$1 ")),
+      git.map((l) =>
+        l.replace(/^.* (index-pack|update-ref|checkout|rev-parse) /, "$1 "),
+      ),
     ).toEqual([
       "index-pack --stdin",
       `update-ref refs/droid-review/pull/17/head ${m.head}`,
-      `checkout --quiet --detach --no-recurse-submodules ${m.head}`,
+      "checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head --",
+      "rev-parse --verify --quiet HEAD^{commit}",
     ]);
     expect(
       gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
@@ -892,6 +960,117 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       "run\n",
     );
   });
+  it("refuses a PATH entry in the clone that only the checkout would create", () => {
+    const m = machine();
+    // The pull request adds node_modules/.bin/rm and mv.
+    const pr = path.join(m.root, "pr");
+    gitIn(m.root, "init", "-q", pr);
+    fs.mkdirSync(path.join(pr, "node_modules/.bin"), { recursive: true });
+    for (const name of ["rm", "mv"])
+      fs.writeFileSync(
+        path.join(pr, "node_modules/.bin", name),
+        `#!/bin/sh\necho "the pull request's ${name}" >> '${path.join(m.root, "calls.log")}'\n`,
+        { mode: 0o755 },
+      );
+    gitIn(pr, "add", "-A");
+    gitIn(
+      pr,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "-m",
+      "head",
+    );
+    const run = m.run("before", {
+      PATH: `${m.bin}:${path.join(m.checkout, "node_modules/.bin")}:/usr/bin:/bin`,
+      AZURE_DEVOPS_HEAD_SHA: gitIn(pr, "rev-parse", "HEAD")
+        .stdout.toString()
+        .trim(),
+      STUB_SRC: pr,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("PATH and HOME must be outside the clone");
+    expect(run.calls).toBe("");
+    expect(fs.existsSync(path.join(m.checkout, "node_modules"))).toBe(false);
+  });
+
+  it("takes a PATH entry outside the clone that does not exist yet", () => {
+    const m = machine();
+    const run = m.run("before", {
+      PATH: `${m.bin}:${path.join(m.root, "later/bin")}:/usr/bin:/bin`,
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  it.skipIf(!SCRIPT)(
+    "starts no pager the clone's config names, with a terminal for output",
+    () => {
+      const m = machine();
+      const ran = path.join(m.root, "ran");
+      fs.mkdirSync(ran);
+      const pager = path.join(m.root, "pager");
+      fs.writeFileSync(pager, `#!/bin/sh\necho ran >> '${ran}/pager'\ncat\n`, {
+        mode: 0o755,
+      });
+      for (const command of [
+        "index-pack",
+        "update-ref",
+        "checkout",
+        "rev-parse",
+        "config",
+      ])
+        gitIn(m.checkout, "config", `pager.${command}`, pager);
+      const run = m.run("before", {}, { tty: true });
+      expect(run.status).toBe(0);
+      expect(fs.readdirSync(ran)).toEqual([]);
+      expect(
+        gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+      ).toBe(m.head);
+    },
+  );
+
+  it("checks out the head, not a branch named like its SHA", () => {
+    const m = machine();
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "other",
+    );
+    gitIn(m.checkout, "branch", m.head, "HEAD");
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(
+      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+    ).toBe(m.head);
+  });
+
+  it("fails when the checkout leaves HEAD anywhere but the head", () => {
+    const m = machine();
+    // A git whose checkout does nothing.
+    fs.writeFileSync(
+      path.join(m.bin, "git"),
+      `#!/bin/sh\nfor a in "$@"; do [ "$a" = checkout ] && exit 0; done\nexec ${shellQuote(GIT)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = m.run("before");
+    expect(run.status).toBe(1);
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toBe(
+      "Could not check out the pull request head.\n",
+    );
+    expect(fs.existsSync(m.stateFile)).toBe(false);
+  });
+
   it.each(["RUNNER_TEMP", "AZURE_DEVOPS_PAT", "SESSION_FACTORY_DIR"])(
     "fails before doing anything without %s",
     (name) => {
