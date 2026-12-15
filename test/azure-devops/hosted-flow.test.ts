@@ -1911,6 +1911,15 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       "a person edited the marker away",
       (c: string) => c.replace(RUN_MARKER, ""),
     ],
+    [
+      "a newer run quoted this run's marker above its own",
+      (c: string) =>
+        c.replace(
+          RUN_MARKER,
+          (own) =>
+            `> ${own}\n<!-- droid-run: 00000000-0000-4000-8000-000000000000 -->`,
+        ),
+    ],
   ])(
     "leaves the tracking thread alone when %s, and still sets its status",
     async (_why, edit) => {

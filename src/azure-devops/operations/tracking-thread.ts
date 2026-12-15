@@ -133,7 +133,7 @@ const RUN_ID =
 
 /**
  * Hosted runs: the tracking comment `ref` names, read in one request right
- * before it is edited, when this identity wrote it and it still carries
+ * before it is edited, when this identity wrote it and its last line is still
  * `runId`'s marker. Every run on a pull request reuses the one thread and
  * marks it as its own, and a person can edit the marker away; either way the
  * thread is no longer this run's to edit, as is one the server no longer
@@ -168,7 +168,10 @@ export async function ownRunTrackingComment(opts: {
   if (!own || own.commentId !== ref.commentId) return null;
   const content =
     thread.comments?.find((c) => c.id === own.commentId)?.content ?? "";
-  return content.includes(trackingRunMarker(runId)) ? own : null;
+  // Both writers end the comment with the marker; one quoted above it, say
+  // from an earlier run's summary, names no owner.
+  const last = content.trimEnd().split(/\r?\n/).at(-1);
+  return last === trackingRunMarker(runId) ? own : null;
 }
 
 /** The thread's first live comment when `ownerId` wrote it and it is tagged. */

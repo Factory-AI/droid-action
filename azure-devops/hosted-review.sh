@@ -73,7 +73,10 @@
 # repository's. It must not be a sparse checkout (before checks only the
 # core.sparseCheckout setting, not the index), and its path must not hold
 # a newline. No part takes a variable that points git at another repository
-# (the list in GIT_LOCATION_VARS below).
+# (the list in GIT_LOCATION_VARS below). The caller makes the clone over the
+# network or with --no-hardlinks, so none of its files is a hard link to a
+# file outside it: with SESSION_USER set, before gives every file in the clone
+# to that user.
 #
 # With the token present, root runs git on the clone only to read config,
 # resolve paths or list ref names, never to read its index or objects:
