@@ -384,11 +384,18 @@ export class GitlabClient {
     projectId: string | number,
     sha: string,
     status: {
-      state: "pending" | "running" | "success" | "failed" | "skipped";
+      state:
+        | "pending"
+        | "running"
+        | "success"
+        | "failed"
+        | "skipped"
+        | "canceled";
       name: string;
       description: string;
       target_url?: string;
       ref?: string;
+      pipeline_id?: number;
     },
   ): Promise<unknown> {
     return this.request(

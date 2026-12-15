@@ -7,6 +7,7 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import { readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -76,6 +77,8 @@ const note = (id: number, body: string, author = 1): GitlabNote => ({
 });
 
 let server: FakeServer | undefined;
+/** The marker as it stood when each write naming a pipeline arrived. */
+let markersAtPipelineWrite: string[] = [];
 let savedEnv: NodeJS.ProcessEnv;
 let tmp: string;
 let cwd: string;
@@ -127,6 +130,10 @@ function fakeGitlab(
     statusFailures?: number;
     /** The job id of each accepted status write in turn (null: none); 4 after. */
     statusIds?: (number | null)[];
+    /** The pipeline id of each accepted status write in turn; none after. */
+    statusPipelines?: number[];
+    /** Whether GitLab refuses a status write that names a pipeline. */
+    pipelineWriteFails?: boolean;
     /** Whether GitLab refuses to create a note. */
     noteCreateFails?: boolean;
     /** The merge request's source project, another one for a fork. */
@@ -147,6 +154,8 @@ function fakeGitlab(
   const notes: GitlabNote[] = [trigger];
   let statusFailures = options.statusFailures ?? 0;
   const statusIds = [...(options.statusIds ?? [])];
+  const statusPipelines = [...(options.statusPipelines ?? [])];
+  markersAtPipelineWrite = [];
   server = startFakeServer((req, url) => {
     const p = url.pathname;
     if (p === "/api/v4/user") return json({ id: 1, username: "droid-bot" });
@@ -218,13 +227,26 @@ function fakeGitlab(
       });
     if (p.endsWith("/repository/tree")) return json([]);
     if (p.includes("/repository/files/")) return notFound();
+    if (p.includes("/statuses/") && req.body.pipeline_id !== undefined) {
+      markersAtPipelineWrite.push(
+        readFileSync(process.env.DROID_STATUS_WRITTEN_FILE!, "utf8"),
+      );
+      return options.pipelineWriteFails
+        ? json({ message: "409 Conflict" }, 409)
+        : json({ id: 1, pipeline_id: req.body.pipeline_id });
+    }
     if (p.includes("/statuses/") && statusFailures > 0) {
       statusFailures--;
       return json({ message: "500 Internal Server Error" }, 500);
     }
     if (p.includes("/statuses/")) {
       const id = statusIds.length ? statusIds.shift() : 4;
-      return json(id === null ? { name: "Droid Review" } : { id });
+      const pipeline_id = statusPipelines.shift();
+      return json(
+        id === null
+          ? { name: "Droid Review" }
+          : { id, ...(pipeline_id ? { pipeline_id } : {}) },
+      );
     }
     if (p.endsWith("/award_emoji") && req.method === "GET") return json([]);
     if (p.endsWith("/award_emoji") && req.method === "POST")
@@ -585,6 +607,98 @@ describe("hosted GitLab job-opened marker", () => {
     fakeGitlab({ statusIds: [4821, 4900] });
     hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
     expect((await prepared()).shouldRunReview).toBe(true);
+    expect(await marker()).toBe("run-1\n4900\n");
+    // GitLab named no pipeline for the earlier job, so it cannot be closed.
+    expect(statusStates()).toEqual(["pending", "running"]);
+  });
+
+  const closes = () =>
+    (server?.requests ?? []).filter(
+      (r) => r.path.includes("/statuses/") && r.body.state === "canceled",
+    );
+
+  it.each([
+    ["without a ref", {}, undefined],
+    [
+      "with the merge request ref",
+      { GITLAB_STATUS_SEND_REF: "true" },
+      "refs/merge-requests/7/head",
+    ],
+  ])(
+    "cancels the earlier open job in its own pipeline, %s, before the marker moves",
+    async (_name, extra: Record<string, string>, ref) => {
+      fakeGitlab({ statusIds: [4821, 4900], statusPipelines: [301, 302] });
+      hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath(), ...extra });
+      expect((await prepared()).shouldRunReview).toBe(true);
+      expect(statusStates()).toEqual(["pending", "running", "canceled"]);
+      expect(closes()[0]?.path).toContain(HEAD);
+      expect(closes()[0]?.body).toEqual({
+        state: "canceled",
+        name: "Droid Review",
+        description: "Moved to a newer pipeline",
+        pipeline_id: 301,
+        ref,
+      });
+      expect(markersAtPipelineWrite).toEqual(["run-1\n4821\n"]);
+      expect(await marker()).toBe("run-1\n4900\n");
+    },
+  );
+
+  it("leaves the earlier job alone when its last write already closed it", async () => {
+    fakeGitlab({ statusIds: [4821, 4900], statusPipelines: [301, 302] });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    const client = new GitlabClient("t", `${server!.url}/api/v4`);
+    const input = { platform: "gitlab" as const, head: HEAD };
+    await updateReviewStatus(client, 42, HEAD, { ...input, state: "clean" });
+    await updateReviewStatus(
+      client,
+      42,
+      HEAD,
+      { ...input, state: "in_progress" },
+      true,
+      "queued",
+    );
+    expect(statusStates()).toEqual(["success", "pending"]);
+    expect(await marker()).toBe("run-1\n4900\n");
+  });
+
+  it("still moves the marker when GitLab refuses the close", async () => {
+    fakeGitlab({
+      statusIds: [4821, 4900],
+      statusPipelines: [301, 302],
+      pipelineWriteFails: true,
+    });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running", "canceled"]);
+    expect(await marker()).toBe("run-1\n4900\n");
+  });
+
+  it("cancels prepare's job when the final status lands on a newer job", async () => {
+    fakeGitlab({
+      statusIds: [4821, 4821, 4900],
+      statusPipelines: [301, 301, 302],
+    });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    const errorFile = path.join(tmp, "error");
+    await fs.writeFile(errorFile, "The session timed out.\n");
+    Object.assign(process.env, {
+      DROID_SUCCESS: "false",
+      DROID_ERROR_FILE: errorFile,
+      DROID_REVIEW_HEAD_SHA: HEAD,
+      DROID_PASS1_LOG: path.join(tmp, "none"),
+      DROID_PASS2_LOG: path.join(tmp, "none"),
+      REVIEW_POST_RESULTS_PATH: path.join(tmp, "none.json"),
+    });
+    await finalizeRun();
+    expect(statusStates()).toEqual([
+      "pending",
+      "running",
+      "failed",
+      "canceled",
+    ]);
+    expect(closes()[0]?.body.pipeline_id).toBe(301);
     expect(await marker()).toBe("run-1\n4900\n");
   });
 

@@ -53,7 +53,9 @@
 # whatever the exit; no part removes it, and it is absent when GitLab accepted
 # no status from the run. A failed run closes its status only when this marker
 # names it; otherwise the open status may be another run's, and the caller
-# closes this run's.
+# closes this run's. When a write lands on a newer pipeline's job, the run
+# first cancels its open job in the earlier pipeline, found through
+# gitlab-review/status-pipeline (droid-action's own file).
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change, and
