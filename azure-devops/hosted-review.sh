@@ -28,11 +28,13 @@
 # too. before and after also need AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL (https), AZURE_DEVOPS_PROJECT_ID,
 # AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA
 # (exactly the id and the full SHA, with nothing around them),
-# and take AZURE_DEVOPS_RUN_ID, REVIEW_JOB_URL, REVIEW_STATUS_NAME,
-# DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
-# DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run, which reviews
-# drafts and runs when AUTOMATIC_REVIEW is false), plus the review settings
-# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR.
+# and take AZURE_DEVOPS_RUN_ID and REVIEW_JOB_URL. before also takes
+# REVIEW_STATUS_NAME, DROID_BOT_LOGIN (the bot's identity id, which must be
+# the token's), DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run,
+# which reviews drafts and runs when AUTOMATIC_REVIEW is false) and the
+# review settings (AUTOMATIC_REVIEW, REVIEW_DEPTH...), which only before
+# reads; after takes them from before's state. before also needs
+# SESSION_FACTORY_DIR.
 # validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and fails when given an Azure
 # DevOps token (AZURE_DEVOPS_PAT, SYSTEM_ACCESSTOKEN, AZURE_DEVOPS_EXT_PAT). after posts the review only with
@@ -68,9 +70,25 @@
 # describes, in a clone that is not a linked worktree. The caller makes the
 # clone in this run, before any session runs, and never reuses it: its config
 # and work tree are treated as hostile, but its objects are read as the
-# repository's. It must not be a sparse checkout, and its path must not hold
+# repository's. It must not be a sparse checkout (before checks only the
+# core.sparseCheckout setting, not the index), and its path must not hold
 # a newline. No part takes a variable that points git at another repository
 # (the list in GIT_LOCATION_VARS below).
+#
+# With the token present, root runs git on the clone only to read config,
+# resolve paths or list ref names, never to read its index or objects:
+#   before (this script): git config --list --includes and, with SESSION_USER
+#     set, that user's git config --global --list --includes (the token
+#     check); git config core.sparseCheckout; git rev-parse --show-toplevel,
+#     and with SESSION_USER set --absolute-git-dir and --git-common-dir.
+#   before (prepare): git config --get-regexp for a partial clone; git
+#     rev-parse --is-shallow-repository; git rev-parse --git-path objects.
+# A config read follows the clone's includes, and an includeIf "onbranch:"
+# there makes git read the name of the branch HEAD points to. The fetch's
+# bare repository borrows the clone's objects, but lists none of its refs.
+# Everything else that touches the clone (its HEAD for the fetch to
+# negotiate from, the pack index, the ref, the checkout) runs as
+# SESSION_USER with an empty environment. after runs no git on the clone.
 #
 # Trust boundary: what the hosted caller sets (the environment, root's HOME
 # and PATH directories, RUNNER_TEMP and the paths it passes) is trusted to
@@ -295,7 +313,8 @@ checkout_head() {
 # environment in /proc. Any http.*.extraheader counts, whatever it holds.
 header_in_git_environment() {
   local count="${GIT_CONFIG_COUNT:-0}" i key
-  [[ $count =~ ^[0-9]+$ ]] || return 0
+  # git reads the count as decimal; bash arithmetic would read 010 as octal.
+  [[ $count =~ ^(0|[1-9][0-9]*)$ ]] || return 0
   for ((i = 0; i < count; i++)); do
     key="GIT_CONFIG_KEY_$i"
     key="${!key:-}"
@@ -347,11 +366,12 @@ before() {
       fail "The clone's git directory must be its own .git when SESSION_USER is set; a linked worktree's is not handed over with it."
   fi
   # The session reviews the files the checkout writes, and a sparse checkout
-  # leaves some of the pull request's out.
-  local sparse skipped
+  # leaves some of the pull request's out. Only the setting is read: root
+  # with the token reads no index or objects in the clone, where a sparse
+  # index can make git fetch from a remote the clone's config names.
+  local sparse
   sparse="$(git --no-pager config --type=bool core.sparseCheckout 2>/dev/null)"
-  skipped="$(git --no-pager -c core.fsmonitor=false ls-files -t -z | tr '\0' '\n' | grep -c '^S ')"
-  if [ "$sparse" = true ] || [ "${skipped:-0}" != 0 ]; then
+  if [ "$sparse" = true ]; then
     fail "The clone is a sparse checkout, which would leave files of the pull request out of the session's tree; use a full checkout."
   fi
   # No package scripts: droid-action has none, and none may run with the
@@ -359,12 +379,21 @@ before() {
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" &&
     env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile --ignore-scripts) || exit 1
 
+  # The clone's HEAD, which the token's fetch negotiates from so it sends
+  # only what the clone lacks. Root reads no refs or objects in the clone, so
+  # the session user reads it, with none of this environment; the clone is
+  # not its own yet, hence safe.directory. Without it the fetch still works.
+  local clone_head
+  clone_head="$(as_session_user env -i PATH="$PATH" git --no-pager --no-replace-objects \
+    -c safe.directory="$clone" -C "$clone" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
+    clone_head=
+
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
   PATH="$PATH:/usr/local/bin" run_entrypoint azure-devops-prepare.ts \
     DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" DROID_REVIEW_PACK="$WORK_DIR/review.pack" \
-    DROID_CLONE_DIR="$clone"
+    DROID_CLONE_DIR="$clone" DROID_CLONE_HEAD="$clone_head"
   local status=$?
   if [ "$status" -ne 0 ]; then
     [ -s "$BEFORE_ERROR_FILE" ] ||

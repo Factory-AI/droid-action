@@ -355,6 +355,7 @@ export async function run(
       packFile,
       pullRequestId,
       headSha,
+      cloneHead: env.DROID_CLONE_HEAD,
       // The target commit is also where the review's rules are read from.
       others: [iteration.commonRefCommit, iteration.targetRefCommit].flatMap(
         (commit) => (commit ? [commit.commitId] : []),

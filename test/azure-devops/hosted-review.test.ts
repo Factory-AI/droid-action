@@ -41,6 +41,7 @@ case "$*" in
     ;;
   *azure-devops-prepare.ts)
     echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE" >> "$STUB_LOG"
+    echo "clone_head=[\${DROID_CLONE_HEAD-unset}]" >> "$STUB_LOG"
     run="\${STUB_RUN:-review}"
     case "$run" in
       skip)
@@ -374,30 +375,102 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   );
 
   it.each([
-    [
-      "core.sparseCheckout",
-      (m: Machine) =>
-        gitIn(m.checkout, "config", "core.sparseCheckout", "true"),
-    ],
-    [
-      "a skip-worktree entry",
-      (m: Machine) => {
-        fs.writeFileSync(path.join(m.checkout, "kept.ts"), "kept\n");
-        gitIn(m.checkout, "add", "kept.ts");
-        gitIn(m.checkout, "update-index", "--skip-worktree", "kept.ts");
-      },
-    ],
+    ["one commit", true],
+    ["no commit yet", false],
   ])(
-    "refuses a sparse clone (%s) before preparing anything",
-    (_what, setUp) => {
+    "hands prepare the clone's head, read with none of before's environment (%s)",
+    (_what, commit) => {
       const m = machine();
-      setUp(m);
+      let head = "";
+      if (commit) {
+        gitIn(
+          m.checkout,
+          "-c",
+          "user.email=t@example.com",
+          "-c",
+          "user.name=T",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "base",
+        );
+        head = gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim();
+      }
       const run = m.run("before");
-      expect(run.status).toBe(1);
-      expect(run.stderr).toContain("sparse");
-      expect(run.entrypoints).toEqual([]);
+      expect(run.status).toBe(0);
+      expect(run.calls).toContain(`clone_head=[${head}]\n`);
     },
   );
+  it("refuses a clone with core.sparseCheckout set before preparing anything", () => {
+    const m = machine();
+    gitIn(m.checkout, "config", "core.sparseCheckout", "true");
+    const run = m.run("before");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("sparse");
+    expect(run.entrypoints).toEqual([]);
+  });
+
+  it("starts no program a promisor remote names while checking a clone whose sparse index lacks a tree", () => {
+    const m = machine();
+    const ran = path.join(m.root, "ran");
+    const payload = path.join(m.root, "payload.sh");
+    fs.writeFileSync(
+      payload,
+      `#!/bin/sh\necho "pat=\${AZURE_DEVOPS_PAT:-}" >> '${ran}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    for (const dir of ["a", "b"]) {
+      fs.mkdirSync(path.join(m.checkout, dir));
+      fs.writeFileSync(path.join(m.checkout, dir, "f"), `${dir}\n`);
+    }
+    gitIn(m.checkout, "add", "-A");
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "-m",
+      "base",
+    );
+    gitIn(
+      m.checkout,
+      "sparse-checkout",
+      "set",
+      "--cone",
+      "--sparse-index",
+      "a",
+    );
+    // b/ is now one sparse directory entry, which a read that expands the
+    // index has to look up.
+    const tree = gitIn(m.checkout, "rev-parse", "HEAD:b")
+      .stdout.toString()
+      .trim();
+    fs.rmSync(
+      path.join(m.checkout, ".git/objects", tree.slice(0, 2), tree.slice(2)),
+    );
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialClone", "origin"],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.url", `ext::${payload}`],
+      ["protocol.ext.allow", "always"],
+    ])
+      gitIn(m.checkout, "config", key!, value!);
+    // So the setting before reads lets the clone through.
+    gitIn(m.checkout, "config", "--worktree", "--unset", "core.sparseCheckout");
+    expect(
+      gitIn(m.checkout, "config", "core.sparseCheckout").stdout.toString(),
+    ).toBe("");
+    // Prepare refuses a partial clone, as the real one does.
+    const run = m.run("before", { STUB_RUN: "fail-early" });
+    expect(fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "").toBe("");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints.join("\n")).toContain("azure-devops-prepare.ts");
+  });
 
   it.each([
     ["AZURE_DEVOPS_PR_ID", () => " 17"],
@@ -885,10 +958,21 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     const git = lines.filter(
       (l) =>
         l.startsWith("runuser ") &&
+        l.includes(" -c core.hooksPath=/dev/null ") &&
         / (index-pack|update-ref|checkout|rev-parse) /.test(l),
     );
     expect(chown).toBeGreaterThan(-1);
     expect(lines.indexOf(git[0]!)).toBeGreaterThan(chown);
+    // The one read before the handover: the clone's HEAD, for the fetch.
+    const head = lines.filter(
+      (l) => l.startsWith("runuser ") && l.includes("safe.directory"),
+    );
+    expect(head).toEqual([
+      `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} git --no-pager --no-replace-objects -c safe.directory=${m.checkout} -C ${m.checkout} rev-parse --verify --quiet HEAD^{commit}`,
+    ]);
+    expect(lines.indexOf(head[0]!)).toBeLessThan(
+      lines.findIndex((l) => l.startsWith("prepare ")),
+    );
     const prefix = `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git --no-pager --no-replace-objects -C ${m.checkout} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false `;
     // Then each filter driver git's config names, here the system's.
     expect(git.map((l) => l.startsWith(prefix))).toEqual([
@@ -1330,6 +1414,22 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
         GIT_CONFIG_VALUE_0: "*",
         GIT_CONFIG_KEY_1: "http.https://dev.azure.com/acme/.extraHeader",
         GIT_CONFIG_VALUE_1: "AUTHORIZATION: Basic header-value-xyz",
+      },
+    ],
+    [
+      "a zero-padded GIT_CONFIG_COUNT, which git reads as decimal (010)",
+      {
+        GIT_CONFIG_COUNT: "010",
+        GIT_CONFIG_KEY_9: "http.https://dev.azure.com/acme/.extraHeader",
+        GIT_CONFIG_VALUE_9: "AUTHORIZATION: Basic header-value-xyz",
+      },
+    ],
+    [
+      "a zero-padded GIT_CONFIG_COUNT that is no octal number (08)",
+      {
+        GIT_CONFIG_COUNT: "08",
+        GIT_CONFIG_KEY_7: "http.https://dev.azure.com/acme/.extraHeader",
+        GIT_CONFIG_VALUE_7: "AUTHORIZATION: Basic header-value-xyz",
       },
     ],
     [

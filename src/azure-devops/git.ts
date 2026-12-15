@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
   createGitRunner,
+  FULL_COMMIT_SHA,
   gitConfigEnvironment,
   type GitRunner,
 } from "../utils/git";
@@ -163,6 +164,8 @@ export async function fetchReviewCommits(opts: {
   pullRequestId: number;
   headSha: string;
   others: string[];
+  /** The clone's HEAD as before read it, as the session user. */
+  cloneHead?: string;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<void> {
   const { clone, bare } = opts;
@@ -200,15 +203,12 @@ export async function fetchReviewCommits(opts: {
     );
     // By default git lists an alternate's refs by running git there, which
     // would read the clone's config with the token's GIT_CONFIG_* in its
-    // environment. The clone's HEAD is enough to negotiate with.
+    // environment. The clone's HEAD is enough to negotiate with; this
+    // process reads no refs or objects in the clone, so before reads it.
     run(bare, ["config", "core.alternateRefsCommand", "true"], "config");
-    const head = clone(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    if (head.status === 0) {
-      run(
-        bare,
-        ["update-ref", "refs/droid/have", head.stdout.trim()],
-        "update-ref",
-      );
+    const head = opts.cloneHead ?? "";
+    if (FULL_COMMIT_SHA.test(head) && hasCommit(bare, head)) {
+      run(bare, ["update-ref", "refs/droid/have", head], "update-ref");
     }
   }
   const fetch = (refspec: string) =>

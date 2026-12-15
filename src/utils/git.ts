@@ -46,8 +46,8 @@ export function gitConfigEnvironment(
   entries: ReadonlyArray<readonly [string, string]>,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
-  const index = Number.isInteger(count) && count > 0 ? count : 0;
+  const existing = Number(env.GIT_CONFIG_COUNT);
+  const index = Number.isInteger(existing) && existing > 0 ? existing : 0;
   const result: Record<string, string> = {
     GIT_CONFIG_COUNT: String(index + entries.length),
   };

@@ -381,6 +381,111 @@ describe("azure-devops-prepare in hosted mode", () => {
     expectPackCompletes(fx.clone, env, later);
   });
 
+  it("fetches the merge ref for a target commit the server will not serve by SHA, when the head came by SHA", async () => {
+    const fx = createHostedRepo();
+    write(fx.origin, "later.ts", "pushed after the clone\n");
+    git(fx.origin, "add", ".");
+    git(fx.origin, "commit", "-q", "-m", "main moved again");
+    const later = git(fx.origin, "rev-parse", "HEAD");
+    git(fx.origin, "checkout", "-q", "-b", "merge2");
+    git(fx.origin, "merge", "-q", "--no-ff", "-m", "merge", fx.source);
+    git(fx.origin, "update-ref", "refs/pull/17/merge", "HEAD");
+    git(fx.origin, "checkout", "-q", "main");
+    const env = hostedEnv(fx);
+    const calls: GitCall[] = [];
+    const state = await prepare({
+      ...deps(
+        fx,
+        env,
+        hostedAdo(fx, { iteration: { targetRefCommit: { commitId: later } } }),
+      ),
+      fetchGit: fetchFrom(fx, {
+        calls,
+        intercept: (args) =>
+          args[0] === "fetch" && args.at(-1) === later
+            ? { status: 128, stdout: "", stderr: "not our ref" }
+            : undefined,
+      }),
+    });
+    const fetched = calls
+      .filter((c) => c.args[0] === "fetch")
+      .map((c) => c.args.at(-1));
+    expect(fetched).toContain(fx.source);
+    expect(fetched.indexOf("refs/pull/17/merge")).toBeGreaterThan(
+      fetched.indexOf(fx.source),
+    );
+    expect(state.shouldRunReview).toBe(true);
+    expectPackCompletes(fx.clone, env, later);
+  });
+  it("runs git in the clone only to read config and resolve paths", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx, {
+      DROID_CLONE_HEAD: git(fx.clone, "rev-parse", "HEAD"),
+    });
+    const calls: string[][] = [];
+    const real = createGitRunner(fx.clone);
+    const state = await prepare({
+      ...deps(fx, env, fake),
+      git: (args, extra) => {
+        calls.push(args);
+        return real(args, extra);
+      },
+    });
+    expect(state.shouldRunReview).toBe(true);
+    expect(calls).toEqual([
+      [
+        "config",
+        "--get-regexp",
+        "^(extensions\\.partialclone|remote\\..+\\.promisor)$",
+      ],
+      ["rev-parse", "--is-shallow-repository"],
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+    ]);
+  });
+
+  it("negotiates from the clone's head that before read, once the bare repository has it", async () => {
+    const fx = createHostedRepo();
+    const head = git(fx.clone, "rev-parse", "HEAD");
+    const env = hostedEnv(fx, { DROID_CLONE_HEAD: head });
+    const calls: GitCall[] = [];
+    await prepare({
+      ...deps(fx, env, hostedAdo(fx)),
+      fetchGit: fetchFrom(fx, { calls }),
+    });
+    expect(
+      calls.filter(
+        (c) => c.args[0] === "update-ref" && c.args[1] === "refs/droid/have",
+      ),
+    ).toEqual([{ args: ["update-ref", "refs/droid/have", head], env: {} }]);
+  });
+
+  it.each([
+    ["a padded SHA", (head: string) => ` ${head}`],
+    ["a SHA with a newline", (head: string) => `${head}\n`],
+    ["a ref name", () => "HEAD"],
+    ["an abbreviated SHA", (head: string) => head.slice(0, 12)],
+    ["a commit the clone does not have", () => "0".repeat(40)],
+    ["nothing", () => ""],
+  ])(
+    "takes no hint from %s, and still prepares the review",
+    async (_what, value) => {
+      const fx = createHostedRepo();
+      const env = hostedEnv(fx, {
+        DROID_CLONE_HEAD: value(git(fx.clone, "rev-parse", "HEAD")),
+      });
+      const calls: GitCall[] = [];
+      const state = await prepare({
+        ...deps(fx, env, hostedAdo(fx)),
+        fetchGit: fetchFrom(fx, { calls }),
+      });
+      expect(state.shouldRunReview).toBe(true);
+      expect(calls.filter((c) => c.args.includes("refs/droid/have"))).toEqual(
+        [],
+      );
+      expectPackCompletes(fx.clone, env, fx.source);
+    },
+  );
   it("refuses a clone whose path holds a newline, which the alternates file cannot name", async () => {
     const fx = createHostedRepo();
     const clone = `${fx.clone}\nx`;
@@ -1266,6 +1371,11 @@ describe("azure-devops-prepare in Azure Pipelines", () => {
     expect(configReads(fake.requests)).toEqual([]);
     expect(statuses(fake)).toEqual([]);
     expect(state.reviewStatusName).toBeUndefined();
+    // The run marker is a hosted run's alone.
+    const threads = posts(fake, "/threads").map((p) => JSON.stringify(p.body));
+    expect(threads).not.toEqual([]);
+    expect(threads.join("\n")).not.toContain("droid-run");
+    expect(state.trackingRunId).toBeUndefined();
   });
 });
 
@@ -1819,6 +1929,58 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     },
   );
 
+  it.each([
+    [
+      "another comment of the thread",
+      (s: AzureDevopsPrepareState, _c: { content: string }) => ({
+        ...s,
+        trackingCommentId: (s.trackingCommentId as number) + 1,
+      }),
+    ],
+    [
+      "a run id that is not one this code makes",
+      (s: AzureDevopsPrepareState, c: { content: string }) => {
+        c.content = `${c.content}<!-- droid-run: run-1 -->\n`;
+        return { ...s, trackingRunId: "run-1" };
+      },
+    ],
+  ])(
+    "leaves the tracking thread alone when the state names %s",
+    async (_why, edit) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      await prepare(deps(fx, env, fake));
+      const stateFile = path.join(
+        path.dirname(env.DROID_PROMPT_FILE!),
+        ".droid-state.json",
+      );
+      const state = JSON.parse(
+        fs.readFileSync(stateFile, "utf8"),
+      ) as AzureDevopsPrepareState;
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify(edit(state, fake.threads.get(51)!.comments[0]!)),
+      );
+      fake.requests.length = 0;
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(patches(fake)).toEqual([]);
+      expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+    },
+  );
+  it("leaves a tracking thread the server no longer has, and still finishes", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.threads.delete(51);
+    fake.requests.length = 0;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(patches(fake)).toEqual([]);
+    expect(posts(fake, "/threads")).toEqual([]);
+    expect(threadSearches(fake)).toEqual([]);
+    expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+  });
   it("neither searches for nor creates a thread when the one its state names is gone", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);

@@ -19,7 +19,7 @@ import {
   formatDurationMs,
 } from "../../core/review/tracking/format";
 import type { ReviewTrackingFields } from "../../core/review/tracking/types";
-import type { AzureDevopsClient } from "../api/client";
+import { AzureDevopsApiError, type AzureDevopsClient } from "../api/client";
 import type { AdoCreateThreadRequest, AdoThread } from "../types";
 
 export const DROID_TRACKING_MARKER = "<!-- droid-tracking-note -->";
@@ -136,7 +136,8 @@ const RUN_ID =
  * before it is edited, when this identity wrote it and it still carries
  * `runId`'s marker. Every run on a pull request reuses the one thread and
  * marks it as its own, and a person can edit the marker away; either way the
- * thread is no longer this run's to edit. Never searches or creates one.
+ * thread is no longer this run's to edit, as is one the server no longer
+ * has. Never searches or creates one.
  */
 export async function ownRunTrackingComment(opts: {
   client: AzureDevopsClient;
@@ -154,7 +155,15 @@ export async function ownRunTrackingComment(opts: {
   ) {
     return null;
   }
-  const thread = await client.getThread(pullRequestId, ref.threadId as number);
+  let thread: AdoThread;
+  try {
+    thread = await client.getThread(pullRequestId, ref.threadId as number);
+  } catch (error) {
+    if (error instanceof AzureDevopsApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
   const own = ownTrackingComment(thread, ownerId);
   if (!own || own.commentId !== ref.commentId) return null;
   const content =
