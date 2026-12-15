@@ -84,6 +84,9 @@ beforeEach(async () => {
     if (/^(CI_|GITLAB_|DROID_|REVIEW_|AUTOMATIC_|ALLOWED_)/.test(key))
       delete process.env[key];
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), "gitlab-hosted-"));
+  // Not a git checkout: the base-ref lookup fails fast instead of fetching
+  // the fake start SHA from this repository's real remote.
+  process.env.CI_PROJECT_DIR = tmp;
 });
 
 afterEach(async () => {
