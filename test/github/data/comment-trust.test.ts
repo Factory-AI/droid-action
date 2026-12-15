@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import {
   collectCommentPages,
   createCommentTrust,
+  iterateCommentPages,
   trustedComments,
 } from "../../../src/github/data/comment-trust";
 
@@ -193,13 +194,33 @@ it("keeps successful and expected denied permission reads out of retry logs", as
 });
 
 it("retries only the failed comment page and keeps results in order", async () => {
-  const pages: number[] = [];
-  const comments = await collectCommentPages(async (page) => {
-    pages.push(page);
-    if (pages.length === 2)
+  const firstPage = Array.from({ length: 100 }, (_, index) => index + 1);
+  const requests: Array<{ page: number; per_page: number }> = [];
+  const comments = await collectCommentPages(async (request) => {
+    requests.push(request);
+    if (requests.length === 2)
       throw Object.assign(new Error("unavailable"), { status: 503 });
-    return { data: page === 1 ? [1, 2] : [3] };
-  }, 2);
-  expect(comments).toEqual([1, 2, 3]);
-  expect(pages).toEqual([1, 2, 2]);
+    return { data: request.page === 1 ? firstPage : [101] };
+  });
+  expect(comments).toEqual([...firstPage, 101]);
+  expect(requests).toEqual([
+    { page: 1, per_page: 100 },
+    { page: 2, per_page: 100 },
+    { page: 2, per_page: 100 },
+  ]);
+});
+
+it("does not request another page when the consumer stops on a full page", async () => {
+  const pages: number[] = [];
+  const fullPage = Array.from({ length: 100 }, (_, index) => index + 1);
+  let match: number | undefined;
+  for await (const comments of iterateCommentPages(async ({ page }) => {
+    pages.push(page);
+    return { data: page === 1 ? fullPage : [] };
+  })) {
+    match = comments.find((comment) => comment === 100);
+    if (match !== undefined) break;
+  }
+  expect(match).toBe(100);
+  expect(pages).toEqual([1]);
 });

@@ -1,5 +1,5 @@
 /**
- * Platform-agnostic Pass 2 (validator) prompt.
+ * Final review prompt, shared by the validator and single-pass review.
  *
  * The validator reads the candidates JSON produced by Pass 1, validates
  * each one, and writes a refined JSON to disk. What happens next depends
@@ -86,6 +86,13 @@ through the ${t.platformName} API, then updates the ${t.trackingCommentName ?? "
 }
 
 export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
+  return generateFinalReviewPrompt(ctx, "validator");
+}
+
+export function generateFinalReviewPrompt(
+  ctx: ReviewPromptContext,
+  pass: "validator" | "single",
+): string {
   const {
     terminology: t,
     entityNumber,
@@ -109,25 +116,44 @@ export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
     throw new Error("validator prompt requires validatedPath in context");
   }
 
+  const single = pass === "single";
   const skillInstruction = includeSuggestions
     ? "Invoke the 'review' skill to load the review methodology, then execute its **Pass 2: Validation** procedure — including suggestion block rules."
     : "Invoke the 'review' skill to load the review methodology, then execute its **Pass 2: Validation** procedure. Do NOT include code suggestion blocks.";
 
   const postingSection =
-    postingMode === "file"
+    single || postingMode === "file"
       ? buildFilePostingSection(t, validatedPath)
       : buildToolPostingSection(t, validatedPath);
 
-  const guidelinesSection = buildRepoGuidelinesSection(
-    repoGuidelines,
-    "validator",
-  );
+  const guidelinesSection = buildRepoGuidelinesSection(repoGuidelines, pass);
 
-  return redactSecrets(`You are validating candidate review comments for ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject}.
+  const introduction = single
+    ? `Review ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject} in one session.
+
+Invoke the 'review' skill and run its full workflow, including parallel workers and reconciliation. The parent session owns verification and the only output file.${
+        ctx.securityReviewEnabled
+          ? `
+
+Spawn a \`security-reviewer\` via Task in the same response as the review workers. Give it the repository, PR number, head SHA, base ref and paths to the diff, description and existing comments. Reconcile its findings with the other workers' findings and preserve security metadata.`
+          : ""
+      }`
+    : `You are validating candidate review comments for ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject}.
 
 IMPORTANT: This is Phase 2 (validator) of a two-pass review pipeline.
 
-${skillInstruction}
+${skillInstruction}`;
+  const requirements = single
+    ? `Verify the evidence and diff anchors, deduplicate across workers and existing threads, and return one result per distinct finding. Mark only verified P0, P1 or P2 findings as \`"approved"\`. Record P3 findings as \`"rejected"\` with reason \`"below threshold"\`; never promote them to P2. Reject unsupported findings with a reason.
+Write only the final JSON file below. With no findings write \`"results": []\` and still provide the summary and any verified resolutions. The file schema overrides the skill's interactive formatting, including priority tags and suggestion blocks.`
+    : `1. You MUST read and validate **every** candidate before ${postingMode === "file" ? `writing \`${validatedPath}\`` : "posting anything"}.
+2. Preserve ordering: keep results in the same order as candidates.
+3. ${
+        postingMode === "file"
+          ? `**Approval rule (STRICT):** mark a candidate \`"approved"\` only if you would stand behind its evidence and explanation. Deterministic code renders approved entries; do not weaken the review quality bar to fill fields. Everything else must be \`"rejected"\`.`
+          : `**Posting rule (STRICT):** Only post comments where \`status === "approved"\`. Never post rejected items.`
+      }`;
+  return redactSecrets(`${introduction}
 ${guidelinesSection ? `\n${guidelinesSection}\n` : ""}
 ### Context
 
@@ -140,9 +166,8 @@ ${ctx.reviewSettings ? `\n### Effective review settings (trusted runtime configu
 
 ### Inputs
 
-Read these files before validating:
-* ${t.descriptionLabel}: \`${descriptionPath}\`
-* Candidates: \`${candidatesPath}\`
+Read these files before ${single ? "reviewing" : "validating"}:
+* ${t.descriptionLabel}: \`${descriptionPath}\`${single ? "" : `\n* Candidates: \`${candidatesPath}\``}
 * ${t.diffLabel}: \`${diffPath}\`
 * Existing Comments: \`${commentsPath}\`
 * Prior findings (read if present; absence is valid on the first run): \`${ctx.priorFindingsPath ?? "$RUNNER_TEMP/droid-prompts/review_prior_findings.json"}\`
@@ -151,13 +176,7 @@ If the diff is large, read in chunks (offset/limit). **Do not proceed until you 
 ${sourceNote ? `\n${sourceNote}\n` : ""}
 ### Critical Requirements
 
-1. You MUST read and validate **every** candidate before ${postingMode === "file" ? `writing \`${validatedPath}\`` : "posting anything"}.
-2. Preserve ordering: keep results in the same order as candidates.
-3. ${
-    postingMode === "file"
-      ? `**Approval rule (STRICT):** mark a candidate \`"approved"\` only if you would stand behind its evidence and explanation. Deterministic code renders approved entries; do not weaken the review quality bar to fill fields. Everything else must be \`"rejected"\`.`
-      : `**Posting rule (STRICT):** Only post comments where \`status === "approved"\`. Never post rejected items.`
-  }
+${requirements}
 
 ### Output: Write \`${validatedPath}\`
 
@@ -222,7 +241,7 @@ ${sourceNote ? `\n${sourceNote}\n` : ""}
 
 Notes:
 * Use \`commit_id\` = \`${headSha}\`.
-* \`results\` MUST have exactly one entry per candidate, in the same order.
+${single ? "* Include the exact `meta.headSha`, `reviewSummary.body` and `verification` for every approved finding. Keep a rejected P3's original severity on its `candidate`." : "* `results` MUST have exactly one entry per candidate, in the same order."}
 * Emit layout-free structured fields. Do not emit headings, tables, badges, HTML,
   machine markers, commands, footers, or agent-prompt fences in prose fields.
   TypeScript owns layout and counts. Never approve the ${t.entityNoun} or request changes;

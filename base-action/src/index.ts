@@ -40,6 +40,7 @@ async function run() {
       allowedTools: profile ? undefined : process.env.INPUT_ALLOWED_TOOLS,
       disallowedTools: profile ? undefined : process.env.INPUT_DISALLOWED_TOOLS,
       maxTurns: process.env.INPUT_MAX_TURNS,
+      singlePassOutput: process.env.INPUT_SINGLE_PASS_OUTPUT,
       mcpTools: profile ? undefined : process.env.INPUT_MCP_TOOLS,
       systemPrompt: profile ? undefined : process.env.INPUT_SYSTEM_PROMPT,
       appendSystemPrompt: profile

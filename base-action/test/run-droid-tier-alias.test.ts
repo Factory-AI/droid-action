@@ -97,6 +97,30 @@ describe("runDroid with a model the installed CLI rejects", () => {
     expect(Date.now() - started).toBeLessThan(4000);
   }, 15000);
 
+  test("each single-pass attempt starts without a previous review file", async () => {
+    const output = join(dir, "review_validated.json");
+    await writeFile(output, "old");
+    await writeFile(
+      fakeDroid,
+      `#!/usr/bin/env bash
+if test -e "${output}"; then echo stale; else echo fresh; fi >> "$DROID_FAKE_INVOCATIONS"
+if [[ "$*" == *-latest-* ]]; then
+  echo partial > "${output}"
+  echo '{"type":"result","is_error":true,"error_code":"invalid_model","result":"Invalid model: openai-latest-balanced"}'
+  exit 0
+fi
+echo '{"type":"result","is_error":false,"result":"ok"}'
+`,
+    );
+    await runDroid(promptPath, {
+      pathToDroidExecutable: fakeDroid,
+      droidArgs: "--model openai-latest-balanced",
+      singlePassOutput: output,
+    });
+    expect(await invocations()).toEqual(["fresh", "fresh"]);
+    expect(await Bun.file(output).exists()).toBe(false);
+  });
+
   test("names the requested alias when the stand-in is policy-blocked", async () => {
     process.env.DROID_FAKE_BLOCKED = "gpt-5.6-sol";
 

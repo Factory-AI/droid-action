@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { generateReviewValidatorPrompt } from "../../../src/create-prompt/templates/review-validator-prompt";
+import {
+  generateReviewValidatorPrompt,
+  generateSinglePassReviewPrompt,
+} from "../../../src/create-prompt/templates/review-validator-prompt";
 import { buildFindingTextSection } from "../../../src/core/review/prompts/finding-text";
 import type { PreparedContext } from "../../../src/create-prompt/types";
 
@@ -45,6 +48,15 @@ describe("generateReviewValidatorPrompt", () => {
     expect(
       generateReviewValidatorPrompt(createBaseContext(), { fixOutline: true }),
     ).toContain("Check any outline");
+  });
+  it("asks a single-pass review for a fix outline only for --showme", () => {
+    const section = buildFindingTextSection(true);
+    expect(
+      generateSinglePassReviewPrompt(createBaseContext(), { fixOutline: true }),
+    ).toContain(section);
+    expect(generateSinglePassReviewPrompt(createBaseContext())).not.toContain(
+      section,
+    );
   });
   it("references PR description artifact in inputs", () => {
     const context = createBaseContext({
