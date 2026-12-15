@@ -6,6 +6,7 @@ import * as path from "path";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const TOKEN = "glpat-bot-token";
+const SESSION_USER_LABEL = "SESSION_USER nobody";
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -311,6 +312,20 @@ describe("gitlab/run-review.sh before", () => {
     // Not on a command line, which any user can read.
     expect(r.calls).not.toMatch(/^bun .*Authorization/m);
     expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
+  });
+
+  it("refuses a run directory the session user cannot enter, before opening a review", () => {
+    const m = machine();
+    fs.chmodSync(m.root, 0o755);
+    const sessionUser = { SESSION_USER: "nobody" };
+    fs.chmodSync(path.dirname(m.prompts), 0o700);
+    const r = m.run("before", sessionUser);
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(`${SESSION_USER_LABEL} cannot enter`);
+    // A searchable run directory passes this check.
+    fs.chmodSync(path.dirname(m.prompts), 0o755);
+    expect(m.run("before", sessionUser).stderr).not.toContain("cannot enter");
   });
 
   it("removes a credential header the clone's config kept", () => {

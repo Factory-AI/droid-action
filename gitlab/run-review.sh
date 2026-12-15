@@ -56,7 +56,8 @@
 # closes this run's.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
-# with droid-action and RUNNER_TEMP in directories only root can change.
+# with droid-action and RUNNER_TEMP in directories only root can change, and
+# RUNNER_TEMP and the directories above it searchable by others.
 # before hands the clone and the prompts over to SESSION_USER after its git
 # work. after runs no git in the clone and reads what the session wrote as
 # SESSION_USER.
@@ -248,9 +249,24 @@ drop_credential_config() {
   done
 }
 
+# The session user, which owns none of them, must be able to enter $1 and
+# every directory above it to read its prompts.
+check_searchable() {
+  local dir="$1"
+  while :; do
+    if ! ((8#$(stat -c '%a' -- "$dir") & 1)); then
+      echo "SESSION_USER $SESSION_USER cannot enter $dir; let others search it." >&2
+      return 1
+    fi
+    [ "$dir" = / ] && return
+    dir="$(dirname -- "$dir")"
+  done
+}
+
 before() {
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
+      check_searchable "$RUNNER_TEMP" || exit 1
   fi
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
