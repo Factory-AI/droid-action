@@ -76,20 +76,20 @@
 # (the list in GIT_LOCATION_VARS below). The caller makes the clone over the
 # network or with --no-hardlinks, so none of its files is a hard link to a
 # file outside it: with SESSION_USER set, before gives every file in the clone
-# to that user.
+# to that user. The caller makes the clone with no system or global git
+# config, so no filter runs and Git LFS files are pointers in it.
 #
-# With the token present, root runs git on the clone only to read config
-# (which can read the name of the branch HEAD points to) or resolve paths,
-# never to read its index or objects:
+# With the token present, root runs git on the clone only to read config or
+# resolve paths, never to read its index or objects (every git command there
+# reads which branch HEAD names, as git does when it opens a repository):
 #   before (this script): git config --list --includes and, with SESSION_USER
 #     set, that user's git config --global --list --includes (the token
 #     check); git config core.sparseCheckout; git rev-parse --show-toplevel,
 #     and with SESSION_USER set --absolute-git-dir and --git-common-dir.
 #   before (prepare): git config --get-regexp for a partial clone; git
 #     rev-parse --is-shallow-repository; git rev-parse --git-path objects.
-# A config read follows the clone's includes, and an includeIf "onbranch:"
-# there makes git read the name of the branch HEAD points to. The fetch's
-# bare repository borrows the clone's objects, but lists none of its refs.
+# A config read follows the clone's includes. The fetch's bare repository
+# borrows the clone's objects, but lists none of its refs.
 # Everything else that touches the clone (resolving the ref HEAD names, for
 # the fetch to negotiate from, without reading any object; the pack index;
 # the ref; the checkout) runs as SESSION_USER with an empty environment.
@@ -388,7 +388,8 @@ before() {
   # it sends only what the clone lacks. Only the ref is resolved: reading the
   # commit could make git fetch it from a promisor remote the clone's config
   # names, as this process, which has the token. prepare uses the SHA only
-  # when the fetch's bare repository has that commit. The session user
+  # when the fetch's bare repository has that commit, or a tag that peels to
+  # one. The session user
   # resolves it, with none of this environment; the clone is not its own yet,
   # hence safe.directory. Without it the fetch still works.
   local clone_head

@@ -104,13 +104,19 @@ export async function run(
     );
   }
   if (hosted) {
-    // The validator answers each candidate; fewer results leave some
-    // unvalidated, which the review would report as found nothing.
+    // The validator answers each candidate once. Fewer results leave some
+    // unvalidated, which the review would report as found nothing; more are
+    // findings no candidate proposed.
     const candidates = await candidateCount(candidatesFilePath(env));
     const results = (JSON.parse(raw) as { results: unknown[] }).results.length;
     if (results < candidates) {
       throw new Error(
         `azure-devops-post-review: the validator answered ${results} of ${candidates} candidates; refusing to report the review complete.`,
+      );
+    }
+    if (results > candidates) {
+      throw new Error(
+        `azure-devops-post-review: the validator returned ${results} results for ${candidates} candidates; refusing to post findings no candidate proposed.`,
       );
     }
   }

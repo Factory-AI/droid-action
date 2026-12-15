@@ -8,6 +8,7 @@ import { run as postReview } from "../../src/entrypoints/azure-devops-post-revie
 import { run as updateTracking } from "../../src/entrypoints/azure-devops-update-comment-link";
 import {
   candidatesFilePath,
+  validatedFilePath,
   writeState,
   type AzureDevopsPrepareState,
 } from "../../src/azure-devops/paths";
@@ -1435,11 +1436,25 @@ const VALIDATED = (fx: Fixture) =>
     ],
   });
 
-/** Runs post as a hosted after does, with the session's `candidates`. */
+/**
+ * Runs post as a hosted after does, with the session's `candidates`: by
+ * default one for each result the validated file holds.
+ */
 async function postHosted(
   options: Parameters<typeof postReview>[0] & { env: NodeJS.ProcessEnv },
-  candidates: unknown[] = [],
+  candidates?: unknown[],
 ) {
+  if (!candidates) {
+    const validated = validatedFilePath(options.env);
+    const raw =
+      validated && fs.existsSync(validated)
+        ? fs.readFileSync(validated, "utf8")
+        : null;
+    const results = raw
+      ? (JSON.parse(raw) as { results?: unknown[] }).results
+      : [];
+    candidates = (Array.isArray(results) ? results : []).map(() => ({}));
+  }
   const file = candidatesFilePath(options.env);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ comments: candidates }));
@@ -1462,6 +1477,47 @@ describe("azure-devops-post-review in hosted mode", () => {
       const env = hostedEnv(fx);
       const state = await prepare(deps(fx, env, fake));
       fs.writeFileSync(state.validatedPath!, JSON.stringify({ results }));
+      fake.requests.length = 0;
+      await expect(
+        postHosted({ env, fetch: fake.fetch }, candidates),
+      ).rejects.toThrow(message);
+      expect(posts(fake, "/threads")).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      [],
+      [
+        {
+          status: "approved",
+          comment: { path: "app.ts", line: 2, side: "RIGHT", body: "[P1] Bad" },
+        },
+      ],
+      "1 results for 0 candidates",
+    ],
+    [
+      [{ path: "app.ts" }],
+      [
+        { status: "rejected" },
+        {
+          status: "approved",
+          comment: { path: "app.ts", line: 2, side: "RIGHT", body: "[P1] Bad" },
+        },
+      ],
+      "2 results for 1 candidates",
+    ],
+  ])(
+    "posts nothing when the validator returned results no candidate asked for (%#)",
+    async (candidates, results, message) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(
+        state.validatedPath!,
+        JSON.stringify({ meta: { headSha: fx.source }, results }),
+      );
       fake.requests.length = 0;
       await expect(
         postHosted({ env, fetch: fake.fetch }, candidates),

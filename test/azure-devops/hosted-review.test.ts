@@ -472,7 +472,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(run.entrypoints.join("\n")).toContain("azure-devops-prepare.ts");
   });
 
-  it("starts no program a promisor remote names while reading the head of a clone that lacks its commit", () => {
+  it("starts no program a promisor remote names while resolving a head whose object, a commit or a tag that peels to one, the clone lacks", () => {
     const m = machine();
     const ran = path.join(m.root, "ran");
     const payload = path.join(m.root, "payload.sh");
