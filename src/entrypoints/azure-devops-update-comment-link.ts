@@ -164,7 +164,10 @@ async function updateTrackingThread(
     const own = await ownRunTrackingComment({
       client,
       pullRequestId: target.pullRequestId,
-      ownerId: await resolveTrackingOwner(client),
+      // Not resolveTrackingOwner, which turns a failed request into "no
+      // owner": this run could then never own its comment and would leave
+      // it on running. The error fails after, once the status is set.
+      ownerId: await client.getAuthenticatedUserId(),
       ref: {
         threadId: state.trackingThreadId,
         commentId: state.trackingCommentId,
