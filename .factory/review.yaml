@@ -14,5 +14,10 @@ rules:
       - markattar-factory
       - factory-nizar
       - factory-haotian-xu
+      # Automations pod
+      - jonathan-factory
+      - dvendrow
+      - eric-factory
+      - factory-ricky
     risk_assessment:
       approve_pr: true
