@@ -502,6 +502,23 @@ describe("azure-devops-prepare in hosted mode", () => {
     expect(statuses(fake)).toEqual([]);
   });
 
+  it("never lets a fetch recurse into submodules, which would get the token's header", async () => {
+    const fx = createHostedRepo();
+    const real = createGitRunner(fx.clone);
+    const fetches: string[][] = [];
+    const state = await prepare({
+      ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
+      git: (args, extra) => {
+        if (args[0] === "fetch") fetches.push(args);
+        return real(args, extra);
+      },
+    });
+    expect(state.shouldRunReview).toBe(true);
+    expect(fetches.length).toBeGreaterThan(0);
+    for (const args of fetches)
+      expect(args).toContain("--no-recurse-submodules");
+  });
+
   it("keeps the token out of git's errors", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -517,7 +534,8 @@ describe("azure-devops-prepare in hosted mode", () => {
           ? {
               status: 128,
               stdout: "",
-              stderr: `> Authorization: Basic ${header}\nfatal: ${pat} refused`,
+              // The Basic form also bare, where no "Authorization:" names it.
+              stderr: `> Authorization: Basic ${header}\nsent ${header}\nfatal: ${pat} refused`,
             }
           : real(args, extra),
     }).catch((e: Error) => e);
@@ -771,27 +789,35 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(bodies).toEqual(["/app.ts"]);
   });
 
-  it("drops findings on ignored paths written as rooted paths", async () => {
-    const fx = createHostedRepo();
-    // Unlike the defaults, a pattern without **/ never matches a leading /.
-    const fake = hostedAdo(fx, {
-      config: "review_ignore_paths:\n  - dist/**\n",
-    });
-    const env = hostedEnv(fx);
-    const state = await prepare(deps(fx, env, fake));
-    fs.writeFileSync(
-      state.validatedPath!,
-      VALIDATED(fx).replace('"dist/out.js"', '"/dist/out.js"'),
-    );
-    fake.requests.length = 0;
-    const results = await postReview({ env, fetch: fake.fetch });
-    expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
-    expect(
-      posts(fake, "/threads").map(
-        (r) => (r.body as any).threadContext?.filePath,
-      ),
-    ).toEqual(["/app.ts"]);
-  });
+  it.each([
+    "/dist/out.js",
+    "\\dist\\out.js",
+    "src/../dist/out.js",
+    "/src/./../dist/out.js",
+  ])(
+    "drops findings on ignored paths however the path is spelled (%s)",
+    async (spelling) => {
+      const fx = createHostedRepo();
+      // Unlike the defaults, a pattern without **/ never matches a leading /.
+      const fake = hostedAdo(fx, {
+        config: "review_ignore_paths:\n  - dist/**\n",
+      });
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(
+        state.validatedPath!,
+        VALIDATED(fx).replace('"dist/out.js"', JSON.stringify(spelling)),
+      );
+      fake.requests.length = 0;
+      const results = await postReview({ env, fetch: fake.fetch });
+      expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
+      expect(
+        posts(fake, "/threads").map(
+          (r) => (r.body as any).threadContext?.filePath,
+        ),
+      ).toEqual(["/app.ts"]);
+    },
+  );
 
   it("fails when some approved findings could not be posted, which Azure Pipelines only warns about", async () => {
     const fx = createHostedRepo();

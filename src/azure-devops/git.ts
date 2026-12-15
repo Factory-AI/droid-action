@@ -40,7 +40,7 @@ export function diffCommits(
   git: GitRunner,
   base: string,
   head: string,
-  options: { fixedPrefixes?: boolean } = {},
+  options: { fixedFormat?: boolean } = {},
 ) {
   return run(
     git,
@@ -51,15 +51,22 @@ export function diffCommits(
       "--no-color",
       "--no-ext-diff",
       "--find-renames",
-      // The diff parsers expect a/ and b/, whatever diff.noprefix or
-      // diff.mnemonicPrefix the clone sets.
-      ...(options.fixedPrefixes ? ["--src-prefix=a/", "--dst-prefix=b/"] : []),
+      // The diff parsers expect a/ and b/ and a diff --git block per file,
+      // whatever diff.noprefix, diff.mnemonicPrefix or diff.submodule the
+      // clone sets.
+      ...(options.fixedFormat
+        ? ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]
+        : []),
       base,
       head,
     ],
     "diff",
   );
 }
+
+// A submodule fetch would inherit the token's header and could send it to
+// another host.
+const FETCH = ["fetch", "--no-tags", "--no-recurse-submodules", "--quiet"];
 
 /**
  * Fetches the pull request head into refs of the review's own, first by SHA,
@@ -81,7 +88,7 @@ export async function fetchPullRequestHead(
       `+${headSha}:${refs}/head`,
       `+refs/pull/${pullRequestId}/merge:${refs}/merge`,
     ]) {
-      const result = git(["fetch", "--no-tags", "--quiet", "origin", refspec]);
+      const result = git([...FETCH, "origin", refspec]);
       if (result.status !== 0) errors.push(result.stderr.trim());
       if (hasCommit(git, headSha)) {
         run(git, ["update-ref", `${refs}/head`, headSha], "update-ref");
@@ -102,7 +109,7 @@ export async function fetchPullRequestHead(
  */
 export function fetchMissingCommit(git: GitRunner, sha: string): void {
   if (hasCommit(git, sha)) return;
-  git(["fetch", "--no-tags", "--quiet", "origin", sha]);
+  git([...FETCH, "origin", sha]);
 }
 
 /**

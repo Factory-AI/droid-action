@@ -110,10 +110,13 @@ export async function run(
   const reviewConfig = hosted ? state.reviewConfig : null;
   const comments = reviewConfig
     ? parsed.approved.filter(
-        // A finding can name a rooted path, as Azure DevOps does.
+        // A finding can spell a path as Azure DevOps or Windows does, or with
+        // . and .. segments.
         (comment) =>
           !shouldIgnoreReviewPath(
-            comment.path.replace(/^\/+/, ""),
+            path.posix
+              .normalize(comment.path.replace(/\\/g, "/"))
+              .replace(/^\/+/, ""),
             reviewConfig,
           ),
       )

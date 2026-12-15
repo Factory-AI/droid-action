@@ -19,9 +19,9 @@
 # runs the validator pass, and after posts the findings, updates the tracking
 # thread and sets the status to succeeded or failed.
 #
-# Every part needs RUNNER_TEMP, an absolute path only this run uses, the same
-# in each. before and after also need AZURE_DEVOPS_PAT, the bot account's
-# token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
+# Every part needs RUNNER_TEMP, an absolute path outside the clone that only
+# this run uses, the same in each. before and after also need
+# AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
 # AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA,
 # and take AZURE_DEVOPS_RUN_ID, REVIEW_JOB_URL, REVIEW_STATUS_NAME,
 # DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
@@ -45,9 +45,11 @@
 # before failed setting itself up. Run after even when before failed: it sets
 # the status to failed once before has set it to pending.
 #
-# The token stays in before and after, and before removes any credential
-# header from the clone's git config. With SESSION_USER set, run before and
-# after as root, as github/run-review.sh describes.
+# The token stays in before and after: pass it to them in the environment
+# only (GIT_CONFIG_* is fine), never in a git config file, a remote URL or a
+# credential store. before fails when the clone's git config, in any scope
+# or included file, holds it. With SESSION_USER set, run before and after as
+# root, as github/run-review.sh describes.
 set -uo pipefail
 
 PART="${1:-}"
@@ -116,25 +118,14 @@ load_state() {
   done
 }
 
-# The caller may have put the token in the clone's config; the session must
-# not find it there.
-drop_credential_config() {
-  local scope keys key left
-  local pattern='^http\..*extraheader$'
-  for scope in --local --worktree; do
-    # Exit status 1 means no such key.
-    keys="$(git config "$scope" --name-only --get-regexp "$pattern")" ||
-      [ $? -eq 1 ] || return 1
-    while read -r key; do
-      [ -z "$key" ] || git config "$scope" --unset-all "$key" || return 1
-    done < <(printf '%s\n' "$keys" | sort -u)
-  done
-  # What is left in these scopes comes from a file include.path names, which
-  # is not the clone's to edit.
-  left="$(git config --show-scope --name-only --get-regexp "$pattern")" ||
-    [ $? -eq 1 ] || return 1
-  local included=$'(^|\n)(local|worktree)\t'
-  [[ ! $left =~ $included ]]
+# Whatever key, file or scope holds it, the session could read the token
+# there. Only the command scope, this process's own environment, is skipped.
+# A config git cannot read counts as holding it.
+token_in_git_config() {
+  local config basic
+  config="$(git config --list --includes --show-scope | sed '/^command\t/d')" &&
+    basic="$(printf ':%s' "$AZURE_DEVOPS_PAT" | base64 -w 0)" || return 0
+  [[ $config == *"$AZURE_DEVOPS_PAT"* || $config == *"$basic"* ]]
 }
 
 before() {
@@ -145,9 +136,18 @@ before() {
   umask 022
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d)" || exit 1
+  # Nothing below writes git config, so this holds until the session starts.
+  ! token_in_git_config ||
+    fail "The clone's git config holds the Azure DevOps token, or could not be read; pass the token to before and after in the environment only."
+  # The clone is handed to the session user whole, and after must still own
+  # its state.
+  local clone runner_temp
+  clone="$(git rev-parse --show-toplevel)" || fail "Could not find the clone."
+  runner_temp="$(cd "$RUNNER_TEMP" && pwd -P)" || fail "Could not resolve RUNNER_TEMP."
+  case "$runner_temp/" in
+    "$clone"/*) fail "RUNNER_TEMP must be outside the clone, which the session is given." ;;
+  esac
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
-  # A URL-scoped header the caller left would win over the bot's for git.
-  drop_credential_config || fail "Could not remove credentials from the clone's git config."
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
@@ -178,7 +178,7 @@ before() {
     fail "Could not save the prepared run."
   if [ "$SPLIT_USERS" = true ]; then
     # Git is done, so the session may have the clone and its files.
-    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$(git rev-parse --show-toplevel)" ||
+    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
   mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."

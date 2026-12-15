@@ -297,7 +297,7 @@ export async function run(
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);
     const files = filterDiffFiles(
-      diffCommits(git, range.base, range.head, { fixedPrefixes: true }),
+      diffCommits(git, range.base, range.head, { fixedFormat: true }),
       (p) => shouldIgnoreReviewPath(p, reviewUx),
     );
     if (files.ignored) {

@@ -7,6 +7,7 @@ import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const PAT = "ado_bot_pat_secret";
+const BASIC = Buffer.from(`:${PAT}`).toString("base64");
 const BASE = "b".repeat(40);
 const dirs: string[] = [];
 afterAll(() => {
@@ -23,7 +24,7 @@ const BUN_STUB = `#!/usr/bin/env bash
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   *azure-devops-prepare.ts)
-    echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE headers=$(git config --get-regexp 'extraheader' | wc -l | tr -d ' ')" >> "$STUB_LOG"
+    echo "prepare hosted=$AZURE_DEVOPS_HOSTED pat=\${AZURE_DEVOPS_PAT:+set} cwd=$PWD state=$DROID_STATE_FILE" >> "$STUB_LOG"
     run="\${STUB_RUN:-review}"
     case "$run" in
       skip)
@@ -118,15 +119,8 @@ function machine() {
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(checkout);
   spawnSync("git", ["init", "-q", checkout]);
-  // How a caller that cloned with the token leaves it in the clone.
-  spawnSync("git", [
-    "-C",
-    checkout,
-    "config",
-    "http.https://dev.azure.com/.extraheader",
-    `AUTHORIZATION: Basic ${PAT}`,
-  ]);
   const home = path.join(root, "home");
+  fs.mkdirSync(home);
   const factoryDir = path.join(root, "session-home/factory-config");
   const tmp = path.join(root, "tmp");
   fs.mkdirSync(tmp);
@@ -160,7 +154,15 @@ function machine() {
           TMPDIR: tmp,
           RUNNER_TEMP: runnerTemp,
           // Never sent to validate.
-          ...(part === "validate" ? {} : { AZURE_DEVOPS_PAT: PAT }),
+          ...(part === "validate"
+            ? {}
+            : {
+                AZURE_DEVOPS_PAT: PAT,
+                // How the caller hands git the token.
+                GIT_CONFIG_COUNT: "1",
+                GIT_CONFIG_KEY_0: "http.extraheader",
+                GIT_CONFIG_VALUE_0: `AUTHORIZATION: Basic ${BASIC}`,
+              }),
           AZURE_DEVOPS_ORG_URL: "https://dev.azure.com/acme",
           AZURE_DEVOPS_PROJECT_ID: "project-1",
           AZURE_DEVOPS_REPOSITORY_ID: "repo-1",
@@ -207,6 +209,7 @@ function machine() {
     run,
     root,
     checkout,
+    home,
     runnerTemp,
     factoryDir,
     prompts,
@@ -228,7 +231,7 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
       "src/entrypoints/azure-devops-prepare.ts",
     ]);
     expect(run.calls).toContain(
-      `prepare hosted=true pat=set cwd=${m.checkout} state=${path.join(m.stateDir, "prepare.json")} headers=0`,
+      `prepare hosted=true pat=set cwd=${m.checkout} state=${path.join(m.stateDir, "prepare.json")}`,
     );
     for (const call of run.calls
       .split("\n")
@@ -272,47 +275,170 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
     expect(run.status).toBe(78);
     expect(fs.existsSync(m.stateFile)).toBe(false);
     expect(fs.existsSync(m.beforeErrorFile)).toBe(false);
-    // Still nothing for the session to find.
-    expect(
-      fs.readFileSync(path.join(m.checkout, ".git/config"), "utf8"),
-    ).not.toContain(PAT);
     expect(m.run("after").calls).toBe("");
   });
 
-  it("removes a credential header from the clone's worktree config too", () => {
-    const m = machine();
-    const worktreeConfig = path.join(m.checkout, ".git/config.worktree");
-    for (const args of [
-      ["config", "extensions.worktreeConfig", "true"],
-      [
-        "config",
-        "--worktree",
-        "http.extraheader",
-        `AUTHORIZATION: Basic ${PAT}`,
-      ],
-    ])
-      spawnSync("git", ["-C", m.checkout, ...args]);
-    expect(fs.readFileSync(worktreeConfig, "utf8")).toContain(PAT);
-    const run = m.run("before");
-    expect(run.status).toBe(0);
-    expect(run.calls).toContain("headers=0");
-    expect(fs.readFileSync(worktreeConfig, "utf8")).not.toContain(PAT);
-  });
+  const header = `AUTHORIZATION: Basic ${BASIC}`;
+  const gitIn = (dir: string, ...args: string[]) =>
+    spawnSync("git", ["-C", dir, ...args]);
+  // How a caller could leave the token where the session reads it; each
+  // returns the environment before runs with.
+  const tokenPlaces: Array<
+    [string, (m: ReturnType<typeof machine>) => Record<string, string>]
+  > = [
+    [
+      "a header in the clone's config",
+      (m) => {
+        gitIn(
+          m.checkout,
+          "config",
+          "http.https://dev.azure.com/.extraheader",
+          `AUTHORIZATION: Basic ${PAT}`,
+        );
+        return {};
+      },
+    ],
+    [
+      "only the Basic form in the clone's config",
+      (m) => {
+        gitIn(m.checkout, "config", "http.extraheader", header);
+        return {};
+      },
+    ],
+    [
+      "the remote URL",
+      (m) => {
+        gitIn(
+          m.checkout,
+          "remote",
+          "add",
+          "origin",
+          `https://bot:${PAT}@dev.azure.com/acme/_git/web`,
+        );
+        return {};
+      },
+    ],
+    [
+      "a url.insteadOf rewrite",
+      (m) => {
+        gitIn(
+          m.checkout,
+          "config",
+          `url.https://bot:${PAT}@dev.azure.com/.insteadOf`,
+          "https://dev.azure.com/",
+        );
+        return {};
+      },
+    ],
+    [
+      "the global config",
+      (m) => {
+        fs.writeFileSync(
+          path.join(m.home, ".gitconfig"),
+          `[http]\n\textraheader = ${header}\n`,
+        );
+        return {};
+      },
+    ],
+    [
+      "the system config",
+      (m) => {
+        const system = path.join(m.root, "system.gitconfig");
+        fs.writeFileSync(system, `[http]\n\textraheader = ${header}\n`);
+        return { GIT_CONFIG_SYSTEM: system };
+      },
+    ],
+    [
+      "a file include.path names",
+      (m) => {
+        const included = path.join(m.root, "included.gitconfig");
+        fs.writeFileSync(included, `[http]\n\textraheader = ${header}\n`);
+        gitIn(m.checkout, "config", "include.path", included);
+        return {};
+      },
+    ],
+    [
+      "a file includeIf names",
+      (m) => {
+        const included = path.join(m.root, "included.gitconfig");
+        fs.writeFileSync(included, `[http]\n\textraheader = ${header}\n`);
+        gitIn(
+          m.checkout,
+          "config",
+          `includeIf.gitdir:${m.checkout}/.git.path`,
+          included,
+        );
+        return {};
+      },
+    ],
+    [
+      "the worktree's config",
+      (m) => {
+        gitIn(m.checkout, "config", "extensions.worktreeConfig", "true");
+        gitIn(m.checkout, "config", "--worktree", "http.extraheader", header);
+        return {};
+      },
+    ],
+  ];
 
-  it("refuses a credential header the clone's config includes from another file", () => {
+  it.each(tokenPlaces)(
+    "fails before anything runs when the token is in %s",
+    (_, plant) => {
+      const m = machine();
+      const run = m.run("before", plant(m));
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
+      const error = fs.readFileSync(m.beforeErrorFile, "utf8");
+      expect(error).toContain(
+        "The clone's git config holds the Azure DevOps token",
+      );
+      expect(error + run.stdout + run.stderr).not.toContain(PAT);
+      expect(error + run.stdout + run.stderr).not.toContain(BASIC);
+    },
+  );
+
+  it("fails when git cannot read the clone's config", () => {
     const m = machine();
-    const included = path.join(m.root, "included.gitconfig");
-    fs.writeFileSync(
-      included,
-      `[http]\n\textraheader = AUTHORIZATION: Basic ${PAT}\n`,
-    );
-    spawnSync("git", ["-C", m.checkout, "config", "include.path", included]);
+    fs.appendFileSync(path.join(m.checkout, ".git/config"), "[broken\n");
     const run = m.run("before");
     expect(run.status).toBe(1);
-    expect(run.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(run.entrypoints).toEqual([]);
     expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toContain(
-      "Could not remove credentials",
+      "or could not be read",
     );
+  });
+
+  it("refuses a RUNNER_TEMP inside the clone, which the session is given", () => {
+    const m = machine();
+    const inside = path.join(m.checkout, "runner-temp");
+    fs.mkdirSync(inside);
+    const run = m.run("before", { RUNNER_TEMP: inside });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(
+      fs.readFileSync(
+        path.join(inside, "azure-devops-review/before-error"),
+        "utf8",
+      ),
+    ).toContain("RUNNER_TEMP must be outside the clone");
+  });
+
+  it("reviews a clone that has a linked worktree", () => {
+    const m = machine();
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "base",
+    );
+    gitIn(m.checkout, "worktree", "add", "-q", path.join(m.root, "linked"));
+    expect(m.run("before").status).toBe(0);
   });
 
   it.each([
@@ -515,24 +641,6 @@ describe("azure-devops/run-review.sh after (hosted)", () => {
 });
 
 describe("azure-devops/run-review.sh fixes (hosted)", () => {
-  it.each([
-    ["review", 0],
-    ["skip", 78],
-  ])(
-    "runs a %s on a clone that holds no credential header",
-    (STUB_RUN, code) => {
-      const m = machine();
-      spawnSync("git", [
-        "-C",
-        m.checkout,
-        "config",
-        "--unset-all",
-        "http.https://dev.azure.com/.extraheader",
-      ]);
-      expect(m.run("before", { STUB_RUN }).status).toBe(code);
-    },
-  );
-
   it("refuses an unknown part before checking the environment", () => {
     const m = machine();
     const run = m.run("befor" as "before", {
