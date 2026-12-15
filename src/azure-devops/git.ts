@@ -144,11 +144,13 @@ export function fetchAuthEnvironment(
 
 /**
  * Fetches the commits a hosted review reads into the new bare repository
- * `dir` (git `bare`), the only git process given the token, then into the
- * clone from that repository's path, without it. The head is fetched by SHA,
- * then through the merge ref, which also carries a fork's commits and can
- * trail a push, so each attempt waits a little longer. The clone gets the
- * head as refs/droid-review/pull/<id>/head, and the others' objects.
+ * `dir` (git `bare`), the only git process given the token, and writes
+ * what the clone lacks of them to `packFile`, a pack before indexes into
+ * the clone. The head is fetched by SHA, then through the merge ref, which
+ * also carries a fork's commits and can trail a push, so each attempt waits
+ * a little longer. The clone is only read: git there runs under config the
+ * caller and the pull request's earlier sessions could shape, so no fetch or
+ * other transport runs in it.
  */
 export async function fetchReviewCommits(opts: {
   clone: GitRunner;
@@ -156,6 +158,7 @@ export async function fetchReviewCommits(opts: {
   dir: string;
   url: string;
   authEnv: Record<string, string>;
+  packFile: string;
   pullRequestId: number;
   headSha: string;
   others: string[];
@@ -190,8 +193,8 @@ export async function fetchReviewCommits(opts: {
       `${objects}\n`,
     );
     // By default git lists an alternate's refs by running git there, which
-    // would read the clone's config with the token in its environment. The
-    // clone's HEAD is enough to negotiate with.
+    // would read the clone's config with the token's GIT_CONFIG_* in its
+    // environment. The clone's HEAD is enough to negotiate with.
     run(bare, ["config", "core.alternateRefsCommand", "true"], "config");
     const head = clone(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     if (head.status === 0) {
@@ -210,9 +213,7 @@ export async function fetchReviewCommits(opts: {
     run(bare, ["update-ref", `refs/droid/${name}`, sha], "update-ref");
     return true;
   };
-  const pinned = opts.others.flatMap((sha, i) =>
-    pin(sha, `commit-${i}`) ? [`refs/droid/commit-${i}`] : [],
-  );
+  opts.others.forEach((sha, i) => pin(sha, `commit-${i}`));
 
   const sleep =
     opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -236,19 +237,14 @@ export async function fetchReviewCommits(opts: {
     }
   }
   run(bare, ["update-ref", "refs/droid/head", opts.headSha], "update-ref");
-  // Updating the clone's refs would run its reference-transaction hook.
-  run(
-    clone,
-    [
-      "-c",
-      "core.hooksPath=/dev/null",
-      ...FETCH,
-      opts.dir,
-      `+refs/droid/head:refs/droid-review/pull/${opts.pullRequestId}/head`,
-      ...pinned,
-    ],
-    "fetch",
-  );
+  // Every ref here: the head, the pinned commits and the clone's HEAD, whose
+  // objects --local leaves out with everything else the clone has.
+  const name = run(
+    bare,
+    ["pack-objects", "--all", "--local", "-q", path.join(opts.dir, "review")],
+    "pack-objects",
+  ).trim();
+  fs.renameSync(path.join(opts.dir, `review-${name}.pack`), opts.packFile);
 }
 
 /**

@@ -108,16 +108,26 @@ async function writeResolvedEnvShim(
   await fs.writeFile(filePath, lines.join("\n") + "\n");
 }
 
-/** `droid exec --list-tools` probe that never sees Azure DevOps credentials. */
-function probeModel(model: string): string {
+/**
+ * `droid exec --list-tools` probe that never sees Azure DevOps credentials.
+ * droid starts the MCP servers its working directory's project names, and
+ * this process still holds the token, so a hosted run, whose clone is
+ * `clone`, probes from its own temporary directory with nothing in the
+ * environment naming the clone.
+ */
+function probeModel(model: string, clone?: string): string {
+  const env = { ...withoutAzureDevopsTokens(process.env) };
+  const cwd = clone ? os.tmpdir() : undefined;
+  if (clone) {
+    for (const [name, value] of Object.entries(env)) {
+      if (value?.includes(clone)) delete env[name];
+    }
+    env.PWD = cwd;
+  }
   const result = spawnSync(
     "droid",
     ["exec", "--model", model, "--list-tools"],
-    {
-      encoding: "utf8",
-      timeout: 60_000,
-      env: withoutAzureDevopsTokens(process.env),
-    },
+    { encoding: "utf8", timeout: 60_000, cwd, env },
   );
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
 }
@@ -138,12 +148,20 @@ export type PrepareDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-async function defaultResolveModel(cfg: {
-  model?: string;
-  reasoningEffort?: string;
-}) {
+async function defaultResolveModel(
+  cfg: {
+    model?: string;
+    reasoningEffort?: string;
+  },
+  clone?: string,
+) {
   const resolved = await applyModelPolicyFallback(
-    { ...cfg, model: downgradeUnsupportedTierAlias(cfg.model, probeModel) },
+    {
+      ...cfg,
+      model: downgradeUnsupportedTierAlias(cfg.model, (m) =>
+        probeModel(m, clone),
+      ),
+    },
     { flowLabel: "code review", modelInputName: "review_model" },
   );
   if (resolved.fallbackNote) console.warn(resolved.fallbackNote);
@@ -195,6 +213,8 @@ export async function run(
   const skipReason = reviewSkipReason(ctx);
   if (skipReason) return skip(skipReason);
   const pullRequestId = ctx.pullRequest!.id;
+  // Hosted runs start in before's work directory, never the clone.
+  const cloneDir = ctx.hosted ? env.DROID_CLONE_DIR : undefined;
 
   const auth = setupAzureDevopsAuth(env);
   console.log(
@@ -286,9 +306,15 @@ export async function run(
     }
     // One git process gets the token: a fetch into a new bare repository
     // that reads no config but its own. The diff and the review's rules
-    // are read there too. The clone, whose config the caller and the pull
-    // request can shape, takes the commits from that repository's path,
-    // and before checks the head out as the session user.
+    // are read there too. The clone, whose config the caller and earlier
+    // sessions can shape, is only read here: before indexes the pack of
+    // what it lacks into it, and checks the head out, as the session user.
+    const packFile = env.DROID_REVIEW_PACK;
+    if (!packFile || !cloneDir) {
+      throw new Error(
+        "DROID_REVIEW_PACK and DROID_CLONE_DIR must name the file to write the pull request's commits to and the clone.",
+      );
+    }
     const secrets = azureDevopsSecretValues(env);
     // GIT_TRACE or GIT_CURL_VERBOSE in the caller's environment print the
     // header, and git's errors end up in logs and the status.
@@ -300,7 +326,7 @@ export async function run(
       };
     const clone = redacted(
       deps.git ??
-        createGitRunner(process.cwd(), {
+        createGitRunner(cloneDir, {
           baseEnv: withoutAzureDevopsTokens(process.env),
         }),
     );
@@ -319,6 +345,7 @@ export async function run(
         ctx.collectionUri,
         authorizationHeader(auth),
       ),
+      packFile,
       pullRequestId,
       headSha,
       // The target commit is also where the review's rules are read from.
@@ -431,9 +458,9 @@ export async function run(
     reasoningEffort: ctx.inputs.reasoningEffort,
     reviewDepth,
   });
-  const resolved = await (deps.resolveModel ?? defaultResolveModel)(
-    reviewConfig,
-  );
+  const resolved = await (
+    deps.resolveModel ?? ((cfg) => defaultResolveModel(cfg, cloneDir))
+  )(reviewConfig);
   console.log(
     `Resolved review config: depth=${reviewDepth} => ` +
       `model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
@@ -441,7 +468,7 @@ export async function run(
 
   const actionSha = actionCheckoutSha(
     env.DROID_ACTION_DIR,
-    env.BUILD_SOURCESDIRECTORY,
+    ctx.hosted ? cloneDir : env.BUILD_SOURCESDIRECTORY,
   );
   const sessionTag = (pass: ReviewPass) =>
     JSON.stringify(

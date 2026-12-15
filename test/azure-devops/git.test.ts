@@ -31,6 +31,12 @@ describe("repositoryFetchUrl", () => {
       repositoryFetchUrl("https://dev.azure.com/contoso", project, repo),
     ).toThrow("as a project or repository name");
   });
+
+  it("refuses an organization URL the header would cross in the clear", () => {
+    expect(() =>
+      repositoryFetchUrl("http://dev.azure.com/contoso", "project", "repo"),
+    ).toThrow("AZURE_DEVOPS_ORG_URL must be an https URL");
+  });
 });
 
 describe("the fetch that carries the token", () => {
@@ -121,6 +127,39 @@ describe("the fetch that carries the token", () => {
       expect(request.slice(request.indexOf(" ") + 1)).toBe(BOT);
     expect(elsewhere.length).toBeGreaterThan(0);
     for (const request of elsewhere) expect(request).toEndWith(" ");
+  });
+
+  it("fetches over https only, whatever transport the URL names", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ado-transport-"));
+    try {
+      const source = path.join(root, "source");
+      const dir = path.join(root, "bare");
+      fs.mkdirSync(dir);
+      const git = bareGitRunner(dir, { PATH: process.env.PATH });
+      git(["init", "--quiet", source]);
+      git([
+        "-C",
+        source,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "c",
+      ]);
+      git(["init", "--bare", "--quiet", "."]);
+      const result = git(
+        ["fetch", "--quiet", `file://${source}`, "HEAD"],
+        fetchAuthEnvironment("https://dev.azure.com/contoso", BOT),
+      );
+      expect(result.stderr).toContain("transport 'file' not allowed");
+      expect(result.status).not.toBe(0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("fails a fetch the organization redirects, sending nothing to the other host", async () => {

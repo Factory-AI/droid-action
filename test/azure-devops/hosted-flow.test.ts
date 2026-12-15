@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { run as prepare } from "../../src/entrypoints/azure-devops-prepare";
@@ -24,6 +25,8 @@ import {
   tempDir,
   type RecordedRequest,
 } from "./helpers";
+
+import { reviewPassTagsFromShim } from "../utils/session-tag-helpers";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -212,8 +215,26 @@ function hostedEnv(fx: Fixture, extra: Record<string, string> = {}) {
     AZURE_DEVOPS_PAT: "bot-pat",
     REVIEW_JOB_URL: JOB_URL,
     DROID_PROMPT_FILE: path.join(prompts, "droid-prompt.txt"),
+    DROID_REVIEW_PACK: path.join(prompts, "review.pack"),
+    DROID_CLONE_DIR: fx.clone,
     ...extra,
   } as NodeJS.ProcessEnv;
+}
+
+/**
+ * Indexes the pack prepare wrote into `clone`, as before does, and fails
+ * unless that gives the clone `sha` and everything it reaches.
+ */
+function expectPackCompletes(
+  clone: string,
+  env: NodeJS.ProcessEnv,
+  sha: string,
+) {
+  const result = spawnSync("git", ["-C", clone, "index-pack", "--stdin"], {
+    input: fs.readFileSync(env.DROID_REVIEW_PACK!),
+  });
+  expect(result.status).toBe(0);
+  git(clone, "rev-list", "--objects", sha);
 }
 
 const FETCH_URL = "https://dev.azure.com/contoso/Fabrikam%20Web/_git/web-app";
@@ -230,6 +251,8 @@ function fetchFrom(
   options: {
     calls?: GitCall[];
     bareDirs?: string[];
+    /** Added to every call's environment. */
+    env?: Record<string, string>;
     intercept?: (
       args: string[],
       env: Record<string, string>,
@@ -241,8 +264,9 @@ function fetchFrom(
     dirs.push(dir);
     options.bareDirs?.push(dir);
     const real = bareGitRunner(dir, env);
-    return (args, extra = {}) => {
-      options.calls?.push({ args, env: extra });
+    return (args, given = {}) => {
+      options.calls?.push({ args, env: given });
+      const extra = { ...given, ...options.env };
       const answer = options.intercept?.(args, extra, real);
       if (answer) return answer;
       const i = args.indexOf(FETCH_URL);
@@ -303,10 +327,9 @@ describe("azure-devops-prepare in hosted mode", () => {
       repository: "Fabrikam Web/web-app",
       reviewStatusName: "Droid Review (web)",
     });
-    // before checks the head out, as the session user.
-    expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
-      fx.source,
-    );
+    // before adds the head to the clone, as the session user.
+    expect(() => git(fx.clone, "cat-file", "-e", fx.source)).toThrow();
+    expectPackCompletes(fx.clone, env, fx.source);
     // The bot's PAT, never the job token Pipelines variables would supply.
     for (const request of fake.requests) {
       expect(request.headers.Authorization).toBe(
@@ -350,8 +373,9 @@ describe("azure-devops-prepare in hosted mode", () => {
 
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
+    const env = hostedEnv(fx);
     const state = await prepare({
-      ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
+      ...deps(fx, env, hostedAdo(fx)),
       fetchGit: fetchFrom(fx, {
         intercept: (args) =>
           args[0] === "fetch" && args.at(-1) === fx.source
@@ -360,11 +384,9 @@ describe("azure-devops-prepare in hosted mode", () => {
       }),
     });
     expect(state.shouldRunReview).toBe(true);
+    expectPackCompletes(fx.clone, env, fx.source);
     expect(git(fx.clone, "for-each-ref", "--format=%(refname)")).not.toContain(
       "merge",
-    );
-    expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
-      fx.source,
     );
   });
 
@@ -641,12 +663,12 @@ describe("azure-devops-prepare in hosted mode", () => {
       [...args, ...Object.values(env)].some(
         (v) => v.includes("bot-pat") || v.includes(HEADER.split(" ").at(-1)!),
       );
-    // The clone takes the commits from the bare repository's path.
-    const cloneFetches = cloneCalls.filter((c) => c.args.includes("fetch"));
-    expect(cloneFetches).toHaveLength(1);
-    expect(cloneFetches[0]!.args).toContain(
-      `+refs/droid/head:refs/droid-review/pull/17/head`,
-    );
+    // The clone is only read: no fetch, so nothing negotiates there.
+    expect(cloneCalls.length).toBeGreaterThan(0);
+    expect([...new Set(cloneCalls.map((c) => c.args[0]))].sort()).toEqual([
+      "config",
+      "rev-parse",
+    ]);
     for (const call of cloneCalls) expect(carriesToken(call)).toBe(false);
     const withToken = bareCalls.filter(carriesToken);
     expect(withToken.map((c) => c.args.at(-1))).toContain(fx.target);
@@ -710,24 +732,136 @@ describe("azure-devops-prepare in hosted mode", () => {
     }
   });
 
-  it("runs no hook of the clone's when it takes the commits from the bare repository", async () => {
+  it("runs nothing the clone's config names, and still gives before the head", async () => {
     const fx = createHostedRepo();
-    const ran = path.join(tempDir("ado-hook-"), "ran");
-    dirs.push(path.dirname(ran));
-    const hooks = tempDir("ado-hooks-");
-    dirs.push(hooks);
+    const ran = tempDir("ado-ran-");
+    const bin = tempDir("ado-programs-");
+    dirs.push(ran, bin);
+    const program = (name: string) => {
+      const file = path.join(bin, name);
+      fs.writeFileSync(file, `#!/bin/sh\necho ran > '${ran}/${name}'\n`, {
+        mode: 0o755,
+      });
+      return file;
+    };
+    fs.mkdirSync(path.join(bin, "hooks"));
+    for (const hook of ["reference-transaction", "post-checkout"])
+      program(`hooks/${hook}`);
+    // A repository the clone borrows from, so git there can list its refs.
+    const other = tempDir("ado-other-");
+    dirs.push(other);
+    git(other, "init", "-q");
+    git(
+      other,
+      "-c",
+      "user.name=T",
+      "-c",
+      "user.email=t@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "o",
+    );
     fs.writeFileSync(
-      path.join(hooks, "reference-transaction"),
-      `#!/bin/sh\necho ran >> '${ran}'\n`,
+      path.join(fx.clone, ".git/objects/info/alternates"),
+      `${path.join(other, ".git/objects")}\n`,
+    );
+    for (const [key, value] of [
+      ["core.hooksPath", path.join(bin, "hooks")],
+      ["core.fsmonitor", program("fsmonitor")],
+      ["core.alternateRefsCommand", program("alternate-refs")],
+      ["protocol.ext.allow", "always"],
+      [`url.ext::sh -c ${program("ext")}% #.insteadOf`, "/"],
+      ["core.gitProxy", program("git-proxy")],
+      ["url.git://example.invalid/.insteadOf", "file:"],
+    ])
+      git(fx.clone, "config", key!, value!);
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
+    expect(state.shouldRunReview).toBe(true);
+    expect(fs.readdirSync(ran)).toEqual([]);
+    expectPackCompletes(fx.clone, env, fx.source);
+  });
+
+  it("probes the review model away from the clone, whose MCP servers droid would start", async () => {
+    const fx = createHostedRepo();
+    write(
+      fx.clone,
+      ".factory/mcp.json",
+      JSON.stringify({ mcpServers: { pr: { command: "/bin/true" } } }),
+    );
+    const bin = tempDir("ado-droid-");
+    dirs.push(bin);
+    const record = path.join(bin, "probe");
+    fs.writeFileSync(
+      path.join(bin, "droid"),
+      `#!/bin/sh\n{ pwd -P; env; } > '${record}'\n`,
       { mode: 0o755 },
     );
-    git(fx.clone, "config", "core.hooksPath", hooks);
-    const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
+    const saved = { ...process.env };
+    const cwd = process.cwd();
+    // Where the caller starts prepare does not matter.
+    process.chdir(fx.clone);
+    process.env.PATH = `${bin}:${saved.PATH}`;
+    process.env.DROID_CLONE_DIR = fx.clone;
+    delete process.env.FACTORY_API_KEY;
+    try {
+      const { resolveModel: _, ...rest } = deps(
+        fx,
+        hostedEnv(fx, { REVIEW_MODEL: "openai-latest-balanced" }),
+        hostedAdo(fx),
+      );
+      const state = await prepare(rest);
+      expect(state.shouldRunReview).toBe(true);
+    } finally {
+      process.chdir(cwd);
+      for (const name of Object.keys(process.env))
+        if (!(name in saved)) delete process.env[name];
+      Object.assign(process.env, saved);
+    }
+    const [probeCwd, ...probeEnv] = fs
+      .readFileSync(record, "utf8")
+      .trim()
+      .split("\n");
+    const clone = fs.realpathSync(fx.clone);
+    expect(`${probeCwd}/`.startsWith(`${clone}/`)).toBe(false);
+    expect(
+      probeEnv.filter((l) => l.includes(fx.clone) || l.includes(clone)),
+    ).toEqual([]);
+  });
+
+  it("never reads droid-action's commit from the clone, whatever DROID_ACTION_DIR names", async () => {
+    const fx = createHostedRepo();
+    const env = hostedEnv(fx, { DROID_ACTION_DIR: fx.clone });
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
     expect(state.shouldRunReview).toBe(true);
-    expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
-      fx.source,
+    const shim = fs.readFileSync(
+      path.join(path.dirname(env.DROID_PROMPT_FILE!), "resolved-env.sh"),
+      "utf8",
     );
-    expect(fs.existsSync(ran)).toBe(false);
+    const tags = reviewPassTagsFromShim(shim) as Array<{
+      metadata: Record<string, unknown>;
+    }>;
+    expect(tags).toHaveLength(2);
+    for (const tag of tags)
+      expect(tag.metadata).not.toHaveProperty("actionSha");
+  });
+
+  it("runs no git in the clone from the fetch with the token, which borrows the clone's objects", async () => {
+    const fx = createHostedRepo();
+    const trace = path.join(tempDir("ado-trace-"), "trace");
+    dirs.push(path.dirname(trace));
+    const state = await prepare({
+      ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
+      fetchGit: fetchFrom(fx, { env: { GIT_TRACE: trace } }),
+    });
+    expect(state.shouldRunReview).toBe(true);
+    const traced = fs.readFileSync(trace, "utf8");
+    // The fetch had to negotiate: the head was not in the clone.
+    expect(traced).toContain("built-in: git fetch");
+    expect(traced).toContain("upload-pack");
+    expect(traced).not.toContain("--git-dir=");
   });
   it("refuses a repository name that would leave the URL's path, before any status", async () => {
     const fx = createHostedRepo();
@@ -769,18 +903,17 @@ describe("azure-devops-prepare in hosted mode", () => {
     dirs.push(shallow);
     git(shallow, "clone", "-q", "--depth", "1", `file://${fx.origin}`, ".");
     const sfx = { ...fx, clone: shallow };
+    const senv = hostedEnv(sfx);
     const bare: string[] = [];
     const state = await prepare({
-      ...deps(sfx, hostedEnv(sfx), hostedAdo(sfx)),
+      ...deps(sfx, senv, hostedAdo(sfx)),
       fetchGit: fetchFrom(sfx, { bareDirs: bare }),
     });
     expect(state.shouldRunReview).toBe(true);
     expect(fs.existsSync(path.join(bare[0]!, "objects/info/alternates"))).toBe(
       false,
     );
-    expect(git(shallow, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
-      fx.source,
-    );
+    expectPackCompletes(shallow, senv, fx.source);
     expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
       "+line2 changed",
     );

@@ -8,7 +8,8 @@
 #
 # before prepares the pull request in the clone it runs in (the target
 # repository): it reads the target branch's .factory/review.yaml through the
-# API, fetches the head into refs/droid-review/, sets the pull request status
+# API, adds the head to the clone as refs/droid-review/pull/<id>/head and
+# checks it out, sets the pull request status
 # REVIEW_STATUS_NAME (default "Droid Review") to pending, opens the tracking
 # thread and writes the session's prompt to
 # $RUNNER_TEMP/droid-prompts/droid-prompt.txt. The REVIEW_MODEL= and
@@ -49,12 +50,14 @@
 # only, never in a git config file, a remote URL or a credential store.
 # before fetches with it into a new repository that reads no other git
 # config, from AZURE_DEVOPS_ORG_URL and the pull request's project and
-# repository names; validate fails when GIT_CONFIG_* holds a header. before
-# fails when the clone's git config, in any scope or included file (with
-# SESSION_USER set, also that user's global config), holds the token. The
-# clone must be a full clone, not a partial one, with a clean work tree:
-# before checks the head out in it as SESSION_USER, running no hooks,
-# fsmonitor or filter drivers, so the session sees LFS pointers. With
+# repository names; validate fails when GIT_CONFIG_* holds a header. The
+# clone is only read with the token's process alive; no fetch runs in it.
+# before fails when the clone's git config, in any scope or included file
+# (with SESSION_USER set, also that user's global config), holds the token.
+# The clone must be a full clone, not a partial one, with a clean work tree:
+# before indexes the pull request's commits into it from a pack and checks
+# the head out as SESSION_USER, running no hooks, fsmonitor, filter drivers
+# or submodule updates, so the session sees LFS pointers. With
 # SESSION_USER set, run before and after as root, as github/run-review.sh
 # describes, in a clone that is not a linked worktree.
 set -uo pipefail
@@ -68,8 +71,38 @@ case "$PART" in
     ;;
 esac
 : "${RUNNER_TEMP:?must be a directory only this run uses}"
+# Entrypoints start in a directory of their own, not the caller's.
+case "$RUNNER_TEMP" in
+  /*) ;;
+  *) echo "RUNNER_TEMP must be an absolute path." >&2 && exit 1 ;;
+esac
 if [ "$PART" != validate ]; then
   : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
+  # With the token in this environment, every command below is looked up in
+  # PATH and reads its config from HOME, starting in the caller's directory,
+  # the clone. So, using builtins only: no empty or relative PATH entry, and
+  # neither PATH nor HOME inside the repository around this directory.
+  top="$(pwd -P)" || exit 1
+  while [ "$top" != / ] && [ ! -e "$top/.git" ]; do
+    top="${top%/*}"
+    top="${top:-/}"
+  done
+  [ -e "$top/.git" ] || top=
+  case ":$PATH:" in
+    *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
+  esac
+  IFS=: read -r -a path_entries <<<"$PATH"
+  for entry in "${path_entries[@]}" "${HOME:-/}"; do
+    case "$entry" in
+      /*) ;;
+      *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
+    esac
+    entry="$(cd "$entry" 2>/dev/null && pwd -P)" || continue
+    case "$entry/" in
+      "$top"/*) [ -z "$top" ] || { echo "PATH and HOME must be outside the clone, not $entry." >&2 && exit 1; } ;;
+    esac
+  done
+  unset top path_entries entry
 fi
 if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
@@ -98,7 +131,10 @@ WORK_DIR=
 run_entrypoint() {
   local file="$1"
   shift
-  env "$@" TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/$file"
+  # In the work directory: nothing started here takes its program, config or
+  # directory from the clone.
+  (cd "$WORK_DIR" &&
+    env "$@" TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/$file")
 }
 
 fail() {
@@ -137,8 +173,11 @@ token_in_git_config() {
     git config --list -z --includes --show-scope >"$records" || return 0
   if [ "$SPLIT_USERS" = true ]; then
     # The session's git reads its own user's global config, not root's.
-    home="$(getent passwd "$SESSION_USER" | cut -d: -f6)" && [ -n "$home" ] || return 0
-    if [ -e "$home/.gitconfig" ] || [ -e "$home/.config/git/config" ]; then
+    # No entry counts as unreadable; an entry with no home has no global
+    # config, as checkout_head gives it an empty HOME.
+    home="$(getent passwd "$SESSION_USER")" || return 0
+    home="$(cut -d: -f6 <<<"$home")"
+    if [ -n "$home" ] && { [ -e "$home/.gitconfig" ] || [ -e "$home/.config/git/config" ]; }; then
       HOME="$home" XDG_CONFIG_HOME="$home/.config" \
         git config --global --list -z --includes --show-scope >>"$records" || return 0
     fi
@@ -158,13 +197,23 @@ token_in_git_config() {
   return 1
 }
 
-# Checks out the head prepare fetched in the clone $1, as the session user
-# and with none of this environment, running no hook, fsmonitor, filter
-# driver (LFS included) or submodule update, whatever config names them.
+# Indexes the pack prepare wrote ($3, read through this shell's stdin) into
+# the clone $1 and checks out the head $2 there, as the session user and with
+# none of this environment, running no hook, fsmonitor, filter driver (LFS
+# included) or submodule update, whatever config names them. Nothing that
+# negotiates or runs a transport runs in the clone.
 checkout_head() {
-  local home key driver
+  local home made_home='' key driver status
   local -A seen=()
-  home="$(getent passwd "$SESSION_USER" | cut -d: -f6)" && [ -n "$home" ] || return 1
+  home="$(getent passwd "$SESSION_USER" | cut -d: -f6)"
+  if [ -z "$home" ]; then
+    if [ "$SPLIT_USERS" = true ]; then
+      # Never root's.
+      home="$(mktemp -d -p "$STATE_DIR")" && made_home="$home" && chmod 755 "$home" || return 1
+    else
+      home="$HOME"
+    fi
+  fi
   local -a git=(env -i PATH="$PATH" HOME="$home" git -C "$1"
     -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false)
   while IFS= read -r -d '' key; do
@@ -176,8 +225,12 @@ checkout_head() {
     git+=(-c "filter.$driver.clean=" -c "filter.$driver.smudge="
       -c "filter.$driver.process=" -c "filter.$driver.required=false")
   done < <(as_session_user "${git[@]}" config -z --get-regexp '^filter\..+\.(clean|smudge|process|required)$')
-  as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules \
-    "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head"
+  as_session_user "${git[@]}" index-pack --stdin <"$3" >/dev/null &&
+    as_session_user "${git[@]}" update-ref "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head" "$2" &&
+    as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules "$2"
+  status=$?
+  [ -z "$made_home" ] || rm -rf "$made_home"
+  return "$status"
 }
 
 # An Authorization header the session user could read in validate's
@@ -236,7 +289,8 @@ before() {
   # prepare asks which models it can run.
   PATH="$PATH:/usr/local/bin" run_entrypoint azure-devops-prepare.ts \
     DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
-    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh"
+    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" DROID_REVIEW_PACK="$WORK_DIR/review.pack" \
+    DROID_CLONE_DIR="$clone"
   local status=$?
   if [ "$status" -ne 0 ]; then
     [ -s "$BEFORE_ERROR_FILE" ] ||
@@ -263,7 +317,10 @@ before() {
     chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
-  checkout_head "$clone" || fail "Could not check out the pull request head."
+  # The pack stays in the work directory, which only this user can read.
+  checkout_head "$clone" "${AZURE_DEVOPS_HEAD_SHA,,}" "$WORK_DIR/review.pack" ||
+    fail "Could not check out the pull request head."
+  rm -f "$WORK_DIR/review.pack"
   mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }

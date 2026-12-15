@@ -19,8 +19,12 @@
 # Factory hosts outside Azure Pipelines; see azure-devops/hosted-review.sh.
 set -uo pipefail
 
+# No PATH lookup here: hosted-review.sh checks PATH before it runs anything.
 if [ "$#" -gt 0 ]; then
-  exec bash "$(dirname "${BASH_SOURCE[0]}")/hosted-review.sh" "$@"
+  case "${BASH_SOURCE[0]}" in
+    */*) exec "$BASH" "${BASH_SOURCE[0]%/*}/hosted-review.sh" "$@" ;;
+    *) exec "$BASH" hosted-review.sh "$@" ;;
+  esac
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
