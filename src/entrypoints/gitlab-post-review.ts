@@ -472,11 +472,19 @@ async function run(): Promise<void> {
     );
   }
 
+  const singlePass = process.env.DROID_SINGLE_PASS === "true";
   const scan =
     process.env.DROID_SECURITY_FULL === "true"
       ? parseSecurityReport(raw, process.env.DROID_REVIEW_HEAD_SHA)
       : undefined;
-  const parsed = scan?.review ?? parseValidatedReview(raw);
+  const parsed =
+    scan?.review ??
+    parseValidatedReview(
+      raw,
+      singlePass
+        ? { headSha: process.env.DROID_REVIEW_HEAD_SHA || state.headSha || "" }
+        : undefined,
+    );
 
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +

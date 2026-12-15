@@ -2,10 +2,17 @@ import * as core from "@actions/core";
 import { createHash } from "crypto";
 import { readFile, realpath } from "fs/promises";
 import { isAbsolute } from "path";
+import { probeCliVersion } from "../utils/cli-version";
+
+export type FreezeReviewCliOptions = {
+  singlePassReady?: boolean;
+  minVersion?: string;
+};
 
 /** Runs after CLI installation and before the first model starts. */
 export async function freezeReviewCli(
   input = process.env.INPUT_PATH_TO_DROID_EXECUTABLE,
+  options: FreezeReviewCliOptions = {},
 ) {
   const candidate = input?.trim() || Bun.which("droid");
   if (!candidate)
@@ -13,6 +20,33 @@ export async function freezeReviewCli(
   const executable = await realpath(candidate);
   if (!isAbsolute(executable))
     throw new Error("Droid executable must resolve to an absolute path");
+
+  const singlePassReady =
+    options.singlePassReady ?? process.env.REVIEW_SINGLE_PASS_READY === "true";
+  const probe = singlePassReady
+    ? probeCliVersion({
+        executable,
+        minVersion: options.minVersion,
+      })
+    : {
+        supported: false,
+        version: null,
+        reason: "Single-pass code review is not enabled for this run",
+      };
+  const useSinglePass = singlePassReady && probe.supported;
+
+  if (singlePassReady) {
+    if (useSinglePass) {
+      console.log(
+        `Droid CLI ${probe.version} supports single-pass code review.`,
+      );
+    } else {
+      console.log(
+        `${probe.reason ?? "Droid CLI does not support single-pass code review"}; falling back to two-pass review.`,
+      );
+    }
+  }
+
   const outputs = {
     review_cli_path: executable,
     review_cli_sha256: createHash("sha256")
@@ -20,6 +54,9 @@ export async function freezeReviewCli(
       .digest("hex"),
     review_path: process.env.PATH || "/usr/bin:/bin",
     review_home: process.env.HOME || "",
+    review_cli_version: probe.version ?? "",
+    review_single_pass_supported: probe.supported ? "true" : "false",
+    review_single_pass: useSinglePass ? "true" : "false",
   };
   for (const [key, value] of Object.entries(outputs))
     core.setOutput(key, value);
