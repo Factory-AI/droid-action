@@ -293,7 +293,11 @@ export async function run(
       );
     }
     if (!files.reviewed) {
-      return skip("all changed files are excluded by review_ignore_paths");
+      return skip(
+        files.ignored
+          ? "all changed files are excluded by review_ignore_paths"
+          : "pull request has no changed files",
+      );
     }
     hostedReview = { git, iteration, range, diff: files.diff };
     await postReviewStatus(

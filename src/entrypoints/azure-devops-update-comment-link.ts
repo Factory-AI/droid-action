@@ -63,6 +63,10 @@ export async function run(
 
   const target = resolvePostTarget(state, env);
   const success = env.DROID_SUCCESS !== "false";
+  // The backend links a different page in each part (the automation in
+  // before, the session in after), so after's own REVIEW_JOB_URL wins.
+  const jobUrl =
+    (isAzureDevopsHosted(env) && env.REVIEW_JOB_URL?.trim()) || state.buildUrl;
   const client = new AzureDevopsClient({
     collectionUri: target.collectionUri,
     project: target.project,
@@ -76,7 +80,10 @@ export async function run(
   let trackingError: unknown = null;
   if (hasTrackingThread) {
     try {
-      body = await updateTrackingThread(env, state, target, client, success);
+      body = await updateTrackingThread(env, state, target, client, {
+        success,
+        jobUrl,
+      });
     } catch (error) {
       // The status still has to leave pending.
       if (!statusName) throw error;
@@ -91,7 +98,7 @@ export async function run(
       {
         name: statusName,
         iterationId: state.iterationId,
-        targetUrl: state.buildUrl,
+        targetUrl: jobUrl,
       },
       outcome,
     );
@@ -106,7 +113,7 @@ async function updateTrackingThread(
   state: AzureDevopsPrepareState,
   target: AzureDevopsPostTarget,
   client: AzureDevopsClient,
-  success: boolean,
+  { success, jobUrl }: { success: boolean; jobUrl: string | null },
 ): Promise<string> {
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
@@ -129,7 +136,7 @@ async function updateTrackingThread(
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",
     review,
-    pipelineUrl: state.buildUrl,
+    pipelineUrl: jobUrl,
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
     errorDetails: success ? null : await errorDetails(env),

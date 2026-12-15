@@ -312,6 +312,17 @@ describe("azure-devops-prepare in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
+  it("skips a pull request with no changed files with its own reason, before any status", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      iteration: { commonRefCommit: { commitId: fx.source } },
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reason).toBe("pull request has no changed files");
+    expect(statuses(fake)).toEqual([]);
+  });
+
   it("skips an automatic run on a draft after reading the target branch's config, posting nothing", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx, { pr: { isDraft: true } });
@@ -647,6 +658,36 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       expect(fake.requests.some((r) => r.method === "PATCH")).toBe(true);
     },
   );
+
+  it("links the REVIEW_JOB_URL after is given, not before's, from the status and the tracking thread", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    const sessionUrl = "https://app.factory.ai/sessions/s-after";
+    await updateTracking({
+      env: { ...env, REVIEW_JOB_URL: sessionUrl },
+      fetch: fake.fetch,
+    });
+    expect(statuses(fake).map((s) => s.targetUrl)).toEqual([sessionUrl]);
+    const patches = fake.requests.filter((r) => r.method === "PATCH");
+    expect(patches).toHaveLength(1);
+    const body = JSON.stringify(patches[0]!.body);
+    expect(body).toContain(sessionUrl);
+    expect(body).not.toContain(JOB_URL);
+  });
+
+  it("falls back to before's REVIEW_JOB_URL when after is given none", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    const { REVIEW_JOB_URL: _omit, ...afterEnv } = env;
+    await updateTracking({ env: afterEnv, fetch: fake.fetch });
+    expect(statuses(fake).map((s) => s.targetUrl)).toEqual([JOB_URL]);
+  });
 
   it("fails the status a before that failed after setting it left pending", async () => {
     const fx = createHostedRepo();
