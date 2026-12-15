@@ -43,7 +43,11 @@ else
     exit 1
   fi
   [ "\${FAKE_FAIL_PASS:-}" = "1" ] && { echo "model error" >&2; exit 1; }
-  echo '{"comments":[{"path":"src/app.ts","line":3,"body":"x"}]}' > "$dir/review_candidates.json"
+  if [ -n "\${FAKE_NO_CANDIDATES:-}" ]; then
+    echo '{"comments":[],"reviewSummary":{"body":"Nothing to flag."}}' > "$dir/review_candidates.json"
+  else
+    echo '{"comments":[{"path":"src/app.ts","line":3,"body":"x"}]}' > "$dir/review_candidates.json"
+  fi
   echo '{"type":"completion","session_id":"sess-1","numTurns":5,"durationMs":3000}'
 fi
 `;
@@ -224,6 +228,22 @@ describe("bitbucket/droid-review.sh", () => {
         path.join(tmp, "work/.droid-debug/prompts/review_validated.json"),
       ),
     ).toBe(true);
+  }, 60_000);
+
+  it("skips Pass 2 and reports a clean review when Pass 1 finds nothing", async () => {
+    const { code } = await runScript({ FAKE_NO_CANDIDATES: "1" });
+    expect(code).toBe(0);
+
+    const calls = await argvCalls();
+    expect(calls).toHaveLength(1);
+    expect(
+      JSON.parse(calls[0]![calls[0]!.indexOf("--tag") + 1]!).metadata.pass,
+    ).toBe("candidates");
+    expect(comments).toHaveLength(1);
+    expect(comments[0]!.body).toContain(
+      "Droid finished reviewing this pull request",
+    );
+    expect(comments[0]!.body).toContain("Nothing to flag.");
   }, 60_000);
 
   it("reports a failed pass in the tracking comment and exits non-zero", async () => {

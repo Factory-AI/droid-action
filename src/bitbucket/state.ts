@@ -40,6 +40,8 @@ export type BitbucketPrepareState = {
   reviewGuidelines?: StoredReviewGuidelines | null;
   /** Set when Pass 1 left no usable candidates, so Pass 2 never ran. */
   validatorSkippedReason?: string;
+  /** Set when Pass 1 found no candidates, so the validated review was written without Pass 2. */
+  validatorShortCircuited?: boolean;
 };
 
 export const BUILD_STATUS_KEY = "droid-review";

@@ -11,6 +11,7 @@ import { redactCredentials } from "../utils/redact-credentials";
 import { readFile } from "fs/promises";
 import { join } from "path";
 import { parseValidatedReview } from "../core/review/validated/parse";
+import { isShortCircuitedValidatedReview } from "../core/review/validated/short-circuit";
 
 export async function run(
   options: { octokit?: Octokits; reviewSession?: ReviewSessionIdentity } = {},
@@ -66,13 +67,15 @@ export async function run(
       const candidates: unknown = JSON.parse(
         await readFile(candidateFile, "utf8"),
       );
-      if (
-        candidates &&
-        typeof candidates === "object" &&
-        "candidates" in candidates &&
-        Array.isArray(candidates.candidates)
-      )
-        completedName = `Generated ${candidates.candidates.length} candidates`;
+      if (candidates && typeof candidates === "object") {
+        if ("comments" in candidates && Array.isArray(candidates.comments))
+          completedName = `Generated ${candidates.comments.length} candidates`;
+        else if (
+          "candidates" in candidates &&
+          Array.isArray(candidates.candidates)
+        )
+          completedName = `Generated ${candidates.candidates.length} candidates`;
+      }
     } else if (phase === "posted") {
       const validatedFile =
         process.env.REVIEW_VALIDATED_PATH ||
@@ -81,10 +84,11 @@ export async function run(
           "droid-prompts",
           "review_validated.json",
         );
-      const review = parseValidatedReview(
-        await readFile(validatedFile, "utf8"),
-      );
-      completedName = `Validated candidates, kept ${review.approvedCount}`;
+      const rawValidated = await readFile(validatedFile, "utf8");
+      const review = parseValidatedReview(rawValidated);
+      completedName = isShortCircuitedValidatedReview(JSON.parse(rawValidated))
+        ? "Skipped validation, 0 candidates"
+        : `Validated candidates, kept ${review.approvedCount}`;
     }
   } catch {
     /* Counts are optional progress metadata; posting validates the actual file. */

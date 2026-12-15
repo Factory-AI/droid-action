@@ -974,10 +974,73 @@ describe("Bitbucket Cloud review steps", () => {
     expect(posted[0]!.body.inline).toEqual({ path: "src/app.ts", to: 3 });
   });
 
+  it("skips Pass 2 and finishes with a clean review when Pass 1 finds nothing", async () => {
+    const f = useCloud();
+    process.env.BUILD_STATUS = "true";
+    const state = await prepare(deps);
+    await fs.writeFile(
+      state.candidatesPath!,
+      JSON.stringify({
+        comments: [],
+        reviewSummary: { body: "Nothing to flag." },
+      }),
+    );
+    await prepareValidator();
+    expect(
+      JSON.parse(await fs.readFile(stateFilePath(), "utf8"))
+        .validatorShortCircuited,
+    ).toBe(true);
+    expect(await fs.readFile(state.promptPath!, "utf8")).not.toContain(
+      "Phase 2 (validator)",
+    );
+
+    await postReview({ retryDelayMs: 0 });
+    // Only the tracking comment: there is nothing to post inline.
+    expect(reqs(f, "POST", "/pullrequests/42/comments")).toHaveLength(1);
+
+    await updateComment({ retryDelayMs: 0 });
+    const tracking = f.comments.find((c) => c.id === state.trackingCommentId)!;
+    expect(tracking.body).toContain(
+      "Droid finished reviewing this pull request",
+    );
+    expect(tracking.body).toContain("Nothing to flag.");
+    expect(reqs(f, "POST", "/statuses/build").map((r) => r.body.state)).toEqual(
+      ["INPROGRESS", "SUCCESSFUL"],
+    );
+  });
+
+  it("does not skip Pass 2 on a flag planted before the validator step", async () => {
+    useCloud();
+    const state = await prepare(deps);
+    await fs.writeFile(
+      stateFilePath(),
+      JSON.stringify({ ...state, validatorShortCircuited: true }),
+    );
+    await fs.writeFile(
+      state.candidatesPath!,
+      JSON.stringify({
+        comments: [{ path: "src/app.ts", line: 3, body: "x" }],
+      }),
+    );
+    await prepareValidator();
+    expect(
+      JSON.parse(await fs.readFile(stateFilePath(), "utf8"))
+        .validatorShortCircuited,
+    ).toBeUndefined();
+    expect(await fs.readFile(state.promptPath!, "utf8")).toContain(
+      "Phase 2 (validator)",
+    );
+  });
+
   it("refuses to report success when Pass 2 wrote nothing", async () => {
     useCloud();
     const state = await prepare(deps);
-    await fs.writeFile(state.candidatesPath!, JSON.stringify({ comments: [] }));
+    await fs.writeFile(
+      state.candidatesPath!,
+      JSON.stringify({
+        comments: [{ path: "src/app.ts", line: 3, body: "x" }],
+      }),
+    );
     await prepareValidator();
     await expect(postReview()).rejects.toThrow(/Pass 2 did not write/);
   });
@@ -1007,7 +1070,10 @@ describe("Bitbucket Cloud review steps", () => {
 
     await fs.writeFile(
       state.candidatesPath!,
-      JSON.stringify({ version: 1, comments: [] }),
+      JSON.stringify({
+        version: 1,
+        comments: [{ path: "src/app.ts", line: 3, body: "x" }],
+      }),
     );
     await prepareValidator();
     const validatorPrompt = await fs.readFile(state.promptPath!, "utf8");
@@ -1067,7 +1133,10 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
 
     await fs.writeFile(
       state.candidatesPath!,
-      JSON.stringify({ version: 1, comments: [] }),
+      JSON.stringify({
+        version: 1,
+        comments: [{ path: "src/app.ts", line: 3, body: "x" }],
+      }),
     );
     await prepareValidator();
     expect(await fs.readFile(state.promptPath!, "utf8")).toContain(block);

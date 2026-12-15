@@ -206,9 +206,15 @@ run_pass "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Task,Skill,FetchUrl" 
 run_entrypoint azure-devops-prepare-validator.ts ||
   fail "azure-devops-prepare-validator failed"
 
-run_pass "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill" \
-  "$DROID_PASS2_LOG" "${DROID_SESSION_TAG_VALIDATOR:-code-review}" ||
-  fail "droid exec pass 2 (validator) failed"
+# With no candidates, azure-devops-prepare-validator already wrote the empty
+# validated review, so the pass is skipped and posting still runs.
+if grep -q '"validatorShortCircuited": true' "$DROID_STATE_FILE"; then
+  echo "Skipping Pass 2 (validator): Pass 1 found 0 candidates."
+else
+  run_pass "Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill" \
+    "$DROID_PASS2_LOG" "${DROID_SESSION_TAG_VALIDATOR:-code-review}" ||
+    fail "droid exec pass 2 (validator) failed"
+fi
 
 # ---- Post findings ---------------------------------------------------------
 run_entrypoint azure-devops-post-review.ts ||

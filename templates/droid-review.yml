@@ -353,20 +353,26 @@ droid-review:
       # ---- Pass 2: validator (writes review_validated.json) ----
       # Pass 2 decides which candidates survive and writes the validated
       # JSON. Posting happens in the next step, from CI, so this pass gets
-      # no MR-mutation tool either.
-      set -o pipefail
-      PASS2_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
-      PASS2_LOG="/tmp/droid-prompts/pass2-output.jsonl"
-      DROID_ARGS="exec -f $DROID_PROMPT_FILE --enabled-tools $PASS2_TOOLS --output-format stream-json --skip-permissions-unsafe"
-      if [ -n "$RESOLVED_MODEL" ]; then DROID_ARGS="$DROID_ARGS --model $RESOLVED_MODEL"; fi
-      if [ -n "$RESOLVED_REASONING_EFFORT" ]; then DROID_ARGS="$DROID_ARGS --reasoning-effort $RESOLVED_REASONING_EFFORT"; fi
-      SESSION_TAG="${DROID_SESSION_TAG_VALIDATOR:-code-review}"
-      echo "Running Pass 2 (validator): droid $DROID_ARGS --tag '$SESSION_TAG'"
-      droid_verify_cli
-      if ! env -u GITLAB_TOKEN -u OVERRIDE_GITLAB_TOKEN -u CI_JOB_TOKEN -u CI_REPOSITORY_URL -u BUN_OPTIONS -u NODE_OPTIONS "$DROID_FROZEN_CLI" $DROID_ARGS --tag "$SESSION_TAG" 2>&1 | tee "$PASS2_LOG"; then
-        export DROID_SUCCESS=false
-        echo "droid exec pass 2 (validator) failed" > /tmp/droid-error.txt
-        exit 1
+      # no MR-mutation tool either. When Pass 1 found nothing and no earlier
+      # finding needs re-checking, gitlab-prepare-validator already wrote the
+      # empty validated review, so the pass is skipped and posting still runs.
+      if grep -q '"validatorShortCircuited": true' "$DROID_STATE_FILE"; then
+        echo "Skipping Pass 2 (validator): Pass 1 found 0 candidates and no open prior findings."
+      else
+        set -o pipefail
+        PASS2_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
+        PASS2_LOG="/tmp/droid-prompts/pass2-output.jsonl"
+        DROID_ARGS="exec -f $DROID_PROMPT_FILE --enabled-tools $PASS2_TOOLS --output-format stream-json --skip-permissions-unsafe"
+        if [ -n "$RESOLVED_MODEL" ]; then DROID_ARGS="$DROID_ARGS --model $RESOLVED_MODEL"; fi
+        if [ -n "$RESOLVED_REASONING_EFFORT" ]; then DROID_ARGS="$DROID_ARGS --reasoning-effort $RESOLVED_REASONING_EFFORT"; fi
+        SESSION_TAG="${DROID_SESSION_TAG_VALIDATOR:-code-review}"
+        echo "Running Pass 2 (validator): droid $DROID_ARGS --tag '$SESSION_TAG'"
+        droid_verify_cli
+        if ! env -u GITLAB_TOKEN -u OVERRIDE_GITLAB_TOKEN -u CI_JOB_TOKEN -u CI_REPOSITORY_URL -u BUN_OPTIONS -u NODE_OPTIONS "$DROID_FROZEN_CLI" $DROID_ARGS --tag "$SESSION_TAG" 2>&1 | tee "$PASS2_LOG"; then
+          export DROID_SUCCESS=false
+          echo "droid exec pass 2 (validator) failed" > /tmp/droid-error.txt
+          exit 1
+        fi
       fi
     - |
       # ---- Post the approved findings via the GitLab REST API ----

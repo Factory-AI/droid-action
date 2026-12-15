@@ -237,7 +237,12 @@ function wrapper(action: string, fullPath: boolean) {
     }),
   );
   const candidates = fullPath
-    ? file("candidates.json", JSON.stringify({ comments: [] }))
+    ? file(
+        "candidates.json",
+        JSON.stringify({
+          comments: [{ path: "src/index.ts", line: 1, body: "check" }],
+        }),
+      )
     : join(temporary, `missing-candidates-${sequence++}.json`);
   const publisher = fullPath ? validatorWithNetworkFixtures : validator;
   const env: Record<string, string> = {

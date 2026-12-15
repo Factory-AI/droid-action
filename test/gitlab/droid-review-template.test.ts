@@ -140,3 +140,58 @@ describe("templates/droid-review.yml", () => {
     expect(await exists(path.join(tmp, "pwned"))).toBe(false);
   }, 60_000);
 });
+
+describe("templates/droid-review.yml Pass 2", () => {
+  async function runPassTwoThenPost(state: Record<string, unknown>) {
+    const job = await loadJob();
+    const prompts = path.join(tmp, "prompts");
+    // Keep the pass log inside this test's directory.
+    const local = (step: string) =>
+      step.replaceAll("/tmp/droid-prompts/", `${prompts}/`);
+    const passTwo = job.script.find((s) => s.includes("Pass 2: validator"));
+    const post = job.script.find((s) =>
+      s.includes("droid_run_trusted gitlab-post-review"),
+    );
+    expect(passTwo).toBeDefined();
+    expect(post).toBeDefined();
+    await fs.mkdir(prompts, { recursive: true });
+    await fs.writeFile(
+      path.join(prompts, ".droid-state.json"),
+      JSON.stringify(state, null, 2),
+    );
+    const log = path.join(tmp, "calls.log");
+    const cli = path.join(tmp, "bin", "frozen-droid");
+    await fs.writeFile(cli, `#!/bin/sh\necho "droid $*" >> "${log}"\n`, {
+      mode: 0o755,
+    });
+    const stubs = [
+      "droid_verify_cli() { :; }",
+      `droid_run_trusted() { echo "trusted $1" >> "${log}"; }`,
+      `DROID_FROZEN_CLI="${cli}"`,
+    ].join("\n");
+    const result = await runStep(
+      `${stubs}\n${local(passTwo!)}\n${local(post!)}`,
+    );
+    const calls = (await fs.readFile(log, "utf8").catch(() => ""))
+      .split("\n")
+      .filter(Boolean);
+    return { ...result, calls };
+  }
+
+  it("skips the validator pass and still posts when the validator step wrote the review", async () => {
+    const run = await runPassTwoThenPost({
+      shouldRunReview: true,
+      validatorShortCircuited: true,
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.calls).toEqual(["trusted gitlab-post-review"]);
+  }, 30_000);
+
+  it("runs the validator pass before posting otherwise", async () => {
+    const run = await runPassTwoThenPost({ shouldRunReview: true });
+    expect(run.exitCode).toBe(0);
+    expect(run.calls).toHaveLength(2);
+    expect(run.calls[0]).toStartWith("droid exec ");
+    expect(run.calls[1]).toBe("trusted gitlab-post-review");
+  }, 30_000);
+});

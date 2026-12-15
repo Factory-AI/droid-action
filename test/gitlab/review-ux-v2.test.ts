@@ -1085,7 +1085,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         options.guidelines = "# Changed remote rules";
         await fs.writeFile(
           prepared.candidatesPath,
-          JSON.stringify({ comments: [] }),
+          JSON.stringify({
+            comments: [{ path: "src/x.ts", line: 10, body: "x" }],
+          }),
         );
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
@@ -1223,7 +1225,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         options.guidelines = "# Changed remote rules\n- Wrong second snapshot.";
         await fs.writeFile(
           prepared.candidatesPath,
-          JSON.stringify({ comments: [] }),
+          JSON.stringify({
+            comments: [{ path: "src/x.ts", line: 10, body: "x" }],
+          }),
         );
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
@@ -2170,7 +2174,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           );
           await fs.writeFile(
             prepared.candidatesPath,
-            JSON.stringify({ comments: [] }),
+            JSON.stringify({
+              comments: [{ path: "src/x.ts", line: 10, body: "x" }],
+            }),
           );
           await validatorPrepareRun();
           const validatorPrompt = await fs.readFile(promptPath, "utf8");
@@ -2381,6 +2387,58 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(t.requests.find((r) => r.method === "PUT")?.body.body).toContain(
         "draft MR",
       );
+    });
+  });
+
+  it("skips Pass 2 and posts a clean review when Pass 1 finds nothing to validate", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const policy = spyOn(
+        modelPolicy,
+        "applyModelPolicyFallback",
+      ).mockResolvedValue({ model: "gpt-5.4", reasoningEffort: undefined });
+      try {
+        await prepareRun();
+        const statePath = path.join(directory, "state.json");
+        const prepared = JSON.parse(await fs.readFile(statePath, "utf8"));
+        process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+        await fs.writeFile(
+          prepared.candidatesPath,
+          JSON.stringify({
+            comments: [],
+            reviewSummary: { body: "Nothing to flag." },
+          }),
+        );
+        await validatorPrepareRun();
+        expect(
+          JSON.parse(await fs.readFile(statePath, "utf8"))
+            .validatorShortCircuited,
+        ).toBe(true);
+
+        await postRun();
+        const posted = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(posted.renderInput.state).toBe("clean");
+        expect(
+          t.requests.filter(
+            (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+          ),
+        ).toEqual([]);
+
+        await finishRun();
+        const status = t.requests
+          .filter((r) => r.path.includes("/statuses/"))
+          .at(-1);
+        expect(status?.body.state).toBe("success");
+        expect(status?.body.description).toBe("No issues found");
+        const completed = t.requests.filter((r) => r.method === "PUT").at(-1)
+          ?.body.body;
+        expect(completed).toContain("Looks good to merge");
+        expect(completed).toContain("Nothing to flag.");
+      } finally {
+        policy.mockRestore();
+      }
     });
   });
 
