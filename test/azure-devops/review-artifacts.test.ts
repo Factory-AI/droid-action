@@ -84,6 +84,20 @@ describe("filterDiffFiles", () => {
     expect(seen).toEqual([name]);
     expect(result).toEqual({ diff: "", reviewed: 0, ignored: 1 });
   });
+  it("reads a quoted binary path with a Unicode line separator whole", () => {
+    const name = "assets/a\u2028\tb.png";
+    const quoted = "assets/a\u2028\\tb.png";
+    const diff =
+      `diff --git "a/${quoted}" "b/${quoted}"\nindex 1111111..2222222 100644\n` +
+      `Binary files "a/${quoted}" and "b/${quoted}" differ\n`;
+    const seen: string[] = [];
+    const result = filterDiffFiles(diff, (p) => {
+      seen.push(p);
+      return false;
+    });
+    expect(seen).toEqual([name]);
+    expect(result).toMatchObject({ reviewed: 1, ignored: 0 });
+  });
 });
 
 describe("selectIteration", () => {
