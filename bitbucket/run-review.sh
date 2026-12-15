@@ -50,8 +50,9 @@
 # failed, set SESSION_ERROR_MESSAGE, why, in validate and after: validate then
 # skips the validator, and after closes the review with that reason. When
 # validate failed without writing its own error, set VALIDATE_ERROR_MESSAGE,
-# why, in after. SESSION_ERROR_CODE and VALIDATE_ERROR_CODE are accepted and
-# count as a failure too.
+# why, in after. SESSION_ERROR_CODE and VALIDATE_ERROR_CODE count as a
+# failure too, and after passes them on to classify it in the tracking
+# comment (VALIDATE_ERROR_CODE only when validate wrote no error of its own).
 #
 # before exits 78 when there is nothing to review (a draft without
 # review_drafts, automatic review off for a run no comment asked for, or a
@@ -60,6 +61,9 @@
 # $RUNNER_TEMP/bitbucket-review/before-error then holds the reason, unless
 # before failed setting itself up. Run after even when before failed or was
 # stopped: it closes a review before left open, and its build status FAILED.
+#
+# Run the session and validate from the target repository's clone that
+# before prepared, with the pull request head checked out.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change.
@@ -123,6 +127,8 @@ PENDING_STATE=
 # Removed once that review is closed, and kept until then so a later after
 # can retry.
 RECOVERY_DIR=
+# The caller's code for why the review failed, for the finalizer.
+ERROR_CODE=
 
 export BITBUCKET_HOSTED=true DROID_ACTION_DIR
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
@@ -166,7 +172,8 @@ finalize() {
   run_entrypoint bitbucket-update-comment-link.ts DROID_STATE_FILE="$2" \
     DROID_SUCCESS="$1" DROID_ERROR_FILE="$WORK_DIR/error" \
     REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" \
-    DROID_PASS1_LOG="$WORK_DIR/no-pass-log" DROID_PASS2_LOG="$WORK_DIR/no-pass-log"
+    DROID_PASS1_LOG="$WORK_DIR/no-pass-log" DROID_PASS2_LOG="$WORK_DIR/no-pass-log" \
+    DROID_ERROR_CODE="$ERROR_CODE"
 }
 
 finish() {
@@ -401,12 +408,14 @@ after() {
   fi
   PENDING_STATE="$PREPARED_FILE"
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    ERROR_CODE="${SESSION_ERROR_CODE:-}"
     fail "${SESSION_ERROR_MESSAGE:-The review session failed.}"
   fi
   [ -n "${VALIDATE_RESULT:-}" ] || fail "VALIDATE_RESULT is required to post the review."
   if [ "$VALIDATE_RESULT" != succeeded ] || [ -n "${VALIDATE_ERROR_CODE:-}" ]; then
     local error
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
+    if [ -z "$error" ]; then ERROR_CODE="${VALIDATE_ERROR_CODE:-}"; fi
     fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
   # A copy, read as SESSION_USER: root would follow a link the session

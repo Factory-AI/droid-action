@@ -7,7 +7,9 @@
  *
  * Env: DROID_SUCCESS ("false" on failure), DROID_ERROR_FILE (read only if
  * it is a regular file, capped and redacted),
- * DROID_PASS1_LOG / DROID_PASS2_LOG, plus the credentials.
+ * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (a failure code the
+ * caller already knows, used over the one in the pass logs), plus the
+ * credentials.
  */
 
 import { createBitbucketClient } from "../bitbucket/api/client";
@@ -21,6 +23,7 @@ import { postResultsFilePath, readState } from "../bitbucket/state";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
+import { parseReviewErrorCode } from "../core/review/render/error-codes";
 import {
   botAccountId,
   reportBuildStatus,
@@ -115,7 +118,10 @@ export async function run(
     review,
     pipelineUrl: jobUrl,
     errorDetails,
-    errorCode: success ? null : telemetry.errorCode,
+    errorCode: success
+      ? null
+      : (parseReviewErrorCode(process.env.DROID_ERROR_CODE) ??
+        telemetry.errorCode),
     securityReviewRan: state.securityReviewEnabled,
     diffTruncated: state.diffTruncated === true,
     telemetry: {

@@ -7,6 +7,7 @@ import {
 } from "../helpers/legacy-review-contract";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
+import { readFileSync } from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
@@ -302,6 +303,7 @@ const ENV_KEYS = [
   "DROID_RESOLVED_ENV_FILE",
   "DROID_SUCCESS",
   "DROID_ERROR_FILE",
+  "DROID_ERROR_CODE",
   "DROID_PASS1_LOG",
   "DROID_PASS2_LOG",
   "BITBUCKET_HOSTED",
@@ -693,6 +695,41 @@ describe("Bitbucket Cloud review steps", () => {
     expect(state.trackingCommentId).toBe(1000);
   });
 
+  it("saves the new tracking comment before deleting earlier ones, so a run stopped then can still close it", async () => {
+    const f = useCloud({
+      identityUnknown: true,
+      comments: [
+        { id: 8, body: `${BITBUCKET_TRACKING_MARKER}\nold`, parentId: null },
+      ],
+    });
+    let stateDuringDelete: string | null = null;
+    f.override = (req) => {
+      if (req.method === "DELETE") {
+        stateDuringDelete ??= readFileSync(stateFilePath(), "utf8");
+      }
+      return undefined;
+    };
+
+    await prepare(deps);
+
+    expect(stateDuringDelete).not.toBeNull();
+    expect(JSON.parse(stateDuringDelete!)).toMatchObject({
+      shouldRunReview: false,
+      reason: "prepare-incomplete",
+      trackingCommentId: 1000,
+    });
+    // The run stops there: the final step closes the new comment from
+    // what was saved.
+    await fs.writeFile(stateFilePath(), stateDuringDelete!);
+    f.override = undefined;
+    process.env.DROID_SUCCESS = "false";
+    await updateComment({ retryDelayMs: 0 });
+    expect(reqs(f, "PUT", "/comments/1000")).toHaveLength(1);
+    expect(f.comments.find((c) => c.id === 1000)!.body).toContain(
+      "The prepare step did not finish.",
+    );
+  });
+
   it("does not edit another user's comment when the state's tracking comment id is tampered with", async () => {
     const f = useCloud({
       comments: [
@@ -898,6 +935,20 @@ describe("Bitbucket Cloud review steps", () => {
     );
     expect(body).toContain("droid exec pass 1 (candidates) failed");
     expect(body).not.toContain("@droid");
+  });
+
+  it("explains the failure code the caller passed, with no pass logs", async () => {
+    const f = useCloud();
+    await prepare(deps);
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_CODE = "usage_limit";
+    await writeErrorFile("The review session failed.");
+
+    await updateComment({ retryDelayMs: 0 });
+
+    expect(f.comments[0]!.body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    );
   });
 
   it("never publishes a file the error path was symlinked to", async () => {

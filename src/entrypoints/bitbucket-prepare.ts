@@ -27,6 +27,7 @@ import { loadBitbucketReviewConfig } from "../bitbucket/operations/review-config
 import {
   automaticReviewSkipReason,
   ReviewConfigError,
+  reviewConfigEnvironment,
   shouldIgnoreReviewPath,
   type ReviewUxConfig,
 } from "../core/review/config";
@@ -160,7 +161,7 @@ async function deleteStaleTrackingComments(
 
 export function resolvePostTarget(
   state: { target: BitbucketTarget | null },
-  ctx: ParsedBitbucketContext = parseBitbucketContext(),
+  ctx: ParsedBitbucketContext,
 ): BitbucketTarget {
   if (ctx.prId === null) {
     throw new Error(
@@ -443,23 +444,24 @@ export async function run(
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
   let postingAccountId = currentUserId;
+  let created: BitbucketComment | null = null;
   if (existing) {
     await client.updateComment(existing.id, runningBody);
     trackingCommentId = existing.id;
     console.log(`Reused tracking comment ${trackingCommentId}`);
   } else {
-    const created = await client.createComment(runningBody);
+    created = await client.createComment(runningBody);
     trackingCommentId = created.id;
     postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
-    if (!currentUserId) {
-      await deleteStaleTrackingComments(client, comments, created);
-    }
   }
   // Recorded right away so the final step can report a failure that
-  // happens anywhere after this point.
+  // happens anywhere after this point, including the cleanup below.
   base.trackingCommentId = trackingCommentId;
   await writeState({ ...base, reason: "prepare-incomplete" });
+  if (created && !currentUserId) {
+    await deleteStaleTrackingComments(client, comments, created);
+  }
 
   if (base.buildStatus) {
     await reportBuildStatus(
@@ -534,7 +536,8 @@ export async function run(
     // The settings the post step applies to the findings.
     ...(hostedConfig
       ? {
-          REVIEW_CONFIG_JSON: JSON.stringify(hostedConfig),
+          REVIEW_CONFIG_JSON:
+            reviewConfigEnvironment(hostedConfig).REVIEW_CONFIG_JSON,
         }
       : {}),
     // Jenkins and Bamboo clones keep no credentials, so the fetch of a base

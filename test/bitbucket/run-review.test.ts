@@ -59,7 +59,7 @@ case "$*" in
     [ -z "\${STUB_POST_ERROR:-}" ] || exit 1
     ;;
   *bitbucket-update-comment-link.ts)
-    echo "finalize success=$DROID_SUCCESS state=$DROID_STATE_FILE key=$REVIEW_STATUS_KEY error=$(cat "$DROID_ERROR_FILE" 2>/dev/null) results=$(cat "$REVIEW_POST_RESULTS_PATH" 2>/dev/null)" >> "$STUB_LOG"
+    echo "finalize success=$DROID_SUCCESS state=$DROID_STATE_FILE key=$REVIEW_STATUS_KEY error=$(cat "$DROID_ERROR_FILE" 2>/dev/null) results=$(cat "$REVIEW_POST_RESULTS_PATH" 2>/dev/null) code=$DROID_ERROR_CODE" >> "$STUB_LOG"
     [ -z "\${STUB_FINALIZE_ERROR:-}" ] || exit 1
     ;;
 esac
@@ -665,6 +665,42 @@ describe("bitbucket/run-review.sh after", () => {
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual(["bitbucket-update-comment-link.ts"]);
     expect(r.calls).toContain("finalize success=false");
+  });
+
+  it("passes the session's error code to the finalizer", () => {
+    const m = machine();
+    m.run("before");
+    const r = m.run("after", {
+      SESSION_ERROR_MESSAGE: "session hit its quota",
+      SESSION_ERROR_CODE: "usage_limit",
+      VALIDATE_RESULT: "failed",
+    });
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain("finalize success=false");
+    expect(r.calls).toMatch(/ code=usage_limit$/m);
+  });
+
+  it("passes VALIDATE_ERROR_CODE to the finalizer only when validate wrote no error", () => {
+    const silent = machine();
+    silent.run("before");
+    const r = silent.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(r.status).toBe(1);
+    expect(r.calls).toMatch(/ code=timeout$/m);
+
+    const wrote = machine();
+    wrote.run("before");
+    expect(wrote.run("validate", { STUB_VALIDATOR_FAIL: "1" }).status).toBe(1);
+    const own = wrote.run("after", {
+      VALIDATE_RESULT: "failed",
+      VALIDATE_ERROR_CODE: "timeout",
+    });
+    expect(own.calls).toContain(
+      "error=The validator pass failed with exit status 4.",
+    );
+    expect(own.calls).toMatch(/ code=$/m);
   });
 
   it("only closes a review it already posted when run again", () => {
