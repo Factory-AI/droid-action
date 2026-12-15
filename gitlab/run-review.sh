@@ -22,10 +22,11 @@
 #
 # Every part needs RUNNER_TEMP (an absolute directory only this run uses),
 # the same in each. before and after need GITLAB_API_URL, GITLAB_PROJECT_ID,
-# GITLAB_MR_IID and GITLAB_TOKEN; validate never gets the token, and unsets
-# it if it does. before also needs GITLAB_RUN_ID, GITLAB_PROJECT_PATH,
-# GITLAB_HEAD_SHA, GITLAB_EVENT_NAME (merge_request or note), GITLAB_ACTOR and
-# SESSION_FACTORY_DIR, and DROID_TRIGGER_NOTE_ID for a note. before and after
+# GITLAB_MR_IID, GITLAB_RUN_ID (the same in both) and GITLAB_TOKEN; validate
+# never gets the token, and unsets it if it does. before also needs
+# GITLAB_PROJECT_PATH, GITLAB_HEAD_SHA, GITLAB_EVENT_NAME (merge_request or
+# note), GITLAB_ACTOR and SESSION_FACTORY_DIR, and DROID_TRIGGER_NOTE_ID for
+# a note. before and after
 # take the review settings as the template's variables (AUTOMATIC_REVIEW,
 # REVIEW_DEPTH, REVIEW_SUMMARY...), the same in both, as every job step gets
 # them in GitLab CI. before also reads DROID_BOT_LOGIN, ALLOWED_BOTS and
@@ -74,12 +75,12 @@ if [ "$PART" != validate ]; then
   : "${GITLAB_API_URL:?must be the GitLab API base, e.g. https://gitlab.com/api/v4}" \
     "${GITLAB_PROJECT_ID:?must be the target project id}" \
     "${GITLAB_MR_IID:?must be the merge request iid}" \
+    "${GITLAB_RUN_ID:?must be the run id, the same in before and after}" \
     "${GITLAB_TOKEN:?is required}"
 fi
 case "$PART" in
   before)
-    : "${GITLAB_RUN_ID:?is required}" \
-      "${GITLAB_PROJECT_PATH:?must be the target project path}" \
+    : "${GITLAB_PROJECT_PATH:?must be the target project path}" \
       "${GITLAB_HEAD_SHA:?must be the merge request head sha}" \
       "${GITLAB_EVENT_NAME:?must be merge_request or note}" \
       "${GITLAB_ACTOR:?must be the username that sent the event}" \

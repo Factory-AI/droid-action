@@ -494,6 +494,15 @@ describe("gitlab/run-review.sh validate", () => {
 });
 
 describe("gitlab/run-review.sh after", () => {
+  it("requires GITLAB_RUN_ID, which says whether the status marker is this run's", () => {
+    const m = machine();
+    m.run("before", { STUB_STATUS_WRITTEN: "1" });
+    m.run("validate");
+    const r = m.run("after", { GITLAB_RUN_ID: undefined });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("GITLAB_RUN_ID");
+    expect(r.entrypoints).toEqual([]);
+  });
   it("posts the validated review and closes it, running no git in the clone", () => {
     const m = machine();
     m.run("before");
