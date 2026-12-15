@@ -1,14 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, it } from "bun:test";
 import {
   MIN_SINGLE_PASS_CLI_VERSION,
-  cleanCliProbeEnv,
   compareSemver,
+  evaluateSinglePassCliVersion,
   isCliVersionAtLeast,
   parseCliVersion,
-  probeCliVersion,
 } from "../../src/utils/cli-version";
 
 describe("cli-version semver helpers", () => {
@@ -92,118 +88,53 @@ describe("cli-version semver helpers", () => {
     const b = parseCliVersion("1.35.0-alpha")!;
     expect(compareSemver(a, b)).toBe(-1);
   });
-
-  it("strips credentials and preload/proxy variables from the probe environment", () => {
-    const clean = cleanCliProbeEnv({
-      PATH: "/usr/bin:/bin",
-      HOME: "/tmp/home",
-      GITHUB_TOKEN: "ghs_secret",
-      FACTORY_API_KEY: "fk-secret",
-      NODE_OPTIONS: "--require /evil.js",
-      BUN_OPTIONS: "--preload /evil.js",
-      LD_PRELOAD: "/evil.so",
-      HTTPS_PROXY: "http://proxy.invalid",
-    });
-
-    expect(clean).toEqual({
-      FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
-      PATH: "/usr/bin:/bin",
-      HOME: "/tmp/home",
-    });
-  });
 });
 
-describe("probeCliVersion", () => {
-  let dir: string;
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "cli-version-probe-"));
-  });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  async function writeFakeCli(name: string, body: string): Promise<string> {
-    const scriptPath = join(dir, name);
-    await writeFile(scriptPath, `#!/bin/sh\n${body}\n`);
-    await chmod(scriptPath, 0o755);
-    return scriptPath;
-  }
-
-  it("reports supported when the CLI meets or exceeds the minimum version", async () => {
-    const cli = await writeFakeCli("droid-ok", 'echo "1.35.0"');
-    const result = probeCliVersion({ executable: cli, minVersion: "1.35.0" });
-    expect(result).toEqual({ supported: true, version: "1.35.0" });
-  });
-
-  it("falls back when the CLI is below the minimum version", async () => {
-    const cli = await writeFakeCli("droid-old", 'echo "1.34.0"');
-    const result = probeCliVersion({ executable: cli, minVersion: "1.35.0" });
-    expect(result.supported).toBe(false);
-    expect(result.version).toBe("1.34.0");
-    expect(result.reason).toContain("below minimum 1.35.0");
-  });
-
-  it("falls back on prerelease of the minimum version", async () => {
-    const cli = await writeFakeCli("droid-rc", 'echo "1.35.0-rc.1"');
-    const result = probeCliVersion({ executable: cli, minVersion: "1.35.0" });
-    expect(result.supported).toBe(false);
-    expect(result.version).toBe("1.35.0-rc.1");
-  });
-
-  it("falls back on unparseable or empty version output", async () => {
-    const garbage = await writeFakeCli("droid-garbage", 'echo "hello world"');
-    const garbageRes = probeCliVersion({ executable: garbage });
-    expect(garbageRes.supported).toBe(false);
-    expect(garbageRes.version).toBeNull();
-    expect(garbageRes.reason).toContain("Unparseable");
-
-    const empty = await writeFakeCli("droid-empty", "exit 0");
-    const emptyRes = probeCliVersion({ executable: empty });
-    expect(emptyRes.supported).toBe(false);
-    expect(emptyRes.version).toBeNull();
-    expect(emptyRes.reason).toContain("Empty");
-  });
-
-  it("falls back when the probe exits non-zero, fails to spawn, or times out", async () => {
-    const failCli = await writeFakeCli("droid-fail", "exit 2");
-    const failRes = probeCliVersion({ executable: failCli });
-    expect(failRes.supported).toBe(false);
-    expect(failRes.reason).toContain("exited with status 2");
-
-    const missingRes = probeCliVersion({
-      executable: join(dir, "does-not-exist"),
+describe("evaluateSinglePassCliVersion", () => {
+  it("reports supported when the version meets or exceeds the minimum", () => {
+    expect(evaluateSinglePassCliVersion("1.35.0", "1.35.0")).toEqual({
+      supported: true,
+      version: "1.35.0",
     });
-    expect(missingRes.supported).toBe(false);
-    expect(missingRes.reason).toContain("Failed to run");
-
-    const slowCli = await writeFakeCli("droid-slow", "sleep 2\necho 1.35.0");
-    const slowRes = probeCliVersion({ executable: slowCli, timeoutMs: 100 });
-    expect(slowRes.supported).toBe(false);
-    expect(slowRes.version).toBeNull();
+    expect(evaluateSinglePassCliVersion("droid v1.36.0", "1.35.0")).toEqual({
+      supported: true,
+      version: "1.36.0",
+    });
+    expect(evaluateSinglePassCliVersion("1.35.1-rc.1", "1.35.0")).toEqual({
+      supported: true,
+      version: "1.35.1-rc.1",
+    });
   });
 
-  it("runs --version with a clean env free of credentials and preload hooks", async () => {
-    const envDump = join(dir, "env.txt");
-    const cli = await writeFakeCli(
-      "droid-env",
-      `env > ${JSON.stringify(envDump)}\necho "1.35.0"`,
-    );
-    const result = probeCliVersion({
-      executable: cli,
-      env: {
-        PATH: "/usr/bin:/bin",
-        GITHUB_TOKEN: "ghs_leak_check",
-        FACTORY_API_KEY: "fk_leak_check",
-        NODE_OPTIONS: "--require /evil.js",
-      },
-    });
-    expect(result.supported).toBe(true);
-    const dumped = await readFile(envDump, "utf8");
-    expect(dumped).not.toContain("ghs_leak_check");
-    expect(dumped).not.toContain("fk_leak_check");
-    expect(dumped).not.toContain("NODE_OPTIONS");
-    expect(dumped).toContain("FACTORY_DROID_AUTO_UPDATE_ENABLED=false");
+  it("falls back when the version is below minimum or a prerelease of minimum", () => {
+    const older = evaluateSinglePassCliVersion("1.34.0", "1.35.0");
+    expect(older.supported).toBe(false);
+    expect(older.version).toBe("1.34.0");
+    expect(older.reason).toContain("below minimum 1.35.0");
+
+    const rc = evaluateSinglePassCliVersion("1.35.0-rc.1", "1.35.0");
+    expect(rc.supported).toBe(false);
+    expect(rc.version).toBe("1.35.0-rc.1");
+  });
+
+  it("falls back on undefined, blank, unparseable output, or invalid minimum", () => {
+    const missing = evaluateSinglePassCliVersion(undefined);
+    expect(missing.supported).toBe(false);
+    expect(missing.version).toBeNull();
+    expect(missing.reason).toContain("could not be determined");
+
+    const blank = evaluateSinglePassCliVersion("   ");
+    expect(blank.supported).toBe(false);
+    expect(blank.version).toBeNull();
+
+    const garbage = evaluateSinglePassCliVersion("hello world");
+    expect(garbage.supported).toBe(false);
+    expect(garbage.version).toBeNull();
+    expect(garbage.reason).toContain("Unparseable");
+
+    const badMin = evaluateSinglePassCliVersion("1.35.0", "not-semver");
+    expect(badMin.supported).toBe(false);
+    expect(badMin.version).toBeNull();
+    expect(badMin.reason).toContain("Invalid minimum CLI version");
   });
 });

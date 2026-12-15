@@ -1,9 +1,10 @@
 /**
- * Isolated Droid CLI version probe for single-pass code review rollout.
+ * Pure SemVer parsing and single-pass code review version gate.
  *
- * Keeps all CLI version checking and 2-pass fallback gating in one place so
- * the fallback can be removed cleanly once older Droid CLIs are no longer in
- * use.
+ * Subprocess execution lives in `src/utils/droid-cli.ts` (`readDroidCliVersion`)
+ * so every entrypoint shares one canonical `droid --version` probe. This module
+ * keeps all single-pass version gating in one place so the two-pass fallback
+ * can be removed cleanly once older Droid CLIs are no longer in use.
  *
  * Prerelease precedence follows SemVer 2.0.0 section 11:
  * - Build metadata (`+...`) is ignored.
@@ -14,8 +15,6 @@
  * - Prereleases of a newer release satisfy the minimum (e.g.
  *   `1.35.1-rc.1 > 1.35.0`).
  */
-
-import { spawnSync } from "node:child_process";
 
 // TODO: Update to the exact Droid CLI release version that ships the
 // single-pass `review` skill and `code-review` (`pass: "full"`) tag routing.
@@ -29,14 +28,7 @@ export type ParsedSemver = {
   raw: string;
 };
 
-export type CliVersionProbeOptions = {
-  executable?: string;
-  minVersion?: string;
-  timeoutMs?: number;
-  env?: NodeJS.ProcessEnv;
-};
-
-export type CliVersionProbeResult = {
+export type SinglePassCliVersionResult = {
   supported: boolean;
   version: string | null;
   reason?: string;
@@ -46,18 +38,6 @@ const SEMVER_PATTERN =
   /^(?:(?:droid(?:-cli|\s+cli)?)\s+)?v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\s|$)/i;
 
 const NUMERIC_IDENT = /^\d+$/;
-
-const PROBE_ENV_ALLOWLIST = [
-  "PATH",
-  "HOME",
-  "TMPDIR",
-  "TEMP",
-  "TMP",
-  "SystemRoot",
-  "USERPROFILE",
-  "XDG_CONFIG_HOME",
-  "XDG_CACHE_HOME",
-] as const;
 
 export function parseCliVersion(raw: string): ParsedSemver | null {
   const firstLine = raw
@@ -138,29 +118,14 @@ export function isCliVersionAtLeast(
 }
 
 /**
- * Minimal non-secret environment for probing `<droid> --version`.
- * Mirrors `actionCheckoutSha`'s env hygiene so tokens, Actions runtime vars,
- * and preload hooks never leak into the version probe subprocess.
+ * Evaluates a probed CLI version string (from `readDroidCliVersion`) against
+ * the minimum version required for single-pass code review. Fails closed to
+ * two-pass on missing, unparseable, older, or prerelease-of-minimum versions.
  */
-export function cleanCliProbeEnv(
-  env: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = {
-    FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
-  };
-  for (const key of PROBE_ENV_ALLOWLIST) {
-    const value = env[key];
-    if (value !== undefined) {
-      clean[key] = value;
-    }
-  }
-  return clean;
-}
-
-export function probeCliVersion(
-  options: CliVersionProbeOptions = {},
-): CliVersionProbeResult {
-  const minVersion = options.minVersion ?? MIN_SINGLE_PASS_CLI_VERSION;
+export function evaluateSinglePassCliVersion(
+  rawVersion: string | undefined,
+  minVersion = MIN_SINGLE_PASS_CLI_VERSION,
+): SinglePassCliVersionResult {
   const minimum = parseCliVersion(minVersion);
   if (!minimum) {
     return {
@@ -170,75 +135,30 @@ export function probeCliVersion(
     };
   }
 
-  const candidate =
-    options.executable?.trim() ||
-    (typeof Bun !== "undefined" ? Bun.which("droid") : null);
-  if (!candidate) {
+  const trimmed = rawVersion?.trim();
+  if (!trimmed) {
     return {
       supported: false,
       version: null,
-      reason: "Droid executable not found",
+      reason: "Droid CLI version could not be determined",
     };
   }
 
-  try {
-    const result = spawnSync(candidate, ["--version"], {
-      shell: false,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: options.timeoutMs ?? 5000,
-      env: cleanCliProbeEnv(options.env),
-    });
-
-    if (result.error) {
-      return {
-        supported: false,
-        version: null,
-        reason: `Failed to run ${candidate} --version: ${result.error.message}`,
-      };
-    }
-
-    if (result.signal) {
-      return {
-        supported: false,
-        version: null,
-        reason: `${candidate} --version terminated by signal ${result.signal}`,
-      };
-    }
-
-    if (result.status !== 0) {
-      return {
-        supported: false,
-        version: null,
-        reason: `${candidate} --version exited with status ${result.status}`,
-      };
-    }
-
-    const output = (result.stdout || "").trim() || (result.stderr || "").trim();
-    const parsed = parseCliVersion(output);
-    if (!parsed) {
-      return {
-        supported: false,
-        version: null,
-        reason: output
-          ? `Unparseable Droid CLI version output: ${output.slice(0, 120)}`
-          : "Empty Droid CLI version output",
-      };
-    }
-
-    const supported = compareSemver(parsed, minimum) >= 0;
-    return supported
-      ? { supported: true, version: parsed.raw }
-      : {
-          supported: false,
-          version: parsed.raw,
-          reason: `Droid CLI ${parsed.raw} is below minimum ${minimum.raw} for single-pass review`,
-        };
-  } catch (error) {
+  const parsed = parseCliVersion(trimmed);
+  if (!parsed) {
     return {
       supported: false,
       version: null,
-      reason: `Error probing Droid CLI version: ${error instanceof Error ? error.message : String(error)}`,
+      reason: `Unparseable Droid CLI version output: ${trimmed.slice(0, 120)}`,
     };
   }
+
+  const supported = compareSemver(parsed, minimum) >= 0;
+  return supported
+    ? { supported: true, version: parsed.raw }
+    : {
+        supported: false,
+        version: parsed.raw,
+        reason: `Droid CLI ${parsed.raw} is below minimum ${minimum.raw} for single-pass review`,
+      };
 }

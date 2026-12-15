@@ -47,7 +47,8 @@ import { createGitRunner } from "../utils/git";
 import { generateGitlabReviewCandidatesPrompt } from "../gitlab/prompts/candidates";
 import { generateGitlabSinglePassReviewPrompt } from "../gitlab/prompts/validator";
 import type { GitlabReviewPromptContext } from "../gitlab/prompts/types";
-import { probeCliVersion } from "../utils/cli-version";
+import { evaluateSinglePassCliVersion } from "../utils/cli-version";
+import { readDroidCliVersion } from "../utils/droid-cli";
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
 import {
@@ -700,9 +701,12 @@ async function run(): Promise<void> {
           reason:
             "Security-only and full security scans use the two-pass pipeline",
         }
-      : probeCliVersion({
-          executable: process.env.DROID_FROZEN_CLI || "droid",
-        });
+      : evaluateSinglePassCliVersion(
+          await readDroidCliVersion(
+            process.env.DROID_FROZEN_CLI || "droid",
+            process.env,
+          ),
+        );
     const singlePass = cliProbe.supported;
     if (!isSecurityOnlyOrFull) {
       if (singlePass) {

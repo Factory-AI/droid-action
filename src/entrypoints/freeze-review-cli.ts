@@ -2,7 +2,8 @@ import * as core from "@actions/core";
 import { createHash } from "crypto";
 import { readFile, realpath } from "fs/promises";
 import { isAbsolute } from "path";
-import { probeCliVersion } from "../utils/cli-version";
+import { evaluateSinglePassCliVersion } from "../utils/cli-version";
+import { readDroidCliVersion } from "../utils/droid-cli";
 
 export type FreezeReviewCliOptions = {
   singlePassReady?: boolean;
@@ -20,42 +21,42 @@ export async function freezeReviewCli(
   const executable = await realpath(candidate);
   if (!isAbsolute(executable))
     throw new Error("Droid executable must resolve to an absolute path");
+  const [bytes, probedVersion] = await Promise.all([
+    readFile(executable),
+    readDroidCliVersion(executable, process.env),
+  ]);
+  const reviewCliVersion = probedVersion ?? "";
 
   const singlePassReady =
     options.singlePassReady ?? process.env.REVIEW_SINGLE_PASS_READY === "true";
-  const probe = singlePassReady
-    ? probeCliVersion({
-        executable,
-        minVersion: options.minVersion,
-      })
+  const evaluation = singlePassReady
+    ? evaluateSinglePassCliVersion(probedVersion, options.minVersion)
     : {
         supported: false,
         version: null,
         reason: "Single-pass code review is not enabled for this run",
       };
-  const useSinglePass = singlePassReady && probe.supported;
+  const useSinglePass = singlePassReady && evaluation.supported;
 
   if (singlePassReady) {
     if (useSinglePass) {
       console.log(
-        `Droid CLI ${probe.version} supports single-pass code review.`,
+        `Droid CLI ${evaluation.version} supports single-pass code review.`,
       );
     } else {
       console.log(
-        `${probe.reason ?? "Droid CLI does not support single-pass code review"}; falling back to two-pass review.`,
+        `${evaluation.reason ?? "Droid CLI does not support single-pass code review"}; falling back to two-pass review.`,
       );
     }
   }
 
   const outputs = {
     review_cli_path: executable,
-    review_cli_sha256: createHash("sha256")
-      .update(await readFile(executable))
-      .digest("hex"),
+    review_cli_sha256: createHash("sha256").update(bytes).digest("hex"),
+    review_cli_version: reviewCliVersion,
     review_path: process.env.PATH || "/usr/bin:/bin",
     review_home: process.env.HOME || "",
-    review_cli_version: probe.version ?? "",
-    review_single_pass_supported: probe.supported ? "true" : "false",
+    review_single_pass_supported: evaluation.supported ? "true" : "false",
     review_single_pass: useSinglePass ? "true" : "false",
   };
   for (const [key, value] of Object.entries(outputs))

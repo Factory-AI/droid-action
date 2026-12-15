@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import * as core from "@actions/core";
 import { readFileSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse, parseAllDocuments } from "yaml";
@@ -485,9 +485,13 @@ describe("freezeReviewCli version gating", () => {
     expect(res.review_cli_version).toBe("1.34.0");
   });
 
-  it("keeps two-pass when singlePassReady is false even on a new CLI", async () => {
+  it("keeps two-pass when singlePassReady is false while still recording review_cli_version once", async () => {
+    const invocationsPath = join(dir, "invocations.log");
     const cli = join(dir, "droid");
-    await writeFile(cli, '#!/bin/sh\necho "1.99.0"\n');
+    await writeFile(
+      cli,
+      `#!/bin/sh\necho run >> ${JSON.stringify(invocationsPath)}\necho "1.99.0"\n`,
+    );
     await chmod(cli, 0o755);
 
     const res = await freezeReviewCli(cli, {
@@ -495,6 +499,35 @@ describe("freezeReviewCli version gating", () => {
       minVersion: "1.35.0",
     });
     expect(res.review_single_pass).toBe("false");
+    expect(res.review_single_pass_supported).toBe("false");
+    expect(res.review_cli_version).toBe("1.99.0");
+    expect(
+      (await readFile(invocationsPath, "utf8")).trim().split("\n"),
+    ).toHaveLength(1);
+  });
+
+  it("falls back to two-pass when the version probe fails or returns an unparseable/prerelease version", async () => {
+    const failCli = join(dir, "droid-fail");
+    await writeFile(failCli, "#!/bin/sh\nexit 2\n");
+    await chmod(failCli, 0o755);
+
+    const failRes = await freezeReviewCli(failCli, {
+      singlePassReady: true,
+      minVersion: "1.35.0",
+    });
+    expect(failRes.review_single_pass).toBe("false");
+    expect(failRes.review_cli_version).toBe("");
+
+    const rcCli = join(dir, "droid-rc");
+    await writeFile(rcCli, '#!/bin/sh\necho "1.35.0-rc.1"\n');
+    await chmod(rcCli, 0o755);
+
+    const rcRes = await freezeReviewCli(rcCli, {
+      singlePassReady: true,
+      minVersion: "1.35.0",
+    });
+    expect(rcRes.review_single_pass).toBe("false");
+    expect(rcRes.review_cli_version).toBe("1.35.0-rc.1");
   });
 });
 
