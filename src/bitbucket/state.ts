@@ -38,6 +38,8 @@ export type BitbucketPrepareState = {
   validatedPath: string | null;
   /** Where Pass 1 stored the repository's review guidelines, if it found any. */
   reviewGuidelines?: StoredReviewGuidelines | null;
+  /** The source branch is in another repository (Cloud only). */
+  fork?: boolean;
   /** Set when Pass 1 left no usable candidates, so Pass 2 never ran. */
   validatorSkippedReason?: string;
 };

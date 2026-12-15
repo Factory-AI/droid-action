@@ -21,7 +21,15 @@ import { postResultsFilePath, readState } from "../bitbucket/state";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
-import { reportBuildStatus, resolvePostTarget } from "./bitbucket-prepare";
+import {
+  botAccountId,
+  reportBuildStatus,
+  resolvePostTarget,
+} from "./bitbucket-prepare";
+import {
+  parseBitbucketContext,
+  type ParsedBitbucketContext,
+} from "../bitbucket/context";
 import type { BitbucketClient } from "../bitbucket/types";
 
 /**
@@ -32,11 +40,12 @@ import type { BitbucketClient } from "../bitbucket/types";
  */
 async function ownTrackingCommentId(
   client: BitbucketClient,
+  ctx: ParsedBitbucketContext,
   hintedId: number,
 ): Promise<number | null> {
   const [comments, currentUserId] = await Promise.all([
     client.listComments(),
-    client.getCurrentUserId(),
+    botAccountId(client, ctx),
   ]);
   const hinted = comments.find((c) => c.id === hintedId);
   if (
@@ -115,9 +124,14 @@ export async function run(
     },
   });
 
+  const ctx = parseBitbucketContext();
   const target = resolvePostTarget(state);
   const client = createBitbucketClient(target, resolveBitbucketAuth(), options);
-  const commentId = await ownTrackingCommentId(client, state.trackingCommentId);
+  const commentId = await ownTrackingCommentId(
+    client,
+    ctx,
+    state.trackingCommentId,
+  );
   if (commentId === null) {
     const created = await client.createComment(body);
     console.log(
@@ -133,6 +147,7 @@ export async function run(
   if (state.buildStatus) {
     await reportBuildStatus(
       client,
+      ctx.status,
       state.headSha,
       state.buildUrl ?? state.prWebUrl,
       success ? "SUCCESSFUL" : "FAILED",

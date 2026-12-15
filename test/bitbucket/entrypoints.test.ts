@@ -5,7 +5,7 @@ import {
   legacyCandidatesFromPrompt,
   legacyValidatedFromPrompt,
 } from "../helpers/legacy-review-contract";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -19,6 +19,7 @@ import {
 } from "../../src/bitbucket/operations/tracking-comment";
 import { TRUNCATED_DIFF_NOTE } from "../../src/bitbucket/prompts";
 import { stateFilePath } from "../../src/bitbucket/state";
+import { ReviewConfigError } from "../../src/core/review/config";
 import {
   APP_TS_DC_DIFF,
   APP_TS_DIFF,
@@ -43,6 +44,8 @@ type Fake = {
     author?: string;
   }>;
   draft: boolean;
+  /** Cloud only: the fork the source branch lives in. */
+  sourceRepo?: string;
   /** Make the "who am I" endpoint fail, like a Cloud access token. */
   identityUnknown?: boolean;
   /** Data Center only: mark the diff as truncated. */
@@ -83,6 +86,9 @@ function startCloud(fake: Omit<Fake, "server">): Fake {
         source: {
           branch: { name: "feature/c" },
           commit: { hash: "abcdef123456" },
+          ...(state.sourceRepo
+            ? { repository: { full_name: state.sourceRepo } }
+            : {}),
         },
         destination: {
           branch: { name: "main" },
@@ -295,6 +301,15 @@ const ENV_KEYS = [
   "DROID_ERROR_FILE",
   "DROID_PASS1_LOG",
   "DROID_PASS2_LOG",
+  "BITBUCKET_HOSTED",
+  "BITBUCKET_RUN_ID",
+  "REVIEW_STATUS_KEY",
+  "REVIEW_STATUS_NAME",
+  "REVIEW_JOB_URL",
+  "DROID_BOT_LOGIN",
+  "DROID_TRIGGER_COMMENT_ID",
+  "FACTORY_SKIP_FORK_STATUS",
+  "REVIEW_DIFF_PATH",
 ];
 
 let tmp: string;
@@ -1399,4 +1414,327 @@ describe("legacy platform contract through real Bitbucket pipeline", () => {
       expect(results.summaryBody).toBe(validated.reviewSummary.body);
     });
   }
+});
+
+const MAIN_SHA = "9".repeat(40);
+const CONFIG = `${CLOUD_REPO}/src/${MAIN_SHA}/.factory/review.yaml`;
+const HOSTED_KEY = "factory-droid-review";
+
+/**
+ * A hosted run's environment against the Cloud fake: no Pipelines
+ * variables, and the target branch's `.factory/review.yaml` served from the
+ * API at main's commit (`null` for no file, `meta` for what Bitbucket says
+ * is at that path).
+ */
+function useHosted(
+  opts: Partial<Fake> & {
+    reviewYaml?: string | null;
+    meta?: { type: string; attributes: string[] };
+    env?: Record<string, string>;
+  } = {},
+) {
+  const { reviewYaml = null, meta, env = {}, ...fakeOpts } = opts;
+  const f = startCloud({
+    comments: [],
+    draft: false,
+    ...fakeOpts,
+    override: (req) => {
+      if (req.path === `${CLOUD_REPO}/refs/branches/main`)
+        return json({ name: "main", target: { hash: MAIN_SHA } });
+      if (req.path === `${CONFIG}?format=meta`) {
+        if (reviewYaml === null && !meta) return notFound();
+        return json(meta ?? { type: "commit_file", attributes: [] });
+      }
+      if (req.path === CONFIG)
+        return reviewYaml === null ? notFound() : new Response(reviewYaml);
+      return fakeOpts.override?.(req);
+    },
+  });
+  fake = f;
+  Object.assign(process.env, {
+    BITBUCKET_HOSTED: "true",
+    BITBUCKET_WORKSPACE: "acme",
+    BITBUCKET_REPO_SLUG: "web-app",
+    BITBUCKET_PR_ID: "42",
+    BITBUCKET_COMMIT: FULL_SHA,
+    BITBUCKET_RUN_ID: "run-1",
+    BITBUCKET_API_URL: `${f.server.url}/2.0`,
+    REVIEW_STATUS_KEY: HOSTED_KEY,
+    REVIEW_STATUS_NAME: "Droid Review",
+    REVIEW_JOB_URL: "https://app.factory.ai/automations/a1",
+    FACTORY_API_BASE_URL: f.server.url,
+    ...env,
+  });
+  return f;
+}
+
+const configReads = (f: Fake) =>
+  f.server.requests.filter(
+    (r) =>
+      r.path.startsWith(`${CLOUD_REPO}/refs/branches/`) ||
+      r.path.includes(".factory/review.yaml"),
+  );
+
+describe("Bitbucket hosted review steps", () => {
+  it("reviews with the hosted status key, name and link, and no CI variables", async () => {
+    const f = useHosted();
+    const state = await prepare(deps);
+    expect(state).toMatchObject({
+      shouldRunReview: true,
+      prId: 42,
+      headSha: FULL_SHA,
+      buildStatus: true,
+      fork: false,
+    });
+    const status = reqs(f, "POST", "/statuses/build");
+    expect(
+      status.map((r) => [
+        r.path,
+        r.body.state,
+        r.body.key,
+        r.body.name,
+        r.body.url,
+      ]),
+    ).toEqual([
+      [
+        `${CLOUD_REPO}/commit/${FULL_SHA}/statuses/build`,
+        "INPROGRESS",
+        HOSTED_KEY,
+        "Droid Review",
+        "https://app.factory.ai/automations/a1",
+      ],
+    ]);
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export DROID_PR_SOURCE_BRANCH='feature/c'");
+    expect(shim).toContain("export DROID_PR_SOURCE_REPO='acme/web-app'");
+  });
+
+  it("posts FAILED under the hosted key when a run fails after INPROGRESS", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    process.env.DROID_SUCCESS = "false";
+    await writeErrorFile("The review session failed.");
+    await updateComment({ retryDelayMs: 0 });
+    const status = reqs(f, "POST", "/statuses/build");
+    expect(status.map((r) => [r.body.state, r.body.key, r.body.name])).toEqual([
+      ["INPROGRESS", HOSTED_KEY, "Droid Review"],
+      ["FAILED", HOSTED_KEY, "Droid Review"],
+    ]);
+  });
+
+  it("skips a pull request that moved on from the event's head, before any status or comment", async () => {
+    const f = useHosted({ env: { BITBUCKET_COMMIT: "f".repeat(40) } });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: false,
+      reason: "head-moved",
+      trackingCommentId: null,
+    });
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+  });
+
+  it("skips an automatic run on a draft with no status, after reading the file", async () => {
+    const f = useHosted({ draft: true });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: false,
+      reason: "draft",
+    });
+    expect(configReads(f).length).toBeGreaterThan(0);
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+  });
+
+  it("reviews a draft when the file sets review_drafts", async () => {
+    useHosted({ draft: true, reviewYaml: "review_drafts: true\n" });
+    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+  });
+
+  it("reviews a draft for a @droid review comment", async () => {
+    useHosted({ draft: true, env: { DROID_TRIGGER_COMMENT_ID: "555" } });
+    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+  });
+
+  it("with automatic review off, skips an automatic run and reviews a comment run", async () => {
+    const automatic = useHosted({ env: { AUTOMATIC_REVIEW: "false" } });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: false,
+      reason: "automatic-review-disabled",
+    });
+    expect(reqs(automatic, "POST", "/statuses/build")).toHaveLength(0);
+    automatic.server.stop();
+
+    useHosted({
+      env: { AUTOMATIC_REVIEW: "false", DROID_TRIGGER_COMMENT_ID: "555" },
+    });
+    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+  });
+
+  it("keeps both CI skips, and reads no file, whatever the hosted variables say", async () => {
+    const draft = useCloud({ draft: true });
+    process.env.DROID_TRIGGER_COMMENT_ID = "555";
+    process.env.DROID_BOT_LOGIN = BOT;
+    expect(await prepare(deps)).toMatchObject({ reason: "draft" });
+    expect(configReads(draft)).toHaveLength(0);
+    draft.server.stop();
+
+    useCloud();
+    process.env.AUTOMATIC_REVIEW = "false";
+    expect(await prepare(deps)).toMatchObject({
+      reason: "automatic-review-disabled",
+    });
+  });
+
+  it.each([
+    [
+      "an oversized file",
+      "x".repeat(64 * 1024 + 1),
+      undefined,
+      "exceeds 64 KiB",
+    ],
+    ["an invalid file", "review_depth: thorough\n", undefined, "review_depth"],
+    [
+      "a symlink",
+      "../secrets\n",
+      { type: "commit_file", attributes: ["link"] },
+      "symlink",
+    ],
+    [
+      "a submodule",
+      "",
+      { type: "commit_file", attributes: ["subrepository"] },
+      "submodule",
+    ],
+  ])(
+    "fails on %s before the draft check, posting nothing",
+    async (_, reviewYaml, meta, message) => {
+      const f = useHosted({ draft: true, reviewYaml, meta });
+      const error = await prepare(deps).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ReviewConfigError);
+      expect((error as Error).message).toContain(message);
+      expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+    },
+  );
+
+  it("takes settings the automation leaves out from the file, at the target branch's commit", async () => {
+    const f = useHosted({
+      reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
+    });
+    const log = spyOn(console, "log");
+    try {
+      expect(await prepare(deps)).toMatchObject({
+        securityReviewEnabled: true,
+      });
+      expect(log.mock.calls.flat().join("\n")).toContain(
+        "Resolved review config: depth=shallow",
+      );
+    } finally {
+      log.mockRestore();
+    }
+    expect(reqs(f, "GET", CONFIG).map((r) => r.path)).toEqual([
+      `${CONFIG}?format=meta`,
+      CONFIG,
+    ]);
+  });
+
+  it("lets a setting the automation sets win over the file", async () => {
+    useHosted({
+      reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
+      env: { REVIEW_DEPTH: "deep", AUTOMATIC_SECURITY_REVIEW: "false" },
+    });
+    const log = spyOn(console, "log");
+    try {
+      expect(await prepare(deps)).toMatchObject({
+        securityReviewEnabled: false,
+      });
+      expect(log.mock.calls.flat().join("\n")).toContain(
+        "Resolved review config: depth=deep",
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("uses the defaults without a file", async () => {
+    useHosted();
+    const log = spyOn(console, "log");
+    try {
+      expect(await prepare(deps)).toMatchObject({
+        shouldRunReview: true,
+        securityReviewEnabled: false,
+      });
+      expect(log.mock.calls.flat().join("\n")).toContain(
+        "Resolved review config: depth=deep",
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("finds its tracking comment by DROID_BOT_LOGIN when the token cannot say who it is", async () => {
+    const f = useHosted({
+      identityUnknown: true,
+      comments: [
+        { id: 7, body: `${BITBUCKET_TRACKING_MARKER}\nold`, parentId: null },
+      ],
+      env: { DROID_BOT_LOGIN: BOT },
+    });
+    expect(await prepare(deps)).toMatchObject({ trackingCommentId: 7 });
+    expect(reqs(f, "POST", "/pullrequests/42/comments")).toHaveLength(0);
+    expect(reqs(f, "PUT", "/pullrequests/42/comments/7")).toHaveLength(1);
+  });
+
+  it("posts no build status on a fork with FACTORY_SKIP_FORK_STATUS, but still comments", async () => {
+    const f = useHosted({
+      sourceRepo: "fork-ws/web-app",
+      env: { FACTORY_SKIP_FORK_STATUS: "true" },
+    });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: true,
+      fork: true,
+      buildStatus: false,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export DROID_PR_SOURCE_REPO='fork-ws/web-app'");
+    process.env.DROID_SUCCESS = "false";
+    await updateComment({ retryDelayMs: 0 });
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(f, "POST", "/pullrequests/42/comments")).toHaveLength(1);
+  });
+
+  it("posts a fork's build status without FACTORY_SKIP_FORK_STATUS", async () => {
+    const f = useHosted({ sourceRepo: "fork-ws/web-app" });
+    expect(await prepare(deps)).toMatchObject({
+      fork: true,
+      buildStatus: true,
+    });
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(1);
+  });
+
+  it("posts from the diff and validated copies the caller names", async () => {
+    const f = useHosted();
+    const state = await prepare(deps);
+    // What the session could leave at the paths the state names.
+    await fs.writeFile(state.diffPath!, "");
+    const own = path.join(tmp, "own");
+    await fs.mkdir(own);
+    await fs.writeFile(path.join(own, "pr.diff"), APP_TS_DIFF);
+    await fs.writeFile(
+      path.join(own, "validated.json"),
+      JSON.stringify({
+        version: 1,
+        results: [VALIDATED[0]],
+        reviewSummary: { status: "approved", body: "One issue." },
+      }),
+    );
+    process.env.REVIEW_DIFF_PATH = path.join(own, "pr.diff");
+    process.env.REVIEW_VALIDATED_PATH = path.join(own, "validated.json");
+    await postReview({ retryDelayMs: 0 });
+    const inline = reqs(f, "POST", "/pullrequests/42/comments").filter(
+      (r) => r.body.inline,
+    );
+    expect(inline.map((r) => r.body.inline)).toEqual([
+      { path: "src/app.ts", to: 3 },
+    ]);
+  });
 });

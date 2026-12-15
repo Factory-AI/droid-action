@@ -1,5 +1,6 @@
 import type { BitbucketVariant } from "./types";
 import { BITBUCKET_CLOUD_API_URL } from "./api/cloud";
+import { BUILD_STATUS_KEY, BUILD_STATUS_NAME } from "./state";
 
 /**
  * Resolves which pull request to review from the CI environment. Bitbucket
@@ -27,7 +28,31 @@ export type BitbucketInputs = {
   settings: string;
 };
 
+/**
+ * Factory's hosted runs (bitbucket/run-review.sh, which sets
+ * BITBUCKET_HOSTED=true) on Bitbucket Cloud. Only these variables name the
+ * pull request then: no CI fallback can pick another one.
+ */
+export type HostedBitbucketSettings = {
+  /** The pull request head the event was sent for (BITBUCKET_COMMIT). */
+  headSha: string;
+  /**
+   * The account uuid the token posts as, for a token that cannot read
+   * /2.0/user (DROID_BOT_LOGIN).
+   */
+  botLogin: string | null;
+  /** Set for a `@droid review` comment run, which is never automatic. */
+  triggerCommentId: string | null;
+  /** Post no build status on a fork pull request (FACTORY_SKIP_FORK_STATUS). */
+  skipForkStatus: boolean;
+};
+
+export type BuildStatusIdentity = { key: string; name: string };
+
 type Common = {
+  hosted: HostedBitbucketSettings | null;
+  /** Key and name of the build status this run posts. */
+  status: BuildStatusIdentity;
   /** Pull request id, or null when this is not a pull-request build. */
   prId: number | null;
   /** Full commit SHA of the build, when the CI provides one. */
@@ -209,9 +234,76 @@ function jenkinsChangeId(env: Env, variant: BitbucketVariant): number | null {
   return parsePrId(changeId, "CHANGE_ID");
 }
 
+export function isBitbucketHosted(env: Env = process.env): boolean {
+  return env.BITBUCKET_HOSTED === "true";
+}
+
+function requiredHosted(env: Env, name: string, pattern?: RegExp): string {
+  const value = opt(env, name);
+  if (!value) {
+    throw new BitbucketContextError(
+      `Missing required hosted Bitbucket environment variable: ${name}.`,
+    );
+  }
+  if (pattern && !pattern.test(value)) {
+    throw new BitbucketContextError(
+      `Hosted Bitbucket environment variable ${name} is malformed.`,
+    );
+  }
+  return value;
+}
+
+/** Bitbucket shows account uuids in braces; accept them with or without. */
+function accountUuid(value: string | null): string | null {
+  if (!value) return null;
+  return value.startsWith("{") ? value : `{${value}}`;
+}
+
+function parseHostedContext(env: Env): BitbucketCloudContext {
+  const workspace = requiredHosted(env, "BITBUCKET_WORKSPACE");
+  const repoSlug = requiredHosted(env, "BITBUCKET_REPO_SLUG");
+  const prId = Number(requiredHosted(env, "BITBUCKET_PR_ID", /^[1-9]\d*$/));
+  const headSha = requiredHosted(env, "BITBUCKET_COMMIT", /^[0-9a-f]{40}$/i);
+  const key = requiredHosted(env, "REVIEW_STATUS_KEY");
+  if (key === BUILD_STATUS_KEY) {
+    throw new BitbucketContextError(
+      `REVIEW_STATUS_KEY must differ from CI's "${BUILD_STATUS_KEY}", which a CI install's status would overwrite.`,
+    );
+  }
+  return {
+    variant: "cloud",
+    apiUrl: (opt(env, "BITBUCKET_API_URL") ?? BITBUCKET_CLOUD_API_URL).replace(
+      /\/+$/,
+      "",
+    ),
+    workspace,
+    repoSlug,
+    repoFullName: `${workspace}/${repoSlug}`,
+    prId,
+    commitSha: headSha,
+    buildUrl: opt(env, "REVIEW_JOB_URL"),
+    runId: requiredHosted(env, "BITBUCKET_RUN_ID"),
+    // A hosted run always reports its result as a build status.
+    inputs: { ...parseInputs(env), buildStatus: true },
+    status: { key, name: requiredHosted(env, "REVIEW_STATUS_NAME") },
+    hosted: {
+      headSha,
+      botLogin: accountUuid(opt(env, "DROID_BOT_LOGIN")),
+      triggerCommentId: opt(env, "DROID_TRIGGER_COMMENT_ID"),
+      skipForkStatus: bool(env, "FACTORY_SKIP_FORK_STATUS", false),
+    },
+  };
+}
+
+const CI_STATUS: BuildStatusIdentity = {
+  key: BUILD_STATUS_KEY,
+  name: BUILD_STATUS_NAME,
+};
+
 export function parseBitbucketContext(
   env: Env = process.env,
 ): ParsedBitbucketContext {
+  if (isBitbucketHosted(env)) return parseHostedContext(env);
   const prUrlRaw = opt(env, "DROID_PR_URL", "CHANGE_URL");
   const prUrl = prUrlRaw ? parsePullRequestUrl(prUrlRaw) : null;
   const variant = detectVariant(env, prUrl);
@@ -276,6 +368,8 @@ export function parseBitbucketContext(
         opt(env, "BUILD_URL"),
       runId,
       inputs,
+      status: CI_STATUS,
+      hosted: null,
     };
   }
 
@@ -305,5 +399,7 @@ export function parseBitbucketContext(
     buildUrl: opt(env, "DROID_BUILD_URL", "BUILD_URL", "bamboo_resultsUrl"),
     runId,
     inputs,
+    status: CI_STATUS,
+    hosted: null,
   };
 }

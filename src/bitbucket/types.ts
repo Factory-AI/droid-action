@@ -22,6 +22,11 @@ export type BitbucketPullRequest = {
    */
   baseSha: string | null;
   webUrl: string | null;
+  /**
+   * `workspace/repo` the source branch lives in, when the server says
+   * (Cloud only). It differs from the target repository for a fork.
+   */
+  sourceRepoFullName?: string | null;
 };
 
 export type BitbucketComment = {

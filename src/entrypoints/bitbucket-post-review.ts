@@ -82,7 +82,11 @@ export async function run(
     );
   }
 
-  const validatedPath = state.validatedPath ?? validatedFilePath();
+  // A hosted run passes its own copy of what the session wrote.
+  const validatedPath =
+    process.env.REVIEW_VALIDATED_PATH ||
+    state.validatedPath ||
+    validatedFilePath();
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -98,11 +102,13 @@ export async function run(
       `${parsed.skipped.length} unusable.`,
   );
 
-  // The diff artifact from prepare is exactly what the passes reviewed.
+  // The diff artifact from prepare is exactly what the passes reviewed. A
+  // hosted run passes the copy it kept where the session cannot write.
+  const diffPath = process.env.REVIEW_DIFF_PATH || state.diffPath;
   let index: Map<string, FileLineIndex> | null = null;
-  if (state.diffPath) {
+  if (diffPath) {
     try {
-      index = buildUnifiedDiffIndex(await fs.readFile(state.diffPath, "utf8"));
+      index = buildUnifiedDiffIndex(await fs.readFile(diffPath, "utf8"));
     } catch (error) {
       console.warn(
         `Could not read the diff artifact; posting without a line index: ${error instanceof Error ? error.message : String(error)}`,
