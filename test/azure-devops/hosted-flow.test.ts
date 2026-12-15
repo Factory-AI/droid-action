@@ -2093,6 +2093,28 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
   });
 
+  it("gives no pipeline retry advice when a hosted review fails", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    const errorFile = path.join(path.dirname(env.DROID_PROMPT_FILE!), "err");
+    fs.writeFileSync(errorFile, "The review session failed.\n");
+    fake.requests.length = 0;
+    await updateTracking({
+      env: {
+        ...env,
+        DROID_SUCCESS: "false",
+        DROID_ERROR_FILE: errorFile,
+        DROID_ERROR_CODE: "timeout",
+      },
+      fetch: fake.fetch,
+    });
+    const body = patches(fake)[0]!;
+    expect(body).toContain("The review timed out before it could finish.");
+    expect(body).not.toMatch(/re-run the pipeline|to retry/i);
+  });
+
   it("gives the fixed advice for a known error code, and nothing of the code's text", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);

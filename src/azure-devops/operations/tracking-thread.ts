@@ -39,7 +39,7 @@ function plural(n: number, one: string, many: string): string {
 }
 
 export function buildTrackingCommentBody(
-  options: ReviewTrackingFields,
+  options: ReviewTrackingFields & { hosted?: boolean },
 ): string {
   const lines: string[] = [DROID_TRACKING_MARKER];
   if (options.securityReviewRan) lines.push(SECURITY_BADGE);
@@ -85,7 +85,15 @@ export function buildTrackingCommentBody(
       "azure-devops",
       options.errorCode ?? undefined,
     );
-    lines.push("", `${friendly.message} ${friendly.retry}`);
+    // A hosted run has no pipeline to re-run, and droid-action does not know
+    // which events the automation listens to; the failed status names the
+    // retry.
+    lines.push(
+      "",
+      options.hosted
+        ? friendly.message
+        : `${friendly.message} ${friendly.retry}`,
+    );
   }
 
   if (options.state === "failure" && options.errorDetails) {

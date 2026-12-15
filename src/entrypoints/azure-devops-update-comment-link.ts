@@ -150,6 +150,7 @@ async function updateTrackingThread(
     errorDetails: success ? null : await errorDetails(env),
     errorCode: success ? null : (telemetry.errorCode ?? callerErrorCode(env)),
     securityReviewRan: state.securityReviewEnabled,
+    hosted: isAzureDevopsHosted(env),
     telemetry: {
       totalNumTurns: telemetry.totalNumTurns,
       totalDurationMs: telemetry.totalDurationMs,
