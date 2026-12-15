@@ -119,13 +119,22 @@ load_state() {
 # The caller may have put the token in the clone's config; the session must
 # not find it there.
 drop_credential_config() {
-  local keys key
-  # Exit status 1 means no such key.
-  keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')" ||
+  local scope keys key left
+  local pattern='^http\..*extraheader$'
+  for scope in --local --worktree; do
+    # Exit status 1 means no such key.
+    keys="$(git config "$scope" --name-only --get-regexp "$pattern")" ||
+      [ $? -eq 1 ] || return 1
+    while read -r key; do
+      [ -z "$key" ] || git config "$scope" --unset-all "$key" || return 1
+    done < <(printf '%s\n' "$keys" | sort -u)
+  done
+  # What is left in these scopes comes from a file include.path names, which
+  # is not the clone's to edit.
+  left="$(git config --show-scope --name-only --get-regexp "$pattern")" ||
     [ $? -eq 1 ] || return 1
-  while read -r key; do
-    [ -z "$key" ] || git config --local --unset-all "$key" || return 1
-  done < <(printf '%s\n' "$keys" | sort -u)
+  local included=$'(^|\n)(local|worktree)\t'
+  [[ ! $left =~ $included ]]
 }
 
 before() {
@@ -213,26 +222,30 @@ validate() {
   if [ -n "$REVIEW_MODEL" ]; then args+=(--model "$REVIEW_MODEL"); fi
   if [ -n "$REASONING_EFFORT" ]; then args+=(--reasoning-effort "$REASONING_EFFORT"); fi
   if [ -n "$DROID_SESSION_TAG_VALIDATOR" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
-  run_validator "${args[@]}" 2>&1 | tee "$PROMPTS_DIR/pass2-output.jsonl" ||
-    fail "The validator pass failed."
+  run_validator "${args[@]}" 2>&1 || fail "The validator pass failed."
 }
 
 # Runs droid with an allowlisted environment, so nothing else this part was
 # given reaches the validator's droid, which runs with the session droid's
-# settings. The environment is built in a subshell rather than passed to
-# env(1), whose arguments, the Factory key among them, any user can read.
-run_validator() (
-  local path="$PATH:/usr/local/bin" home="$HOME" api_key="$FACTORY_API_KEY"
-  local factory_env="$SESSION_FACTORY_ENV" api_base="${FACTORY_API_BASE_URL:-}"
-  local base="${REVIEW_BASE_SHA:-0000000000000000000000000000000000000000}"
-  local name
-  while read -r name; do unset -f "$name"; done < <(declare -Fx | sed 's/^declare -fx //')
-  while read -r name; do unset "$name" 2>/dev/null; done < <(compgen -e)
-  export PATH="$path" HOME="$home" FACTORY_API_KEY="$api_key" FACTORY_ENV="$factory_env" \
-    FACTORY_DROID_AUTO_UPDATE_ENABLED=false FACTORY_REVIEW_BASE_REF="$base"
-  if [ -n "$api_base" ]; then export FACTORY_API_BASE_URL="$api_base"; fi
-  exec droid "$@"
-)
+# settings.
+run_validator() {
+  # A new shell with an empty environment reads the kept values from fd 3,
+  # so no name the caller exported survives and no secret is an argument,
+  # which any user can read.
+  # shellcheck disable=SC2016 # expanded by the new shell
+  env -i "$BASH" -c '
+    for name in PATH HOME FACTORY_API_KEY FACTORY_ENV FACTORY_REVIEW_BASE_REF FACTORY_API_BASE_URL; do
+      IFS= read -r -d "" "$name" <&3 || exit 1
+      export "${name?}"
+    done
+    exec 3<&-
+    [ -n "$FACTORY_API_BASE_URL" ] || unset FACTORY_API_BASE_URL
+    export FACTORY_DROID_AUTO_UPDATE_ENABLED=false
+    exec droid "$@"
+  ' validator "$@" 3< <(printf '%s\0' "$PATH:/usr/local/bin" "$HOME" "$FACTORY_API_KEY" \
+    "$SESSION_FACTORY_ENV" "${REVIEW_BASE_SHA:-0000000000000000000000000000000000000000}" \
+    "${FACTORY_API_BASE_URL:-}")
+}
 
 after() {
   WORK_DIR="$(mktemp -d)" || exit 1

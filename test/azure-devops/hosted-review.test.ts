@@ -279,6 +279,42 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
     expect(m.run("after").calls).toBe("");
   });
 
+  it("removes a credential header from the clone's worktree config too", () => {
+    const m = machine();
+    const worktreeConfig = path.join(m.checkout, ".git/config.worktree");
+    for (const args of [
+      ["config", "extensions.worktreeConfig", "true"],
+      [
+        "config",
+        "--worktree",
+        "http.extraheader",
+        `AUTHORIZATION: Basic ${PAT}`,
+      ],
+    ])
+      spawnSync("git", ["-C", m.checkout, ...args]);
+    expect(fs.readFileSync(worktreeConfig, "utf8")).toContain(PAT);
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("headers=0");
+    expect(fs.readFileSync(worktreeConfig, "utf8")).not.toContain(PAT);
+  });
+
+  it("refuses a credential header the clone's config includes from another file", () => {
+    const m = machine();
+    const included = path.join(m.root, "included.gitconfig");
+    fs.writeFileSync(
+      included,
+      `[http]\n\textraheader = AUTHORIZATION: Basic ${PAT}\n`,
+    );
+    spawnSync("git", ["-C", m.checkout, "config", "include.path", included]);
+    const run = m.run("before");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(fs.readFileSync(m.beforeErrorFile, "utf8")).toContain(
+      "Could not remove credentials",
+    );
+  });
+
   it.each([
     ["fail-after-status", "Could not fetch the pull request head\n"],
     ["crash", "Preparing the review failed with exit status 3.\n"],
@@ -332,6 +368,10 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
     // Any user can read a process's arguments.
     expect(run.calls).toContain("droid exec");
     expect(run.calls).not.toContain("fk-123");
+    // Nothing reads a copy; the caller logs the output.
+    expect(fs.existsSync(path.join(m.prompts, "pass2-output.jsonl"))).toBe(
+      false,
+    );
   });
 
   it.each(["AZURE_DEVOPS_PAT", "SYSTEM_ACCESSTOKEN", "AZURE_DEVOPS_EXT_PAT"])(
@@ -351,6 +391,37 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
       expect(fs.readFileSync(m.validatedFile, "utf8")).toBe("stale");
     },
   );
+
+  it("keeps the allowlist whatever names the caller exported", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const clashing = Object.fromEntries(
+      [
+        "name",
+        "base",
+        "api_key",
+        "path",
+        "home",
+        "factory_env",
+        "api_base",
+      ].map((n) => [n, `caller-${n}`]),
+    );
+    const run = m.run("validate", {
+      ...clashing,
+      FACTORY_API_BASE_URL: "https://api.example.test",
+    });
+    expect(run.status).toBe(0);
+    const { PWD, SHLVL, _, ...validatorEnv } = run.validatorEnv!;
+    expect(validatorEnv).toEqual({
+      PATH: expect.any(String),
+      HOME: expect.any(String),
+      FACTORY_API_KEY: "fk-123",
+      FACTORY_ENV: "session-env",
+      FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
+      FACTORY_REVIEW_BASE_REF: BASE,
+      FACTORY_API_BASE_URL: "https://api.example.test",
+    });
+  });
 
   it("runs no validator when it cannot remove an earlier result", () => {
     const m = machine();

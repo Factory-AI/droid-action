@@ -403,6 +403,18 @@ describe("azure-devops-prepare in hosted mode", () => {
     expect(git(fx.clone, "for-each-ref", "refs/droid-review/").trim()).toBe("");
   });
 
+  it("fails with the re-queue reason when no iteration has the head", async () => {
+    const fx = createHostedRepo();
+    const newer = "c".repeat(40);
+    const fake = hostedAdo(fx, {
+      iterations: [{ id: 3, sourceRefCommit: { commitId: newer } }],
+    });
+    await expect(prepare(deps(fx, hostedEnv(fx), fake))).rejects.toThrow(
+      "re-queue the build",
+    );
+    expect(statuses(fake)).toEqual([]);
+  });
+
   it("reviews the head it was sent while lastMergeSourceCommit still names the one before", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx, {
@@ -488,6 +500,66 @@ describe("azure-devops-prepare in hosted mode", () => {
     ).rejects.toThrow(`Could not fetch pull request head ${missing}`);
     expect(waits).toBe(3);
     expect(statuses(fake)).toEqual([]);
+  });
+
+  it("keeps the token out of git's errors", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    // Long enough to be redacted.
+    const pat = "bot-pat-0123456789";
+    const header = Buffer.from(`:${pat}`).toString("base64");
+    const real = createGitRunner(fx.clone);
+    const error = await prepare({
+      ...deps(fx, hostedEnv(fx, { AZURE_DEVOPS_PAT: pat }), fake),
+      // What GIT_CURL_VERBOSE prints when the fetch fails.
+      git: (args, extra) =>
+        args[0] === "fetch"
+          ? {
+              status: 128,
+              stdout: "",
+              stderr: `> Authorization: Basic ${header}\nfatal: ${pat} refused`,
+            }
+          : real(args, extra),
+    }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain("Could not fetch pull request head");
+    expect(message).toContain("refused");
+    expect(message).not.toContain(pat);
+    expect(message).not.toContain(header);
+  });
+
+  it("refuses a DROID_BOT_LOGIN that is no identity id, even when the token's identity is unverified", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx, { DROID_BOT_LOGIN: "droid-bot" });
+    await expect(
+      prepare({
+        ...deps(fx, env, fake),
+        // An authorizedUser that disagrees leaves the posting account unverified.
+        fetch: (url, init) =>
+          url.includes("/connectionData")
+            ? Promise.resolve(
+                json({
+                  authenticatedUser: { id: BOT_ID },
+                  authorizedUser: {
+                    id: "11111111-2222-4333-8444-555555555555",
+                  },
+                }),
+              )
+            : fake.fetch(url, init),
+      }),
+    ).rejects.toThrow("DROID_BOT_LOGIN is droid-bot");
+    expect(statuses(fake)).toEqual([]);
+  });
+
+  it("writes the diff with a/ and b/ whatever prefixes the clone's config asks for", async () => {
+    const fx = createHostedRepo();
+    git(fx.clone, "config", "diff.noprefix", "true");
+    const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
+    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
+      "diff --git a/app.ts b/app.ts\n",
+    );
   });
 
   it("refuses a bot token that is not DROID_BOT_LOGIN's identity, before any status", async () => {
@@ -697,6 +769,28 @@ describe("azure-devops-post-review in hosted mode", () => {
       (r) => (r.body as any).threadContext?.filePath,
     );
     expect(bodies).toEqual(["/app.ts"]);
+  });
+
+  it("drops findings on ignored paths written as rooted paths", async () => {
+    const fx = createHostedRepo();
+    // Unlike the defaults, a pattern without **/ never matches a leading /.
+    const fake = hostedAdo(fx, {
+      config: "review_ignore_paths:\n  - dist/**\n",
+    });
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(
+      state.validatedPath!,
+      VALIDATED(fx).replace('"dist/out.js"', '"/dist/out.js"'),
+    );
+    fake.requests.length = 0;
+    const results = await postReview({ env, fetch: fake.fetch });
+    expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
+    expect(
+      posts(fake, "/threads").map(
+        (r) => (r.body as any).threadContext?.filePath,
+      ),
+    ).toEqual(["/app.ts"]);
   });
 
   it("fails when some approved findings could not be posted, which Azure Pipelines only warns about", async () => {

@@ -67,6 +67,23 @@ describe("filterDiffFiles", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    "docs/a\u2028b.md",
+    "docs/a\u2029b.md",
+    "docs/a\u2028diff --git b.md",
+  ])("reads a path with a Unicode line separator whole (%j)", (name) => {
+    const diff =
+      `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n` +
+      `--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-x\n+y\n`;
+    const seen: string[] = [];
+    const result = filterDiffFiles(diff, (p) => {
+      seen.push(p);
+      return p.endsWith(".md");
+    });
+    expect(seen).toEqual([name]);
+    expect(result).toEqual({ diff: "", reviewed: 0, ignored: 1 });
+  });
 });
 
 describe("selectIteration", () => {

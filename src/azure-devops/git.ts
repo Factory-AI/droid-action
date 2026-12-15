@@ -36,7 +36,12 @@ export function mergeBase(git: GitRunner, a: string, b: string): string {
  * Unified diff of the PR as Azure DevOps shows it: the iteration's source
  * commit against the merge base with the target.
  */
-export function diffCommits(git: GitRunner, base: string, head: string) {
+export function diffCommits(
+  git: GitRunner,
+  base: string,
+  head: string,
+  options: { fixedPrefixes?: boolean } = {},
+) {
   return run(
     git,
     [
@@ -46,6 +51,9 @@ export function diffCommits(git: GitRunner, base: string, head: string) {
       "--no-color",
       "--no-ext-diff",
       "--find-renames",
+      // The diff parsers expect a/ and b/, whatever diff.noprefix or
+      // diff.mnemonicPrefix the clone sets.
+      ...(options.fixedPrefixes ? ["--src-prefix=a/", "--dst-prefix=b/"] : []),
       base,
       head,
     ],

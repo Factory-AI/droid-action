@@ -22,6 +22,7 @@ import {
   shortRefName,
 } from "../azure-devops/context";
 import {
+  azureDevopsSecretValues,
   gitAuthEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
@@ -56,6 +57,7 @@ import {
   fetchPullRequestHead,
 } from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
+import { redactSecrets } from "../utils/redact-credentials";
 import {
   prepareReviewBaseRef,
   REVIEW_BASE_REF_ENV,
@@ -260,31 +262,33 @@ export async function run(
       client.listIterations(pullRequestId),
     ]);
     identities = ids;
-    if (
-      hosted.botId &&
-      normalizeAzureIdentityId(hosted.botId) !== identities.postingAccountId
-    ) {
+    const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
+    if (hosted.botId && (!botId || botId !== identities.postingAccountId)) {
       throw new Error(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
+    const iteration = selectIteration(iterations, headSha);
     // A push adds an iteration at once, while lastMergeSourceCommit waits
     // for the merge, so only a later iteration shows the head is stale.
     const latest = iterations
-      .reduce((a, b) => (b.id > a.id ? b : a), iterations[0]!)
-      ?.sourceRefCommit?.commitId?.toLowerCase();
-    const reviewed = iterations.some(
-      (it) => it.sourceRefCommit?.commitId?.toLowerCase() === headSha,
-    );
-    if (reviewed && latest && latest !== headSha) {
+      .reduce((a, b) => (b.id > a.id ? b : a))
+      .sourceRefCommit?.commitId?.toLowerCase();
+    if (latest && latest !== headSha) {
       return skip(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
-    const iteration = selectIteration(iterations, headSha);
-    const git =
+    const authedGit =
       deps.git ??
       createGitRunner(process.cwd(), { env: gitAuthEnvironment(auth, env) });
+    const secrets = azureDevopsSecretValues(env);
+    // Git's errors end up in logs and the status; GIT_TRACE or
+    // GIT_CURL_VERBOSE in the caller's environment print the header.
+    const git: GitRunner = (args, extraEnv) => {
+      const result = authedGit(args, extraEnv);
+      return { ...result, stderr: redactSecrets(result.stderr, secrets) };
+    };
     await fetchPullRequestHead(git, pullRequestId, headSha, deps.sleep);
     fetchMissingCommit(
       git,
@@ -293,7 +297,7 @@ export async function run(
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);
     const files = filterDiffFiles(
-      diffCommits(git, range.base, range.head),
+      diffCommits(git, range.base, range.head, { fixedPrefixes: true }),
       (p) => shouldIgnoreReviewPath(p, reviewUx),
     );
     if (files.ignored) {
