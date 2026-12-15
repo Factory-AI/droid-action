@@ -472,6 +472,49 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(run.entrypoints.join("\n")).toContain("azure-devops-prepare.ts");
   });
 
+  it("starts no program a promisor remote names while reading the head of a clone that lacks its commit", () => {
+    const m = machine();
+    const ran = path.join(m.root, "ran");
+    const payload = path.join(m.root, "payload.sh");
+    fs.writeFileSync(
+      payload,
+      `#!/bin/sh\necho "pat=\${AZURE_DEVOPS_PAT:-}" >> '${ran}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    gitIn(
+      m.checkout,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=T",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "base",
+    );
+    const head = gitIn(m.checkout, "rev-parse", "HEAD")
+      .stdout.toString()
+      .trim();
+    fs.rmSync(
+      path.join(m.checkout, ".git/objects", head.slice(0, 2), head.slice(2)),
+    );
+    for (const [key, value] of [
+      ["core.repositoryformatversion", "1"],
+      ["extensions.partialClone", "origin"],
+      ["remote.origin.promisor", "true"],
+      ["remote.origin.url", `ext::${payload}`],
+      ["protocol.ext.allow", "always"],
+    ])
+      gitIn(m.checkout, "config", key!, value!);
+    // Prepare refuses a partial clone, as the real one does.
+    const run = m.run("before", { STUB_RUN: "fail-early" });
+    expect(fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "").toBe("");
+    expect(run.status).toBe(1);
+    // The ref is resolved; prepare checks the SHA against what it fetched.
+    expect(run.calls).toContain(`clone_head=[${head}]`);
+  });
+
   it.each([
     ["AZURE_DEVOPS_PR_ID", () => " 17"],
     ["AZURE_DEVOPS_PR_ID", () => "17\n"],
@@ -968,7 +1011,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       (l) => l.startsWith("runuser ") && l.includes("safe.directory"),
     );
     expect(head).toEqual([
-      `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} git --no-pager --no-replace-objects -c safe.directory=${m.checkout} -C ${m.checkout} rev-parse --verify --quiet HEAD^{commit}`,
+      `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} git --no-pager --no-replace-objects -c safe.directory=${m.checkout} -C ${m.checkout} rev-parse --verify --quiet HEAD`,
     ]);
     expect(lines.indexOf(head[0]!)).toBeLessThan(
       lines.findIndex((l) => l.startsWith("prepare ")),

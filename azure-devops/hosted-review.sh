@@ -78,8 +78,9 @@
 # file outside it: with SESSION_USER set, before gives every file in the clone
 # to that user.
 #
-# With the token present, root runs git on the clone only to read config,
-# resolve paths or list ref names, never to read its index or objects:
+# With the token present, root runs git on the clone only to read config
+# (which can read the name of the branch HEAD points to) or resolve paths,
+# never to read its index or objects:
 #   before (this script): git config --list --includes and, with SESSION_USER
 #     set, that user's git config --global --list --includes (the token
 #     check); git config core.sparseCheckout; git rev-parse --show-toplevel,
@@ -89,9 +90,10 @@
 # A config read follows the clone's includes, and an includeIf "onbranch:"
 # there makes git read the name of the branch HEAD points to. The fetch's
 # bare repository borrows the clone's objects, but lists none of its refs.
-# Everything else that touches the clone (its HEAD for the fetch to
-# negotiate from, the pack index, the ref, the checkout) runs as
-# SESSION_USER with an empty environment. after runs no git on the clone.
+# Everything else that touches the clone (resolving the ref HEAD names, for
+# the fetch to negotiate from, without reading any object; the pack index;
+# the ref; the checkout) runs as SESSION_USER with an empty environment.
+# after runs no git on the clone.
 #
 # Trust boundary: what the hosted caller sets (the environment, root's HOME
 # and PATH directories, RUNNER_TEMP and the paths it passes) is trusted to
@@ -382,13 +384,16 @@ before() {
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" &&
     env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile --ignore-scripts) || exit 1
 
-  # The clone's HEAD, which the token's fetch negotiates from so it sends
-  # only what the clone lacks. Root reads no refs or objects in the clone, so
-  # the session user reads it, with none of this environment; the clone is
-  # not its own yet, hence safe.directory. Without it the fetch still works.
+  # The SHA the clone's HEAD names, which the token's fetch negotiates from so
+  # it sends only what the clone lacks. Only the ref is resolved: reading the
+  # commit could make git fetch it from a promisor remote the clone's config
+  # names, as this process, which has the token. prepare uses the SHA only
+  # when the fetch's bare repository has that commit. The session user
+  # resolves it, with none of this environment; the clone is not its own yet,
+  # hence safe.directory. Without it the fetch still works.
   local clone_head
   clone_head="$(as_session_user env -i PATH="$PATH" git --no-pager --no-replace-objects \
-    -c safe.directory="$clone" -C "$clone" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" ||
+    -c safe.directory="$clone" -C "$clone" rev-parse --verify --quiet HEAD 2>/dev/null)" ||
     clone_head=
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
