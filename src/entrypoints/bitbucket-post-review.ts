@@ -15,6 +15,7 @@ import { resolveBitbucketAuth } from "../bitbucket/token";
 import { postReview } from "../bitbucket/operations/post-review";
 import type { BitbucketClient } from "../bitbucket/types";
 import {
+  isBitbucketHosted,
   postResultsFilePath,
   readState,
   validatedFilePath,
@@ -127,15 +128,14 @@ export async function run(
     );
   }
 
-  const ctx = parseBitbucketContext();
+  const hosted = isBitbucketHosted();
   // A hosted run passes its own copies of what the session wrote and of
   // the diff prepare fetched, kept where the session cannot write. Any
   // other run reads the paths prepare saved.
   const validatedPath =
-    (ctx.hosted && process.env.REVIEW_VALIDATED_PATH) ||
+    (hosted && process.env.REVIEW_VALIDATED_PATH) ||
     (state.validatedPath ?? validatedFilePath());
-  const diffPath =
-    (ctx.hosted && process.env.REVIEW_DIFF_PATH) || state.diffPath;
+  const diffPath = (hosted && process.env.REVIEW_DIFF_PATH) || state.diffPath;
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -164,7 +164,7 @@ export async function run(
   }
 
   // A hosted run's settings, as prepare resolved them.
-  const config = ctx.hosted ? reviewConfigFromEnvironment() : null;
+  const config = hosted ? reviewConfigFromEnvironment() : null;
   const approved = config
     ? parsed.approved.filter((comment) => {
         const reason = droppedReason(comment, config);
@@ -175,7 +175,7 @@ export async function run(
     : parsed.approved;
 
   const client = createBitbucketClient(
-    resolvePostTarget(state, ctx),
+    resolvePostTarget(state, parseBitbucketContext()),
     resolveBitbucketAuth(),
     options,
   );

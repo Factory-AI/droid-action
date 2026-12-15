@@ -88,14 +88,31 @@ export function resolvedEnvShimPath(): string {
 }
 
 /**
- * Replaces the file whole: a step stopped mid-write leaves the previous
- * state, which may be all that records the tracking comment to close.
+ * Factory's hosted runs (bitbucket/run-review.sh sets BITBUCKET_HOSTED=true).
+ * Every other run must behave as a CI install always has.
+ */
+export function isBitbucketHosted(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.BITBUCKET_HOSTED === "true";
+}
+
+/**
+ * A hosted run replaces the file whole: a step stopped mid-write leaves the
+ * previous state, which may be all that records the tracking comment to
+ * close. A CI run writes through the path, which a pipeline may have made a
+ * symlink to a file its stages share.
  */
 export async function writeState(state: BitbucketPrepareState): Promise<void> {
   const filePath = stateFilePath();
   await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const body = JSON.stringify(state, null, 2);
+  if (!isBitbucketHosted()) {
+    await fs.writeFile(filePath, body);
+    return;
+  }
   const tmpPath = `${filePath}.${process.pid}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(state, null, 2));
+  await fs.writeFile(tmpPath, body);
   await fs.rename(tmpPath, filePath);
 }
 

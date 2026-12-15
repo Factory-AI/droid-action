@@ -7,7 +7,7 @@ import {
 } from "../helpers/legacy-review-contract";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
@@ -316,6 +316,9 @@ const ENV_KEYS = [
   "FACTORY_SKIP_FORK_STATUS",
   "REVIEW_DIFF_PATH",
   "REVIEW_CONFIG_JSON",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_KEY_0",
+  "GIT_CONFIG_VALUE_0",
   "DROID_PREPARE_ERROR_FILE",
 ];
 
@@ -739,20 +742,48 @@ describe("Bitbucket Cloud review steps", () => {
     expect(state.trackingCommentId).toBe(1000);
   });
 
-  it("saves the new tracking comment before deleting earlier ones, so a run stopped then can still close it", async () => {
+  it("deletes earlier tracking comments before it first saves state in a CI run, as before", async () => {
     const f = useCloud({
       identityUnknown: true,
       comments: [
         { id: 8, body: `${BITBUCKET_TRACKING_MARKER}\nold`, parentId: null },
       ],
     });
-    let stateDuringDelete: string | null = null;
+    const stateExistedDuringDelete: boolean[] = [];
     f.override = (req) => {
       if (req.method === "DELETE") {
-        stateDuringDelete ??= readFileSync(stateFilePath(), "utf8");
+        stateExistedDuringDelete.push(existsSync(stateFilePath()));
       }
       return undefined;
     };
+    await prepare(deps);
+    expect(stateExistedDuringDelete).toEqual([false]);
+  });
+
+  it("looks up its own account only after listing the comments in a CI run, as before", async () => {
+    const f = useCloud();
+    f.override = (req) =>
+      req.method === "GET" && req.path.includes("/pullrequests/42/comments")
+        ? json({ error: { message: "no" } }, 403)
+        : undefined;
+    await expect(prepare(deps)).rejects.toThrow();
+    expect(f.server.requests.filter((r) => r.path === "/2.0/user")).toEqual([]);
+  });
+
+  it("saves the new tracking comment before deleting earlier ones in a hosted run, so a run stopped then can still close it", async () => {
+    let stateDuringDelete: string | null = null;
+    const f = useHosted({
+      identityUnknown: true,
+      comments: [
+        { id: 8, body: `${BITBUCKET_TRACKING_MARKER}\nold`, parentId: null },
+      ],
+      override: (req) => {
+        if (req.method === "DELETE") {
+          stateDuringDelete ??= readFileSync(stateFilePath(), "utf8");
+        }
+        return undefined;
+      },
+    });
 
     await prepare(deps);
 
@@ -765,7 +796,6 @@ describe("Bitbucket Cloud review steps", () => {
     // The run stops there: the final step closes the new comment from
     // what was saved.
     await fs.writeFile(stateFilePath(), stateDuringDelete!);
-    f.override = undefined;
     process.env.DROID_SUCCESS = "false";
     await updateComment({ retryDelayMs: 0 });
     expect(reqs(f, "PUT", "/comments/1000")).toHaveLength(1);
@@ -1124,6 +1154,15 @@ describe("Bitbucket Cloud review steps", () => {
     await prepareValidator();
     await expect(postReview()).rejects.toThrow(/Pass 2 did not write/);
   });
+
+  it("reports a missing Pass 2 file before a bad CI context, as before", async () => {
+    useCloud();
+    const state = await prepare(deps);
+    await fs.writeFile(state.candidatesPath!, JSON.stringify({ comments: [] }));
+    await prepareValidator();
+    process.env.BITBUCKET_PR_ID = "not-a-number";
+    await expect(postReview()).rejects.toThrow(/Pass 2 did not write/);
+  });
   it("reads the review guidelines from the target branch into both passes", async () => {
     const f = useCloud({
       guidelines:
@@ -1271,6 +1310,8 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
     );
     expect(shim).not.toContain("bb-secret");
     expect(shim).not.toContain("GIT_CONFIG");
+    // Only a hosted run's run-review.sh reads these.
+    expect(shim).not.toContain("DROID_PR_SOURCE_");
   });
 
   it("runs the full flow from CHANGE_URL with DC anchors and versioned updates", async () => {
@@ -1863,6 +1904,50 @@ describe("Bitbucket hosted review steps", () => {
       [],
     );
   });
+
+  it.each([
+    ["keeps", "a CI run", false],
+    ["drops", "a hosted run", true],
+  ] as const)(
+    "%s git configuration in the environment of %s's model probe",
+    async (_, __, hosted) => {
+      if (hosted) useHosted();
+      else useCloud();
+      // A stand-in droid that records the git configuration it was given.
+      const bin = path.join(tmp, "bin");
+      const log = path.join(tmp, "droid-env.log");
+      await fs.mkdir(bin);
+      await fs.writeFile(
+        path.join(bin, "droid"),
+        `#!/bin/sh\n{ echo probe; env | grep '^GIT_CONFIG_'; } >> '${log}'\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      Object.assign(process.env, {
+        REVIEW_MODEL: "openai-latest-premium",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "http.extraheader",
+        GIT_CONFIG_VALUE_0: "Authorization: Bearer x",
+      });
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+      try {
+        await prepare({ setupSettings: async () => {}, retryDelayMs: 0 });
+      } finally {
+        process.env.PATH = savedPath;
+      }
+      const lines = (await fs.readFile(log, "utf8")).trim().split("\n");
+      expect(lines[0]).toBe("probe");
+      expect(lines.slice(1).sort()).toEqual(
+        hosted
+          ? []
+          : [
+              "GIT_CONFIG_COUNT=1",
+              "GIT_CONFIG_KEY_0=http.extraheader",
+              "GIT_CONFIG_VALUE_0=Authorization: Bearer x",
+            ],
+      );
+    },
+  );
 
   it("posts no build status on a fork with FACTORY_SKIP_FORK_STATUS, but still comments", async () => {
     const f = useHosted({

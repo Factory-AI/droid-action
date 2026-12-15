@@ -18,7 +18,6 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import {
   BitbucketContextError,
-  isBitbucketHosted,
   parseBitbucketContext,
   type BuildStatusIdentity,
   type ParsedBitbucketContext,
@@ -61,6 +60,7 @@ import {
 } from "../bitbucket/prompts";
 import {
   candidatesFilePath,
+  isBitbucketHosted,
   promptFilePath,
   promptsDir,
   resolvedEnvShimPath,
@@ -278,7 +278,9 @@ function defaultDowngrade(model: string | undefined): string | undefined {
     const result = spawnSync("droid", ["exec", "--model", m, "--list-tools"], {
       encoding: "utf8",
       timeout: 60_000,
-      env: withoutBitbucketCredentials(process.env),
+      env: withoutBitbucketCredentials(process.env, {
+        dropGitConfig: isBitbucketHosted(),
+      }),
     });
     return `${result.stdout ?? ""}${result.stderr ?? ""}`;
   });
@@ -438,10 +440,8 @@ export async function run(
     securityReviewRan: securityReviewEnabled,
   });
 
-  const [comments, currentUserId] = await Promise.all([
-    client.listComments(),
-    botAccountId(client, ctx),
-  ]);
+  const comments = await client.listComments();
+  const currentUserId = await botAccountId(client, ctx);
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
   let postingAccountId = currentUserId;
@@ -456,12 +456,18 @@ export async function run(
     postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
   }
+  // A hosted run saves the new comment before the cleanup, so a run stopped
+  // during it can still close the comment; a CI run keeps its old order.
+  const cleanUp = created && !currentUserId ? created : null;
+  if (cleanUp && !hosted) {
+    await deleteStaleTrackingComments(client, comments, cleanUp);
+  }
   // Recorded right away so the final step can report a failure that
-  // happens anywhere after this point, including the cleanup below.
+  // happens anywhere after this point.
   base.trackingCommentId = trackingCommentId;
   await writeState({ ...base, reason: "prepare-incomplete" });
-  if (created && !currentUserId) {
-    await deleteStaleTrackingComments(client, comments, created);
+  if (cleanUp && hosted) {
+    await deleteStaleTrackingComments(client, comments, cleanUp);
   }
 
   if (base.buildStatus) {
@@ -532,11 +538,11 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
-    DROID_PR_SOURCE_BRANCH: pr.sourceBranch,
-    DROID_PR_SOURCE_REPO: pr.sourceRepoFullName ?? ctx.repoFullName,
-    // The settings the post step applies to the findings.
+    // What run-review.sh fetches and the settings the post step applies.
     ...(hostedConfig
       ? {
+          DROID_PR_SOURCE_BRANCH: pr.sourceBranch,
+          DROID_PR_SOURCE_REPO: pr.sourceRepoFullName ?? ctx.repoFullName,
           REVIEW_CONFIG_JSON:
             reviewConfigEnvironment(hostedConfig).REVIEW_CONFIG_JSON,
         }

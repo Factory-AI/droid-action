@@ -1,6 +1,10 @@
 import type { BitbucketVariant } from "./types";
 import { BITBUCKET_CLOUD_API_URL } from "./api/cloud";
-import { BUILD_STATUS_KEY, BUILD_STATUS_NAME } from "./state";
+import {
+  BUILD_STATUS_KEY,
+  BUILD_STATUS_NAME,
+  isBitbucketHosted,
+} from "./state";
 
 /**
  * Resolves which pull request to review from the CI environment. Bitbucket
@@ -232,10 +236,6 @@ function jenkinsChangeId(env: Env, variant: BitbucketVariant): number | null {
     return null;
   }
   return parsePrId(changeId, "CHANGE_ID");
-}
-
-export function isBitbucketHosted(env: Env = process.env): boolean {
-  return env.BITBUCKET_HOSTED === "true";
 }
 
 function requiredHosted(env: Env, name: string, pattern?: RegExp): string {

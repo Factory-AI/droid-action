@@ -96,7 +96,7 @@ describe("withoutBitbucketCredentials", () => {
     expect(env.DROID_BITBUCKET_TOKEN).toBe("a");
   });
 
-  it("drops git configuration from the environment, which can carry an auth header", () => {
+  it("drops git configuration from the environment only when asked, as it can carry an auth header", () => {
     const env = {
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "http.extraheader",
@@ -105,7 +105,8 @@ describe("withoutBitbucketCredentials", () => {
       GIT_CONFIG_NOSYSTEM: "1",
       PATH: "/usr/bin",
     };
-    expect(withoutBitbucketCredentials(env)).toEqual({
+    expect(withoutBitbucketCredentials(env)).toEqual(env);
+    expect(withoutBitbucketCredentials(env, { dropGitConfig: true })).toEqual({
       GIT_CONFIG_NOSYSTEM: "1",
       PATH: "/usr/bin",
     });
