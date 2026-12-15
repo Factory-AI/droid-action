@@ -276,8 +276,9 @@ through `azure-devops/run-review.sh`, in three parts around a review session
 that the caller runs: `before` (prepare the review and check out the pull
 request head), `validate` (run the validator pass) and `after` (post the
 review and close it). The header comment of `azure-devops/hosted-review.sh`
-documents the variables each part needs and the files they write. Notable
-differences from the pipeline:
+documents the variables each part needs, the files they write, and how the
+caller must set up the clone and the environment. Notable differences from the
+pipeline:
 
 - The script sets `AZURE_DEVOPS_HOSTED=true`. In that mode the entrypoints
   read `AZURE_DEVOPS_ORG_URL` (https only), `AZURE_DEVOPS_PROJECT_ID`,
@@ -296,9 +297,14 @@ differences from the pipeline:
   repository by SHA, then through `refs/pull/<id>/merge`, in up to four
   attempts. The token travels in an HTTP header that only that git process
   sees, in a repository of its own, never in the clone's config.
-- `validate` must not be given the Azure DevOps token, and fails when it is.
+- `validate` must not be given the Azure DevOps token, or a git
+  `http.*.extraheader` through `GIT_CONFIG_*` or `GIT_CONFIG_PARAMETERS`, and
+  fails when it is.
 - A run started from a review comment (`DROID_TRIGGER_COMMENT_ID`) reviews
-  drafts and runs even when automatic review is turned off.
+  drafts and runs even when `AUTOMATIC_REVIEW` is false. For other runs,
+  `AUTOMATIC_REVIEW` passed to `before` (default true) decides: the file's
+  `review_auto_triggers` is not read, and its `automatic_review` only sets the
+  default for `automatic_security_review`.
 - `DROID_BOT_LOGIN`, when set, must be the identity the token acts as, or
   `before` fails. `ALLOWED_BOTS` is not read.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
@@ -306,7 +312,10 @@ differences from the pipeline:
 - `before` exits 78 when there is nothing to review, including a head the
   pull request has moved on from; skip the session then. After any other
   failure, still run `after`: it sets the status to failed once `before` has
-  set it to pending. `after` exits non-zero when the review failed.
+  set it to pending. `after` exits non-zero when it closes a failed review or
+  cannot update the tracking thread or the status. When `before` failed before
+  setting a status, `after` has nothing to close and exits 0, so take that
+  run's outcome from `before`'s exit status.
 - A failed review's tracking comment states the cause but not how to re-run
   the review. There is no debug artifact.
 - The session's Factory profile (`SESSION_FACTORY_DIR`), including any droid
