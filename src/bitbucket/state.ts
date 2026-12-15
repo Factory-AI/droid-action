@@ -89,10 +89,16 @@ export function resolvedEnvShimPath(): string {
   );
 }
 
+/**
+ * Replaces the file whole: a step stopped mid-write leaves the previous
+ * state, which may be all that records the tracking comment to close.
+ */
 export async function writeState(state: BitbucketPrepareState): Promise<void> {
   const filePath = stateFilePath();
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  await fs.writeFile(tmpPath, JSON.stringify(state, null, 2));
+  await fs.rename(tmpPath, filePath);
 }
 
 /** Null when the file is missing or unreadable. */

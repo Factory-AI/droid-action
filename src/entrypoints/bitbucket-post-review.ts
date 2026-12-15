@@ -28,7 +28,10 @@ import {
   type ValidatedReviewComment,
 } from "../core/review/validated/parse";
 import { parseBitbucketContext } from "../bitbucket/context";
-import { normalizeFinding } from "../core/review/validated/finding";
+import {
+  normalizeFinding,
+  SECURITY_SEVERITY_RANK,
+} from "../core/review/validated/finding";
 import {
   reviewConfigFromEnvironment,
   shouldIgnoreReviewPath,
@@ -65,8 +68,6 @@ async function headChangedReason(
   return `reviewed at commit ${reviewedSha.slice(0, 12)}; the pull request has changed since`;
 }
 
-const SECURITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
-
 /** Why `config` keeps an approved comment from being posted, if it does. */
 function droppedReason(
   comment: ValidatedReviewComment,
@@ -88,8 +89,8 @@ function droppedReason(
   if (
     finding.security &&
     finding.securitySeverity &&
-    SECURITY_RANK[finding.securitySeverity] >
-      SECURITY_RANK[config.security_severity_threshold]
+    SECURITY_SEVERITY_RANK[finding.securitySeverity] >
+      SECURITY_SEVERITY_RANK[config.security_severity_threshold]
   ) {
     return `security severity ${finding.securitySeverity} is below security_severity_threshold ${config.security_severity_threshold}`;
   }

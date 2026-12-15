@@ -70,6 +70,7 @@ import type {
   BitbucketBuildStatus,
   BitbucketClient,
   BitbucketComment,
+  BitbucketDiff,
   BitbucketPullRequest,
 } from "../bitbucket/types";
 import { resolveReviewConfig } from "../utils/review-depth";
@@ -87,15 +88,6 @@ export class MissingFactoryApiKeyError extends Error {
       "Missing FACTORY_API_KEY. Add your Factory API key as a secured CI variable named FACTORY_API_KEY.",
     );
     this.name = "MissingFactoryApiKeyError";
-  }
-}
-
-export class HeadMovedError extends Error {
-  constructor(from: string, to: string) {
-    super(
-      `The pull request moved on from ${from} to ${to} while the review was being prepared; a newer run reviews it.`,
-    );
-    this.name = "HeadMovedError";
   }
 }
 
@@ -221,7 +213,7 @@ export async function reportBuildStatus(
   state: BitbucketBuildStatus["state"],
   description: string,
   sourceBranch: string | null,
-  hosted = false,
+  hosted: boolean,
 ): Promise<void> {
   if (!sha || !url) {
     console.warn(
@@ -422,6 +414,21 @@ export async function run(
     );
   }
 
+  // The diff endpoint serves the pull request's head at the time of the
+  // request, which the checkout of the event's head must match. Checked
+  // before the tracking comment and status, so a moved head is skipped.
+  let hostedDiff: BitbucketDiff | undefined;
+  if (hosted) {
+    hostedDiff = await client.getDiff();
+    const now = (await client.getPullRequest()).headSha;
+    if (now && !hosted.headSha.startsWith(now)) {
+      return skip(
+        "head-moved",
+        `Pull request #${pr.id} moved on from ${hosted.headSha} to ${now} while its diff was fetched; a newer run reviews it.`,
+      );
+    }
+  }
+
   const securityReviewEnabled = base.securityReviewEnabled;
   const runningBody = buildTrackingCommentBody({
     state: "running",
@@ -477,15 +484,8 @@ export async function run(
     ignorePath: hostedConfig
       ? (filePath) => shouldIgnoreReviewPath(filePath, hostedConfig)
       : undefined,
+    diff: hostedDiff,
   });
-  // The diff endpoint serves the pull request's head at the time of the
-  // request, which the checkout of the event's head must match.
-  if (hosted) {
-    const now = (await client.getPullRequest()).headSha;
-    if (now && !hosted.headSha.startsWith(now)) {
-      throw new HeadMovedError(hosted.headSha, now);
-    }
-  }
   if (artifacts.diffTruncated) {
     console.warn(
       "WARNING: Bitbucket truncated the pull request diff (server diff size limit); the review covers only part of the changes.",
@@ -609,8 +609,7 @@ export async function writePrepareError(error: unknown): Promise<void> {
   const message =
     error instanceof ReviewConfigError ||
     error instanceof BitbucketContextError ||
-    error instanceof MissingFactoryApiKeyError ||
-    error instanceof HeadMovedError
+    error instanceof MissingFactoryApiKeyError
       ? error.message
       : "Preparing the review failed; see the run's log.";
   await fs.writeFile(file, message + "\n").catch(() => {});

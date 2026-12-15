@@ -33,9 +33,12 @@
 # variables the caller sets (an http.extraheader), never with credentials in
 # the clone's config or remote URL. before also needs FACTORY_API_KEY and
 # SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
-# `@droid review` comment run), DROID_BOT_LOGIN and the review settings
-# (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH, REVIEW_MODEL,
-# REASONING_EFFORT). before and after read FACTORY_SKIP_FORK_STATUS and
+# `@droid review` comment run), DROID_BOT_LOGIN, REVIEW_MODEL,
+# REASONING_EFFORT and the review settings: each .factory/review.yaml key in
+# upper case (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH,
+# REVIEW_DRAFTS, REVIEW_IGNORE_PATHS, REVIEW_SEVERITY_THRESHOLD,
+# SECURITY_SEVERITY_THRESHOLD and the rest), which overrides the file when
+# set. before and after read FACTORY_SKIP_FORK_STATUS and
 # REVIEW_JOB_URL, the link shown with the review, which after can change (to
 # link the session, say). validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and runs the droid on its PATH with
@@ -203,7 +206,7 @@ close_stopped_before() {
     PENDING_STATE="$BEFORE_DIR/prepare-state.json"
     RECOVERY_DIR="$BEFORE_DIR"
     local error
-    error="$(head -c 2000 "$BEFORE_DIR/error" 2>/dev/null)"
+    error="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
     fail "${error:-Droid was stopped while preparing the review; nothing was posted.}"
   fi
   rm -rf "$BEFORE_DIR"

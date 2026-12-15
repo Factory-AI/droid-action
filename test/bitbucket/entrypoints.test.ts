@@ -10,7 +10,6 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import {
-  HeadMovedError,
   run as prepare,
   writePrepareError,
 } from "../../src/entrypoints/bitbucket-prepare";
@@ -1774,7 +1773,7 @@ describe("Bitbucket hosted review steps", () => {
     ]);
   });
 
-  it("refuses a pull request that moved on while its diff was fetched", async () => {
+  it("skips a pull request that moved on while its diff was fetched, before any status or comment", async () => {
     let diffServed = false;
     const f = useHosted({
       override: (req) => {
@@ -1800,17 +1799,14 @@ describe("Bitbucket hosted review steps", () => {
         return undefined;
       },
     });
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const error = await prepare(deps).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(HeadMovedError);
-      expect((error as Error).message).toContain(
-        `moved on from ${FULL_SHA} to fedcba987654`,
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: false,
+      reason: "head-moved",
+      trackingCommentId: null,
+    });
     expect(reqs(f, "GET", "/pullrequests/42/diff")).toHaveLength(1);
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(0);
     await expect(
       fs.readFile(path.join(tmp, "droid-prompt.txt")),
     ).rejects.toThrow();
@@ -1844,6 +1840,22 @@ describe("Bitbucket hosted review steps", () => {
     await expect(updateComment({ retryDelayMs: 0 })).rejects.toThrow(
       "Bitbucket API 500",
     );
+  });
+
+  it("still prepares the review when its INPROGRESS status cannot be posted", async () => {
+    const f = useHosted({
+      override: (req) =>
+        req.path.endsWith("/statuses/build")
+          ? json({ error: { message: "down" } }, 500)
+          : undefined,
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(reqs(f, "POST", "/statuses/build").length).toBeGreaterThan(0);
   });
 
   it("keeps a CI run's build status best-effort, with no refname", async () => {
@@ -1935,6 +1947,46 @@ describe("Bitbucket hosted review steps", () => {
     ).toEqual([expect.stringContaining("c is unused")]);
   });
 
+  it("posts security findings at security_severity_threshold, and counts only what it posts", async () => {
+    const f = useHosted({ reviewYaml: "security_severity_threshold: high\n" });
+    await prepare(deps);
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
+      shim,
+    )![1]!;
+    const security = (severity: string) => ({
+      status: "approved",
+      comment: {
+        path: "src/app.ts",
+        line: 3,
+        side: "RIGHT",
+        title: `Token leak rated ${severity}`,
+        body: `Token leak rated ${severity}`,
+        severity: "P1",
+        security: true,
+        security_severity: severity,
+      },
+    });
+    await writeValidated([security("high"), security("medium")]);
+    process.env.REVIEW_VALIDATED_PATH = path.join(tmp, "review_validated.json");
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await postReview({ retryDelayMs: 0 });
+    } finally {
+      log.mockRestore();
+    }
+    const posted = reqs(f, "POST", "/pullrequests/42/comments").map(
+      (r) => r.body.content.raw as string,
+    );
+    expect(
+      posted.filter((b) => !b.includes(BITBUCKET_TRACKING_MARKER)),
+    ).toEqual([expect.stringContaining("Token leak rated high")]);
+    const results = JSON.parse(
+      await fs.readFile(path.join(tmp, "review_post_results.json"), "utf8"),
+    );
+    expect(results.approved).toBe(1);
+  });
+
   it.each([
     ["an automatic run", {}],
     ["a comment run", { DROID_TRIGGER_COMMENT_ID: "555" }],
@@ -1988,10 +2040,6 @@ describe("writePrepareError", () => {
     process.env.DROID_PREPARE_ERROR_FILE = file;
     for (const [error, expected] of [
       [new ReviewConfigError("bad"), "Invalid .factory/review.yaml: bad\n"],
-      [
-        new HeadMovedError("a", "b"),
-        "The pull request moved on from a to b while the review was being prepared; a newer run reviews it.\n",
-      ],
       [
         new Error('Bitbucket API 500: {"token":"x"}'),
         "Preparing the review failed; see the run's log.\n",

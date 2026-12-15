@@ -14,6 +14,7 @@ import { isOwnComment } from "../operations/tracking-comment";
 import type {
   BitbucketClient,
   BitbucketComment,
+  BitbucketDiff,
   BitbucketPullRequest,
 } from "../types";
 
@@ -23,6 +24,25 @@ export type BitbucketReviewArtifacts = ReviewArtifactPaths & {
 
 export function buildDescriptionContent(pr: BitbucketPullRequest): string {
   return `Title: ${pr.title}\n\n${pr.description}\n`;
+}
+
+/**
+ * The path a `diff --git` line names. Both halves name the same path unless
+ * the file was renamed, and that path may itself contain " b/".
+ */
+function headerPath(line: string): string | null {
+  const value = line.slice("diff --git ".length);
+  const half = (value.length - 1) / 2;
+  if (
+    Number.isInteger(half) &&
+    value.startsWith("a/") &&
+    value.slice(half, half + 3) === " b/" &&
+    value.slice(2, half) === value.slice(half + 3)
+  ) {
+    return value.slice(2, half);
+  }
+  const paths = pathsFromDiffHeader(line);
+  return paths.newPath ?? paths.oldPath;
 }
 
 /** `diff` without the files `ignored` matches, and the paths it dropped. */
@@ -35,10 +55,10 @@ export function withoutIgnoredFiles(
     const headers = block.split("\n@@", 1)[0]!;
     const oldHeader = /^--- (.+)$/m.exec(headers)?.[1];
     const newHeader = /^\+\+\+ (.+)$/m.exec(headers)?.[1];
-    const paths = pathsFromDiffHeader(headers.split("\n", 1)[0]!);
     const filePath =
-      (newHeader ? normalizePatchPath(newHeader) : paths.newPath) ??
-      (oldHeader ? normalizePatchPath(oldHeader) : paths.oldPath);
+      (newHeader ? normalizePatchPath(newHeader) : null) ??
+      (oldHeader ? normalizePatchPath(oldHeader) : null) ??
+      headerPath(headers.split("\n", 1)[0]!);
     if (!filePath || !ignored(filePath)) return true;
     skipped.push(filePath);
     return false;
@@ -54,9 +74,11 @@ export async function computeReviewArtifacts(opts: {
   outDir: string;
   /** Files to leave out of the diff the review sees. */
   ignorePath?: (filePath: string) => boolean;
+  /** A diff already fetched; fetched here when absent. */
+  diff?: BitbucketDiff;
 }): Promise<BitbucketReviewArtifacts> {
   const { client, pr, comments, postingAccountId, outDir, ignorePath } = opts;
-  const diff = await client.getDiff();
+  const diff = opts.diff ?? (await client.getDiff());
   let text = diff.text;
   if (ignorePath) {
     const filtered = withoutIgnoredFiles(text, ignorePath);

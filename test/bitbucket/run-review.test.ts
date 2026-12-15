@@ -484,6 +484,19 @@ describe("bitbucket/run-review.sh before", () => {
     expect(m.run("after").entrypoints).toEqual([]);
   });
 
+  it("closes a stopped before's review with the reason before saved first", () => {
+    const m = machine();
+    m.run("before", { STUB_RUN: "crash", STUB_FINALIZE_ERROR: "1" });
+    // As if before was stopped between its two copies of the reason.
+    fs.rmSync(path.join(m.beforeDir, "error"));
+    const closed = m.run("after");
+    expect(closed.calls).toContain(
+      "finalize success=false state=" +
+        `${m.beforeDir}/prepare-state.json key=factory-droid-review ` +
+        "error=Invalid .factory/review.yaml: file exceeds 64 KiB",
+    );
+  });
+
   it("removes the clone's credential header before prepare fetches anything", () => {
     const m = machine();
     git(
