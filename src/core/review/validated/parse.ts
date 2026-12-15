@@ -1,5 +1,5 @@
 /**
- * Parser for the `review_validated.json` that Pass 2 writes.
+ * Parser for the final `review_validated.json` artifact.
  *
  * This is the trust boundary between the model and the platform API on
  * every platform that posts from CI: the file comes from a model, so only
@@ -91,7 +91,10 @@ export function validatedAnchorLine(
     : comment.line;
 }
 
-export function parseValidatedReview(raw: string): ParsedValidatedReview {
+export function parseValidatedReview(
+  raw: string,
+  singlePass?: { headSha: string },
+): ParsedValidatedReview {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -121,17 +124,38 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
   let rejectedCount = 0;
 
   const meta = asRecord(root.meta);
+  const summary = asRecord(root.reviewSummary);
   const shas = new Set<string>();
   const metaSha = meta ? asCommitSha(meta.headSha) : null;
+  // Legacy artifacts may omit provenance or skip malformed rows. A single
+  // review must not turn partial model output into a clean check.
+  if (singlePass) {
+    if (!metaSha || metaSha !== singlePass.headSha)
+      throw new InvalidValidatedReviewError(
+        "missing or mismatched review head",
+      );
+    if (root.version !== 1 || !asNonEmptyString(summary?.body))
+      throw new InvalidValidatedReviewError(
+        "expected version 1 and a review summary",
+      );
+  }
   if (metaSha) shas.add(metaSha.toLowerCase());
 
   results.forEach((entry, index) => {
     const skip = (reason: string, p: string | null = null): void => {
+      if (singlePass)
+        throw new InvalidValidatedReviewError(`result ${index}: ${reason}`);
       skipped.push({ index, path: p, reason });
     };
 
     const record = asRecord(entry);
     if (!record) return skip("entry is not an object");
+    if (
+      singlePass &&
+      record.status !== "approved" &&
+      record.status !== "rejected"
+    )
+      return skip("expected approved or rejected");
 
     if (record.status === "fixed") {
       const candidate = asRecord(record.candidate) ?? asRecord(record.comment);
@@ -144,7 +168,13 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
       else skip("fixed entry requires a finding id and verification evidence");
       return;
     }
-    if (record.status !== "approved") {
+    const belowThreshold =
+      singlePass &&
+      asRecord(record.status === "approved" ? record.comment : record.candidate)
+        ?.severity === "P3";
+    if (record.status !== "approved" || belowThreshold) {
+      if (singlePass && !belowThreshold && !asNonEmptyString(record.reason))
+        return skip("rejection requires a reason");
       // Anything not explicitly approved never reaches the PR/MR; an unknown
       // status counts the same as rejected.
       rejectedCount += 1;
@@ -155,7 +185,9 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
         ...(candidate && asNonEmptyString(candidate.title)
           ? { title: asNonEmptyString(candidate.title)! }
           : {}),
-        reason: asNonEmptyString(record.reason) ?? "Not approved by validation",
+        reason: belowThreshold
+          ? "below threshold"
+          : (asNonEmptyString(record.reason) ?? "Not approved by validation"),
       });
       return;
     }
@@ -163,6 +195,22 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
 
     const comment = asRecord(record.comment);
     if (!comment) return skip("approved entry has no `comment` object");
+    if (singlePass) {
+      if (
+        !asNonEmptyString(comment.id) ||
+        !asNonEmptyString(comment.title) ||
+        !asNonEmptyString(comment.verification) ||
+        typeof comment.severity !== "string"
+      )
+        return skip(
+          "approved finding requires id, title, verification and severity",
+        );
+      if (
+        comment.commit_id !== undefined &&
+        comment.commit_id !== singlePass.headSha
+      )
+        return skip("mismatched comment head");
+    }
 
     const filePath = asNonEmptyString(comment.path);
     const body = asNonEmptyString(comment.body);
@@ -221,10 +269,24 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
     });
   });
 
-  const summary = asRecord(root.reviewSummary);
+  if (
+    singlePass &&
+    root.findingResolutions !== undefined &&
+    !Array.isArray(root.findingResolutions)
+  )
+    throw new InvalidValidatedReviewError(
+      "findingResolutions must be an array",
+    );
   if (Array.isArray(root.findingResolutions)) {
     for (const rawResolution of root.findingResolutions) {
       const resolution = asRecord(rawResolution);
+      if (
+        singlePass &&
+        (!asNonEmptyString(resolution?.id) ||
+          !asNonEmptyString(resolution?.evidence) ||
+          (resolution?.status !== "fixed" && resolution?.status !== "open"))
+      )
+        throw new InvalidValidatedReviewError("invalid finding resolution");
       if (!resolution || resolution.status !== "fixed") continue;
       const id = asNonEmptyString(resolution.id);
       const evidence = asNonEmptyString(resolution.evidence);
