@@ -297,25 +297,26 @@ pipeline:
   repository by SHA, then through `refs/pull/<id>/merge`, in up to four
   attempts. The token travels in an HTTP header that only that git process
   sees, in a repository of its own, never in the clone's config.
-- `validate` must not be given the Azure DevOps token, or a git
-  `http.*.extraheader` through `GIT_CONFIG_*` or `GIT_CONFIG_PARAMETERS`, and
-  fails when it is.
+- `validate` must not be given the Azure DevOps token, or a git `extraheader`
+  setting through `GIT_CONFIG_*` or `GIT_CONFIG_PARAMETERS`, and fails when it
+  is.
 - A run started from a review comment (`DROID_TRIGGER_COMMENT_ID`) reviews
   drafts and runs even when `AUTOMATIC_REVIEW` is false. For other runs,
   `AUTOMATIC_REVIEW` passed to `before` (default true) decides: the file's
-  `review_auto_triggers` is not read, and its `automatic_review` only sets the
-  default for `automatic_security_review`.
+  `review_auto_triggers` is validated but not applied, and its
+  `automatic_review` only sets the default for `automatic_security_review`.
 - `DROID_BOT_LOGIN`, when set, must be the identity the token acts as, or
   `before` fails. `ALLOWED_BOTS` is not read.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
   `Droid Review`) to pending; `after` sets it to succeeded or failed.
 - `before` exits 78 when there is nothing to review, including a head the
   pull request has moved on from; skip the session then. After any other
-  failure, still run `after`: it sets the status to failed once `before` has
-  set it to pending. `after` exits non-zero when it closes a failed review or
-  cannot update the tracking thread or the status. When `before` failed before
-  setting a status, `after` has nothing to close and exits 0, so take that
-  run's outcome from `before`'s exit status.
+  failure, still run `after`: once `before` has saved the status name, `after`
+  sets that status to failed, even if the pending request failed. `after`
+  exits non-zero when it closes a failed review or cannot update the tracking
+  thread or the status. When `before` failed before saving a status, `after`
+  has nothing to close and exits 0, so take that run's outcome from `before`'s
+  exit status.
 - A failed review's tracking comment states the cause but not how to re-run
   the review. There is no debug artifact.
 - The session's Factory profile (`SESSION_FACTORY_DIR`), including any droid
