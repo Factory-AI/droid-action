@@ -234,7 +234,7 @@ function jenkinsChangeId(env: Env, variant: BitbucketVariant): number | null {
   return parsePrId(changeId, "CHANGE_ID");
 }
 
-export function isBitbucketHosted(env: Env = process.env): boolean {
+function isBitbucketHosted(env: Env = process.env): boolean {
   return env.BITBUCKET_HOSTED === "true";
 }
 
@@ -263,7 +263,11 @@ function parseHostedContext(env: Env): BitbucketCloudContext {
   const workspace = requiredHosted(env, "BITBUCKET_WORKSPACE");
   const repoSlug = requiredHosted(env, "BITBUCKET_REPO_SLUG");
   const prId = Number(requiredHosted(env, "BITBUCKET_PR_ID", /^[1-9]\d*$/));
-  const headSha = requiredHosted(env, "BITBUCKET_COMMIT", /^[0-9a-f]{40}$/i);
+  const headSha = requiredHosted(
+    env,
+    "BITBUCKET_COMMIT",
+    /^[0-9a-f]{40}$/i,
+  ).toLowerCase();
   const key = requiredHosted(env, "REVIEW_STATUS_KEY");
   if (key === BUILD_STATUS_KEY) {
     throw new BitbucketContextError(

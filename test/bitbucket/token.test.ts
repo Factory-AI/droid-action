@@ -96,6 +96,21 @@ describe("withoutBitbucketCredentials", () => {
     expect(env.DROID_BITBUCKET_TOKEN).toBe("a");
   });
 
+  it("drops git configuration from the environment, which can carry an auth header", () => {
+    const env = {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.extraheader",
+      GIT_CONFIG_VALUE_0: "Authorization: Bearer hosted-secret",
+      GIT_CONFIG_PARAMETERS: "'http.extraheader'='Authorization: Bearer x'",
+      GIT_CONFIG_NOSYSTEM: "1",
+      PATH: "/usr/bin",
+    };
+    expect(withoutBitbucketCredentials(env)).toEqual({
+      GIT_CONFIG_NOSYSTEM: "1",
+      PATH: "/usr/bin",
+    });
+  });
+
   it("also drops CI aliases that hold the same secret, such as Bamboo's", () => {
     const env = {
       DROID_BITBUCKET_TOKEN: "bb-secret",

@@ -567,6 +567,16 @@ describe("bitbucket/run-review.sh after", () => {
     expect(r.calls).not.toContain("post token");
   });
 
+  it("closes the review instead of posting when the caller sets VALIDATE_ERROR_CODE", () => {
+    const m = machine();
+    m.run("before");
+    m.run("validate");
+    const r = m.run("after", { VALIDATE_ERROR_CODE: "oom" });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual(["bitbucket-update-comment-link.ts"]);
+    expect(r.calls).toContain("finalize success=false");
+  });
+
   it("only closes a review it already posted when run again", () => {
     const m = machine();
     m.run("before");

@@ -354,6 +354,15 @@ describe("parseBitbucketContext: hosted runs", () => {
     });
   });
 
+  it("lowercases an uppercase BITBUCKET_COMMIT, as Bitbucket reports heads", () => {
+    const ctx = parseBitbucketContext({
+      ...HOSTED_ENV,
+      BITBUCKET_COMMIT: "AB".repeat(20),
+    });
+    expect(ctx.commitSha).toBe("ab".repeat(20));
+    expect(ctx.hosted?.headSha).toBe("ab".repeat(20));
+  });
+
   it.each([
     "BITBUCKET_WORKSPACE",
     "BITBUCKET_REPO_SLUG",

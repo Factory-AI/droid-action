@@ -387,7 +387,7 @@ after() {
     fail "${SESSION_ERROR_MESSAGE:-The review session failed.}"
   fi
   [ -n "${VALIDATE_RESULT:-}" ] || fail "VALIDATE_RESULT is required to post the review."
-  if [ "$VALIDATE_RESULT" != succeeded ]; then
+  if [ "$VALIDATE_RESULT" != succeeded ] || [ -n "${VALIDATE_ERROR_CODE:-}" ]; then
     local error
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
     fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
