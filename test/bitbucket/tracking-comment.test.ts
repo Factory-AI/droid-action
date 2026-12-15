@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
 import {
   BITBUCKET_TRACKING_MARKER,
   buildTrackingCommentBody,
@@ -135,6 +137,63 @@ describe("failure explanation in a hosted run", () => {
     expect(hostedFailure()).toContain(
       "An unexpected error stopped the review. Check the job details, then comment `@droid review` to retry.",
     );
+  });
+
+  const UNEXPECTED =
+    "An unexpected error stopped the review. Check the job details, then comment `@droid review` to retry.";
+
+  it("does not read a fork-named branch in a checkout error as missing fork credentials", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      hosted: true,
+      errorDetails:
+        "Branch fork-fix of alice-fork/web-app did not reach 0123456789abcdef0123456789abcdef01234567 within 60s.",
+    });
+    expect(body).toContain(UNEXPECTED);
+    expect(body).not.toContain("fork workflow");
+    expect(body).toContain("Branch fork-fix of alice-fork/web-app");
+  });
+
+  // Each variable is filled with text every prose pattern matches, so a
+  // message that brought text sniffing back would get other guidance.
+  const SCRIPT = fs.readFileSync(
+    path.join(import.meta.dir, "../../bitbucket/run-review.sh"),
+    "utf8",
+  );
+  const MATCHES_EVERY_PATTERN =
+    "fork-401-429-403-output limit-too large-not found-timed out";
+  const scriptFailures = [
+    ...SCRIPT.matchAll(/\bfail "((?:[^"\\]|\\.)*)"/g),
+  ].map(([, message]) => {
+    let text = message!;
+    while (/\$\{[^{}]*\}/.test(text))
+      text = text.replace(/\$\{[^{}]*\}/g, MATCHES_EVERY_PATTERN);
+    return text.replace(/\$[A-Za-z_?][A-Za-z0-9_]*/g, MATCHES_EVERY_PATTERN);
+  });
+
+  it("finds the script's failure messages", () => {
+    expect(scriptFailures.length).toBeGreaterThan(20);
+  });
+
+  it.each(scriptFailures)(
+    "shows the unexpected-error line for the script's message %p",
+    (message) => {
+      const body = buildTrackingCommentBody({
+        state: "failure",
+        hosted: true,
+        errorDetails: message,
+      });
+      expect(body).toContain(UNEXPECTED);
+    },
+  );
+
+  it("still classifies the error text when the run is not hosted", () => {
+    expect(
+      buildTrackingCommentBody({
+        state: "failure",
+        errorDetails: "Branch fork-fix of alice-fork/web-app did not reach x.",
+      }),
+    ).toContain("documented fork workflow");
   });
 
   it("keeps the pipeline retry when the run is not hosted", () => {

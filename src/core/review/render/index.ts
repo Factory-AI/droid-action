@@ -400,7 +400,13 @@ export function friendlyReviewError(
   message: string;
   retry: string;
 } {
-  const resolved = errorCode ?? classifyLegacyReviewErrorCode(error);
+  // A hosted caller sends structured codes, and its error text can carry
+  // repository and branch names that the prose patterns would misread.
+  const resolved =
+    errorCode ??
+    (options.hostedBitbucket
+      ? undefined
+      : classifyLegacyReviewErrorCode(error));
   const unit = platform === "gitlab" ? "MR" : "PR";
   // Bitbucket and Azure DevOps reviews from CI have no comment trigger. A
   // Factory-hosted Bitbucket review has one and no pipeline.
