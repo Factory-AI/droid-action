@@ -12,7 +12,7 @@ import { DroidRunType } from "../run-type";
  */
 export const REVIEW_SESSION_TAG_NAME = "code-review";
 
-export type ReviewPass = "candidates" | "validator";
+export type ReviewPass = "candidates" | "validator" | "single";
 export type ReviewType = "code" | "security";
 export type ReviewPlatform = "github" | "gitlab" | "bitbucket" | "azure-devops";
 
