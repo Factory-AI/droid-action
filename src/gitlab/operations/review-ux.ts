@@ -236,8 +236,15 @@ async function recordStatusWritten(
     .readFile(jobFile, "utf8")
     .then((text) => JSON.parse(text))
     .catch(() => null);
-  // Writing to a closed job would add a second, canceled job beside it.
-  if (earlier?.pipeline && earlier.job !== write.job && earlier.open)
+  // Writing to a closed job would add a second, canceled job beside it, and
+  // in the same pipeline the cancel would land on the new job.
+  if (
+    earlier?.pipeline &&
+    write.pipeline &&
+    earlier.pipeline !== write.pipeline &&
+    earlier.job !== write.job &&
+    earlier.open
+  )
     await close(earlier.pipeline, earlier.ref).catch((error) =>
       warnCapability("closing the earlier commit status", error),
     );

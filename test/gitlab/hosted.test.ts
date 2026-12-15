@@ -644,6 +644,16 @@ describe("hosted GitLab job-opened marker", () => {
     },
   );
 
+  it("leaves a replacement job in the same pipeline alone", async () => {
+    // Another writer closed the pending job, so GitLab opened a new one in the
+    // same pipeline for the running write.
+    fakeGitlab({ statusIds: [4821, 4900], statusPipelines: [301, 301] });
+    hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
+    expect((await prepared()).shouldRunReview).toBe(true);
+    expect(statusStates()).toEqual(["pending", "running"]);
+    expect(await marker()).toBe("run-1\n4900\n");
+  });
+
   it("leaves the earlier job alone when its last write already closed it", async () => {
     fakeGitlab({ statusIds: [4821, 4900], statusPipelines: [301, 302] });
     hostedEnv({ DROID_STATUS_WRITTEN_FILE: markerPath() });
