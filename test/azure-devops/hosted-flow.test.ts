@@ -2061,6 +2061,24 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
     expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
   });
+  it.each([[{}], [{ authenticatedUser: {} }]])(
+    "fails, after setting the status, when its identity has no id (%j)",
+    async (answer) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      await prepare(deps(fx, env, fake));
+      fake.requests.length = 0;
+      const fetch = (url: string, init: RequestInit) =>
+        url.includes("/_apis/connectionData")
+          ? Promise.resolve(json(answer, 200))
+          : fake.fetch(url, init);
+      await expect(updateTracking({ env, fetch })).rejects.toThrow();
+      expect(patches(fake)).toEqual([]);
+      expect(posts(fake, "/threads")).toEqual([]);
+      expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+    },
+  );
   it("neither searches for nor creates a thread when the one its state names is gone", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);

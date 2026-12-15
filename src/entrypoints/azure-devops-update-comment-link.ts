@@ -161,13 +161,19 @@ async function updateTrackingThread(
 
   const outcome = success ? "success" : "failure";
   if (isAzureDevopsHosted(env)) {
+    // Not resolveTrackingOwner, which turns a failed request into "no
+    // owner": this run could then never own its comment and would leave it
+    // on running. The error fails after, once the status is set.
+    const ownerId = await client.getAuthenticatedUserId();
+    if (!ownerId) {
+      throw new Error(
+        "azure-devops-update-comment-link: Azure DevOps did not name the identity this token acts as.",
+      );
+    }
     const own = await ownRunTrackingComment({
       client,
       pullRequestId: target.pullRequestId,
-      // Not resolveTrackingOwner, which turns a failed request into "no
-      // owner": this run could then never own its comment and would leave
-      // it on running. The error fails after, once the status is set.
-      ownerId: await client.getAuthenticatedUserId(),
+      ownerId,
       ref: {
         threadId: state.trackingThreadId,
         commentId: state.trackingCommentId,
