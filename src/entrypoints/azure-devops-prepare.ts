@@ -54,6 +54,7 @@ import {
 import {
   checkoutDetached,
   diffCommits,
+  disableFilterDrivers,
   fetchMissingCommit,
   fetchPullRequestHead,
 } from "../azure-devops/git";
@@ -281,9 +282,10 @@ export async function run(
       );
     }
     // Git runs nothing the token can reach: the pull request's checkout
-    // can bring hooks (a repository-relative core.hooksPath) and name an
-    // LFS server (.lfsconfig), so its commands see no token, run no hooks
-    // or fsmonitor, read LFS pointers instead of downloading, and send no
+    // can bring hooks (a repository-relative core.hooksPath), select a
+    // filter driver whose command it ships, and name an LFS server
+    // (.lfsconfig), so its commands see no token, run no hooks, fsmonitor
+    // or filters, read LFS pointers instead of downloading, and send no
     // header the caller's GIT_CONFIG_* set. Only the fetches get the token,
     // as a header for the organization.
     const baseGit =
@@ -292,35 +294,51 @@ export async function run(
         baseEnv: withoutAzureDevopsTokens(process.env),
       });
     const secrets = azureDevopsSecretValues(env);
-    const safeConfig: Array<[string, string]> = [
-      ["http.extraheader", ""],
+    const withConfig =
+      (config: Array<[string, string]>): GitRunner =>
+      (args, extraEnv) => {
+        const result = baseGit(args, {
+          GIT_LFS_SKIP_SMUDGE: "1",
+          ...gitConfigEnvironment([...config, ["http.extraheader", ""]], env),
+          ...extraEnv,
+        });
+        // Git's errors end up in logs and the status; GIT_TRACE or
+        // GIT_CURL_VERBOSE in the caller's environment print the header.
+        return { ...result, stderr: redactSecrets(result.stderr, secrets) };
+      };
+    const hooksOff: Array<[string, string]> = [
       ["core.hooksPath", "/dev/null"],
       ["core.fsmonitor", "false"],
     ];
-    const safeEnv = gitConfigEnvironment(safeConfig, env);
+    const safeConfig = [
+      ...hooksOff,
+      ...disableFilterDrivers(withConfig(hooksOff)),
+    ];
+    const git = withConfig(safeConfig);
+    // Replaces git's settings whole, with its own unscoped header reset.
     const authEnv = gitConfigEnvironment(
       [...safeConfig, ...gitAuthConfig(auth, ctx.collectionUri)],
       env,
     );
-    const git: GitRunner = (args, extraEnv) => {
-      const result = baseGit(args, {
-        GIT_LFS_SKIP_SMUDGE: "1",
-        ...safeEnv,
-        ...extraEnv,
-      });
-      // Git's errors end up in logs and the status; GIT_TRACE or
-      // GIT_CURL_VERBOSE in the caller's environment print the header.
-      return { ...result, stderr: redactSecrets(result.stderr, secrets) };
-    };
     await fetchPullRequestHead(git, pullRequestId, headSha, {
       authEnv,
       sleep: deps.sleep,
+    }).catch((error: Error) => {
+      const origin = git(["remote", "get-url", "origin"])
+        .stdout.trim()
+        .replace(/\/\/[^/@]*@/, "//");
+      if (
+        !`${origin}/`
+          .toLowerCase()
+          .startsWith(`${ctx.collectionUri}/`.toLowerCase())
+      ) {
+        error.message += ` The clone's origin, ${origin}, is not under AZURE_DEVOPS_ORG_URL (${ctx.collectionUri}), so the fetch was sent without the token.`;
+      }
+      throw error;
     });
-    fetchMissingCommit(
-      git,
-      (iteration.commonRefCommit ?? iteration.targetRefCommit).commitId,
-      authEnv,
-    );
+    // The target commit is also where the review's rules are read from.
+    for (const commit of [iteration.commonRefCommit, iteration.targetRefCommit])
+      if (commit) fetchMissingCommit(git, commit.commitId, authEnv);
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);
     const files = filterDiffFiles(

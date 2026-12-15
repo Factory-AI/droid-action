@@ -13,6 +13,8 @@ const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
+// The scripts use GNU base64, getent and stat, as the hosted runners have.
+const describeLinux = describe.skipIf(process.platform !== "linux");
 
 /**
  * Stub `bun` (entrypoints), `env` and `droid` binaries record how
@@ -236,7 +238,7 @@ function machine() {
   };
 }
 
-describe("azure-devops/run-review.sh before (hosted)", () => {
+describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   it("prepares the review and leaves the token nowhere the session can read", () => {
     const m = machine();
     const run = m.run("before");
@@ -463,18 +465,38 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
     ).toContain("RUNNER_TEMP must be outside the clone");
   });
 
-  it("refuses a TMPDIR the session user could change when SESSION_USER is set", () => {
+  it("refuses a droid-action checkout inside the clone, whose scripts after runs with the token", () => {
     const m = machine();
-    const user = splitUser(m.root);
-    const open = path.join(m.root, "open-tmp");
+    // The clone becomes the machine's whole directory, droid-action included.
+    fs.rmSync(path.join(m.checkout, ".git"), { recursive: true });
+    spawnSync("git", ["init", "-q", m.root]);
+    const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), "ado-outside-"));
+    dirs.push(runnerTemp);
+    const run = m.run("before", { RUNNER_TEMP: runnerTemp });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(
+      fs.readFileSync(
+        path.join(runnerTemp, "azure-devops-review/before-error"),
+        "utf8",
+      ),
+    ).toContain("droid-action must be outside the clone");
+  });
+
+  it("keeps before's and after's work in the state directory, whatever TMPDIR is", () => {
+    const m = machine();
+    const missing = path.join(m.root, "no-such-tmp");
+    expect(m.run("before", { TMPDIR: missing }).status).toBe(0);
+    expect(m.run("after", { TMPDIR: missing }).status).toBe(0);
+    // Nor does one the session user could change stop a split run.
+    const s = machine();
+    const open = path.join(s.root, "open-tmp");
     fs.mkdirSync(open);
     fs.chmodSync(open, 0o777);
-    for (const part of ["before", "after"] as const) {
-      const run = m.run(part, { ...user.env, TMPDIR: open });
-      expect(run.status).toBe(1);
-      expect(run.entrypoints).toEqual([]);
-      expect(run.stderr).toContain(`Only root may be able to change ${open}`);
-    }
+    const run = s.run("before", { ...splitUser(s.root).env, TMPDIR: open });
+    expect(run.entrypoints).toContain(
+      "src/entrypoints/azure-devops-prepare.ts",
+    );
   });
 
   it("refuses a linked worktree as the clone when SESSION_USER is set", () => {
@@ -561,7 +583,7 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
   });
 });
 
-describe("azure-devops/run-review.sh validate (hosted)", () => {
+describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
   it("runs the validator without the token, in an allowlisted environment", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -716,7 +738,7 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
   });
 });
 
-describe("azure-devops/run-review.sh after (hosted)", () => {
+describeLinux("azure-devops/run-review.sh after (hosted)", () => {
   it("posts the session's validated findings and the diff before kept", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -773,7 +795,7 @@ describe("azure-devops/run-review.sh after (hosted)", () => {
   });
 });
 
-describe("azure-devops/run-review.sh fixes (hosted)", () => {
+describeLinux("azure-devops/run-review.sh fixes (hosted)", () => {
   it("refuses an unknown part before checking the environment", () => {
     const m = machine();
     const run = m.run("befor" as "before", {

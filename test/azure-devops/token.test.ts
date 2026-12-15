@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
   MissingAzureDevopsTokenError,
   UnexpandedAzureDevopsTokenError,
@@ -92,13 +95,15 @@ describe("gitAuthConfig", () => {
         { GIT_CONFIG_COUNT: "1" },
       ),
     ).toEqual({
-      GIT_CONFIG_COUNT: "4",
-      GIT_CONFIG_KEY_1: "http.extraheader",
-      GIT_CONFIG_VALUE_1: "",
-      GIT_CONFIG_KEY_2: "http.https://dev.azure.com/contoso/.extraheader",
+      GIT_CONFIG_COUNT: "5",
+      GIT_CONFIG_KEY_1: "http.followRedirects",
+      GIT_CONFIG_VALUE_1: "false",
+      GIT_CONFIG_KEY_2: "http.extraheader",
       GIT_CONFIG_VALUE_2: "",
       GIT_CONFIG_KEY_3: "http.https://dev.azure.com/contoso/.extraheader",
-      GIT_CONFIG_VALUE_3: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
+      GIT_CONFIG_VALUE_3: "",
+      GIT_CONFIG_KEY_4: "http.https://dev.azure.com/contoso/.extraheader",
+      GIT_CONFIG_VALUE_4: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
     });
   });
 
@@ -141,6 +146,74 @@ describe("gitAuthConfig", () => {
     }
     return seen;
   }
+
+  it("fails a fetch the organization redirects, sending nothing to the other host", async () => {
+    const elsewhere: string[] = [];
+    const other = Bun.serve({
+      port: 0,
+      fetch(req) {
+        elsewhere.push(
+          `${req.method} ${req.headers.get("authorization") ?? ""}`,
+        );
+        return new Response("", { status: 404 });
+      },
+    });
+    const org = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        return Response.redirect(
+          `http://localhost:${other.port}${url.pathname}${url.search}`,
+          302,
+        );
+      },
+    });
+    const base = `http://127.0.0.1:${org.port}`;
+    let code: number;
+    try {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ado-redirect-"));
+      try {
+        const proc = Bun.spawn(["git", "-C", dir, "init", "-q", "."], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        await proc.exited;
+        const fetch = Bun.spawn(
+          [
+            "git",
+            "-C",
+            dir,
+            "fetch",
+            "--quiet",
+            `${base}/org/project/_git/repo`,
+            "+refs/heads/*:refs/x/*",
+          ],
+          {
+            env: {
+              PATH: process.env.PATH,
+              HOME: "/nonexistent",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_CONFIG_NOSYSTEM: "1",
+              ...gitConfigEnvironment(
+                gitAuthConfig({ kind: "pat", token: "bot" }, `${base}/org`),
+                {},
+              ),
+            },
+            stdout: "ignore",
+            stderr: "ignore",
+          },
+        );
+        code = await fetch.exited;
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } finally {
+      org.stop(true);
+      other.stop(true);
+    }
+    expect(code).not.toBe(0);
+    expect(elsewhere).toEqual([]);
+  });
 
   it.each([
     ["unscoped", "http.extraheader"],

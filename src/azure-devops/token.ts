@@ -146,7 +146,8 @@ export function gitConfigEnvironment(
  * Git settings that send the token as a Basic header to URLs under the
  * organization only. Hand them to the commands that fetch from the
  * organization, never to one that can reach a URL the pull request picks
- * (a checkout's LFS download, a submodule). Empty values first drop any
+ * (a checkout's LFS download, a submodule). A redirect, which would carry
+ * the header to another host, fails the fetch. Empty values first drop any
  * header set before them: the caller may pass the same token as a header,
  * and a request with two Authorization headers is refused.
  */
@@ -156,6 +157,7 @@ export function gitAuthConfig(
 ): Array<[string, string]> {
   const scoped = `http.${orgUrl.replace(/\/+$/, "")}/.extraheader`;
   return [
+    ["http.followRedirects", "false"],
     ["http.extraheader", ""],
     [scoped, ""],
     [scoped, `AUTHORIZATION: ${authorizationHeader(auth)}`],

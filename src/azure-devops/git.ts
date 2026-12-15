@@ -51,13 +51,16 @@ export function diffCommits(
       "--no-color",
       "--no-ext-diff",
       "--find-renames",
-      // The diff parsers expect a/ and b/ and a diff --git block per file,
-      // whatever diff.noprefix, diff.mnemonicPrefix, diff.submodule or
-      // diff.ignoreSubmodules the clone sets.
+      // The diff parsers expect a/ and b/ and a diff --git block per file
+      // for the whole tree, and anchors need the blobs' own lines, whatever
+      // diff.noprefix, diff.mnemonicPrefix, diff.relative, diff.submodule,
+      // diff.ignoreSubmodules or textconv driver the clone sets.
       ...(options.fixedFormat
         ? [
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            "--no-relative",
+            "--no-textconv",
             "--submodule=short",
             "--ignore-submodules=none",
           ]
@@ -96,7 +99,7 @@ export async function fetchPullRequestHead(
   for (let attempt = 1; attempt <= attempts; attempt++) {
     for (const refspec of [
       `+${headSha}:${refs}/head`,
-      `+refs/pull/${pullRequestId}/merge:${refs}/merge`,
+      `refs/pull/${pullRequestId}/merge`,
     ]) {
       const result = git([...FETCH, "origin", refspec], options.authEnv);
       if (result.status !== 0) errors.push(result.stderr.trim());
@@ -110,6 +113,43 @@ export async function fetchPullRequestHead(
   throw new Error(
     `Could not fetch pull request head ${headSha} after ${attempts} attempts` +
       (errors.length ? `: ${errors.at(-1)}` : "."),
+  );
+}
+
+/**
+ * Settings that turn off every filter driver the git config defines, so a
+ * checkout runs no clean, smudge or process command that a pull request's
+ * .gitattributes selects. Filtered files, LFS ones included, are checked
+ * out as stored.
+ */
+export function disableFilterDrivers(git: GitRunner): Array<[string, string]> {
+  const result = git([
+    "config",
+    "-z",
+    "--get-regexp",
+    "^filter\\..+\\.(clean|smudge|process|required)$",
+  ]);
+  // Exit status 1: no such setting.
+  if (result.status === 1) return [];
+  if (result.status !== 0) {
+    throw new Error(`git config failed: ${result.stderr.trim()}`);
+  }
+  const drivers = new Set(
+    result.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((record) => {
+        const key = record.split("\n", 1)[0]!;
+        return key.slice("filter.".length, key.lastIndexOf("."));
+      }),
+  );
+  return [...drivers].flatMap(
+    (driver): Array<[string, string]> => [
+      [`filter.${driver}.clean`, ""],
+      [`filter.${driver}.smudge`, ""],
+      [`filter.${driver}.process`, ""],
+      [`filter.${driver}.required`, "false"],
+    ],
   );
 }
 

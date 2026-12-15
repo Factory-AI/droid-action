@@ -20,8 +20,8 @@
 # thread and sets the status to succeeded or failed.
 #
 # Every part needs RUNNER_TEMP, an absolute path outside the clone that only
-# this run uses, the same in each. before and after also need
-# AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
+# this run uses, the same in each; droid-action must be outside the clone
+# too. before and after also need AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
 # AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA,
 # and take AZURE_DEVOPS_RUN_ID, REVIEW_JOB_URL, REVIEW_STATUS_NAME,
 # DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
@@ -53,9 +53,8 @@
 # when the clone's git config, in any scope or included file (with
 # SESSION_USER set, also that user's global config), holds the token. With
 # SESSION_USER set, run before and after as root, as github/run-review.sh
-# describes, with a TMPDIR only root can change, in a clone that is not a
-# linked worktree. Hosted reviews do not download LFS objects: the session sees
-# LFS pointers.
+# describes, in a clone that is not a linked worktree. Hosted reviews do not
+# download LFS objects or run filter drivers: the session sees LFS pointers.
 set -uo pipefail
 
 PART="${1:-}"
@@ -168,14 +167,14 @@ header_in_git_environment() {
 
 before() {
   if [ "$SPLIT_USERS" = true ]; then
-    # mktemp makes before's and after's work directories in TMPDIR.
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
-      check_owned "${TMPDIR:-/tmp}" || exit 1
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
   fi
   # validate reads the state as the session user, whatever umask the caller set.
   umask 022
   # New directories, so nothing another user left in them is written through.
-  mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d)" || exit 1
+  # The work directory is in the state directory, which the session can
+  # never change, whatever TMPDIR is.
+  mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d -p "$STATE_DIR")" || exit 1
   # Nothing below writes git config, so this holds until the session starts.
   ! token_in_git_config ||
     fail "The clone's git config holds the Azure DevOps token, or could not be read; pass the token to before and after in the environment only."
@@ -186,6 +185,10 @@ before() {
   runner_temp="$(cd "$RUNNER_TEMP" && pwd -P)" || fail "Could not resolve RUNNER_TEMP."
   case "$runner_temp/" in
     "$clone"/*) fail "RUNNER_TEMP must be outside the clone, which the session is given." ;;
+  esac
+  # after runs these scripts with the token.
+  case "$DROID_ACTION_DIR/" in
+    "$clone"/*) fail "droid-action must be outside the clone, which the session is given." ;;
   esac
   if [ "$SPLIT_USERS" = true ]; then
     # Only the clone is handed over, so the session needs its git directory
@@ -301,14 +304,9 @@ run_validator() {
 }
 
 after() {
-  if [ "$SPLIT_USERS" = true ]; then
-    check_owned "${TMPDIR:-/tmp}" || exit 1
-  fi
-  WORK_DIR="$(mktemp -d)" || exit 1
   # The session could have planted git config that runs commands, in the
   # clone or a parent directory, and after needs neither.
   export GIT_DIR=/dev/null
-  cd "$WORK_DIR" || exit 1
   if [ ! -f "$DROID_STATE_FILE" ]; then
     echo "No prepared run ($DROID_STATE_FILE is missing); nothing to do."
     exit 0
@@ -316,6 +314,8 @@ after() {
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
   fi
+  # As before's, in the state directory rather than TMPDIR.
+  WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd "$WORK_DIR" || exit 1
   local error=
   if [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it

@@ -127,11 +127,16 @@ export async function run(
       path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, ""),
       reviewConfig,
     );
-  // A LEFT finding on a rename anchors to the old path.
+  // A LEFT finding on a rename anchors to the old path; a RIGHT one is on
+  // the new file, which prepare reviewed.
   const comments = parsed.approved.filter(
     (comment) =>
       !ignoredPath(comment.path) &&
-      !(comment.old_path && ignoredPath(comment.old_path)),
+      !(
+        comment.side === "LEFT" &&
+        comment.old_path &&
+        ignoredPath(comment.old_path)
+      ),
   );
   const ignored = parsed.approved.length - comments.length;
   if (ignored) {
@@ -196,6 +201,14 @@ export async function run(
     throw new Error(
       `azure-devops-post-review: ${results.failed} of ${comments.length} approved findings could not be posted. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
+    );
+  }
+  // Approved findings the parser could not use, such as one with no line.
+  const unusable =
+    parsed.approvedCount - parsed.approved.length - parsed.outsideDiff.length;
+  if (unusable > 0 && hosted) {
+    throw new Error(
+      `azure-devops-post-review: ${unusable} approved finding(s) had no usable path, body or line and could not be posted.`,
     );
   }
   if (results.failed > 0) {
