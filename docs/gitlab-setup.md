@@ -415,8 +415,9 @@ needs and the files they write. Notable differences from the CI template:
 - Fork and same-project merge requests take the same path: `before` fetches
   `refs/merge-requests/<iid>/head` from the target project, waiting up to
   `GITLAB_MR_REF_WAIT_SECONDS` (default 60) for it to reach
-  `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that git
-  process sees, never in the clone's config.
+  `GITLAB_HEAD_SHA`. The token travels in an HTTP header that only that
+  fetch and prepare's fetch of the target's base commit see, never in the
+  clone's config.
 - `validate` never receives `GITLAB_TOKEN`.
 - Only review commands run. `@droid fix`, `@droid fill` and questions get a
   reply explaining that hosted runs review only.

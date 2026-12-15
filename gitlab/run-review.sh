@@ -208,18 +208,23 @@ close_stopped_before() {
   exit 0
 }
 
+# The HTTP header that authenticates git to GitLab with GITLAB_TOKEN.
+git_auth_header() {
+  printf 'Authorization: Basic %s' "$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
+}
+
 # Fetches the merge request's head from the target project into $MR_REF,
 # with the token in an HTTP header that only this git process sees, until it
 # is GITLAB_HEAD_SHA: GitLab updates the ref a little after a push.
 fetch_mr_head() {
   local wait="${GITLAB_MR_REF_WAIT_SECONDS:-60}" deadline head='' auth remaining
   deadline=$((SECONDS + 10#$wait))
-  auth="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
+  auth="$(git_auth_header)"
   while :; do
     remaining=$((deadline - SECONDS))
     # A stalled connection gets the rest of the wait, and at least one try.
     if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
-      GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+      GIT_CONFIG_VALUE_0="$auth" GIT_TERMINAL_PROMPT=0 \
       timeout -k 5 "$((remaining > 10 ? remaining : 10))" \
       git fetch -q --no-tags origin "+refs/merge-requests/$GITLAB_MR_IID/head:$MR_REF"; then
       head="$(git rev-parse -q --verify "$MR_REF^{commit}")"
@@ -267,7 +272,11 @@ before() {
   fi
 
   local prepared="$WORK_DIR/prepare-state.json"
-  run_entrypoint gitlab-prepare.ts DROID_STATE_FILE="$prepared" \
+  # prepare fetches the target's base commit for its REVIEW.md files; the
+  # header goes in its environment, as for fetch_mr_head.
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
+    GIT_CONFIG_VALUE_0="$(git_auth_header)" GIT_TERMINAL_PROMPT=0 \
+    run_entrypoint gitlab-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
     DROID_STATUS_WRITTEN_FILE="$STATUS_WRITTEN_FILE" GITLAB_RUN_ID="$GITLAB_RUN_ID"
   local status=$?

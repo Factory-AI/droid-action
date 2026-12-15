@@ -25,6 +25,7 @@ case "$*" in
   install*) ;;
   *gitlab-prepare.ts)
     echo "prepare cwd=$PWD token=\${GITLAB_TOKEN-unset} hosted=\${GITLAB_HOSTED-unset} bunfig=$* prompt=$DROID_PROMPT_FILE" >> "$STUB_LOG"
+    echo "prepare git=\${GIT_CONFIG_COUNT-}:\${GIT_CONFIG_KEY_0-}:\${GIT_CONFIG_VALUE_0-} terminal=\${GIT_TERMINAL_PROMPT-}" >> "$STUB_LOG"
     case "\${STUB_RUN:-review}" in
       draft)
         printf '{\\n  "shouldRunReview": false,\\n  "reason": "draft MR. Comment @droid review to run anyway."\\n}' > "$DROID_STATE_FILE"
@@ -298,6 +299,18 @@ describe("gitlab/run-review.sh before", () => {
     );
     expect(fs.existsSync(m.beforeDir)).toBe(false);
     expect(fs.existsSync(m.beforeErrorFile)).toBe(false);
+  });
+
+  it("lets prepare's git fetch the review base with the token in a header only", () => {
+    const m = machine();
+    const r = m.run("before");
+    expect(r.status).toBe(0);
+    expect(r.calls).toContain(
+      `prepare git=1:http.extraheader:Authorization: Basic ${Buffer.from(`oauth2:${TOKEN}`).toString("base64")} terminal=0\n`,
+    );
+    // Not on a command line, which any user can read.
+    expect(r.calls).not.toMatch(/^bun .*Authorization/m);
+    expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
 
   it("removes a credential header the clone's config kept", () => {
