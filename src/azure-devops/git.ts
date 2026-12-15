@@ -18,8 +18,12 @@ function run(git: GitRunner, args: string[], what: string): string {
   return result.stdout;
 }
 
+function hasCommit(git: GitRunner, sha: string): boolean {
+  return git(["cat-file", "-e", `${sha}^{commit}`]).status === 0;
+}
+
 export function ensureCommit(git: GitRunner, sha: string): void {
-  if (git(["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+  if (!hasCommit(git, sha)) {
     throw new CommitNotAvailableError(sha);
   }
 }
@@ -71,7 +75,7 @@ export async function fetchPullRequestHead(
     ]) {
       const result = git(["fetch", "--no-tags", "--quiet", "origin", refspec]);
       if (result.status !== 0) errors.push(result.stderr.trim());
-      if (git(["cat-file", "-e", `${headSha}^{commit}`]).status === 0) {
+      if (hasCommit(git, headSha)) {
         run(git, ["update-ref", `${refs}/head`, headSha], "update-ref");
         return;
       }
@@ -89,7 +93,7 @@ export async function fetchPullRequestHead(
  * pushed after the clone was made. ensureCommit reports one still missing.
  */
 export function fetchMissingCommit(git: GitRunner, sha: string): void {
-  if (git(["cat-file", "-e", `${sha}^{commit}`]).status === 0) return;
+  if (hasCommit(git, sha)) return;
   git(["fetch", "--no-tags", "--quiet", "origin", sha]);
 }
 

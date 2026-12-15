@@ -147,9 +147,9 @@ export function resolveDiffRange(
 export function filterDiffFiles(
   diff: string,
   isIgnored: (filePath: string) => boolean,
-): { diff: string; reviewed: string[]; ignored: string[] } {
-  const reviewed: string[] = [];
-  const ignored: string[] = [];
+): { diff: string; reviewed: number; ignored: number } {
+  let reviewed = 0;
+  let ignored = 0;
   const kept = diff
     .split(/(?=^diff --git )/m)
     .filter((block) => {
@@ -163,7 +163,8 @@ export function filterDiffFiles(
         (oldHeader ? normalizePatchPath(oldHeader) : paths.oldPath);
       if (!filePath) return true;
       const skip = isIgnored(filePath);
-      (skip ? ignored : reviewed).push(filePath);
+      if (skip) ignored++;
+      else reviewed++;
       return !skip;
     })
     .join("");

@@ -294,19 +294,43 @@ export class AzureDevopsClient {
     filePath: string,
     branch: string,
   ): Promise<string | null> {
+    const item = await this.getItem(filePath, {
+      versionType: "branch",
+      version: branch,
+    });
+    return item?.content ?? null;
+  }
+
+  /** A file's entry and content at a commit, or null when it is not there. */
+  getItemAtCommit(
+    filePath: string,
+    commitId: string,
+  ): Promise<AdoGitItem | null> {
+    return this.getItem(
+      filePath,
+      { versionType: "commit", version: commitId },
+      { $format: "json" },
+    );
+  }
+
+  private async getItem(
+    filePath: string,
+    descriptor: { versionType: "branch" | "commit"; version: string },
+    extraQuery: Record<string, string> = {},
+  ): Promise<AdoGitItem | null> {
     try {
-      const item = await this.request<{ content?: string }>(
+      return await this.request<AdoGitItem>(
         `${this.repositoryApiUrl()}/items`,
         {
           query: {
             path: `/${filePath}`,
-            "versionDescriptor.versionType": "branch",
-            "versionDescriptor.version": branch,
+            "versionDescriptor.versionType": descriptor.versionType,
+            "versionDescriptor.version": descriptor.version,
             includeContent: "true",
+            ...extraQuery,
           },
         },
       );
-      return item?.content ?? null;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
         return null;
@@ -323,32 +347,6 @@ export class AzureDevopsClient {
       { filter: `heads/${branch}` },
     );
     return refs.find((ref) => ref.name === name)?.objectId ?? null;
-  }
-
-  /** A file's entry and content at a commit, or null when it is not there. */
-  async getItemAtCommit(
-    filePath: string,
-    commitId: string,
-  ): Promise<AdoGitItem | null> {
-    try {
-      return await this.request<AdoGitItem>(
-        `${this.repositoryApiUrl()}/items`,
-        {
-          query: {
-            path: `/${filePath}`,
-            "versionDescriptor.versionType": "commit",
-            "versionDescriptor.version": commitId,
-            includeContent: "true",
-            $format: "json",
-          },
-        },
-      );
-    } catch (error) {
-      if (error instanceof AzureDevopsApiError && error.status === 404) {
-        return null;
-      }
-      throw error;
-    }
   }
 
   /** Pull request statuses are a preview API at every api-version. */

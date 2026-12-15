@@ -129,7 +129,6 @@ export type AdoGitRef = { name: string; objectId: string };
 
 /** `gitObjectType` is "commit" for a submodule entry. */
 export type AdoGitItem = {
-  path?: string;
   gitObjectType?: string;
   isSymLink?: boolean;
   content?: string;

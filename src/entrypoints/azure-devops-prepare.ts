@@ -259,7 +259,11 @@ export async function run(
         `pull request head moved on to ${current}; a newer run reviews it`,
       );
     }
-    identities = await resolvePrepareIdentities(client);
+    const [ids, iterations] = await Promise.all([
+      resolvePrepareIdentities(client),
+      client.listIterations(pullRequestId),
+    ]);
+    identities = ids;
     if (
       hosted.botId &&
       normalizeAzureIdentityId(hosted.botId) !== identities.postingAccountId
@@ -268,10 +272,7 @@ export async function run(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
-    const iteration = selectIteration(
-      await client.listIterations(pullRequestId),
-      headSha,
-    );
+    const iteration = selectIteration(iterations, headSha);
     const git =
       deps.git ??
       createGitRunner(process.cwd(), { env: gitAuthEnvironment(auth, env) });
@@ -282,17 +283,16 @@ export async function run(
     );
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);
-    const config = reviewUx;
     const files = filterDiffFiles(
       diffCommits(git, range.base, range.head),
-      (p) => shouldIgnoreReviewPath(p, config),
+      (p) => shouldIgnoreReviewPath(p, reviewUx),
     );
-    if (files.ignored.length) {
+    if (files.ignored) {
       console.log(
-        `Leaving ${files.ignored.length} file(s) matched by review_ignore_paths out of the review.`,
+        `Leaving ${files.ignored} file(s) matched by review_ignore_paths out of the review.`,
       );
     }
-    if (!files.reviewed.length) {
+    if (!files.reviewed) {
       return skip("all changed files are excluded by review_ignore_paths");
     }
     hostedReview = { git, iteration, range, diff: files.diff };
