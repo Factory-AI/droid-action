@@ -234,7 +234,7 @@ function jenkinsChangeId(env: Env, variant: BitbucketVariant): number | null {
   return parsePrId(changeId, "CHANGE_ID");
 }
 
-function isBitbucketHosted(env: Env): boolean {
+export function isBitbucketHosted(env: Env = process.env): boolean {
   return env.BITBUCKET_HOSTED === "true";
 }
 

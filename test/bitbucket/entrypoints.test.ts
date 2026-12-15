@@ -462,6 +462,50 @@ describe("Bitbucket Cloud review steps", () => {
     ]);
   });
 
+  it.each([
+    ["names a missing file", null],
+    ["names a valid older file", "[P1] an older finding"],
+  ])(
+    "posts a CI run's findings from the path prepare saved when REVIEW_VALIDATED_PATH %s",
+    async (_, olderBody) => {
+      const f = useCloud();
+      await prepare(deps);
+      await writeValidated(VALIDATED);
+      const other = path.join(tmp, "older", "review_validated.json");
+      if (olderBody) {
+        await fs.mkdir(path.dirname(other), { recursive: true });
+        await fs.writeFile(
+          other,
+          JSON.stringify({
+            version: 1,
+            results: [
+              {
+                status: "approved",
+                comment: {
+                  path: "src/app.ts",
+                  line: 3,
+                  side: "RIGHT",
+                  body: olderBody,
+                },
+              },
+            ],
+            reviewSummary: { status: "approved", body: "Older run." },
+          }),
+        );
+      }
+      process.env.REVIEW_VALIDATED_PATH = other;
+      await postReview({ retryDelayMs: 0 });
+      const bodies = reqs(f, "POST", "/pullrequests/42/comments")
+        .map((r) => r.body.content.raw as string)
+        .filter((b) => !b.includes(BITBUCKET_TRACKING_MARKER));
+      expect(bodies).toEqual([
+        expect.stringContaining("c is unused"),
+        expect.stringContaining("b changed"),
+        expect.stringContaining("far away"),
+      ]);
+    },
+  );
+
   it("runs prepare → post → final update against the API", async () => {
     const f = useCloud();
     process.env.BUILD_STATUS = "true";
@@ -2084,6 +2128,39 @@ describe("Bitbucket hosted review steps", () => {
     expect(results.approved).toBe(1);
   });
 
+  it("still posts a legacy [P1] [security] finding, which has no security severity, at security_severity_threshold critical", async () => {
+    const f = useHosted({
+      reviewYaml: "security_severity_threshold: critical\n",
+    });
+    await prepare(deps);
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
+      shim,
+    )![1]!;
+    expect(JSON.parse(process.env.REVIEW_CONFIG_JSON)).toMatchObject({
+      security_severity_threshold: "critical",
+    });
+    await writeValidated([
+      {
+        status: "approved",
+        comment: {
+          path: "src/app.ts",
+          line: 3,
+          side: "RIGHT",
+          body: "[P1] [security] Token written to the log",
+        },
+      },
+    ]);
+    process.env.REVIEW_VALIDATED_PATH = path.join(tmp, "review_validated.json");
+    await postReview({ retryDelayMs: 0 });
+    const posted = reqs(f, "POST", "/pullrequests/42/comments")
+      .map((r) => r.body.content.raw as string)
+      .filter((b) => !b.includes(BITBUCKET_TRACKING_MARKER));
+    expect(posted).toEqual([
+      expect.stringContaining("Token written to the log"),
+    ]);
+  });
+
   it.each([
     ["an automatic run", {}],
     ["a comment run", { DROID_TRIGGER_COMMENT_ID: "555" }],
@@ -2132,8 +2209,16 @@ describe("Bitbucket hosted review steps", () => {
 });
 
 describe("writePrepareError", () => {
+  it("writes nothing outside a hosted run", async () => {
+    const file = path.join(tmp, "prepare-error");
+    process.env.DROID_PREPARE_ERROR_FILE = file;
+    await writePrepareError(new ReviewConfigError("bad"));
+    expect(await fs.stat(file).catch(() => null)).toBeNull();
+  });
+
   it("writes a message meant for users as is, and hides any other", async () => {
     const file = path.join(tmp, "prepare-error");
+    process.env.BITBUCKET_HOSTED = "true";
     process.env.DROID_PREPARE_ERROR_FILE = file;
     for (const [error, expected] of [
       [new ReviewConfigError("bad"), "Invalid .factory/review.yaml: bad\n"],

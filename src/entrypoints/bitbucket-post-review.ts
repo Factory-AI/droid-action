@@ -127,8 +127,15 @@ export async function run(
     );
   }
 
-  // A hosted run passes its own copy of what the session wrote.
-  const validatedPath = validatedFilePath(state.validatedPath);
+  const ctx = parseBitbucketContext();
+  // A hosted run passes its own copies of what the session wrote and of
+  // the diff prepare fetched, kept where the session cannot write. Any
+  // other run reads the paths prepare saved.
+  const validatedPath =
+    (ctx.hosted && process.env.REVIEW_VALIDATED_PATH) ||
+    (state.validatedPath ?? validatedFilePath());
+  const diffPath =
+    (ctx.hosted && process.env.REVIEW_DIFF_PATH) || state.diffPath;
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -144,11 +151,7 @@ export async function run(
       `${parsed.skipped.length} unusable.`,
   );
 
-  const ctx = parseBitbucketContext();
-  // The diff artifact from prepare is exactly what the passes reviewed. A
-  // hosted run passes the copy it kept where the session cannot write.
-  const diffPath =
-    (ctx.hosted && process.env.REVIEW_DIFF_PATH) || state.diffPath;
+  // The diff artifact from prepare is exactly what the passes reviewed.
   let index: Map<string, FileLineIndex> | null = null;
   if (diffPath) {
     try {

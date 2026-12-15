@@ -18,6 +18,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import {
   BitbucketContextError,
+  isBitbucketHosted,
   parseBitbucketContext,
   type BuildStatusIdentity,
   type ParsedBitbucketContext,
@@ -607,7 +608,9 @@ export async function run(
  * message is written for users: others can quote API responses.
  */
 export async function writePrepareError(error: unknown): Promise<void> {
-  const file = process.env.DROID_PREPARE_ERROR_FILE;
+  const file = isBitbucketHosted()
+    ? process.env.DROID_PREPARE_ERROR_FILE
+    : undefined;
   if (!file) return;
   const message =
     error instanceof ReviewConfigError ||
