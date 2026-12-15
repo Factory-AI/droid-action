@@ -40,7 +40,7 @@ function write(dir: string, file: string, content: string) {
  * The pull request's commits are reachable only through refs/pull/17/merge,
  * as a fork's are, so the clone does not have them.
  */
-function createHostedRepo() {
+function createHostedRepo(onFeature?: (origin: string) => void) {
   const origin = tempDir("ado-origin-");
   dirs.push(origin);
   git(origin, "init", "-q", "-b", "main");
@@ -56,6 +56,7 @@ function createHostedRepo() {
   write(origin, "dist/out.js", "bundle\n");
   git(origin, "add", "-A");
   git(origin, "commit", "-q", "-m", "feature");
+  onFeature?.(origin);
   const source = git(origin, "rev-parse", "HEAD");
   git(origin, "checkout", "-q", "main");
   write(origin, "main-only.ts", "target change\n");
@@ -519,6 +520,145 @@ describe("azure-devops-prepare in hosted mode", () => {
       expect(args).toContain("--no-recurse-submodules");
   });
 
+  it("sends the token's header, scoped to the organization, on the fetches only", async () => {
+    const fx = createHostedRepo();
+    // The target commit is missing too, so both fetches run.
+    git(fx.clone, "reset", "-q", "--hard", fx.common);
+    git(fx.clone, "remote", "set-head", "origin", "-d");
+    git(fx.clone, "update-ref", "-d", "refs/remotes/origin/main");
+    git(fx.clone, "reflog", "expire", "--expire=now", "--all");
+    git(fx.clone, "gc", "-q", "--prune=now");
+    const real = createGitRunner(fx.clone);
+    const calls: Array<{ args: string[]; env: Record<string, string> }> = [];
+    const state = await prepare({
+      ...deps(
+        fx,
+        hostedEnv(fx),
+        hostedAdo(fx, { iteration: { commonRefCommit: undefined } }),
+      ),
+      git: (args, extra = {}) => {
+        calls.push({ args, env: extra });
+        return real(args, extra);
+      },
+    });
+    expect(state.shouldRunReview).toBe(true);
+    const header = `AUTHORIZATION: Basic ${Buffer.from(":bot-pat").toString("base64")}`;
+    const sendsHeader = (env: Record<string, string>) =>
+      Object.values(env).includes(header);
+    const fetches = calls.filter((c) => c.args[0] === "fetch");
+    expect(fetches.map((c) => c.args.at(-1))).toContain(fx.target);
+    expect(fetches.length).toBeGreaterThan(1);
+    for (const { env } of fetches) {
+      expect(sendsHeader(env)).toBe(true);
+      const key = Object.keys(env).find((k) => env[k] === header)!;
+      expect(env[key.replace("VALUE", "KEY")]).toBe(
+        "http.https://dev.azure.com/contoso/.extraheader",
+      );
+    }
+    const others = calls.filter((c) => c.args[0] !== "fetch");
+    expect(others.map((c) => c.args[0])).toContain("checkout");
+    for (const { env } of others) expect(sendsHeader(env)).toBe(false);
+    // Every command drops an unscoped header the caller's environment set,
+    // and none downloads LFS objects.
+    for (const { env } of calls) {
+      expect(env.GIT_LFS_SKIP_SMUDGE).toBe("1");
+      expect(env.GIT_CONFIG_KEY_0).toBe("http.extraheader");
+      expect(env.GIT_CONFIG_VALUE_0).toBe("");
+    }
+  });
+
+  it.skipIf(!Bun.which("git-lfs"))(
+    "never sends the token to an LFS server the pull request names",
+    async () => {
+      // In its own process: prepare's git calls block this one.
+      const log = path.join(tempDir("ado-lfs-"), "requests");
+      dirs.push(path.dirname(log));
+      const lfs = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const s = Bun.serve({ port: 0, fetch(req) {
+            require("fs").appendFileSync(${JSON.stringify(log)},
+              (req.headers.get("authorization") ?? "(none)") + "\\n");
+            return new Response("", { status: 404 });
+          } });
+          console.log(s.port);`,
+        ],
+        { stdout: "pipe", stderr: "ignore" },
+      );
+      const reader = lfs.stdout.getReader();
+      const port = new TextDecoder().decode((await reader.read()).value).trim();
+      const fx = createHostedRepo((origin) => {
+        // Azure Repos serves the pointer as is; only the clone smudges.
+        write(origin, ".git/info/attributes", "* -filter\n");
+        // A pointer, committed before the attributes that make it one.
+        write(
+          origin,
+          "big.bin",
+          "version https://git-lfs.github.com/spec/v1\n" +
+            `oid sha256:${"a".repeat(64)}\nsize 12\n`,
+        );
+        git(origin, "add", "big.bin");
+        git(origin, "commit", "-q", "-m", "pointer");
+        write(
+          origin,
+          ".gitattributes",
+          "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+        );
+        write(
+          origin,
+          ".lfsconfig",
+          `[lfs]\n\turl = http://127.0.0.1:${port}/lfs\n`,
+        );
+        git(origin, "add", ".gitattributes", ".lfsconfig");
+        git(origin, "commit", "-q", "-m", "lfs");
+      });
+      git(fx.clone, "config", "filter.lfs.process", "git-lfs filter-process");
+      git(fx.clone, "config", "filter.lfs.required", "true");
+      const cwd = process.cwd();
+      // Prepare's own git runner, in the clone it is started in.
+      process.chdir(fx.clone);
+      let state;
+      try {
+        const { git: _, ...rest } = deps(fx, hostedEnv(fx), hostedAdo(fx));
+        state = await prepare(rest).catch((e: Error) => e);
+      } finally {
+        process.chdir(cwd);
+        lfs.kill();
+      }
+      expect(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").toBe("");
+      expect(state).toMatchObject({ shouldRunReview: true });
+      expect(
+        fs.readFileSync(path.join(fx.clone, "big.bin"), "utf8"),
+      ).toStartWith("version https://git-lfs.github.com/spec/v1");
+    },
+  );
+
+  it("runs no hook the pull request brings through a repository-relative core.hooksPath", async () => {
+    const ran = path.join(tempDir("ado-hook-"), "ran");
+    dirs.push(path.dirname(ran));
+    const fx = createHostedRepo((origin) => {
+      write(origin, ".githooks/post-checkout", `#!/bin/sh\nenv > '${ran}'\n`);
+      fs.chmodSync(path.join(origin, ".githooks/post-checkout"), 0o755);
+      git(origin, "add", ".githooks");
+      git(origin, "commit", "-q", "-m", "hook");
+    });
+    git(fx.clone, "config", "core.hooksPath", ".githooks");
+    const cwd = process.cwd();
+    // Prepare's own git runner, in the clone it is started in.
+    process.chdir(fx.clone);
+    let state;
+    try {
+      const { git: _, ...rest } = deps(fx, hostedEnv(fx), hostedAdo(fx));
+      state = await prepare(rest);
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(state.shouldRunReview).toBe(true);
+    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
+    expect(fs.existsSync(ran)).toBe(false);
+  });
+
   it("keeps the token out of git's errors", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -818,6 +958,88 @@ describe("azure-devops-post-review in hosted mode", () => {
       ).toEqual(["/app.ts"]);
     },
   );
+
+  it("drops a LEFT finding whose old path is ignored, though the new one is not", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      config: "review_ignore_paths:\n  - dist/**\n",
+    });
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(
+      state.validatedPath!,
+      JSON.stringify({
+        meta: { headSha: fx.source },
+        results: [
+          {
+            status: "approved",
+            comment: {
+              path: "app.ts",
+              line: 2,
+              side: "RIGHT",
+              body: "[P1] Bad",
+            },
+          },
+          {
+            status: "approved",
+            comment: {
+              path: "src/worker.ts",
+              old_path: "dist/worker.ts",
+              old_line: 1,
+              line: 1,
+              side: "LEFT",
+              body: "[P1] Removed",
+            },
+          },
+        ],
+      }),
+    );
+    fake.requests.length = 0;
+    const results = await postReview({ env, fetch: fake.fetch });
+    expect(results).toMatchObject({ approved: 2, skipped: 1 });
+    expect(posts(fake, "/threads")).toHaveLength(1);
+    expect(JSON.stringify(posts(fake, "/threads"))).not.toContain("worker");
+  });
+
+  it.each([
+    ["names another head", (fx: Fixture) => ({ meta: { headSha: fx.common } })],
+    [
+      "names two heads",
+      (fx: Fixture) => ({ meta: { headSha: fx.source }, commit_id: fx.common }),
+    ],
+  ])("posts nothing when the validated review %s", async (_, provenance) => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    const { meta, commit_id } = provenance(fx) as {
+      meta: object;
+      commit_id?: string;
+    };
+    fs.writeFileSync(
+      state.validatedPath!,
+      JSON.stringify({
+        meta,
+        results: [
+          {
+            status: "approved",
+            comment: {
+              path: "app.ts",
+              line: 2,
+              side: "RIGHT",
+              body: "[P1] Bad",
+              ...(commit_id ? { commit_id } : {}),
+            },
+          },
+        ],
+      }),
+    );
+    fake.requests.length = 0;
+    await expect(postReview({ env, fetch: fake.fetch })).rejects.toThrow(
+      "names a commit other than the prepared head",
+    );
+    expect(posts(fake, "/threads")).toEqual([]);
+  });
 
   it("fails when some approved findings could not be posted, which Azure Pipelines only warns about", async () => {
     const fx = createHostedRepo();

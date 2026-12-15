@@ -23,7 +23,8 @@ import {
 } from "../azure-devops/context";
 import {
   azureDevopsSecretValues,
-  gitAuthEnvironment,
+  gitAuthConfig,
+  gitConfigEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../azure-devops/token";
@@ -279,20 +280,46 @@ export async function run(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
-    const authedGit =
+    // Git runs nothing the token can reach: the pull request's checkout
+    // can bring hooks (a repository-relative core.hooksPath) and name an
+    // LFS server (.lfsconfig), so its commands see no token, run no hooks
+    // or fsmonitor, read LFS pointers instead of downloading, and send no
+    // header the caller's GIT_CONFIG_* set. Only the fetches get the token,
+    // as a header for the organization.
+    const baseGit =
       deps.git ??
-      createGitRunner(process.cwd(), { env: gitAuthEnvironment(auth, env) });
+      createGitRunner(process.cwd(), {
+        baseEnv: withoutAzureDevopsTokens(process.env),
+      });
     const secrets = azureDevopsSecretValues(env);
-    // Git's errors end up in logs and the status; GIT_TRACE or
-    // GIT_CURL_VERBOSE in the caller's environment print the header.
+    const safeConfig: Array<[string, string]> = [
+      ["http.extraheader", ""],
+      ["core.hooksPath", "/dev/null"],
+      ["core.fsmonitor", "false"],
+    ];
+    const safeEnv = gitConfigEnvironment(safeConfig, env);
+    const authEnv = gitConfigEnvironment(
+      [...safeConfig, ...gitAuthConfig(auth, ctx.collectionUri)],
+      env,
+    );
     const git: GitRunner = (args, extraEnv) => {
-      const result = authedGit(args, extraEnv);
+      const result = baseGit(args, {
+        GIT_LFS_SKIP_SMUDGE: "1",
+        ...safeEnv,
+        ...extraEnv,
+      });
+      // Git's errors end up in logs and the status; GIT_TRACE or
+      // GIT_CURL_VERBOSE in the caller's environment print the header.
       return { ...result, stderr: redactSecrets(result.stderr, secrets) };
     };
-    await fetchPullRequestHead(git, pullRequestId, headSha, deps.sleep);
+    await fetchPullRequestHead(git, pullRequestId, headSha, {
+      authEnv,
+      sleep: deps.sleep,
+    });
     fetchMissingCommit(
       git,
       (iteration.commonRefCommit ?? iteration.targetRefCommit).commitId,
+      authEnv,
     );
     const range = resolveDiffRange(git, iteration);
     checkoutDetached(git, range.head);

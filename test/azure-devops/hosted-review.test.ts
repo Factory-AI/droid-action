@@ -75,6 +75,21 @@ echo "env $*" >> "__STUB_DIR__/calls.log"
 exec /usr/bin/env "$@"
 `;
 
+/**
+ * Runs the parts as if SESSION_USER were another user, "nobody", whose home
+ * a getent stub puts in the machine. Root-only steps still fail.
+ */
+function splitUser(root: string) {
+  const home = path.join(root, "session-user-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "bin/getent"),
+    `#!/usr/bin/env bash\necho "nobody:x:65534:65534::${home}:/bin/sh"\n`,
+    { mode: 0o755 },
+  );
+  return { home, env: { SESSION_USER: "nobody" } };
+}
+
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 function filesUnder(dir: string): string[] {
@@ -372,6 +387,31 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
       },
     ],
     [
+      "only the Basic form, with the token passed padded",
+      (m) => {
+        gitIn(m.checkout, "config", "http.extraheader", header);
+        return { AZURE_DEVOPS_PAT: ` ${PAT}\n` };
+      },
+    ],
+    [
+      "a value with a line that reads like the command scope",
+      (m) => {
+        gitIn(m.checkout, "config", "x.y", `note\ncommand\t${PAT}`);
+        return {};
+      },
+    ],
+    [
+      "the session user's global config",
+      (m) => {
+        const user = splitUser(m.root);
+        fs.writeFileSync(
+          path.join(user.home, ".gitconfig"),
+          `[http]\n\textraheader = ${header}\n`,
+        );
+        return user.env;
+      },
+    ],
+    [
       "the worktree's config",
       (m) => {
         gitIn(m.checkout, "config", "extensions.worktreeConfig", "true");
@@ -421,6 +461,58 @@ describe("azure-devops/run-review.sh before (hosted)", () => {
         "utf8",
       ),
     ).toContain("RUNNER_TEMP must be outside the clone");
+  });
+
+  it("refuses a TMPDIR the session user could change when SESSION_USER is set", () => {
+    const m = machine();
+    const user = splitUser(m.root);
+    const open = path.join(m.root, "open-tmp");
+    fs.mkdirSync(open);
+    fs.chmodSync(open, 0o777);
+    for (const part of ["before", "after"] as const) {
+      const run = m.run(part, { ...user.env, TMPDIR: open });
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
+      expect(run.stderr).toContain(`Only root may be able to change ${open}`);
+    }
+  });
+
+  it("refuses a linked worktree as the clone when SESSION_USER is set", () => {
+    const m = machine();
+    const user = splitUser(m.root);
+    const commit = (dir: string) =>
+      gitIn(
+        dir,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "base",
+      );
+    // Its own .git passes, up to the steps only root can do.
+    commit(m.checkout);
+    const own = m.run("before", user.env);
+    expect(own.entrypoints).toContain(
+      "src/entrypoints/azure-devops-prepare.ts",
+    );
+    expect(own.status).toBe(1);
+
+    const linked = machine();
+    const main = path.join(linked.root, "main");
+    spawnSync("git", ["init", "-q", main]);
+    commit(main);
+    fs.rmSync(linked.checkout, { recursive: true });
+    gitIn(main, "worktree", "add", "-q", linked.checkout);
+    const run = linked.run("before", splitUser(linked.root).env);
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(fs.readFileSync(linked.beforeErrorFile, "utf8")).toContain(
+      "The clone's git directory must be its own .git",
+    );
   });
 
   it("reviews a clone that has a linked worktree", () => {
@@ -568,6 +660,47 @@ describe("azure-devops/run-review.sh validate (hosted)", () => {
     expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
       UNRESOLVABLE_REVIEW_BASE_REF,
     );
+  });
+
+  it.each([
+    [
+      "a GIT_CONFIG_KEY",
+      {
+        GIT_CONFIG_COUNT: "2",
+        GIT_CONFIG_KEY_0: "safe.directory",
+        GIT_CONFIG_VALUE_0: "*",
+        GIT_CONFIG_KEY_1: "http.https://dev.azure.com/acme/.extraHeader",
+        GIT_CONFIG_VALUE_1: "AUTHORIZATION: Basic header-value-xyz",
+      },
+    ],
+    [
+      "GIT_CONFIG_PARAMETERS",
+      {
+        GIT_CONFIG_PARAMETERS:
+          "'http.extraheader'='AUTHORIZATION: Basic header-value-xyz'",
+      },
+    ],
+  ])("refuses an http.extraheader in %s", (_, gitEnv) => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const run = m.run("validate", gitEnv);
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(fs.readFileSync(m.errorFile, "utf8")).toContain("http.extraheader");
+    expect(run.stdout + run.stderr).not.toContain("header-value-xyz");
+  });
+
+  it("runs with other GIT_CONFIG_* settings and without SESSION_FACTORY_DIR", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const run = m.run("validate", {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "safe.directory",
+      GIT_CONFIG_VALUE_0: "*",
+      SESSION_FACTORY_DIR: "",
+    });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("droid exec");
   });
 
   it("runs nothing without FACTORY_API_KEY and leaves after the reason", () => {

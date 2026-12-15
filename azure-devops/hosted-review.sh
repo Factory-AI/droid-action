@@ -28,8 +28,8 @@
 # DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run, which reviews
 # drafts and runs when AUTOMATIC_REVIEW is false), plus the review settings
 # (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR
-# and SESSION_FACTORY_ENV. validate needs FACTORY_API_KEY,
-# SESSION_FACTORY_DIR and SESSION_FACTORY_ENV, and fails when given an Azure
+# and SESSION_FACTORY_ENV. validate needs FACTORY_API_KEY and
+# SESSION_FACTORY_ENV, and fails when given an Azure
 # DevOps token (AZURE_DEVOPS_PAT, SYSTEM_ACCESSTOKEN, AZURE_DEVOPS_EXT_PAT). after posts the review only with
 # VALIDATE_RESULT=succeeded. When the session failed, set
 # SESSION_ERROR_MESSAGE (and optionally SESSION_ERROR_CODE) in validate and
@@ -46,10 +46,16 @@
 # the status to failed once before has set it to pending.
 #
 # The token stays in before and after: pass it to them in the environment
-# only (GIT_CONFIG_* is fine), never in a git config file, a remote URL or a
-# credential store. before fails when the clone's git config, in any scope
-# or included file, holds it. With SESSION_USER set, run before and after as
-# root, as github/run-review.sh describes.
+# only, never in a git config file, a remote URL or a credential store.
+# before authenticates its own fetches from AZURE_DEVOPS_ORG_URL, which must
+# be a prefix of the clone's origin URL; a header in GIT_CONFIG_* goes to
+# before and after only, and validate fails when given one. before fails
+# when the clone's git config, in any scope or included file (with
+# SESSION_USER set, also that user's global config), holds the token. With
+# SESSION_USER set, run before and after as root, as github/run-review.sh
+# describes, with a TMPDIR only root can change, in a clone that is not a
+# linked worktree. Hosted reviews do not download LFS objects: the session sees
+# LFS pointers.
 set -uo pipefail
 
 PART="${1:-}"
@@ -122,15 +128,49 @@ load_state() {
 # there. Only the command scope, this process's own environment, is skipped.
 # A config git cannot read counts as holding it.
 token_in_git_config() {
-  local config basic
-  config="$(git config --list --includes --show-scope | sed '/^command\t/d')" &&
-    basic="$(printf ':%s' "$AZURE_DEVOPS_PAT" | base64 -w 0)" || return 0
-  [[ $config == *"$AZURE_DEVOPS_PAT"* || $config == *"$basic"* ]]
+  local pat="$AZURE_DEVOPS_PAT" basic home records="$WORK_DIR/git-config" scope entry
+  # The token prepare uses, which it trims.
+  pat="${pat#"${pat%%[![:space:]]*}"}"
+  pat="${pat%"${pat##*[![:space:]]}"}"
+  [ -n "$pat" ] || return 1
+  basic="$(printf ':%s' "$pat" | base64 -w 0)" &&
+    git config --list -z --includes --show-scope >"$records" || return 0
+  if [ "$SPLIT_USERS" = true ]; then
+    # The session's git reads its own user's global config, not root's.
+    home="$(getent passwd "$SESSION_USER" | cut -d: -f6)" && [ -n "$home" ] || return 0
+    if [ -e "$home/.gitconfig" ] || [ -e "$home/.config/git/config" ]; then
+      HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+        git config --global --list -z --includes --show-scope >>"$records" || return 0
+    fi
+  fi
+  # NUL-separated scope and entry pairs, so a value's newlines cannot pass
+  # for a record of the command scope.
+  while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+    [ "$scope" != command ] || continue
+    [[ $entry == *"$pat"* || $entry == *"$basic"* ]] && return 0
+  done <"$records"
+  return 1
+}
+
+# An Authorization header the session user could read in validate's
+# environment in /proc. Any http.*.extraheader counts, whatever it holds.
+header_in_git_environment() {
+  local count="${GIT_CONFIG_COUNT:-0}" i key
+  [[ $count =~ ^[0-9]+$ ]] || return 0
+  for ((i = 0; i < count; i++)); do
+    key="GIT_CONFIG_KEY_$i"
+    key="${!key:-}"
+    [[ ${key,,} == http.*extraheader ]] && return 0
+  done
+  [[ ${GIT_CONFIG_PARAMETERS:-} != *[Ee][Xx][Tt][Rr][Aa][Hh][Ee][Aa][Dd][Ee][Rr]* ]] || return 0
+  return 1
 }
 
 before() {
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+    # mktemp makes before's and after's work directories in TMPDIR.
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
+      check_owned "${TMPDIR:-/tmp}" || exit 1
   fi
   # validate reads the state as the session user, whatever umask the caller set.
   umask 022
@@ -147,6 +187,17 @@ before() {
   case "$runner_temp/" in
     "$clone"/*) fail "RUNNER_TEMP must be outside the clone, which the session is given." ;;
   esac
+  if [ "$SPLIT_USERS" = true ]; then
+    # Only the clone is handed over, so the session needs its git directory
+    # inside it; a linked worktree's lives in another repository.
+    local git_dir common_dir
+    {
+      git_dir="$(git rev-parse --absolute-git-dir)" &&
+        common_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" &&
+        [ "$git_dir" = "$clone/.git" ] && [ "$common_dir" = "$clone/.git" ]
+    } ||
+      fail "The clone's git directory must be its own .git when SESSION_USER is set; a linked worktree's is not handed over with it."
+  fi
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
 
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
@@ -193,6 +244,8 @@ validate() {
   for token in AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT; do
     [ -z "${!token:-}" ] || fail "$token must not be passed to validate; only before and after take the token."
   done
+  ! header_in_git_environment ||
+    fail "GIT_CONFIG_* must not pass validate an http.extraheader; only before and after take the token."
   # after then finds this run's outcome only, and no results the validator
   # did not write.
   rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not remove an earlier validator result."
@@ -206,7 +259,7 @@ validate() {
     exit 0
   fi
   local name
-  for name in FACTORY_API_KEY SESSION_FACTORY_DIR SESSION_FACTORY_ENV; do
+  for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
   WORK_DIR="$(mktemp -d)" || exit 1
@@ -248,6 +301,9 @@ run_validator() {
 }
 
 after() {
+  if [ "$SPLIT_USERS" = true ]; then
+    check_owned "${TMPDIR:-/tmp}" || exit 1
+  fi
   WORK_DIR="$(mktemp -d)" || exit 1
   # The session could have planted git config that runs commands, in the
   # clone or a parent directory, and after needs neither.

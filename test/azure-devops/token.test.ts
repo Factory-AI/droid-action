@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 import {
   MissingAzureDevopsTokenError,
   UnexpandedAzureDevopsTokenError,
-  gitAuthEnvironment,
+  gitAuthConfig,
+  gitConfigEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../../src/azure-devops/token";
@@ -80,58 +81,83 @@ describe("setupAzureDevopsAuth in hosted mode", () => {
   });
 });
 
-describe("gitAuthEnvironment", () => {
-  it("replaces any header set before it with the Basic header, keeping other settings", () => {
+describe("gitAuthConfig", () => {
+  it("scopes the Basic header to the organization after dropping any set before it, keeping other settings", () => {
     expect(
-      gitAuthEnvironment(
-        { kind: "pat", token: "bot" },
+      gitConfigEnvironment(
+        gitAuthConfig(
+          { kind: "pat", token: "bot" },
+          "https://dev.azure.com/contoso/",
+        ),
         { GIT_CONFIG_COUNT: "1" },
       ),
     ).toEqual({
-      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_COUNT: "4",
       GIT_CONFIG_KEY_1: "http.extraheader",
       GIT_CONFIG_VALUE_1: "",
-      GIT_CONFIG_KEY_2: "http.extraheader",
-      GIT_CONFIG_VALUE_2: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
+      GIT_CONFIG_KEY_2: "http.https://dev.azure.com/contoso/.extraheader",
+      GIT_CONFIG_VALUE_2: "",
+      GIT_CONFIG_KEY_3: "http.https://dev.azure.com/contoso/.extraheader",
+      GIT_CONFIG_VALUE_3: `AUTHORIZATION: Basic ${Buffer.from(":bot").toString("base64")}`,
     });
   });
 
-  it("makes git send only its Authorization header when the caller set one too", async () => {
-    const seen: string[] = [];
+  // What each URL received from `git ls-remote` with the caller's header
+  // (unscoped or scoped to the organization) and the token's settings.
+  async function headersSent(caller: [string, string], paths: string[]) {
+    const seen: Record<string, string[]> = {};
     const server = Bun.serve({
       port: 0,
       fetch(req) {
-        seen.push(req.headers.get("authorization") ?? "");
+        const p = new URL(req.url).pathname.split("/info/")[0]!;
+        (seen[p] ??= []).push(req.headers.get("authorization") ?? "");
         return new Response("", { status: 401 });
       },
     });
+    const base = `http://127.0.0.1:${server.port}`;
     try {
-      const proc = Bun.spawn(
-        ["git", "ls-remote", `http://127.0.0.1:${server.port}/repo`],
-        {
+      for (const p of paths) {
+        const proc = Bun.spawn(["git", "ls-remote", `${base}${p}`], {
           env: {
             PATH: process.env.PATH,
             HOME: "/nonexistent",
             GIT_TERMINAL_PROMPT: "0",
             GIT_CONFIG_NOSYSTEM: "1",
             GIT_CONFIG_COUNT: "1",
-            GIT_CONFIG_KEY_0: "http.extraheader",
-            GIT_CONFIG_VALUE_0: "AUTHORIZATION: Basic caller",
-            ...gitAuthEnvironment(
-              { kind: "pat", token: "bot" },
+            GIT_CONFIG_KEY_0: caller[0].replace("BASE", base),
+            GIT_CONFIG_VALUE_0: caller[1],
+            ...gitConfigEnvironment(
+              gitAuthConfig({ kind: "pat", token: "bot" }, `${base}/org`),
               { GIT_CONFIG_COUNT: "1" },
             ),
           },
           stdout: "ignore",
           stderr: "ignore",
-        },
-      );
-      await proc.exited;
+        });
+        await proc.exited;
+      }
     } finally {
       server.stop(true);
     }
-    expect(seen.length).toBeGreaterThan(0);
-    for (const header of seen)
-      expect(header).toBe(`Basic ${Buffer.from(":bot").toString("base64")}`);
-  });
+    return seen;
+  }
+
+  it.each([
+    ["unscoped", "http.extraheader"],
+    ["scoped to the organization", "http.BASE/org/.extraheader"],
+  ])(
+    "makes git send only its header, and only to the organization, when the caller set one %s",
+    async (_, key) => {
+      const seen = await headersSent(
+        [key, "AUTHORIZATION: Basic caller"],
+        ["/org/project/_git/repo", "/elsewhere/repo"],
+      );
+      const bot = `Basic ${Buffer.from(":bot").toString("base64")}`;
+      expect(seen["/org/project/_git/repo"]?.length).toBeGreaterThan(0);
+      for (const header of seen["/org/project/_git/repo"]!)
+        expect(header).toBe(bot);
+      expect(seen["/elsewhere/repo"]?.length).toBeGreaterThan(0);
+      for (const header of seen["/elsewhere/repo"]!) expect(header).toBe("");
+    },
+  );
 });

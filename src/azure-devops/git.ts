@@ -52,10 +52,15 @@ export function diffCommits(
       "--no-ext-diff",
       "--find-renames",
       // The diff parsers expect a/ and b/ and a diff --git block per file,
-      // whatever diff.noprefix, diff.mnemonicPrefix or diff.submodule the
-      // clone sets.
+      // whatever diff.noprefix, diff.mnemonicPrefix, diff.submodule or
+      // diff.ignoreSubmodules the clone sets.
       ...(options.fixedFormat
-        ? ["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]
+        ? [
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--submodule=short",
+            "--ignore-submodules=none",
+          ]
         : []),
       base,
       head,
@@ -71,15 +76,20 @@ const FETCH = ["fetch", "--no-tags", "--no-recurse-submodules", "--quiet"];
 /**
  * Fetches the pull request head into refs of the review's own, first by SHA,
  * then through the merge ref, which also carries a fork's commits. The merge
- * ref can trail a push, so each attempt waits a little longer.
+ * ref can trail a push, so each attempt waits a little longer. `authEnv`
+ * goes to the fetches only.
  */
 export async function fetchPullRequestHead(
   git: GitRunner,
   pullRequestId: number,
   headSha: string,
-  sleep: (ms: number) => Promise<void> = (ms) =>
-    new Promise((r) => setTimeout(r, ms)),
+  options: {
+    authEnv?: Record<string, string>;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<void> {
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const attempts = 4;
   const refs = `refs/droid-review/pull/${pullRequestId}`;
   const errors: string[] = [];
@@ -88,7 +98,7 @@ export async function fetchPullRequestHead(
       `+${headSha}:${refs}/head`,
       `+refs/pull/${pullRequestId}/merge:${refs}/merge`,
     ]) {
-      const result = git([...FETCH, "origin", refspec]);
+      const result = git([...FETCH, "origin", refspec], options.authEnv);
       if (result.status !== 0) errors.push(result.stderr.trim());
       if (hasCommit(git, headSha)) {
         run(git, ["update-ref", `${refs}/head`, headSha], "update-ref");
@@ -107,9 +117,13 @@ export async function fetchPullRequestHead(
  * Fetches a commit the clone may not have, such as a target branch commit
  * pushed after the clone was made. ensureCommit reports one still missing.
  */
-export function fetchMissingCommit(git: GitRunner, sha: string): void {
+export function fetchMissingCommit(
+  git: GitRunner,
+  sha: string,
+  authEnv?: Record<string, string>,
+): void {
   if (hasCommit(git, sha)) return;
-  git([...FETCH, "origin", sha]);
+  git([...FETCH, "origin", sha], authEnv);
 }
 
 /**

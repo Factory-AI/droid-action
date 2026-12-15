@@ -12,18 +12,23 @@ export type GitRunner = (
 /**
  * Runs git in `cwd` with argument lists, never a shell string. `options.args`
  * go before every command's own (for example `-c` credential settings), and
- * `options.env` and a call's `env` are added to the process environment.
+ * `options.env` and a call's `env` are added to `options.baseEnv`, by
+ * default the process environment.
  */
 export function createGitRunner(
   cwd: string,
-  options: { args?: string[]; env?: Record<string, string> } = {},
+  options: {
+    args?: string[];
+    env?: Record<string, string>;
+    baseEnv?: NodeJS.ProcessEnv;
+  } = {},
 ): GitRunner {
   return (args, env) => {
     const result = spawnSync("git", [...(options.args ?? []), ...args], {
       cwd,
       encoding: "utf8",
       maxBuffer: 512 * 1024 * 1024,
-      env: { ...process.env, ...options.env, ...env },
+      env: { ...(options.baseEnv ?? process.env), ...options.env, ...env },
     });
     return {
       status: result.status ?? 1,

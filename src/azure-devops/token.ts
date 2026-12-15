@@ -123,26 +123,43 @@ export const AZURE_DEVOPS_TOKEN_ENV_VARS = [
 ] as const;
 
 /**
- * Git settings that send the token as a Basic `http.extraheader` through
- * the GIT_CONFIG_* environment, so it never lands on a command line, in the
- * clone's config or in a remote URL. Appends to settings already there,
- * after an empty value that drops any header set before it: the caller
- * may pass the same token as a header, and a request with two
- * Authorization headers is refused.
+ * `entries` as GIT_CONFIG_* settings, appended to those the environment
+ * already sets, so none lands on a command line or in a config file.
  */
-export function gitAuthEnvironment(
-  auth: AzureDevopsAuth,
+export function gitConfigEnvironment(
+  entries: ReadonlyArray<readonly [string, string]>,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
   const index = Number.isInteger(count) && count > 0 ? count : 0;
-  return {
-    GIT_CONFIG_COUNT: String(index + 2),
-    [`GIT_CONFIG_KEY_${index}`]: "http.extraheader",
-    [`GIT_CONFIG_VALUE_${index}`]: "",
-    [`GIT_CONFIG_KEY_${index + 1}`]: "http.extraheader",
-    [`GIT_CONFIG_VALUE_${index + 1}`]: `AUTHORIZATION: ${authorizationHeader(auth)}`,
+  const result: Record<string, string> = {
+    GIT_CONFIG_COUNT: String(index + entries.length),
   };
+  entries.forEach(([key, value], i) => {
+    result[`GIT_CONFIG_KEY_${index + i}`] = key;
+    result[`GIT_CONFIG_VALUE_${index + i}`] = value;
+  });
+  return result;
+}
+
+/**
+ * Git settings that send the token as a Basic header to URLs under the
+ * organization only. Hand them to the commands that fetch from the
+ * organization, never to one that can reach a URL the pull request picks
+ * (a checkout's LFS download, a submodule). Empty values first drop any
+ * header set before them: the caller may pass the same token as a header,
+ * and a request with two Authorization headers is refused.
+ */
+export function gitAuthConfig(
+  auth: AzureDevopsAuth,
+  orgUrl: string,
+): Array<[string, string]> {
+  const scoped = `http.${orgUrl.replace(/\/+$/, "")}/.extraheader`;
+  return [
+    ["http.extraheader", ""],
+    [scoped, ""],
+    [scoped, `AUTHORIZATION: ${authorizationHeader(auth)}`],
+  ];
 }
 
 export function withoutAzureDevopsTokens(

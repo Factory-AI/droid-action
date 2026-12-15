@@ -81,6 +81,16 @@ export async function run(
     );
   }
   const parsed = parseValidatedReview(raw);
+  // The session writes the result; it may name only the head prepared.
+  if (
+    hosted &&
+    (parsed.conflictingCommitIds ||
+      (parsed.commitId && parsed.commitId !== state.headSha?.toLowerCase()))
+  ) {
+    throw new Error(
+      "azure-devops-post-review: the validated review names a commit other than the prepared head; refusing to post it.",
+    );
+  }
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +
       `${parsed.rejectedCount} rejected, ${parsed.skipped.length} unusable.`,
@@ -108,19 +118,21 @@ export async function run(
   }
 
   const reviewConfig = hosted ? state.reviewConfig : null;
-  const comments = reviewConfig
-    ? parsed.approved.filter(
-        // A finding can spell a path as Azure DevOps or Windows does, or with
-        // . and .. segments.
-        (comment) =>
-          !shouldIgnoreReviewPath(
-            path.posix
-              .normalize(comment.path.replace(/\\/g, "/"))
-              .replace(/^\/+/, ""),
-            reviewConfig,
-          ),
-      )
-    : parsed.approved;
+  // A finding can spell a path as Azure DevOps or Windows does, or with
+  // . and .. segments.
+  const ignoredPath = (p: string) =>
+    reviewConfig !== null &&
+    reviewConfig !== undefined &&
+    shouldIgnoreReviewPath(
+      path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, ""),
+      reviewConfig,
+    );
+  // A LEFT finding on a rename anchors to the old path.
+  const comments = parsed.approved.filter(
+    (comment) =>
+      !ignoredPath(comment.path) &&
+      !(comment.old_path && ignoredPath(comment.old_path)),
+  );
   const ignored = parsed.approved.length - comments.length;
   if (ignored) {
     console.log(
