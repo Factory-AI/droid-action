@@ -14,6 +14,7 @@ import { setupAzureDevopsAuth } from "../azure-devops/token";
 import { postReview } from "../azure-devops/operations/post-review";
 import { resolvePostTarget } from "../azure-devops/operations/post-target";
 import {
+  candidatesFilePath,
   postResultsFilePath,
   readState,
   validatedFilePath,
@@ -27,6 +28,25 @@ import { parseValidatedReview } from "../core/review/validated/parse";
 import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
+
+async function candidateCount(file: string): Promise<number> {
+  let comments: unknown;
+  try {
+    comments = (
+      JSON.parse(await fs.readFile(file, "utf8")) as {
+        comments?: unknown;
+      } | null
+    )?.comments;
+  } catch {
+    comments = undefined;
+  }
+  if (!Array.isArray(comments)) {
+    throw new Error(
+      `azure-devops-post-review: could not read the review candidates from ${file}.`,
+    );
+  }
+  return comments.length;
+}
 
 export async function run(
   deps: {
@@ -90,6 +110,17 @@ export async function run(
     throw new Error(
       "azure-devops-post-review: the validated review names a commit other than the prepared head; refusing to post it.",
     );
+  }
+  if (hosted) {
+    // The validator answers each candidate; fewer results leave some
+    // unvalidated, which the review would report as found nothing.
+    const candidates = await candidateCount(candidatesFilePath(env));
+    const results = (JSON.parse(raw) as { results: unknown[] }).results.length;
+    if (results < candidates) {
+      throw new Error(
+        `azure-devops-post-review: the validator answered ${results} of ${candidates} candidates; refusing to report the review complete.`,
+      );
+    }
   }
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +

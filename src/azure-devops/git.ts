@@ -1,4 +1,10 @@
-import type { GitRunner } from "../utils/git";
+import * as fs from "fs";
+import * as path from "path";
+import {
+  createGitRunner,
+  gitConfigEnvironment,
+  type GitRunner,
+} from "../utils/git";
 
 export class CommitNotAvailableError extends Error {
   constructor(sha: string) {
@@ -36,12 +42,7 @@ export function mergeBase(git: GitRunner, a: string, b: string): string {
  * Unified diff of the PR as Azure DevOps shows it: the iteration's source
  * commit against the merge base with the target.
  */
-export function diffCommits(
-  git: GitRunner,
-  base: string,
-  head: string,
-  options: { fixedFormat?: boolean } = {},
-) {
+export function diffCommits(git: GitRunner, base: string, head: string) {
   return run(
     git,
     [
@@ -51,20 +52,6 @@ export function diffCommits(
       "--no-color",
       "--no-ext-diff",
       "--find-renames",
-      // The diff parsers expect a/ and b/ and a diff --git block per file
-      // for the whole tree, and anchors need the blobs' own lines, whatever
-      // diff.noprefix, diff.mnemonicPrefix, diff.relative, diff.submodule,
-      // diff.ignoreSubmodules or textconv driver the clone sets.
-      ...(options.fixedFormat
-        ? [
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--no-relative",
-            "--no-textconv",
-            "--submodule=short",
-            "--ignore-submodules=none",
-          ]
-        : []),
       base,
       head,
     ],
@@ -72,98 +59,196 @@ export function diffCommits(
   );
 }
 
-// A submodule fetch would inherit the token's header and could send it to
-// another host.
 const FETCH = ["fetch", "--no-tags", "--no-recurse-submodules", "--quiet"];
 
+/** What the token-bearing git keeps of the runner's environment. */
+const KEPT_FOR_FETCH = [
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GIT_SSL_CAINFO",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "NO_PROXY",
+  "no_proxy",
+];
+
 /**
- * Fetches the pull request head into refs of the review's own, first by SHA,
- * then through the merge ref, which also carries a fork's commits. The merge
- * ref can trail a push, so each attempt waits a little longer. `authEnv`
- * goes to the fetches only.
+ * The pull request's repository under the organization URL, so the URL is
+ * under the token header's scope whatever the names hold.
  */
-export async function fetchPullRequestHead(
-  git: GitRunner,
-  pullRequestId: number,
-  headSha: string,
-  options: {
-    authEnv?: Record<string, string>;
-    sleep?: (ms: number) => Promise<void>;
-  } = {},
-): Promise<void> {
-  const sleep =
-    options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const attempts = 4;
-  const refs = `refs/droid-review/pull/${pullRequestId}`;
-  const errors: string[] = [];
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    for (const refspec of [
-      `+${headSha}:${refs}/head`,
-      `refs/pull/${pullRequestId}/merge`,
-    ]) {
-      const result = git([...FETCH, "origin", refspec], options.authEnv);
-      if (result.status !== 0) errors.push(result.stderr.trim());
-      if (hasCommit(git, headSha)) {
-        run(git, ["update-ref", `${refs}/head`, headSha], "update-ref");
-        return;
-      }
+export function repositoryFetchUrl(
+  orgUrl: string,
+  project: string | undefined,
+  repository: string | undefined,
+): string {
+  if (new URL(orgUrl).protocol !== "https:") {
+    throw new Error(
+      `AZURE_DEVOPS_ORG_URL must be an https URL, not ${orgUrl}.`,
+    );
+  }
+  // encodeURIComponent keeps dots, and dot segments are removed from URLs.
+  for (const name of [project, repository]) {
+    if (!name || name === "." || name === "..") {
+      throw new Error(
+        `Refusing "${name ?? ""}" as a project or repository name.`,
+      );
     }
-    if (attempt < attempts) await sleep(2000 * attempt);
   }
-  throw new Error(
-    `Could not fetch pull request head ${headSha} after ${attempts} attempts` +
-      (errors.length ? `: ${errors.at(-1)}` : "."),
-  );
+  return `${orgUrl.replace(/\/+$/, "")}/${encodeURIComponent(project!)}/_git/${encodeURIComponent(repository!)}`;
 }
 
 /**
- * Settings that turn off every filter driver the git config defines, so a
- * checkout runs no clean, smudge or process command that a pull request's
- * .gitattributes selects. Filtered files, LFS ones included, are checked
- * out as stored.
+ * Git in the new bare repository `dir`, reading no config but that
+ * repository's own: no system or global config, and none of the caller's
+ * GIT_CONFIG_*.
  */
-export function disableFilterDrivers(git: GitRunner): Array<[string, string]> {
-  const result = git([
-    "config",
-    "-z",
-    "--get-regexp",
-    "^filter\\..+\\.(clean|smudge|process|required)$",
-  ]);
-  // Exit status 1: no such setting.
-  if (result.status === 1) return [];
-  if (result.status !== 0) {
-    throw new Error(`git config failed: ${result.stderr.trim()}`);
+export function bareGitRunner(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): GitRunner {
+  const baseEnv: NodeJS.ProcessEnv = {
+    HOME: dir,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  for (const name of KEPT_FOR_FETCH) {
+    if (env[name] !== undefined) baseEnv[name] = env[name];
   }
-  const drivers = new Set(
-    result.stdout
-      .split("\0")
-      .filter(Boolean)
-      .map((record) => {
-        const key = record.split("\n", 1)[0]!;
-        return key.slice("filter.".length, key.lastIndexOf("."));
-      }),
-  );
-  return [...drivers].flatMap(
-    (driver): Array<[string, string]> => [
-      [`filter.${driver}.clean`, ""],
-      [`filter.${driver}.smudge`, ""],
-      [`filter.${driver}.process`, ""],
-      [`filter.${driver}.required`, "false"],
+  return createGitRunner(dir, { baseEnv });
+}
+
+/** The settings the one fetch with the token runs with. */
+export function fetchAuthEnvironment(
+  orgUrl: string,
+  authorization: string,
+): Record<string, string> {
+  // Counted from 0: the runner passes none of the caller's GIT_CONFIG_*.
+  return gitConfigEnvironment(
+    [
+      ["protocol.allow", "never"],
+      ["protocol.https.allow", "always"],
+      // A redirect would carry the header to wherever it points.
+      ["http.followRedirects", "false"],
+      [
+        `http.${orgUrl.replace(/\/+$/, "")}/.extraheader`,
+        `AUTHORIZATION: ${authorization}`,
+      ],
     ],
+    {},
   );
 }
 
 /**
- * Fetches a commit the clone may not have, such as a target branch commit
- * pushed after the clone was made. ensureCommit reports one still missing.
+ * Fetches the commits a hosted review reads into the new bare repository
+ * `dir` (git `bare`), the only git process given the token, then into the
+ * clone from that repository's path, without it. The head is fetched by SHA,
+ * then through the merge ref, which also carries a fork's commits and can
+ * trail a push, so each attempt waits a little longer. The clone gets the
+ * head as refs/droid-review/pull/<id>/head, and the others' objects.
  */
-export function fetchMissingCommit(
-  git: GitRunner,
-  sha: string,
-  authEnv?: Record<string, string>,
-): void {
-  if (hasCommit(git, sha)) return;
-  git([...FETCH, "origin", sha], authEnv);
+export async function fetchReviewCommits(opts: {
+  clone: GitRunner;
+  bare: GitRunner;
+  dir: string;
+  url: string;
+  authEnv: Record<string, string>;
+  pullRequestId: number;
+  headSha: string;
+  others: string[];
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const { clone, bare } = opts;
+  if (
+    clone([
+      "config",
+      "--get-regexp",
+      "^(extensions\\.partialclone|remote\\..+\\.promisor)$",
+    ]).status === 0
+  ) {
+    throw new Error(
+      "The clone is a partial clone; hosted reviews need a full clone, whose reads never fetch without the token.",
+    );
+  }
+  run(bare, ["init", "--bare", "--quiet", "."], "init");
+  // A large repository's history comes from the clone's objects, not the
+  // network. A shallow clone's commits lack their history, so the bare
+  // repository would negotiate with history it does not have.
+  if (
+    clone(["rev-parse", "--is-shallow-repository"]).stdout.trim() === "false"
+  ) {
+    const objects = run(
+      clone,
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+      "rev-parse",
+    ).trim();
+    fs.writeFileSync(
+      path.join(opts.dir, "objects/info/alternates"),
+      `${objects}\n`,
+    );
+    // By default git lists an alternate's refs by running git there, which
+    // would read the clone's config with the token in its environment. The
+    // clone's HEAD is enough to negotiate with.
+    run(bare, ["config", "core.alternateRefsCommand", "true"], "config");
+    const head = clone(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (head.status === 0) {
+      run(
+        bare,
+        ["update-ref", "refs/droid/have", head.stdout.trim()],
+        "update-ref",
+      );
+    }
+  }
+  const fetch = (refspec: string) =>
+    bare([...FETCH, opts.url, refspec], opts.authEnv);
+  const pin = (sha: string, name: string) => {
+    if (!hasCommit(bare, sha)) fetch(sha);
+    if (!hasCommit(bare, sha)) return false;
+    run(bare, ["update-ref", `refs/droid/${name}`, sha], "update-ref");
+    return true;
+  };
+  const pinned = opts.others.flatMap((sha, i) =>
+    pin(sha, `commit-${i}`) ? [`refs/droid/commit-${i}`] : [],
+  );
+
+  const sleep =
+    opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const attempts = 4;
+  const errors: string[] = [];
+  for (let attempt = 1; !hasCommit(bare, opts.headSha); attempt++) {
+    if (attempt > attempts) {
+      throw new Error(
+        `Could not fetch pull request head ${opts.headSha} after ${attempts} attempts` +
+          (errors.length ? `: ${errors.at(-1)}` : "."),
+      );
+    }
+    if (attempt > 1) await sleep(2000 * (attempt - 1));
+    for (const refspec of [
+      opts.headSha,
+      `refs/pull/${opts.pullRequestId}/merge`,
+    ]) {
+      const result = fetch(refspec);
+      if (result.status !== 0) errors.push(result.stderr.trim());
+      if (hasCommit(bare, opts.headSha)) break;
+    }
+  }
+  run(bare, ["update-ref", "refs/droid/head", opts.headSha], "update-ref");
+  // Updating the clone's refs would run its reference-transaction hook.
+  run(
+    clone,
+    [
+      "-c",
+      "core.hooksPath=/dev/null",
+      ...FETCH,
+      opts.dir,
+      `+refs/droid/head:refs/droid-review/pull/${opts.pullRequestId}/head`,
+      ...pinned,
+    ],
+    "fetch",
+  );
 }
 
 /**

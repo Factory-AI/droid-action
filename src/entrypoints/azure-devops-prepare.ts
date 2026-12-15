@@ -7,14 +7,15 @@
  *      build, a draft (unless REVIEW_DRAFTS), or an inactive PR.
  *   2. Create or reuse the sticky tracking thread.
  *   3. Pick the PR iteration this build was queued for, check out its
- *      source commit, and write the diff / existing comments / description
- *      artifacts.
+ *      source commit (hosted runs fetch it; before checks it out), and
+ *      write the diff / existing comments / description artifacts.
  *   4. Resolve review depth into model + effort and write the Pass-1 prompt,
  *      a sourceable env shim, and the state file the later steps read.
  */
 
 import { spawnSync } from "child_process";
 import * as fs from "fs/promises";
+import * as os from "os";
 import * as path from "path";
 import {
   parseAzureDevopsContext,
@@ -22,9 +23,8 @@ import {
   shortRefName,
 } from "../azure-devops/context";
 import {
+  authorizationHeader,
   azureDevopsSecretValues,
-  gitAuthConfig,
-  gitConfigEnvironment,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../azure-devops/token";
@@ -52,11 +52,12 @@ import {
   writeAzureDevopsReviewArtifacts,
 } from "../azure-devops/data/review-artifacts";
 import {
+  bareGitRunner,
   checkoutDetached,
   diffCommits,
-  disableFilterDrivers,
-  fetchMissingCommit,
-  fetchPullRequestHead,
+  fetchAuthEnvironment,
+  fetchReviewCommits,
+  repositoryFetchUrl,
 } from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
 import { redactSecrets } from "../utils/redact-credentials";
@@ -131,6 +132,8 @@ export type PrepareDeps = {
     reasoningEffort?: string;
   }) => Promise<{ model?: string; reasoningEffort?: string }>;
   setupSettings?: (settings: string | undefined) => Promise<void>;
+  /** Git in the new bare repository `dir`, the one given the token (hosted runs). */
+  fetchGit?: (dir: string, env: NodeJS.ProcessEnv) => GitRunner;
   /** Waits between attempts to fetch the pull request head (hosted runs). */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -281,68 +284,52 @@ export async function run(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
-    // Git runs nothing the token can reach: the pull request's checkout
-    // can bring hooks (a repository-relative core.hooksPath), select a
-    // filter driver whose command it ships, and name an LFS server
-    // (.lfsconfig), so its commands see no token, run no hooks, fsmonitor
-    // or filters, read LFS pointers instead of downloading, and send no
-    // header the caller's GIT_CONFIG_* set. Only the fetches get the token,
-    // as a header for the organization.
-    const baseGit =
-      deps.git ??
-      createGitRunner(process.cwd(), {
-        baseEnv: withoutAzureDevopsTokens(process.env),
-      });
+    // One git process gets the token: a fetch into a new bare repository
+    // that reads no config but its own. The diff and the review's rules
+    // are read there too. The clone, whose config the caller and the pull
+    // request can shape, takes the commits from that repository's path,
+    // and before checks the head out as the session user.
     const secrets = azureDevopsSecretValues(env);
-    const withConfig =
-      (config: Array<[string, string]>): GitRunner =>
+    // GIT_TRACE or GIT_CURL_VERBOSE in the caller's environment print the
+    // header, and git's errors end up in logs and the status.
+    const redacted =
+      (runner: GitRunner): GitRunner =>
       (args, extraEnv) => {
-        const result = baseGit(args, {
-          GIT_LFS_SKIP_SMUDGE: "1",
-          ...gitConfigEnvironment([...config, ["http.extraheader", ""]], env),
-          ...extraEnv,
-        });
-        // Git's errors end up in logs and the status; GIT_TRACE or
-        // GIT_CURL_VERBOSE in the caller's environment print the header.
+        const result = runner(args, extraEnv);
         return { ...result, stderr: redactSecrets(result.stderr, secrets) };
       };
-    const hooksOff: Array<[string, string]> = [
-      ["core.hooksPath", "/dev/null"],
-      ["core.fsmonitor", "false"],
-    ];
-    const safeConfig = [
-      ...hooksOff,
-      ...disableFilterDrivers(withConfig(hooksOff)),
-    ];
-    const git = withConfig(safeConfig);
-    // Replaces git's settings whole, with its own unscoped header reset.
-    const authEnv = gitConfigEnvironment(
-      [...safeConfig, ...gitAuthConfig(auth, ctx.collectionUri)],
-      env,
+    const clone = redacted(
+      deps.git ??
+        createGitRunner(process.cwd(), {
+          baseEnv: withoutAzureDevopsTokens(process.env),
+        }),
     );
-    await fetchPullRequestHead(git, pullRequestId, headSha, {
-      authEnv,
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
+    const git = redacted((deps.fetchGit ?? bareGitRunner)(dir, env));
+    await fetchReviewCommits({
+      clone,
+      bare: git,
+      dir,
+      url: repositoryFetchUrl(
+        ctx.collectionUri,
+        pr.repository?.project?.name,
+        pr.repository?.name,
+      ),
+      authEnv: fetchAuthEnvironment(
+        ctx.collectionUri,
+        authorizationHeader(auth),
+      ),
+      pullRequestId,
+      headSha,
+      // The target commit is also where the review's rules are read from.
+      others: [iteration.commonRefCommit, iteration.targetRefCommit].flatMap(
+        (commit) => (commit ? [commit.commitId] : []),
+      ),
       sleep: deps.sleep,
-    }).catch((error: Error) => {
-      const origin = git(["remote", "get-url", "origin"])
-        .stdout.trim()
-        .replace(/\/\/[^/@]*@/, "//");
-      if (
-        !`${origin}/`
-          .toLowerCase()
-          .startsWith(`${ctx.collectionUri}/`.toLowerCase())
-      ) {
-        error.message += ` The clone's origin, ${origin}, is not under AZURE_DEVOPS_ORG_URL (${ctx.collectionUri}), so the fetch was sent without the token.`;
-      }
-      throw error;
     });
-    // The target commit is also where the review's rules are read from.
-    for (const commit of [iteration.commonRefCommit, iteration.targetRefCommit])
-      if (commit) fetchMissingCommit(git, commit.commitId, authEnv);
     const range = resolveDiffRange(git, iteration);
-    checkoutDetached(git, range.head);
     const files = filterDiffFiles(
-      diffCommits(git, range.base, range.head, { fixedFormat: true }),
+      diffCommits(git, range.base, range.head),
       (p) => shouldIgnoreReviewPath(p, reviewUx),
     );
     if (files.ignored) {

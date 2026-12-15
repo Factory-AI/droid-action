@@ -69,39 +69,6 @@ describe("filterDiffFiles", () => {
   });
 
   it.each([
-    ["diff.submodule", "log"],
-    ["diff.ignoreSubmodules", "all"],
-  ])(
-    "keeps a submodule pointer change a file block whatever %s says",
-    (key, value) => {
-      const dir = tempDir("ado-submodule-");
-      try {
-        git(dir, "init", "-q", "-b", "main");
-        git(dir, "config", "user.email", "test@example.com");
-        git(dir, "config", "user.name", "Test");
-        git(dir, "config", key, value);
-        git(dir, "commit", "-q", "--allow-empty", "-m", "base");
-        const base = git(dir, "rev-parse", "HEAD");
-        git(
-          dir,
-          "update-index",
-          "--add",
-          "--cacheinfo",
-          `160000,${"1".repeat(40)},vendor/lib`,
-        );
-        git(dir, "commit", "-q", "-m", "add submodule pointer");
-        const diff = diffCommits(createGitRunner(dir), base, "HEAD", {
-          fixedFormat: true,
-        });
-        expect(diff).toContain("diff --git a/vendor/lib b/vendor/lib");
-        expect(filterDiffFiles(diff, () => false).reviewed).toBe(1);
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.each([
     "docs/a\u2028b.md",
     "docs/a\u2029b.md",
     "docs/a\u2028diff --git b.md",

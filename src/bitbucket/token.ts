@@ -1,4 +1,5 @@
 import type { BitbucketAuth } from "./api/http";
+import { gitConfigEnvironment } from "../utils/git";
 import { secretValuesFromEnv } from "../utils/redact-credentials";
 
 /** Environment variables that hold Bitbucket credentials. */
@@ -82,13 +83,15 @@ export function bitbucketGitAuthEnv(
   auth: BitbucketAuth,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const existing = Number(env.GIT_CONFIG_COUNT);
-  const index = Number.isInteger(existing) && existing > 0 ? existing : 0;
-  return {
-    GIT_CONFIG_COUNT: String(index + 1),
-    [`GIT_CONFIG_KEY_${index}`]: `http.${serverUrl.replace(/\/+$/, "")}/.extraHeader`,
-    [`GIT_CONFIG_VALUE_${index}`]: `Authorization: ${auth.header}`,
-  };
+  return gitConfigEnvironment(
+    [
+      [
+        `http.${serverUrl.replace(/\/+$/, "")}/.extraHeader`,
+        `Authorization: ${auth.header}`,
+      ],
+    ],
+    env,
+  );
 }
 
 /**

@@ -6,10 +6,16 @@ import { run as prepareValidator } from "../../src/entrypoints/azure-devops-prep
 import { run as postReview } from "../../src/entrypoints/azure-devops-post-review";
 import { run as updateTracking } from "../../src/entrypoints/azure-devops-update-comment-link";
 import {
+  candidatesFilePath,
   writeState,
   type AzureDevopsPrepareState,
 } from "../../src/azure-devops/paths";
-import { createGitRunner } from "../../src/utils/git";
+import { bareGitRunner } from "../../src/azure-devops/git";
+import {
+  createGitRunner,
+  type GitResult,
+  type GitRunner,
+} from "../../src/utils/git";
 import {
   SERVICES_ENV,
   createFakeAdo,
@@ -210,6 +216,51 @@ function hostedEnv(fx: Fixture, extra: Record<string, string> = {}) {
   } as NodeJS.ProcessEnv;
 }
 
+const FETCH_URL = "https://dev.azure.com/contoso/Fabrikam%20Web/_git/web-app";
+const HEADER = `AUTHORIZATION: Basic ${Buffer.from(":bot-pat").toString("base64")}`;
+type GitCall = { args: string[]; env: Record<string, string> };
+
+/**
+ * The bare repository's git, as prepare makes it, but fetching from the
+ * fixture's origin where prepare names the repository on Azure Repos.
+ * `intercept` can answer a call instead of git.
+ */
+function fetchFrom(
+  fx: Fixture,
+  options: {
+    calls?: GitCall[];
+    bareDirs?: string[];
+    intercept?: (
+      args: string[],
+      env: Record<string, string>,
+      real: GitRunner,
+    ) => GitResult | undefined;
+  } = {},
+) {
+  return (dir: string, env: NodeJS.ProcessEnv): GitRunner => {
+    dirs.push(dir);
+    options.bareDirs?.push(dir);
+    const real = bareGitRunner(dir, env);
+    return (args, extra = {}) => {
+      options.calls?.push({ args, env: extra });
+      const answer = options.intercept?.(args, extra, real);
+      if (answer) return answer;
+      const i = args.indexOf(FETCH_URL);
+      if (i < 0) return real(args, extra);
+      return real(
+        [
+          "-c",
+          "protocol.file.allow=always",
+          ...args.slice(0, i),
+          fx.origin,
+          ...args.slice(i + 1),
+        ],
+        extra,
+      );
+    };
+  };
+}
+
 function deps(
   fx: Fixture,
   env: NodeJS.ProcessEnv,
@@ -220,6 +271,7 @@ function deps(
     env,
     fetch: fake.fetch,
     git: createGitRunner(fx.clone),
+    fetchGit: fetchFrom(fx),
     resolveModel: async (cfg: { model?: string; reasoningEffort?: string }) => {
       models.push(cfg);
       return cfg;
@@ -251,7 +303,7 @@ describe("azure-devops-prepare in hosted mode", () => {
       repository: "Fabrikam Web/web-app",
       reviewStatusName: "Droid Review (web)",
     });
-    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
+    // before checks the head out, as the session user.
     expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
       fx.source,
     );
@@ -298,13 +350,14 @@ describe("azure-devops-prepare in hosted mode", () => {
 
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
-    const real = createGitRunner(fx.clone);
     const state = await prepare({
       ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
-      git: (args, extra) =>
-        args[0] === "fetch" && args.at(-1)!.includes(fx.source)
-          ? { status: 128, stdout: "", stderr: "not our ref" }
-          : real(args, extra),
+      fetchGit: fetchFrom(fx, {
+        intercept: (args) =>
+          args[0] === "fetch" && args.at(-1) === fx.source
+            ? { status: 128, stdout: "", stderr: "not our ref" }
+            : undefined,
+      }),
     });
     expect(state.shouldRunReview).toBe(true);
     expect(git(fx.clone, "for-each-ref", "--format=%(refname)")).not.toContain(
@@ -321,24 +374,22 @@ describe("azure-devops-prepare in hosted mode", () => {
     git(fx.origin, "add", ".");
     git(fx.origin, "commit", "-q", "-m", "main moved again");
     const later = git(fx.origin, "rev-parse", "HEAD");
-    const real = createGitRunner(fx.clone);
-    const fetches: Array<{ args: string[]; env: Record<string, string> }> = [];
+    const calls: GitCall[] = [];
     const state = await prepare({
       ...deps(
         fx,
         hostedEnv(fx),
         hostedAdo(fx, { iteration: { targetRefCommit: { commitId: later } } }),
       ),
-      git: (args, extra = {}) => {
-        if (args[0] === "fetch") fetches.push({ args, env: extra });
-        return real(args, extra);
-      },
+      fetchGit: fetchFrom(fx, { calls }),
     });
     expect(state.shouldRunReview).toBe(true);
-    const header = `AUTHORIZATION: Basic ${Buffer.from(":bot-pat").toString("base64")}`;
-    const target = fetches.filter((f) => f.args.at(-1) === later);
+    const fetched = calls.filter((c) => c.args[0] === "fetch");
+    const target = fetched.filter((f) => f.args.at(-1) === later);
     expect(target.length).toBeGreaterThan(0);
-    for (const { env } of target) expect(Object.values(env)).toContain(header);
+    for (const { env } of target) expect(Object.values(env)).toContain(HEADER);
+    // The clone has the common commit, which the bare repository borrows.
+    expect(fetched.map((f) => f.args.at(-1))).not.toContain(fx.common);
   });
 
   it("leaves files review_ignore_paths matches out of the reviewed diff", async () => {
@@ -543,35 +594,26 @@ describe("azure-devops-prepare in hosted mode", () => {
               )
             : fake.fetch(url, init),
       }),
-    ).rejects.toThrow(
-      // The fixture's origin is a local path.
-      new RegExp(
-        `Could not fetch pull request head ${missing}.*The clone's origin, ${fx.origin}, is not under AZURE_DEVOPS_ORG_URL`,
-        "s",
-      ),
-    );
+    ).rejects.toThrow(`Could not fetch pull request head ${missing}`);
     expect(waits).toBe(3);
     expect(statuses(fake)).toEqual([]);
   });
 
-  it("never lets a fetch recurse into submodules, which would get the token's header", async () => {
+  it("never lets the token's fetch recurse into submodules", async () => {
     const fx = createHostedRepo();
-    const real = createGitRunner(fx.clone);
-    const fetches: string[][] = [];
+    const calls: GitCall[] = [];
     const state = await prepare({
       ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
-      git: (args, extra) => {
-        if (args[0] === "fetch") fetches.push(args);
-        return real(args, extra);
-      },
+      fetchGit: fetchFrom(fx, { calls }),
     });
     expect(state.shouldRunReview).toBe(true);
+    const fetches = calls.filter((c) => c.args[0] === "fetch");
     expect(fetches.length).toBeGreaterThan(0);
-    for (const args of fetches)
+    for (const { args } of fetches)
       expect(args).toContain("--no-recurse-submodules");
   });
 
-  it("sends the token's header, scoped to the organization, on the fetches only", async () => {
+  it("gives the token to one git process, the bare repository's fetch, and none of the clone's", async () => {
     const fx = createHostedRepo();
     // The target commit is missing too, so both fetches run.
     git(fx.clone, "reset", "-q", "--hard", fx.common);
@@ -580,7 +622,8 @@ describe("azure-devops-prepare in hosted mode", () => {
     git(fx.clone, "reflog", "expire", "--expire=now", "--all");
     git(fx.clone, "gc", "-q", "--prune=now");
     const real = createGitRunner(fx.clone);
-    const calls: Array<{ args: string[]; env: Record<string, string> }> = [];
+    const cloneCalls: GitCall[] = [];
+    const bareCalls: GitCall[] = [];
     const state = await prepare({
       ...deps(
         fx,
@@ -588,172 +631,201 @@ describe("azure-devops-prepare in hosted mode", () => {
         hostedAdo(fx, { iteration: { commonRefCommit: undefined } }),
       ),
       git: (args, extra = {}) => {
-        calls.push({ args, env: extra });
+        cloneCalls.push({ args, env: extra });
         return real(args, extra);
       },
+      fetchGit: fetchFrom(fx, { calls: bareCalls }),
     });
     expect(state.shouldRunReview).toBe(true);
-    const header = `AUTHORIZATION: Basic ${Buffer.from(":bot-pat").toString("base64")}`;
-    const sendsHeader = (env: Record<string, string>) =>
-      Object.values(env).includes(header);
-    const fetches = calls.filter((c) => c.args[0] === "fetch");
-    expect(fetches.map((c) => c.args.at(-1))).toContain(fx.target);
-    expect(fetches.length).toBeGreaterThan(1);
-    for (const { env } of fetches) {
-      expect(sendsHeader(env)).toBe(true);
-      const key = Object.keys(env).find((k) => env[k] === header)!;
+    const carriesToken = ({ args, env }: GitCall) =>
+      [...args, ...Object.values(env)].some(
+        (v) => v.includes("bot-pat") || v.includes(HEADER.split(" ").at(-1)!),
+      );
+    // The clone takes the commits from the bare repository's path.
+    const cloneFetches = cloneCalls.filter((c) => c.args.includes("fetch"));
+    expect(cloneFetches).toHaveLength(1);
+    expect(cloneFetches[0]!.args).toContain(
+      `+refs/droid/head:refs/droid-review/pull/17/head`,
+    );
+    for (const call of cloneCalls) expect(carriesToken(call)).toBe(false);
+    const withToken = bareCalls.filter(carriesToken);
+    expect(withToken.map((c) => c.args.at(-1))).toContain(fx.target);
+    for (const { args, env } of withToken) {
+      expect(args[0]).toBe("fetch");
+      expect(args).toContain(FETCH_URL);
+      const key = Object.keys(env).find((k) => env[k] === HEADER)!;
       expect(env[key.replace("VALUE", "KEY")]).toBe(
         "http.https://dev.azure.com/contoso/.extraheader",
       );
     }
-    const others = calls.filter((c) => c.args[0] !== "fetch");
-    expect(others.map((c) => c.args[0])).toContain("checkout");
-    for (const { env } of others) expect(sendsHeader(env)).toBe(false);
-    // Every command drops an unscoped header the caller's environment set,
-    // once, and none downloads LFS objects.
-    for (const { env } of calls) {
-      expect(env.GIT_LFS_SKIP_SMUDGE).toBe("1");
-      const resets = Object.keys(env).filter(
-        (k) => k.startsWith("GIT_CONFIG_KEY_") && env[k] === "http.extraheader",
+  });
+
+  it("fetches with the token reading no config but the bare repository's own", async () => {
+    const fx = createHostedRepo();
+    const home = tempDir("ado-home-");
+    dirs.push(home);
+    const marker = "[droidtest]\n\tfound = yes\n";
+    fs.writeFileSync(path.join(home, ".gitconfig"), marker);
+    fs.writeFileSync(path.join(home, "system"), marker);
+    for (const [key, value] of [
+      ["http.https://dev.azure.com/contoso/.followRedirects", "true"],
+      ["url.https://elsewhere.example/.insteadOf", "https://dev.azure.com/"],
+      ["http.proxy", "http://proxy.example:3128"],
+      ["credential.helper", "store"],
+    ])
+      git(fx.clone, "config", key!, value!);
+    const listings: string[] = [];
+    const state = await prepare({
+      ...deps(
+        fx,
+        hostedEnv(fx, {
+          HOME: home,
+          GIT_CONFIG_SYSTEM: path.join(home, "system"),
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "droidtest.caller",
+          GIT_CONFIG_VALUE_0: "yes",
+        }),
+        hostedAdo(fx),
+      ),
+      fetchGit: fetchFrom(fx, {
+        intercept: (args, env, real) => {
+          if (args[0] === "fetch" && Object.values(env).includes(HEADER)) {
+            listings.push(
+              real(["config", "--list", "--show-scope"], env).stdout,
+            );
+          }
+          return undefined;
+        },
+      }),
+    });
+    expect(state.shouldRunReview).toBe(true);
+    expect(listings.length).toBeGreaterThan(0);
+    for (const listing of listings) {
+      expect(listing).toContain("command\thttp.followredirects=false\n");
+      expect(listing).not.toMatch(
+        /droidtest|insteadof|proxy|credential|followredirects=true/i,
       );
-      expect(resets).toHaveLength(1);
-      expect(env[resets[0]!.replace("KEY", "VALUE")]).toBe("");
+      for (const line of listing.trim().split("\n"))
+        expect(line).toMatch(/^(local|command)\t/);
     }
   });
 
-  it.skipIf(!Bun.which("git-lfs"))(
-    "never sends the token to an LFS server the pull request names",
-    async () => {
-      // In its own process: prepare's git calls block this one.
-      const log = path.join(tempDir("ado-lfs-"), "requests");
-      dirs.push(path.dirname(log));
-      const lfs = Bun.spawn(
-        [
-          process.execPath,
-          "-e",
-          `const s = Bun.serve({ port: 0, fetch(req) {
-            require("fs").appendFileSync(${JSON.stringify(log)},
-              (req.headers.get("authorization") ?? "(none)") + "\\n");
-            return new Response("", { status: 404 });
-          } });
-          console.log(s.port);`,
-        ],
-        { stdout: "pipe", stderr: "ignore" },
-      );
-      const reader = lfs.stdout.getReader();
-      const port = new TextDecoder().decode((await reader.read()).value).trim();
-      const fx = createHostedRepo((origin) => {
-        // Azure Repos serves the pointer as is; only the clone smudges.
-        write(origin, ".git/info/attributes", "* -filter\n");
-        // A pointer, committed before the attributes that make it one.
-        write(
-          origin,
-          "big.bin",
-          "version https://git-lfs.github.com/spec/v1\n" +
-            `oid sha256:${"a".repeat(64)}\nsize 12\n`,
-        );
-        git(origin, "add", "big.bin");
-        git(origin, "commit", "-q", "-m", "pointer");
-        write(
-          origin,
-          ".gitattributes",
-          "*.bin filter=lfs diff=lfs merge=lfs -text\n",
-        );
-        write(
-          origin,
-          ".lfsconfig",
-          `[lfs]\n\turl = http://127.0.0.1:${port}/lfs\n`,
-        );
-        git(origin, "add", ".gitattributes", ".lfsconfig");
-        git(origin, "commit", "-q", "-m", "lfs");
-      });
-      git(fx.clone, "config", "filter.lfs.process", "git-lfs filter-process");
-      git(fx.clone, "config", "filter.lfs.required", "true");
-      const cwd = process.cwd();
-      // Prepare's own git runner, in the clone it is started in.
-      process.chdir(fx.clone);
-      let state;
-      try {
-        const { git: _, ...rest } = deps(fx, hostedEnv(fx), hostedAdo(fx));
-        state = await prepare(rest).catch((e: Error) => e);
-      } finally {
-        process.chdir(cwd);
-        lfs.kill();
-      }
-      expect(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "").toBe("");
-      expect(state).toMatchObject({ shouldRunReview: true });
-      expect(
-        fs.readFileSync(path.join(fx.clone, "big.bin"), "utf8"),
-      ).toStartWith("version https://git-lfs.github.com/spec/v1");
-    },
-  );
-
-  it("runs no hook the pull request brings through a repository-relative core.hooksPath", async () => {
+  it("runs no hook of the clone's when it takes the commits from the bare repository", async () => {
+    const fx = createHostedRepo();
     const ran = path.join(tempDir("ado-hook-"), "ran");
     dirs.push(path.dirname(ran));
-    const fx = createHostedRepo((origin) => {
-      write(origin, ".githooks/post-checkout", `#!/bin/sh\nenv > '${ran}'\n`);
-      fs.chmodSync(path.join(origin, ".githooks/post-checkout"), 0o755);
-      git(origin, "add", ".githooks");
-      git(origin, "commit", "-q", "-m", "hook");
-    });
-    git(fx.clone, "config", "core.hooksPath", ".githooks");
-    const cwd = process.cwd();
-    // Prepare's own git runner, in the clone it is started in.
-    process.chdir(fx.clone);
-    let state;
-    try {
-      const { git: _, ...rest } = deps(fx, hostedEnv(fx), hostedAdo(fx));
-      state = await prepare(rest);
-    } finally {
-      process.chdir(cwd);
-    }
-    expect(state.shouldRunReview).toBe(true);
-    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
-    expect(fs.existsSync(ran)).toBe(false);
-  });
-
-  it("runs no filter command the pull request ships, checking filtered files out as stored", async () => {
-    const ran = path.join(tempDir("ado-filter-"), "ran");
-    dirs.push(path.dirname(ran));
-    const fx = createHostedRepo((origin) => {
-      write(origin, "scripts/convert", `#!/bin/sh\necho ran > '${ran}'\ncat\n`);
-      // Sorted after scripts/, so the command is there when it runs.
-      write(origin, "src/run.ts", "run\n");
-      write(origin, ".gitattributes", "src/** filter=convert\n");
-      git(origin, "add", "scripts", "src", ".gitattributes");
-      git(origin, "commit", "-q", "-m", "filter");
-    });
-    git(fx.clone, "config", "filter.convert.smudge", "sh ./scripts/convert");
-    git(fx.clone, "config", "filter.convert.required", "true");
+    const hooks = tempDir("ado-hooks-");
+    dirs.push(hooks);
+    fs.writeFileSync(
+      path.join(hooks, "reference-transaction"),
+      `#!/bin/sh\necho ran >> '${ran}'\n`,
+      { mode: 0o755 },
+    );
+    git(fx.clone, "config", "core.hooksPath", hooks);
     const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
     expect(state.shouldRunReview).toBe(true);
-    expect(git(fx.clone, "rev-parse", "HEAD")).toBe(fx.source);
+    expect(git(fx.clone, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
+      fx.source,
+    );
     expect(fs.existsSync(ran)).toBe(false);
-    expect(fs.readFileSync(path.join(fx.clone, "src/run.ts"), "utf8")).toBe(
-      "run\n",
+  });
+  it("refuses a repository name that would leave the URL's path, before any status", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      pr: {
+        repository: {
+          id: REPOSITORY_ID,
+          name: "..",
+          project: { id: PROJECT_ID, name: "Fabrikam Web" },
+        },
+      },
+    });
+    await expect(prepare(deps(fx, hostedEnv(fx), fake))).rejects.toThrow(
+      'Refusing ".." as a project or repository name.',
+    );
+    expect(statuses(fake)).toEqual([]);
+  });
+
+  it("borrows a full clone's objects, and fetches everything itself for a shallow one", async () => {
+    const fx = createHostedRepo();
+    const full: string[] = [];
+    const fullCalls: GitCall[] = [];
+    expect(
+      (
+        await prepare({
+          ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
+          fetchGit: fetchFrom(fx, { bareDirs: full, calls: fullCalls }),
+        })
+      ).shouldRunReview,
+    ).toBe(true);
+    expect(
+      fs.readFileSync(path.join(full[0]!, "objects/info/alternates"), "utf8"),
+    ).toBe(`${path.join(fs.realpathSync(fx.clone), ".git/objects")}\n`);
+    expect(
+      fullCalls.filter((c) => c.args[0] === "fetch").map((c) => c.args.at(-1)),
+    ).not.toContain(fx.common);
+
+    const shallow = tempDir("ado-shallow-");
+    dirs.push(shallow);
+    git(shallow, "clone", "-q", "--depth", "1", `file://${fx.origin}`, ".");
+    const sfx = { ...fx, clone: shallow };
+    const bare: string[] = [];
+    const state = await prepare({
+      ...deps(sfx, hostedEnv(sfx), hostedAdo(sfx)),
+      fetchGit: fetchFrom(sfx, { bareDirs: bare }),
+    });
+    expect(state.shouldRunReview).toBe(true);
+    expect(fs.existsSync(path.join(bare[0]!, "objects/info/alternates"))).toBe(
+      false,
+    );
+    expect(git(shallow, "rev-parse", "refs/droid-review/pull/17/head")).toBe(
+      fx.source,
+    );
+    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
+      "+line2 changed",
     );
   });
 
+  it("refuses a partial clone, which would fetch what it lacks without the token", async () => {
+    const fx = createHostedRepo();
+    git(fx.origin, "config", "uploadpack.allowFilter", "true");
+    const partial = tempDir("ado-partial-");
+    dirs.push(partial);
+    git(
+      partial,
+      "clone",
+      "-q",
+      "--filter=blob:none",
+      `file://${fx.origin}`,
+      ".",
+    );
+    const pfx = { ...fx, clone: partial };
+    const fake = hostedAdo(pfx);
+    await expect(prepare(deps(pfx, hostedEnv(pfx), fake))).rejects.toThrow(
+      "The clone is a partial clone",
+    );
+    expect(statuses(fake)).toEqual([]);
+  });
   it("keeps the token out of git's errors", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     // Long enough to be redacted.
     const pat = "bot-pat-0123456789";
     const header = Buffer.from(`:${pat}`).toString("base64");
-    const real = createGitRunner(fx.clone);
     const error = await prepare({
       ...deps(fx, hostedEnv(fx, { AZURE_DEVOPS_PAT: pat }), fake),
       // What GIT_CURL_VERBOSE prints when the fetch fails.
-      git: (args, extra) =>
-        args[0] === "fetch"
-          ? {
-              status: 128,
-              stdout: "",
-              // The Basic form also bare, where no "Authorization:" names it.
-              stderr: `> Authorization: Basic ${header}\nsent ${header}\nfatal: ${pat} refused`,
-            }
-          : real(args, extra),
+      fetchGit: fetchFrom(fx, {
+        intercept: (args) =>
+          args[0] === "fetch"
+            ? {
+                status: 128,
+                stdout: "",
+                // The Basic form also bare, where no "Authorization:" names it.
+                stderr: `> Authorization: Basic ${header}\nsent ${header}\nfatal: ${pat} refused`,
+              }
+            : undefined,
+      }),
     }).catch((e: Error) => e);
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;
@@ -787,44 +859,26 @@ describe("azure-devops-prepare in hosted mode", () => {
     expect(statuses(fake)).toEqual([]);
   });
 
-  it("writes the diff with a/ and b/ whatever prefixes the clone's config asks for", async () => {
-    const fx = createHostedRepo();
+  it("writes the diff in the bare repository, where none of the clone's diff settings apply", async () => {
+    const fx = createHostedRepo((origin) => {
+      write(origin, ".gitattributes", "*.ts diff=hide\n");
+      git(origin, "add", ".gitattributes");
+      git(origin, "commit", "-q", "-m", "attributes");
+    });
     git(fx.clone, "config", "diff.noprefix", "true");
-    const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
-    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
-      "diff --git a/app.ts b/app.ts\n",
-    );
-  });
-
-  it("writes the whole tree's diff when run from a subdirectory with diff.relative", async () => {
-    const fx = createHostedRepo();
     git(fx.clone, "config", "diff.relative", "true");
+    // Both sides convert to the same text.
+    git(fx.clone, "config", "diff.hide.textconv", "echo same #");
     fs.mkdirSync(path.join(fx.clone, "sub"));
     const state = await prepare({
       ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
       git: createGitRunner(path.join(fx.clone, "sub")),
     });
     expect(state.shouldRunReview).toBe(true);
-    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
-      "diff --git a/app.ts b/app.ts\n",
-    );
+    const diff = fs.readFileSync(state.diffPath!, "utf8");
+    expect(diff).toContain("diff --git a/app.ts b/app.ts\n");
+    expect(diff).toContain("+line2 changed");
   });
-
-  it("writes the blobs' own lines whatever textconv driver the clone sets", async () => {
-    const fx = createHostedRepo((origin) => {
-      write(origin, ".gitattributes", "*.ts diff=hide\n");
-      git(origin, "add", ".gitattributes");
-      git(origin, "commit", "-q", "-m", "attributes");
-    });
-    // Both sides convert to the same text.
-    git(fx.clone, "config", "diff.hide.textconv", "echo same #");
-    const state = await prepare(deps(fx, hostedEnv(fx), hostedAdo(fx)));
-    expect(state.shouldRunReview).toBe(true);
-    expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
-      "+line2 changed",
-    );
-  });
-
   it("refuses a bot token that is not DROID_BOT_LOGIN's identity, before any status", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -1010,7 +1064,52 @@ const VALIDATED = (fx: Fixture) =>
     ],
   });
 
+/** Runs post as a hosted after does, with the session's `candidates`. */
+async function postHosted(
+  options: Parameters<typeof postReview>[0] & { env: NodeJS.ProcessEnv },
+  candidates: unknown[] = [],
+) {
+  const file = candidatesFilePath(options.env);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ comments: candidates }));
+  return postReview(options);
+}
+
 describe("azure-devops-post-review in hosted mode", () => {
+  it.each([
+    [[{ path: "app.ts" }], [], "the validator answered 0 of 1 candidates"],
+    [
+      [{ path: "app.ts" }, { path: "b.ts" }],
+      [{ status: "rejected" }],
+      "the validator answered 1 of 2 candidates",
+    ],
+  ])(
+    "fails when the validator left candidates unanswered (%#)",
+    async (candidates, results, message) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results }));
+      fake.requests.length = 0;
+      await expect(
+        postHosted({ env, fetch: fake.fetch }, candidates),
+      ).rejects.toThrow(message);
+      expect(posts(fake, "/threads")).toEqual([]);
+    },
+  );
+
+  it("posts a review that had no candidates", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+    expect(await postHosted({ env, fetch: fake.fetch })).toMatchObject({
+      posted: 0,
+      approved: 0,
+    });
+  });
   it("drops findings on ignored paths and reads the copies the env names", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -1023,7 +1122,7 @@ describe("azure-devops-post-review in hosted mode", () => {
     fs.writeFileSync(copy, VALIDATED(fx));
 
     fake.requests.length = 0;
-    const results = await postReview({
+    const results = await postHosted({
       env: { ...env, REVIEW_VALIDATED_PATH: copy },
       fetch: fake.fetch,
     });
@@ -1054,7 +1153,7 @@ describe("azure-devops-post-review in hosted mode", () => {
         VALIDATED(fx).replace('"dist/out.js"', JSON.stringify(spelling)),
       );
       fake.requests.length = 0;
-      const results = await postReview({ env, fetch: fake.fetch });
+      const results = await postHosted({ env, fetch: fake.fetch });
       expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
       expect(
         posts(fake, "/threads").map(
@@ -1100,7 +1199,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       }),
     );
     fake.requests.length = 0;
-    const results = await postReview({ env, fetch: fake.fetch });
+    const results = await postHosted({ env, fetch: fake.fetch });
     expect(results).toMatchObject({ approved: 2, skipped: 1 });
     expect(posts(fake, "/threads")).toHaveLength(1);
     expect(JSON.stringify(posts(fake, "/threads"))).not.toContain("worker");
@@ -1132,7 +1231,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       }),
     );
     fake.requests.length = 0;
-    const results = await postReview({ env, fetch: fake.fetch });
+    const results = await postHosted({ env, fetch: fake.fetch });
     expect(results).toMatchObject({ approved: 1, skipped: 0, failed: 0 });
     expect(results!.posted + results!.fallbackPosted).toBe(1);
   });
@@ -1171,7 +1270,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       }),
     );
     fake.requests.length = 0;
-    await expect(postReview({ env, fetch: fake.fetch })).rejects.toThrow(
+    await expect(postHosted({ env, fetch: fake.fetch })).rejects.toThrow(
       "names a commit other than the prepared head",
     );
     expect(posts(fake, "/threads")).toEqual([]);
@@ -1197,7 +1296,7 @@ describe("azure-devops-post-review in hosted mode", () => {
         ? Promise.resolve(json({ message: "refused" }, 400))
         : fake.fetch(url, init);
 
-    await expect(postReview({ env, fetch: refusing })).rejects.toThrow(
+    await expect(postHosted({ env, fetch: refusing })).rejects.toThrow(
       "1 of 2 approved findings could not be posted",
     );
 
@@ -1206,7 +1305,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       SYSTEM_PULLREQUEST_PULLREQUESTID: "17",
       BUILD_REPOSITORY_ID: REPOSITORY_ID,
     });
-    const results = await postReview({ env: ciEnv, fetch: refusing });
+    const results = await postHosted({ env: ciEnv, fetch: refusing });
     expect(results).toMatchObject({ posted: 1, failed: 1 });
   });
 
@@ -1226,7 +1325,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       }),
     );
     fake.requests.length = 0;
-    await expect(postReview({ env, fetch: fake.fetch })).rejects.toThrow(
+    await expect(postHosted({ env, fetch: fake.fetch })).rejects.toThrow(
       "1 approved finding(s) had no usable path, body or line",
     );
     // The usable one is still posted.
@@ -1237,7 +1336,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       SYSTEM_PULLREQUEST_PULLREQUESTID: "17",
       BUILD_REPOSITORY_ID: REPOSITORY_ID,
     });
-    const results = await postReview({ env: ciEnv, fetch: fake.fetch });
+    const results = await postHosted({ env: ciEnv, fetch: fake.fetch });
     expect(results).toMatchObject({ approved: 2, skipped: 1, failed: 0 });
   });
 
@@ -1255,7 +1354,7 @@ describe("azure-devops-post-review in hosted mode", () => {
     // A CI state file never carries the resolved config.
     expect(state.reviewConfig).not.toBeNull();
     fake.requests.length = 0;
-    const results = await postReview({ env: ciEnv, fetch: fake.fetch });
+    const results = await postHosted({ env: ciEnv, fetch: fake.fetch });
     expect(results).toMatchObject({ approved: 2, skipped: 0, failed: 0 });
     expect(results!.posted + results!.fallbackPosted).toBe(2);
   });

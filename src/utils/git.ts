@@ -37,3 +37,23 @@ export function createGitRunner(
     };
   };
 }
+
+/**
+ * `entries` as GIT_CONFIG_* settings, appended to those the environment
+ * already sets, so none lands on a command line or in a config file.
+ */
+export function gitConfigEnvironment(
+  entries: ReadonlyArray<readonly [string, string]>,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
+  const index = Number.isInteger(count) && count > 0 ? count : 0;
+  const result: Record<string, string> = {
+    GIT_CONFIG_COUNT: String(index + entries.length),
+  };
+  entries.forEach(([key, value], i) => {
+    result[`GIT_CONFIG_KEY_${index + i}`] = key;
+    result[`GIT_CONFIG_VALUE_${index + i}`] = value;
+  });
+  return result;
+}

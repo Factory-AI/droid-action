@@ -27,8 +27,8 @@
 # DROID_BOT_LOGIN (the bot's identity id, which must be the token's) and
 # DROID_TRIGGER_COMMENT_ID (set for an `@droid review` run, which reviews
 # drafts and runs when AUTOMATIC_REVIEW is false), plus the review settings
-# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR
-# and SESSION_FACTORY_ENV. validate needs FACTORY_API_KEY and
+# (AUTOMATIC_REVIEW, REVIEW_DEPTH...). before also needs SESSION_FACTORY_DIR.
+# validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and fails when given an Azure
 # DevOps token (AZURE_DEVOPS_PAT, SYSTEM_ACCESSTOKEN, AZURE_DEVOPS_EXT_PAT). after posts the review only with
 # VALIDATE_RESULT=succeeded. When the session failed, set
@@ -47,14 +47,16 @@
 #
 # The token stays in before and after: pass it to them in the environment
 # only, never in a git config file, a remote URL or a credential store.
-# before authenticates its own fetches from AZURE_DEVOPS_ORG_URL, which must
-# be a prefix of the clone's origin URL; a header in GIT_CONFIG_* goes to
-# before and after only, and validate fails when given one. before fails
-# when the clone's git config, in any scope or included file (with
-# SESSION_USER set, also that user's global config), holds the token. With
+# before fetches with it into a new repository that reads no other git
+# config, from AZURE_DEVOPS_ORG_URL and the pull request's project and
+# repository names; validate fails when GIT_CONFIG_* holds a header. before
+# fails when the clone's git config, in any scope or included file (with
+# SESSION_USER set, also that user's global config), holds the token. The
+# clone must be a full clone, not a partial one, with a clean work tree:
+# before checks the head out in it as SESSION_USER, running no hooks,
+# fsmonitor or filter drivers, so the session sees LFS pointers. With
 # SESSION_USER set, run before and after as root, as github/run-review.sh
-# describes, in a clone that is not a linked worktree. Hosted reviews do not
-# download LFS objects or run filter drivers: the session sees LFS pointers.
+# describes, in a clone that is not a linked worktree.
 set -uo pipefail
 
 PART="${1:-}"
@@ -70,8 +72,7 @@ if [ "$PART" != validate ]; then
   : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
 fi
 if [ "$PART" = before ]; then
-  : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}" \
-    "${SESSION_FACTORY_ENV:?must be the FACTORY_ENV the session droid runs with}"
+  : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
@@ -147,8 +148,36 @@ token_in_git_config() {
   while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
     [ "$scope" != command ] || continue
     [[ $entry == *"$pat"* || $entry == *"$basic"* ]] && return 0
+    # A Basic credential with a user name before the token.
+    while [[ $entry =~ [Bb][Aa][Ss][Ii][Cc][[:space:]]+([A-Za-z0-9+/]+=*) ]]; do
+      [[ "$(printf '%s' "${BASH_REMATCH[1]}" | base64 -d 2>/dev/null | tr -d '\0')" == *"$pat"* ]] &&
+        return 0
+      entry="${entry#*"${BASH_REMATCH[0]}"}"
+    done
   done <"$records"
   return 1
+}
+
+# Checks out the head prepare fetched in the clone $1, as the session user
+# and with none of this environment, running no hook, fsmonitor, filter
+# driver (LFS included) or submodule update, whatever config names them.
+checkout_head() {
+  local home key driver
+  local -A seen=()
+  home="$(getent passwd "$SESSION_USER" | cut -d: -f6)" && [ -n "$home" ] || return 1
+  local -a git=(env -i PATH="$PATH" HOME="$home" git -C "$1"
+    -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false)
+  while IFS= read -r -d '' key; do
+    driver="${key%%$'\n'*}"
+    driver="${driver#filter.}"
+    driver="${driver%.*}"
+    [ -z "${seen[$driver]:-}" ] || continue
+    seen[$driver]=1
+    git+=(-c "filter.$driver.clean=" -c "filter.$driver.smudge="
+      -c "filter.$driver.process=" -c "filter.$driver.required=false")
+  done < <(as_session_user "${git[@]}" config -z --get-regexp '^filter\..+\.(clean|smudge|process|required)$')
+  as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules \
+    "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head"
 }
 
 # An Authorization header the session user could read in validate's
@@ -231,10 +260,10 @@ before() {
     "DROID_SESSION_TAG_VALIDATOR=${DROID_SESSION_TAG_VALIDATOR:-}" >"$WORK_DIR/state" ||
     fail "Could not save the prepared run."
   if [ "$SPLIT_USERS" = true ]; then
-    # Git is done, so the session may have the clone and its files.
     chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
+  checkout_head "$clone" || fail "Could not check out the pull request head."
   mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }
@@ -335,10 +364,14 @@ after() {
     error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
     error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed${VALIDATE_ERROR_CODE:+ (${VALIDATE_ERROR_CODE})}.}}"
   else
-    read_session_file "$REVIEW_VALIDATED_PATH" "$SESSION_FILE_MAX_BYTES" \
-      >"$WORK_DIR/review_validated.json" 2>/dev/null || rm -f "$WORK_DIR/review_validated.json"
+    local name
+    for name in validated candidates; do
+      read_session_file "$PROMPTS_DIR/review_$name.json" "$SESSION_FILE_MAX_BYTES" \
+        >"$WORK_DIR/review_$name.json" 2>/dev/null || rm -f "$WORK_DIR/review_$name.json"
+    done
     run_entrypoint azure-devops-post-review.ts \
       REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
+      REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
       REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" ||
       error="Posting the review failed; see the run log."
   fi

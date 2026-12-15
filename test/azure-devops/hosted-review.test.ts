@@ -45,6 +45,9 @@ case "$*" in
         printf "export RESOLVED_MODEL='openai-latest-fast'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_SESSION_TAG_VALIDATOR='tag-v'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\n" "\${STUB_BASE-${BASE}}" > "$DROID_RESOLVED_ENV_FILE"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
         echo "diff --git a/app.ts b/app.ts" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
+        # The head prepare fetches into the clone.
+        head="\${STUB_HEAD:-$(git -c user.name=T -c user.email=t@example.com commit-tree "$(git mktree </dev/null)" -m head)}"
+        git update-ref "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head" "$head"
         ;;
     esac
     ;;
@@ -195,6 +198,7 @@ function machine() {
     );
     const calls = fs.readFileSync(log, "utf8");
     return {
+      path: `${bin}:/usr/bin:/bin`,
       status: result.status,
       stdout: result.stdout,
       stderr: result.stderr,
@@ -403,6 +407,18 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       },
     ],
     [
+      "a Basic header with a user name before the token",
+      (m) => {
+        gitIn(
+          m.checkout,
+          "config",
+          "http.extraheader",
+          `AUTHORIZATION: basic ${Buffer.from(`droid:${PAT}`).toString("base64")}`,
+        );
+        return {};
+      },
+    ],
+    [
       "the session user's global config",
       (m) => {
         const user = splitUser(m.root);
@@ -569,18 +585,121 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     },
   );
 
-  it.each([
-    "RUNNER_TEMP",
-    "AZURE_DEVOPS_PAT",
-    "SESSION_FACTORY_DIR",
-    "SESSION_FACTORY_ENV",
-  ])("fails before doing anything without %s", (name) => {
+  it("runs without SESSION_FACTORY_ENV, which only validate uses", () => {
     const m = machine();
-    const run = m.run("before", { [name]: "" });
-    expect(run.status).toBe(1);
-    expect(run.stderr).toContain(name);
-    expect(run.entrypoints).toEqual([]);
+    expect(m.run("before", { SESSION_FACTORY_ENV: "" }).status).toBe(0);
   });
+
+  it("checks the head out after handing the clone over, as the session user, with none of before's environment", () => {
+    const m = machine();
+    const user = splitUser(m.root);
+    for (const [name, body] of [
+      ["chown", `echo "chown $*" >> "${m.root}/calls.log"`],
+      // Runs the command as this user: the test is not root.
+      [
+        "runuser",
+        `echo "runuser $*" >> "${m.root}/calls.log"\nshift 3\nexec "$@"`,
+      ],
+    ])
+      fs.writeFileSync(
+        path.join(m.root, "bin", name!),
+        `#!/usr/bin/env bash\n${body}\n`,
+        { mode: 0o755 },
+      );
+    const run = m.run("before", user.env);
+    expect(run.status).toBe(0);
+    const lines = run.calls.split("\n");
+    const chown = lines.findIndex((l) => l.startsWith("chown "));
+    const checkout = lines.findIndex(
+      (l) => l.startsWith("runuser ") && l.includes(" checkout "),
+    );
+    expect(chown).toBeGreaterThan(-1);
+    expect(checkout).toBeGreaterThan(chown);
+    // Then each filter driver git's config names, here the system's.
+    expect(lines[checkout]).toStartWith(
+      `runuser -u nobody -- env -i PATH=${m.home}/.bun/bin:${run.path} HOME=${user.home} git -C ${m.checkout} ` +
+        "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false ",
+    );
+    expect(lines[checkout]).toEndWith(
+      " checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head",
+    );
+    expect(lines[checkout - 1]).toStartWith("env -i PATH=");
+    expect(gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString()).toBe(
+      gitIn(
+        m.checkout,
+        "rev-parse",
+        "refs/droid-review/pull/17/head",
+      ).stdout.toString(),
+    );
+  });
+
+  it("checks the head out running no hook, fsmonitor or filter the clone's config names, files as stored", () => {
+    const m = machine();
+    const ran = path.join(m.root, "ran");
+    fs.mkdirSync(ran);
+    const script = (name: string) => {
+      const file = path.join(m.root, name);
+      fs.writeFileSync(
+        file,
+        `#!/bin/sh\necho ran > '${ran}/${path.basename(name)}'\ncat\n`,
+        { mode: 0o755 },
+      );
+      return file;
+    };
+    const commit = (...args: string[]) =>
+      gitIn(
+        m.checkout,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        ...args,
+      );
+    commit("--allow-empty", "-m", "base");
+    fs.mkdirSync(path.join(m.checkout, "src"));
+    fs.writeFileSync(path.join(m.checkout, "src/run.ts"), "run\n");
+    fs.writeFileSync(
+      path.join(m.checkout, ".gitattributes"),
+      "src/** filter=convert\n",
+    );
+    gitIn(m.checkout, "add", "-A");
+    commit("-m", "head");
+    const head = gitIn(m.checkout, "rev-parse", "HEAD")
+      .stdout.toString()
+      .trim();
+    gitIn(m.checkout, "reset", "-q", "--hard", "HEAD~1");
+    fs.mkdirSync(path.join(m.root, "hooks"));
+    script("hooks/post-checkout");
+    for (const [key, value] of [
+      ["core.hooksPath", path.join(m.root, "hooks")],
+      ["core.fsmonitor", script("fsmonitor")],
+      ["filter.convert.smudge", `sh ${script("convert")}`],
+      ["filter.convert.required", "true"],
+      ["submodule.recurse", "true"],
+    ])
+      gitIn(m.checkout, "config", key!, value!);
+    const run = m.run("before", { STUB_HEAD: head });
+    expect(run.status).toBe(0);
+    expect(
+      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+    ).toBe(head);
+    expect(fs.readdirSync(ran)).toEqual([]);
+    expect(fs.readFileSync(path.join(m.checkout, "src/run.ts"), "utf8")).toBe(
+      "run\n",
+    );
+  });
+  it.each(["RUNNER_TEMP", "AZURE_DEVOPS_PAT", "SESSION_FACTORY_DIR"])(
+    "fails before doing anything without %s",
+    (name) => {
+      const m = machine();
+      const run = m.run("before", { [name]: "" });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(name);
+      expect(run.entrypoints).toEqual([]);
+    },
+  );
 });
 
 describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
