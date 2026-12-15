@@ -125,7 +125,7 @@ export async function run(
   });
 
   const ctx = parseBitbucketContext();
-  const target = resolvePostTarget(state);
+  const target = resolvePostTarget(state, ctx);
   const client = createBitbucketClient(target, resolveBitbucketAuth(), options);
   const commentId = await ownTrackingCommentId(
     client,

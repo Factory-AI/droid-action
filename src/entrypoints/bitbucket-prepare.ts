@@ -155,10 +155,10 @@ async function deleteStaleTrackingComments(
   }
 }
 
-export function resolvePostTarget(state: {
-  target: BitbucketTarget | null;
-}): BitbucketTarget {
-  const ctx = parseBitbucketContext();
+export function resolvePostTarget(
+  state: { target: BitbucketTarget | null },
+  ctx: ParsedBitbucketContext = parseBitbucketContext(),
+): BitbucketTarget {
   if (ctx.prId === null) {
     throw new Error(
       "The CI environment names no pull request; refusing to post.",
@@ -189,13 +189,13 @@ export function resolveHeadSha(
 
 /**
  * The identity these credentials post as. A Cloud access token cannot ask
- * the server, so a hosted run takes it from DROID_BOT_LOGIN.
+ * the server, so a hosted run takes it from DROID_BOT_LOGIN when set.
  */
 export async function botAccountId(
   client: BitbucketClient,
   ctx: ParsedBitbucketContext,
 ): Promise<string | null> {
-  return (await client.getCurrentUserId()) ?? ctx.hosted?.botLogin ?? null;
+  return ctx.hosted?.botLogin ?? (await client.getCurrentUserId());
 }
 
 /** Posts the run's build status; never fails the step. */
@@ -338,7 +338,7 @@ export async function run(
   base.baseSha = pr.baseSha;
   base.sourceBranch = pr.sourceBranch;
   base.targetBranch = pr.targetBranch;
-  base.fork =
+  const fork =
     !!pr.sourceRepoFullName &&
     pr.sourceRepoFullName.toLowerCase() !== ctx.repoFullName.toLowerCase();
 
@@ -359,6 +359,12 @@ export async function run(
       );
     }
     const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
+    if (!config.automatic_review && !manual) {
+      return skip(
+        "automatic-review-disabled",
+        "Automatic review is off for this repository; skipping Droid review.",
+      );
+    }
     reviewDepth = config.review_depth;
     base.securityReviewEnabled = config.automatic_security_review;
     draftSkip = automaticReviewSkipReason({
@@ -378,7 +384,7 @@ export async function run(
   }
   // A fork's commit status may not reach the pull request (hosted only).
   base.buildStatus =
-    ctx.inputs.buildStatus && !(hosted?.skipForkStatus && base.fork);
+    ctx.inputs.buildStatus && !(hosted?.skipForkStatus && fork);
 
   const factoryApiKey = process.env.FACTORY_API_KEY?.trim();
   if (!factoryApiKey || isUnexpandedReference(factoryApiKey)) {
@@ -403,8 +409,10 @@ export async function run(
     securityReviewRan: securityReviewEnabled,
   });
 
-  const comments = await client.listComments();
-  const currentUserId = await botAccountId(client, ctx);
+  const [comments, currentUserId] = await Promise.all([
+    client.listComments(),
+    botAccountId(client, ctx),
+  ]);
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
   let postingAccountId = currentUserId;

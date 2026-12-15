@@ -16,6 +16,15 @@ export const BITBUCKET_CLOUD_API_URL = "https://api.bitbucket.org/2.0";
 
 type CloudPage<T> = { values: T[]; next?: string };
 
+async function nullOn404<T>(request: Promise<T>): Promise<T | null> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof BitbucketApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export type CloudPullRequest = {
   id: number;
   title: string;
@@ -100,18 +109,13 @@ export class BitbucketCloudClient implements BitbucketClient {
     }
   }
 
-  async getFileAtRef(filePath: string, ref: string): Promise<string | null> {
+  private srcUrl(filePath: string, ref: string): string {
     const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
-    try {
-      return await this.http.text(
-        `${this.repoUrl}/src/${encodeURIComponent(ref)}/${encodedPath}`,
-      );
-    } catch (error) {
-      if (error instanceof BitbucketApiError && error.status === 404) {
-        return null;
-      }
-      throw error;
-    }
+    return `${this.repoUrl}/src/${encodeURIComponent(ref)}/${encodedPath}`;
+  }
+
+  async getFileAtRef(filePath: string, ref: string): Promise<string | null> {
+    return nullOn404(this.http.text(this.srcUrl(filePath, ref)));
   }
 
   async getPullRequest(): Promise<BitbucketPullRequest> {
@@ -154,21 +158,13 @@ export class BitbucketCloudClient implements BitbucketClient {
     filePath: string,
     sha: string,
   ): Promise<{ type: string; attributes: string[] } | null> {
-    const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
-    try {
-      const meta = await this.http.json<{
-        type?: string;
-        attributes?: string[];
-      }>(
-        `${this.repoUrl}/src/${encodeURIComponent(sha)}/${encodedPath}?format=meta`,
-      );
-      return { type: meta?.type ?? "", attributes: meta?.attributes ?? [] };
-    } catch (error) {
-      if (error instanceof BitbucketApiError && error.status === 404) {
-        return null;
-      }
-      throw error;
-    }
+    const meta = await nullOn404(
+      this.http.json<{ type?: string; attributes?: string[] }>(
+        `${this.srcUrl(filePath, sha)}?format=meta`,
+      ),
+    );
+    if (meta === null) return null;
+    return { type: meta?.type ?? "", attributes: meta?.attributes ?? [] };
   }
 
   /**

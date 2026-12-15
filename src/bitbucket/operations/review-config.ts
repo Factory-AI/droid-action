@@ -41,9 +41,14 @@ export async function loadBitbucketReviewConfig(
     if (raw !== null) fileConfig = parseReviewConfigYaml(raw);
   }
   return resolveReviewUxConfig({
-    // Bitbucket CI reviews security only when asked; the schema would
-    // otherwise follow automatic_review, which hosted runs always set.
-    fileConfig: { automatic_security_review: false, ...fileConfig },
+    // Hosted runs review automatically unless the file or the automation
+    // turns it off. Security review runs only when asked; the schema would
+    // otherwise follow automatic_review.
+    fileConfig: {
+      automatic_review: true,
+      automatic_security_review: false,
+      ...fileConfig,
+    },
     inputs: reviewInputsFromEnvironment(env),
   });
 }

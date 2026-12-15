@@ -1484,7 +1484,6 @@ describe("Bitbucket hosted review steps", () => {
       prId: 42,
       headSha: FULL_SHA,
       buildStatus: true,
-      fork: false,
     });
     const status = reqs(f, "POST", "/statuses/build");
     expect(
@@ -1565,6 +1564,22 @@ describe("Bitbucket hosted review steps", () => {
 
     useHosted({
       env: { AUTOMATIC_REVIEW: "false", DROID_TRIGGER_COMMENT_ID: "555" },
+    });
+    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+  });
+
+  it("lets the target branch's file turn automatic review off, but not a comment run", async () => {
+    const automatic = useHosted({ reviewYaml: "automatic_review: false\n" });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: false,
+      reason: "automatic-review-disabled",
+    });
+    expect(reqs(automatic, "POST", "/statuses/build")).toHaveLength(0);
+    automatic.server.stop();
+
+    useHosted({
+      reviewYaml: "automatic_review: false\n",
+      env: { DROID_TRIGGER_COMMENT_ID: "555" },
     });
     expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
   });
@@ -1684,6 +1699,19 @@ describe("Bitbucket hosted review steps", () => {
     expect(reqs(f, "PUT", "/pullrequests/42/comments/7")).toHaveLength(1);
   });
 
+  it("takes its identity from DROID_BOT_LOGIN without asking the server", async () => {
+    const f = useHosted({
+      comments: [
+        { id: 7, body: `${BITBUCKET_TRACKING_MARKER}\nold`, parentId: null },
+      ],
+      env: { DROID_BOT_LOGIN: BOT },
+    });
+    expect(await prepare(deps)).toMatchObject({ trackingCommentId: 7 });
+    expect(f.server.requests.filter((r) => r.path.endsWith("/user"))).toEqual(
+      [],
+    );
+  });
+
   it("posts no build status on a fork with FACTORY_SKIP_FORK_STATUS, but still comments", async () => {
     const f = useHosted({
       sourceRepo: "fork-ws/web-app",
@@ -1691,7 +1719,6 @@ describe("Bitbucket hosted review steps", () => {
     });
     expect(await prepare(deps)).toMatchObject({
       shouldRunReview: true,
-      fork: true,
       buildStatus: false,
     });
     const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
@@ -1704,10 +1731,7 @@ describe("Bitbucket hosted review steps", () => {
 
   it("posts a fork's build status without FACTORY_SKIP_FORK_STATUS", async () => {
     const f = useHosted({ sourceRepo: "fork-ws/web-app" });
-    expect(await prepare(deps)).toMatchObject({
-      fork: true,
-      buildStatus: true,
-    });
+    expect(await prepare(deps)).toMatchObject({ buildStatus: true });
     expect(reqs(f, "POST", "/statuses/build")).toHaveLength(1);
   });
 

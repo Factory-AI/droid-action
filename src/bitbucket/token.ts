@@ -116,6 +116,8 @@ const SECRET_ENV_VARS = [
   "BITBUCKET_STEP_OIDC_TOKEN",
 ] as const;
 
+const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/;
+
 /**
  * Copy of `env` without any Bitbucket credential, for `droid exec`. CI
  * systems often keep the original secret under another name (Bamboo's
@@ -123,8 +125,6 @@ const SECRET_ENV_VARS = [
  * so any variable holding the same value goes too, as does git configuration
  * passed in the environment, which can carry an auth header.
  */
-const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/;
-
 export function withoutBitbucketCredentials(
   env: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
