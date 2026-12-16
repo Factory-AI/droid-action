@@ -355,6 +355,7 @@ export async function run(
   const currentUserId = await client.getCurrentUserId();
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
+  let postingAccountId = currentUserId;
   if (existing) {
     await client.updateComment(existing.id, runningBody);
     trackingCommentId = existing.id;
@@ -362,6 +363,7 @@ export async function run(
   } else {
     const created = await client.createComment(runningBody);
     trackingCommentId = created.id;
+    postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
     if (!currentUserId) {
       await deleteStaleTrackingComments(client, comments, created);
@@ -388,6 +390,7 @@ export async function run(
     client,
     pr,
     comments,
+    postingAccountId,
     outDir: promptsDir(),
   });
   if (artifacts.diffTruncated) {

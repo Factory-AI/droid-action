@@ -548,6 +548,32 @@ describe("prepare's run plan", () => {
       expect(autoapproveFrozen()).toBe(true);
     });
 
+    it("lets explicit automatic_approve=false override deprecated automatic_risk_assessment and risk_assessment", async () => {
+      process.env.AUTOMATIC_APPROVE = "false";
+      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
+      process.env.RISK_ASSESSMENT = "true";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs.run_autoapprove).toBe("false");
+      expect(autoapproveFrozen()).toBe(false);
+      expect(events).toContain(
+        "warning:automatic_risk_assessment is deprecated; use automatic_approve",
+      );
+      expect(events).toContain(
+        "warning:risk_assessment is deprecated; use automatic_approve",
+      );
+    });
+
+    it("lets explicit automatic_risk_assessment=false override deprecated risk_assessment when automatic_approve is empty", async () => {
+      process.env.AUTOMATIC_APPROVE = "";
+      process.env.AUTOMATIC_RISK_ASSESSMENT = "false";
+      process.env.RISK_ASSESSMENT = "true";
+      context = pullRequest("opened");
+      await run();
+      expect(outputs.run_autoapprove).toBe("false");
+      expect(autoapproveFrozen()).toBe(false);
+    });
+
     it("reads the deprecated risk_pr_number as autoapprove_pr_number, with a warning", async () => {
       process.env.RISK_PR_NUMBER = "31";
       context = createMockAutomationContext();

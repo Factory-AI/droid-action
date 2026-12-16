@@ -181,8 +181,10 @@ async function execute(
 
 describe("QA75 trusted native wrapper behavior", () => {
   for (const { file, steps } of manifests) {
-    const native = steps.filter((step) =>
-      step.run?.includes("/usr/bin/env -i"),
+    const native = steps.filter(
+      (step) =>
+        step.run?.includes("/usr/bin/env -i") &&
+        /_RUNTIME_PATH\b/.test(step.run),
     );
     for (const step of native) {
       it(`${file}: ${step.name} verifies with absolute shasum when GNU is absent`, async () => {

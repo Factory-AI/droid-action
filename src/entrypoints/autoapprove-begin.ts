@@ -48,10 +48,14 @@ export const AUTOAPPROVE_FAILED_WARNING_TITLE =
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
-  const dryRun =
-    parseFlag(env.AUTOAPPROVE_DRY_RUN) || parseFlag(env.RISK_DRY_RUN);
+  const dryRun = parseFlag(
+    envWithFallback(env, "AUTOAPPROVE_DRY_RUN", "RISK_DRY_RUN"),
+  );
+  const manualRaw = envWithFallback(env, "AUTOAPPROVE_MANUAL", "RISK_MANUAL");
   const manual =
-    parseFlag(env.AUTOAPPROVE_MANUAL) || parseFlag(env.RISK_MANUAL);
+    manualRaw !== undefined
+      ? parseFlag(manualRaw)
+      : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch";
 
   // An earlier use of the action in this job must not be settled again as
   // this run's answer.
