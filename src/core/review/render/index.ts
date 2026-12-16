@@ -54,6 +54,7 @@ export {
 } from "./budget";
 import {
   contextShortened,
+  DEFAULT_OUTSIDE_DIFF_LIMITS,
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
@@ -579,7 +580,9 @@ function outsideDiffSection(
     collapsed.length
       ? details(
           `<strong>${pluralize(collapsed.length, expanded.length > 0 ? "more outside-diff finding" : "outside-diff finding")}</strong>`,
-          collapsed.map((f) => findingRow(f, input)).join("\n"),
+          collapsed
+            .map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`)
+            .join("\n\n"),
         )
       : "",
     omitted > 0
@@ -618,9 +621,12 @@ function unpostedOf(input: ReviewRenderInput): ReviewFinding[] {
     (f) => (!f.state || f.state === "open") && f.outside_diff,
   );
 }
-/** Findings without an inline comment that a failed summary counts but does not list. */
-export function unlistedFindingCount(input: ReviewRenderInput): number {
-  return Math.max(0, unpostedOf(input).length - MAX_UNPOSTED_ROWS);
+/** Findings without an inline comment that a summary counts but does not list. */
+export function unlistedFindingCount(
+  input: ReviewRenderInput,
+  maxListed = MAX_UNPOSTED_ROWS,
+): number {
+  return Math.max(0, unpostedOf(input).length - maxListed);
 }
 function reviewSummaryBody(
   input: ReviewRenderInput,
@@ -899,17 +905,25 @@ function securityReportBody(input: ReviewRenderInput): string {
     .join("\n\n");
 }
 
-export function renderReviewSummary(input: ReviewRenderInput): string {
-  return fitReviewOutput(
+export function renderReviewSummary(
+  input: ReviewRenderInput,
+  options?: { onOutsideDiffLimits?: (limits: OutsideDiffLimits) => void },
+): string {
+  let chosen = DEFAULT_OUTSIDE_DIFF_LIMITS;
+  const output = fitReviewOutput(
     input,
-    (compact) =>
-      reviewSummaryBody(
+    (compact) => {
+      chosen = outsideDiffLimits(compact);
+      return reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
         contextShortened(compact, input) ? NOTICE : "",
-      ),
+      );
+    },
     "",
   );
+  options?.onOutsideDiffLimits?.(chosen);
+  return output;
 }
 /** Hidden lifecycle state uses the same structured budget without visible prose. */
 export function renderReviewStateNote(state?: ReviewState): string {

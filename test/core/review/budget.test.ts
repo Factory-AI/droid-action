@@ -20,6 +20,7 @@ import {
   decodeFindingMarker,
   decodeReviewState,
   decodeSeverityMarker,
+  encodeReviewState,
   SUMMARY_MARKER,
   type ReviewState,
 } from "../../../src/core/review/markers";
@@ -359,5 +360,216 @@ describe("automatic renderer output budgets", () => {
     expect(() => renderReviewSummary(input)).toThrow(
       "no truncated state was published",
     );
+  });
+
+  it("preserves threadless dismissals through final-stage compaction", () => {
+    const dismissed = {
+      id: "f-dismissed-summary",
+      sev: "P1" as const,
+      state: "dismissed" as const,
+      finding: normalizeFinding({
+        id: "f-dismissed-summary",
+        title: "Summary-only dismissed finding",
+        path: "src/summary.ts",
+        line: null,
+        outside_diff: true,
+        body: "Already dismissed by user.",
+        state: "dismissed",
+      }),
+    };
+    const threadlessResolved = Array.from({ length: 15 }, (_, i) => ({
+      id: `f-res-threadless-${i}`,
+      sev: "P2" as const,
+      state: "resolved" as const,
+      finding: normalizeFinding({
+        id: `f-res-threadless-${i}`,
+        title: `Threadless resolved ${i}`,
+        path: `src/r-${i}.ts`,
+        line: null,
+        outside_diff: true,
+        body: "Resolved earlier.",
+        state: "resolved",
+        fixedIn: "1234567",
+      }),
+    }));
+    const open = Array.from({ length: 4 }, (_, i) =>
+      normalizeFinding({
+        id: `f-open-${i}`,
+        title: `Open finding ${i}`,
+        path: `src/o-${i}.ts`,
+        line: i + 1,
+        body: "Still open.",
+      }),
+    );
+    const reviewState = {
+      head: "a".repeat(40),
+      findings: [
+        dismissed,
+        ...threadlessResolved,
+        ...open.map((f) => ({
+          id: f.id,
+          sev: f.severity,
+          state: "open" as const,
+          finding: f,
+        })),
+      ],
+    };
+    const input: ReviewRenderInput = {
+      state: "findings",
+      head: "a".repeat(40),
+      findings: open,
+      reviewState,
+    };
+    const fullClosedBytes = outputBytes(encodeReviewState(reviewState));
+    expect(fullClosedBytes).toBeLessThan(32 * 1024);
+    const budget = fullClosedBytes - 500;
+    const fitted = fitReviewOutput(
+      input,
+      (candidate) => encodeReviewState(candidate.reviewState!),
+      "",
+      budget,
+    );
+    expect(outputBytes(fitted)).toBeLessThanOrEqual(budget);
+    const decoded = decodeReviewState(fitted)!;
+    const keptDismissed = decoded.findings.find(
+      (f) => f.id === "f-dismissed-summary",
+    );
+    expect(keptDismissed?.state).toBe("dismissed");
+    for (const f of open) {
+      expect(decoded.findings.some((item) => item.id === f.id)).toBe(true);
+    }
+  });
+
+  it("compacts a 100-finding review carrying CWE and guideline metadata within the output budget", () => {
+    const head = "a".repeat(40);
+    const findings = Array.from({ length: 100 }, (_, i) =>
+      normalizeFinding({
+        id: `f-ev-${i}`,
+        title: `Evidence finding ${i}`,
+        path: `src/mod-${i}.ts`,
+        line: i + 1,
+        severity: "P1",
+        security: true,
+        securitySeverity: "high",
+        cwe: "CWE-79",
+        source_guideline: { path: "AGENTS.md", line: 12 },
+        body: `Detailed explanation for finding ${i}. `.repeat(4),
+        why: `Why ${i}. `.repeat(4),
+        verification: `Verified ${i}. `.repeat(4),
+        agent_prompt: `Prompt ${i}. `.repeat(4),
+        threadId: `PRRT_${i}`,
+        threadUrl: `https://github.com/o/r/pull/1#discussion_r${i}`,
+      }),
+    );
+    const input: ReviewRenderInput = {
+      state: "findings",
+      head,
+      findings,
+      reviewState: {
+        head,
+        findings: findings.map((finding) => ({
+          id: finding.id,
+          sev: finding.severity,
+          state: "open" as const,
+          threadId: String(finding.threadId),
+          thread: String(finding.threadId),
+          url: finding.threadUrl,
+          finding,
+        })),
+      },
+    };
+    const body = renderReviewSummary(input);
+    expect(outputBytes(body)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    const decoded = decodeReviewState(body)!;
+    expect(decoded.findings).toHaveLength(100);
+    for (let i = 0; i < 100; i++) {
+      expect(decoded.findings[i]!.id).toBe(`f-ev-${i}`);
+      expect(decoded.findings[i]!.finding?.cwe).toBe("CWE-79");
+      expect(decoded.findings[i]!.finding?.source_guideline).toEqual({
+        path: "AGENTS.md",
+        line: 12,
+      });
+    }
+  });
+
+  it("deduplicates matching outer and nested thread metadata in compact open records for GitLab and GitHub", () => {
+    const gitlabFinding = {
+      ...normalizeFinding({
+        id: "f-gl",
+        title: "GitLab finding",
+        path: "src/gl.ts",
+        line: 4,
+        body: "",
+      }),
+      why: "",
+      verification: "",
+      agent_prompt: "",
+      threadId: "disc-abc",
+      threadUrl: "https://gitlab.example/g/p/-/merge_requests/1#note_42",
+    };
+    const githubFinding = {
+      ...normalizeFinding({
+        id: "f-gh",
+        title: "GitHub finding",
+        path: "src/gh.ts",
+        line: 8,
+        body: "",
+      }),
+      why: "",
+      verification: "",
+      agent_prompt: "",
+      threadId: 99,
+      threadUrl: "https://github.com/o/r/pull/1#discussion_r99",
+    };
+    const encoded = encodeReviewState({
+      head: "a".repeat(40),
+      findings: [
+        {
+          id: "f-gl",
+          sev: "P1",
+          state: "open",
+          threadId: "disc-abc",
+          thread: "disc-abc",
+          url: "https://gitlab.example/g/p/-/merge_requests/1#note_42",
+          finding: gitlabFinding,
+        },
+        {
+          id: "f-gh",
+          sev: "P1",
+          state: "open",
+          threadId: "PRRT_99",
+          thread: 99,
+          commentId: 99,
+          url: "https://github.com/o/r/pull/1#discussion_r99",
+          finding: githubFinding,
+        },
+      ],
+    });
+    // Matching outer values are not repeated inside nested finding or duplicate outer thread.
+    expect(encoded.match(/disc-abc/g)).toHaveLength(1);
+    expect(encoded.match(/merge_requests\/1#note_42/g)).toHaveLength(1);
+    expect(encoded.match(/discussion_r99/g)).toHaveLength(1);
+    expect(encoded).not.toContain('"threadUrl"');
+    const decoded = decodeReviewState(encoded)!;
+    expect(decoded.findings[0]).toMatchObject({
+      id: "f-gl",
+      threadId: "disc-abc",
+      url: "https://gitlab.example/g/p/-/merge_requests/1#note_42",
+      finding: {
+        threadId: "disc-abc",
+        threadUrl: "https://gitlab.example/g/p/-/merge_requests/1#note_42",
+      },
+    });
+    expect(decoded.findings[1]).toMatchObject({
+      id: "f-gh",
+      threadId: "PRRT_99",
+      thread: 99,
+      commentId: 99,
+      url: "https://github.com/o/r/pull/1#discussion_r99",
+      finding: {
+        threadId: 99,
+        threadUrl: "https://github.com/o/r/pull/1#discussion_r99",
+      },
+    });
   });
 });

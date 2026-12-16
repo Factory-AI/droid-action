@@ -40,6 +40,19 @@ export function isDroppableStateFinding(item: ReviewStateFinding): boolean {
 }
 
 /**
+ * Orders closed state records so reloadable thread-backed records drop before
+ * non-reloadable ones, keeping oldest-first order within each group.
+ */
+export function compareClosedStateDropOrder(
+  a: ReviewStateFinding,
+  b: ReviewStateFinding,
+): number {
+  return (
+    Number(isDroppableStateFinding(b)) - Number(isDroppableStateFinding(a))
+  );
+}
+
+/**
  * Keeps every record's identity, location and title, and the lifecycle and
  * policy fields that later runs read (fixedIn, category, security, side,
  * outside_diff, pendingThreadAction), but no prose. Use it only when nothing

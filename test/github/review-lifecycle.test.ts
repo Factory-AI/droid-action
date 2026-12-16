@@ -2702,6 +2702,59 @@ describe("review lifecycle production boundaries", () => {
         `${render.renderStepSummary((await readReviewLifecycle())!.renderInput!)}\n`,
       );
     });
+    it("publishes every outside-diff finding and explanation when 51 short findings succeed with agent prompts disabled", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      process.env.REVIEW_INCLUDE_AGENT_PROMPTS = "false";
+      const f = fixture([]);
+      await f.prepare();
+      await f.post(
+        Array.from({ length: 51 }, (_, i) => ({
+          status: "approved" as const,
+          comment: finding({
+            id: `f-short-${i}`,
+            title: `Short outside finding ${i}`,
+            line: 99,
+            outside_diff: true,
+            body: `Unique explanation body ${i}.`,
+          }),
+        })),
+      );
+      expect(f.body()).toContain(
+        `1 more outside-diff finding in the [job summary](${GITHUB_SERVER_URL}/o/r/actions/runs/123).`,
+      );
+      // Collapsed findings in the comment keep their explanations even with agent prompts off.
+      expect(f.body()).toContain("Unique explanation body 25.");
+      const step = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
+      for (let i = 0; i < 51; i++) {
+        expect(step).toContain(`Short outside finding ${i}`);
+        expect(step).toContain(`Unique explanation body ${i}.`);
+      }
+      expect(step).not.toContain("more outside-diff finding");
+    });
+
+    it("fails post completeness when 51 short outside-diff findings have no job summary available", async () => {
+      delete process.env.GITHUB_STEP_SUMMARY;
+      process.env.REVIEW_INCLUDE_AGENT_PROMPTS = "false";
+      const f = fixture([]);
+      await f.prepare();
+      await expect(
+        f.post(
+          Array.from({ length: 51 }, (_, i) => ({
+            status: "approved" as const,
+            comment: finding({
+              id: `f-short-nosum-${i}`,
+              title: `Short outside finding ${i}`,
+              line: 99,
+              outside_diff: true,
+              body: `Unique explanation body ${i}.`,
+            }),
+          })),
+        ),
+      ).rejects.toThrow(
+        "does not list every finding from this run without an inline comment (51 in this run).",
+      );
+      expect(f.body()).not.toContain("job summary");
+    });
     it("does not report unlisted findings when a newer run took over the summary", async () => {
       const f = fixture([]);
       await f.prepare();

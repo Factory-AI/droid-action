@@ -2,6 +2,7 @@ import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { ReviewErrorCode } from "./error-codes";
 import type { RenderOptions, ReviewRenderInput } from "./types";
 import {
+  compareClosedStateDropOrder,
   isClosedStateFinding,
   isDroppableStateFinding,
 } from "../state-retention";
@@ -124,7 +125,7 @@ export const DEFAULT_OUTSIDE_DIFF_LIMITS: OutsideDiffLimits = {
   collapsed: 40,
 };
 const STAGE_OUTSIDE_DIFF_LIMITS: Record<number, OutsideDiffLimits> = {
-  1: { expanded: 10, collapsed: 40 },
+  1: DEFAULT_OUTSIDE_DIFF_LIMITS,
   2: { expanded: 5, collapsed: 20 },
   3: { expanded: 3, collapsed: 0 },
   4: { expanded: 0, collapsed: 0 },
@@ -294,14 +295,17 @@ export function fitReviewOutput(
       isDroppableStateFinding,
     );
     if (result !== undefined) return result;
-    // Last resort before failing: also drop oldest non-droppable closed
-    // records (e.g., threadless dismissed history), never open findings.
+    // Last resort before failing: also drop oldest non-dismissed closed
+    // records (e.g., threadless resolved history), never open findings or
+    // non-recoverable dismissals.
     if (stage === 4) {
       const lastResort = withFewestClosedDropped(
         base,
         renderStage,
         maxBytes,
-        isClosedStateFinding,
+        (item) =>
+          isDroppableStateFinding(item) ||
+          (isClosedStateFinding(item) && item.state !== "dismissed"),
       );
       if (lastResort !== undefined) return lastResort;
     }
@@ -326,11 +330,7 @@ function withFewestClosedDropped(
     ? state.findings
         .map((item, index) => ({ item, index }))
         .filter(({ item }) => canDrop(item))
-        .sort(
-          (a, b) =>
-            Number(isDroppableStateFinding(b.item)) -
-            Number(isDroppableStateFinding(a.item)),
-        )
+        .sort((a, b) => compareClosedStateDropOrder(a.item, b.item))
         .map(({ index }) => index)
     : [];
   const without = (count: number): ReviewRenderInput => {

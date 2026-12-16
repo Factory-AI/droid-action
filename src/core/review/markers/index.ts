@@ -6,8 +6,8 @@ import { outputBytes } from "../render/budget";
 import { reviewCheckNameFromEnvironment } from "../config";
 import {
   closedTitle,
+  compareClosedStateDropOrder,
   isClosedStateFinding as closed,
-  isDroppableStateFinding as droppable,
 } from "../state-retention";
 
 export const SUMMARY_MARKER = "<!-- droid-review-summary:v1 -->";
@@ -293,16 +293,28 @@ function isCompactOpenFinding(finding: ReviewFinding): boolean {
     !finding.verification &&
     !finding.agent_prompt &&
     !finding.also_at.length &&
-    finding.suggestion === undefined &&
-    !finding.source_guideline &&
-    !finding.cwe
+    finding.suggestion === undefined
   );
 }
 
 function compactFindingRecord(
   finding: ReviewFinding,
-  options: { closed: boolean },
+  options: {
+    closed: boolean;
+    outerThreadId?: string;
+    outerThread?: string | number;
+    outerUrl?: string;
+  },
 ): Record<string, unknown> {
+  const keepNestedThreadId =
+    !options.closed &&
+    finding.threadId !== undefined &&
+    finding.threadId !== options.outerThreadId &&
+    finding.threadId !== options.outerThread;
+  const keepNestedThreadUrl =
+    !options.closed &&
+    Boolean(finding.threadUrl) &&
+    finding.threadUrl !== options.outerUrl;
   return {
     id: finding.id,
     title: options.closed ? closedTitle(finding.title) : finding.title,
@@ -311,6 +323,7 @@ function compactFindingRecord(
     ...(finding.security
       ? { security: true, securitySeverity: finding.securitySeverity }
       : {}),
+    ...(!options.closed && finding.cwe ? { cwe: finding.cwe } : {}),
     path: finding.path,
     ...(finding.oldPath ? { oldPath: finding.oldPath } : {}),
     ...(finding.line !== null ? { line: finding.line } : {}),
@@ -320,13 +333,12 @@ function compactFindingRecord(
     ...(finding.side !== "RIGHT" ? { side: finding.side } : {}),
     body: options.closed ? "" : finding.body,
     ...(finding.outside_diff ? { outside_diff: true } : {}),
+    ...(!options.closed && finding.source_guideline
+      ? { source_guideline: finding.source_guideline }
+      : {}),
     ...(finding.fixedIn ? { fixedIn: finding.fixedIn } : {}),
-    ...(!options.closed && finding.threadId !== undefined
-      ? { threadId: finding.threadId }
-      : {}),
-    ...(!options.closed && finding.threadUrl
-      ? { threadUrl: finding.threadUrl }
-      : {}),
+    ...(keepNestedThreadId ? { threadId: finding.threadId } : {}),
+    ...(keepNestedThreadUrl ? { threadUrl: finding.threadUrl } : {}),
     ...(!options.closed && finding.isNew !== undefined
       ? { isNew: finding.isNew }
       : {}),
@@ -354,15 +366,25 @@ function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
       commentId: item.commentId,
       finding: compactFindingRecord(finding, { closed: true }),
     };
-  if (isCompactOpenFinding(finding))
+  if (isCompactOpenFinding(finding)) {
+    const outerThread =
+      item.thread !== undefined && item.thread !== item.threadId
+        ? item.thread
+        : undefined;
     return {
       state: item.state,
       threadId: item.threadId,
-      thread: item.thread,
+      thread: outerThread,
       commentId: item.commentId,
       url: item.url,
-      finding: compactFindingRecord(finding, { closed: false }),
+      finding: compactFindingRecord(finding, {
+        closed: false,
+        outerThreadId: item.threadId,
+        outerThread,
+        outerUrl: item.url,
+      }),
     };
+  }
   return {
     ...item,
     id: finding.id,
@@ -392,7 +414,7 @@ function boundedFindings(state: ReviewState): Record<string, unknown>[] {
   const order = state.findings
     .map((item, index) => ({ item, index }))
     .filter(({ item }) => closed(item))
-    .sort((a, b) => Number(droppable(b.item)) - Number(droppable(a.item)));
+    .sort((a, b) => compareClosedStateDropOrder(a.item, b.item));
   const dropped = new Set<number>();
   for (const { index } of order) {
     if (total <= MAX_CLOSED_STATE_BYTES) break;
@@ -419,7 +441,7 @@ function persistedFinding(value: unknown): ReviewFinding | undefined {
     (data.body !== undefined && typeof data.body !== "string")
   )
     return undefined;
-  const finding = normalizeFinding({ ...data, body: data.body ?? "" });
+  const finding = normalizeFinding(data);
   return {
     ...finding,
     also_at: Array.isArray(data.also_at)
@@ -491,21 +513,39 @@ export function decodeReviewState(body: string): ReviewState | null {
       !["open", "resolved", "dismissed"].includes(String(f.state))
     )
       return [];
+    const outerThread =
+      typeof f.thread === "string" || typeof f.thread === "number"
+        ? f.thread
+        : undefined;
+    const outerThreadId =
+      typeof f.threadId === "string" ? f.threadId : undefined;
+    const outerUrl = typeof f.url === "string" ? f.url : undefined;
+    const hydratedFinding =
+      finding && (f.state === "open" || Boolean(finding.pendingThreadAction))
+        ? {
+            ...finding,
+            ...(finding.threadId === undefined &&
+            (outerThread !== undefined || outerThreadId !== undefined)
+              ? { threadId: outerThread ?? outerThreadId }
+              : {}),
+            ...(!finding.threadUrl && outerUrl ? { threadUrl: outerUrl } : {}),
+          }
+        : finding;
     return [
       {
-        id: finding?.id ?? String(f.id),
-        sev: finding?.severity ?? (f.sev as ReviewSeverity),
+        id: hydratedFinding?.id ?? String(f.id),
+        sev: hydratedFinding?.severity ?? (f.sev as ReviewSeverity),
         state: f.state as ReviewStateFinding["state"],
-        ...(typeof f.thread === "string" || typeof f.thread === "number"
-          ? { thread: f.thread }
-          : {}),
-        ...(finding
+        ...(outerThread !== undefined ? { thread: outerThread } : {}),
+        ...(hydratedFinding
           ? {
-              path: finding.path,
-              ...(finding.line !== null ? { line: finding.line } : {}),
-              title: finding.title,
-              body: finding.body,
-              finding,
+              path: hydratedFinding.path,
+              ...(hydratedFinding.line !== null
+                ? { line: hydratedFinding.line }
+                : {}),
+              title: hydratedFinding.title,
+              body: hydratedFinding.body,
+              finding: hydratedFinding,
             }
           : {
               ...(typeof f.path === "string" ? { path: f.path } : {}),

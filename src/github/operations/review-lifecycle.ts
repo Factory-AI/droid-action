@@ -49,7 +49,11 @@ import {
   reviewCheckNameFromEnvironment,
   reviewConfigFromEnvironment,
 } from "../../core/review/config";
-import { fitReviewOutput } from "../../core/review/render/budget";
+import {
+  DEFAULT_OUTSIDE_DIFF_LIMITS,
+  fitReviewOutput,
+  type OutsideDiffLimits,
+} from "../../core/review/render/budget";
 import {
   fixedReplyBody,
   proseFreeState,
@@ -1218,14 +1222,14 @@ export async function finishReviewLifecycle(options: {
       : {}),
   };
   // Only the GitHub Actions run page shows the job summary.
+  const canLinkJobSummary = Boolean(
+    process.env.GITHUB_STEP_SUMMARY && !process.env.REVIEW_JOB_URL && run.runId,
+  );
   const jobSummaryUrl =
-    process.env.GITHUB_STEP_SUMMARY &&
-    !process.env.REVIEW_JOB_URL &&
-    run.runId &&
-    unlistedFindingCount(input) > 0
+    canLinkJobSummary && unlistedFindingCount(input) > 0
       ? reviewJobUrl(run)
       : undefined;
-  if (input.state === "failed") input.jobSummaryUrl = jobSummaryUrl;
+  if (jobSummaryUrl) input.jobSummaryUrl = jobSummaryUrl;
   let stepInput = input;
   if (
     !failed &&
@@ -1239,6 +1243,14 @@ export async function finishReviewLifecycle(options: {
   const config = reviewConfigFromEnvironment();
   const writesSummaryComment =
     !!run.commentId && !run.superseded && config.review_summary !== "off";
+  let publishedOutsideCap =
+    DEFAULT_OUTSIDE_DIFF_LIMITS.expanded +
+    DEFAULT_OUTSIDE_DIFF_LIMITS.collapsed;
+  const recordOutsideCap = (limits: OutsideDiffLimits) => {
+    publishedOutsideCap = limits.expanded + limits.collapsed;
+  };
+  const renderSummaryTracked = (value: ReviewRenderInput) =>
+    renderReviewSummary(value, { onOutsideDiffLimits: recordOutsideCap });
   const terminalBody = (rendered: string, value: ReviewRenderInput) =>
     fitReviewOutput(
       { ...value, reviewState: decodeReviewState(rendered) || run.state },
@@ -1246,14 +1258,25 @@ export async function finishReviewLifecycle(options: {
         `${
           config.review_summary === "description"
             ? renderReviewStateNote(candidate.reviewState)
-            : redactCredentials(renderReviewSummary(candidate))
+            : redactCredentials(renderSummaryTracked(candidate))
         }\n\n${sessionMarker(run, "completed")}`,
     );
   let summarized = false;
   let body: string | undefined;
   try {
-    const rendered = redactCredentials(renderReviewSummary(input));
+    const rendered = redactCredentials(renderSummaryTracked(input));
     if (writesSummaryComment) body = terminalBody(rendered, input);
+    if (
+      canLinkJobSummary &&
+      !input.jobSummaryUrl &&
+      unlistedFindingCount(input, publishedOutsideCap) > 0
+    ) {
+      input = { ...input, jobSummaryUrl: reviewJobUrl(run) };
+      if (writesSummaryComment) {
+        const linked = redactCredentials(renderSummaryTracked(input));
+        body = terminalBody(linked, input);
+      }
+    }
     summarized = true;
   } catch (error) {
     run.state = run.previousState || { head: "", findings: [] };
@@ -1304,12 +1327,17 @@ export async function finishReviewLifecycle(options: {
         "Droid could not render a failed review summary; the summary comment was left unchanged.",
       );
   }
+  const omittedOutsideDiff =
+    input.state === "failed"
+      ? unlistedFindingCount(input)
+      : unlistedFindingCount(input, publishedOutsideCap);
   // Written before the comment, which links to it only when it lists every
   // finding without an inline comment.
   let stepListed = false;
+  let completeStepSummary = false;
   if (process.env.GITHUB_STEP_SUMMARY) {
     let complete: string | undefined;
-    if (stepInput.state === "failed")
+    if (stepInput.state === "failed" || omittedOutsideDiff > 0)
       try {
         complete = renderStepSummary(stepInput, true);
       } catch {}
@@ -1319,14 +1347,11 @@ export async function finishReviewLifecycle(options: {
         `${redactCredentials(complete ?? renderStepSummary(input))}\n`,
       );
       stepListed = true;
+      completeStepSummary = complete !== undefined;
     } catch {
       core.warning("Droid could not write the job step summary.");
     }
-    if (
-      input.jobSummaryUrl &&
-      unlistedFindingCount(input) > 0 &&
-      !(complete && stepListed)
-    ) {
+    if (input.jobSummaryUrl && omittedOutsideDiff > 0 && !completeStepSummary) {
       input = { ...input, jobSummaryUrl: undefined };
       if (body !== undefined)
         try {
@@ -1507,16 +1532,23 @@ export async function finishReviewLifecycle(options: {
   await saveReviewLifecycle(run);
   // This run's findings are listed first, so one goes unlisted only when
   // they alone pass the row cap; older findings past it do not fail the step.
-  const unlistedFromThisRun = unlistedFindingCount({
-    ...input,
-    findings: input.findings?.filter((finding) => finding.isNew !== false),
-  });
+  const unlistedFromThisRun = unlistedFindingCount(
+    {
+      ...input,
+      findings: input.findings?.filter((finding) => finding.isNew !== false),
+    },
+    input.state === "failed" ? undefined : publishedOutsideCap,
+  );
+  const completePublication =
+    input.state === "failed"
+      ? (listed || stepListed) && unlistedFromThisRun === 0
+      : unlistedFromThisRun === 0
+        ? listed || stepListed
+        : completeStepSummary;
   return (
     summarized &&
     input.findings === prior.findings &&
-    (!!run.superseded ||
-      ((listed || stepListed) &&
-        (input.state !== "failed" || unlistedFromThisRun === 0)))
+    (!!run.superseded || completePublication)
   );
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {

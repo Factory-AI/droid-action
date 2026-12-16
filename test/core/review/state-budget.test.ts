@@ -576,11 +576,12 @@ describe("adaptive closed-state retention", () => {
 
     // The same search keeps the most closed records its compaction stage
     // allows: keeping one more would not fit.
+    const searchOpen = Array.from({ length: 55 }, (_, i) => heavyOpen(i));
     const input: ReviewRenderInput = {
       state: "findings",
       head: HEAD,
-      findings: open,
-      reviewState: stateWith(closedHistory(200), open),
+      findings: searchOpen,
+      reviewState: stateWith(closedHistory(200), searchOpen),
     };
     const renders: [ReviewRenderInput, string][] = [];
     const render = (value: ReviewRenderInput) => {
