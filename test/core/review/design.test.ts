@@ -406,6 +406,29 @@ describe("native Markdown review design", () => {
     });
   });
 
+  it("names why a failed review stopped after the steps it got through", () => {
+    const check = renderCheckRun({
+      state: "failed",
+      error: "Request failed with status 429: rate limit exceeded",
+      steps: [
+        {
+          name: "Gathered PR context",
+          status: "completed",
+          durationSeconds: 10,
+        },
+        {
+          name: "Generating candidates",
+          status: "failed",
+          durationSeconds: 143,
+        },
+      ],
+    });
+    expect(check.title).toBe("Review failed");
+    expect(check.summary).toMatch(
+      /Generating candidates[\s\S]*A rate limit or usage quota stopped this review\./,
+    );
+  });
+
   it("keeps review identity without a second command footer", () => {
     const body = renderReviewBody({ state: "findings", head, findings });
     expect(decodeReviewMarker(body)).toEqual({ head });

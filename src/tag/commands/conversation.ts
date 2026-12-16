@@ -22,6 +22,21 @@ import {
 import { redactCredentials } from "../../utils/redact-credentials";
 import { retryWithBackoff } from "../../utils/retry";
 import { replyToPullRequestComment } from "../../github/operations/comments/reply";
+import { isNewBodyCommand } from "../../github/utils/review-intent";
+import {
+  fetchPRBranchData,
+  fetchRepoDefaultBranch,
+} from "../../github/data/pr-fetcher";
+import { createPrompt } from "../../create-prompt";
+import { generateFillPrompt } from "../../create-prompt/templates/fill-prompt";
+import { generateSecurityReportPrompt } from "../../create-prompt/templates/security-report-prompt";
+import { securityScanModel } from "./security-scan";
+import {
+  createCommentTrust,
+  triggerCommentAuthor,
+  trustedComments,
+} from "../../github/data/comment-trust";
+import { fetchAndStoreFillComments } from "../../github/data/review-artifacts";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
@@ -64,7 +79,7 @@ export async function replyToCommand(
   });
 }
 
-export async function selectedCommandThreads(
+async function selectedCommandThreads(
   octokit: Octokits,
   context: ParsedGitHubContext,
 ): Promise<DroidReviewThread[]> {
@@ -72,6 +87,7 @@ export async function selectedCommandThreads(
     octokit,
     ...context.repository,
     prNumber: context.entityNumber,
+    includeCommentAuthors: true,
   });
   if (!isPullRequestReviewCommentEvent(context))
     return threads.filter((thread) => !thread.resolved);
@@ -97,6 +113,76 @@ function completed(reason: string): PrepareResult {
   };
 }
 
+/**
+ * A Factory run's session holds no write token: it writes the command's
+ * result, which github-post-command.ts publishes after the session.
+ */
+export async function prepareCommandResult(options: {
+  context: ParsedGitHubContext;
+  octokit: Octokits;
+  command: "fill" | "security-full";
+}): Promise<PrepareResult> {
+  const { context, octokit, command } = options;
+  const { repository, entityNumber } = context;
+  const fill = command === "fill";
+  // Beside the prompt, where the scan prompt writes its results.
+  const prompts = path.join(process.env.RUNNER_TEMP || "/tmp", "droid-prompts");
+  const outputPath = path.join(
+    prompts,
+    fill ? "description.md" : "security_report_validated.json",
+  );
+  // The PR head for fill; for a full scan, the default branch's head it scans.
+  let head: string;
+  let commentsPath: string | undefined;
+  if (fill) {
+    const pr = await fetchPRBranchData({
+      octokits: octokit,
+      repository,
+      prNumber: entityNumber,
+    });
+    head = pr.headRefOid;
+    commentsPath = await fetchAndStoreFillComments(
+      octokit,
+      repository.owner,
+      repository.repo,
+      entityNumber,
+      process.env.RUNNER_TEMP || "/tmp",
+    );
+  } else {
+    const ref = await fetchRepoDefaultBranch({ octokits: octokit, repository });
+    head = (await octokit.rest.repos.getCommit({ ...repository, ref })).data
+      .sha;
+    core.setOutput("install_security_skills", "true");
+    // The model Actions runs the scan on, with no reasoning effort.
+    core.setOutput("review_model", (await securityScanModel()).model ?? "");
+  }
+  await createPrompt({
+    githubContext: context,
+    generatePrompt: (prepared) =>
+      fill
+        ? generateFillPrompt(prepared, outputPath, commentsPath)
+        : generateSecurityReportPrompt(
+            prepared,
+            { type: "full" },
+            `droid/security-report-${new Date().toISOString().slice(0, 10)}`,
+            head,
+            path.join(prompts, "security_report.bundle"),
+          ),
+  });
+  core.setOutput("run_code_review", "false");
+  core.setOutput("run_security_review", "false");
+  core.setOutput("command_mode", command);
+  core.setOutput("command_output_path", outputPath);
+  core.setOutput("command_expected_head", head);
+  core.setOutput(
+    "command_fix_mode",
+    (context.inputs.reviewConfig ?? reviewConfigFromEnvironment()).fix_mode,
+  );
+  core.setOutput("command_pr_number", String(entityNumber));
+  core.setOutput("command_actor", context.actor);
+  return { branchInfo: { baseBranch: "", currentBranch: "" }, mcpTools: "" };
+}
+
 export async function prepareConversationCommand(options: {
   context: ParsedGitHubContext;
   octokit: Octokits;
@@ -104,6 +190,10 @@ export async function prepareConversationCommand(options: {
 }): Promise<PrepareResult> {
   const { context, octokit, command } = options;
   if (["help", "unknown"].includes(command.command) || !context.isPR) {
+    if (!isNewBodyCommand(context, command)) {
+      console.log("The description's @droid mention is unchanged; no reply");
+      return completed("body_command_unchanged");
+    }
     await replyToCommand(octokit, context, renderCommandHelp(context));
     return completed("command_help");
   }
@@ -135,6 +225,21 @@ export async function prepareConversationCommand(options: {
       `Resolved ${count} Droid finding thread${count === 1 ? "" : "s"}.`,
     );
     return completed("threads_resolved");
+  }
+  const trust = createCommentTrust(
+    octokit.rest,
+    context.repository.owner,
+    context.repository.repo,
+  );
+  if (
+    command.text &&
+    command.location === "comment" &&
+    !(await trust(triggerCommentAuthor(context)))
+  ) {
+    core.warning(
+      "Skipped Droid command text: the comment author's repository write access could not be verified.",
+    );
+    return completed("unverified_command_author");
   }
   const threads = await selectedCommandThreads(octokit, context);
   const fix = command.command === "fix";
@@ -253,6 +358,38 @@ export async function prepareConversationCommand(options: {
       }
     }
   }
+  const admittedComments = await trustedComments(
+    threads.flatMap((thread) =>
+      thread.comments.map((comment) => ({ thread, comment })),
+    ),
+    ({ comment }) => comment.author,
+    trust,
+  );
+  type Thread = (typeof threads)[number];
+  const commentsByThread = new Map<Thread, Thread["comments"]>();
+  for (const { thread, comment } of admittedComments) {
+    const comments = commentsByThread.get(thread);
+    if (comments) comments.push(comment);
+    else commentsByThread.set(thread, [comment]);
+  }
+  const modelThreads = threads.map((thread) => {
+    const admitted = commentsByThread.get(thread) ?? [];
+    const root = admitted.find(({ id }) => id === thread.commentId);
+    return {
+      nodeId: thread.nodeId,
+      commentId: thread.commentId,
+      path: thread.path,
+      line: thread.line,
+      side: thread.side,
+      startLine: thread.startLine,
+      resolved: thread.resolved,
+      url: thread.url,
+      body: root?.body ?? "",
+      // The marker ID was parsed from the root body, not returned by GitHub as thread metadata.
+      ...(root ? { findingId: thread.findingId } : {}),
+      comments: admitted.map(({ id, body }) => ({ id, body })),
+    };
+  });
   const contextPath = path.join(outputDir, "context.json");
   await writeFile(
     contextPath,
@@ -260,7 +397,7 @@ export async function prepareConversationCommand(options: {
       JSON.stringify(
         {
           question: command.text,
-          threads,
+          threads: modelThreads,
           sources,
           skippedFindings: skippedPaths.map((path) => ({
             path,
@@ -275,7 +412,7 @@ export async function prepareConversationCommand(options: {
   );
   const prompt = `${UNTRUSTED_FINDING_PREAMBLE}
 
-Read the context at ${contextPath}. It contains a verified Droid finding thread and immutable source snapshots. Do not read credentials, load project configuration, execute code, run git, change a branch, or contact any external service.
+Read the context at ${contextPath}. It contains Droid finding thread metadata, author-verified comment text, and immutable source snapshots. If the finding text is absent, do not infer the original finding; explain the missing context or skip that finding. Do not read credentials, load project configuration, execute code, run git, change a branch, or contact any external service.
 ${
   fix
     ? `Verify each selected open finding, then write a JSON proposal to ${outputPath}: {"summary":"what changed and what was skipped","files":[{"path":"an existing selected finding file","content":"complete replacement file text, or null to delete"}]}. Propose only necessary changes to the supplied source files. Skip findings listed in skippedFindings because their source is missing, and mention those skips in the summary. Use file write tools to create the proposal, not shell commands. Do not claim tests ran. The trusted publisher will validate all paths, permissions and the current PR head before publishing. If no findings are valid, write {"summary":"why no fixes were needed","files":[]} instead.`

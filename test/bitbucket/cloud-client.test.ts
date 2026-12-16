@@ -27,6 +27,8 @@ afterEach(() => {
 
 const FULL_HEAD = "abcdef123456" + "7".repeat(28);
 const COMMIT_PATH = "/2.0/repositories/my-ws/my-repo/commit/abcdef123456";
+const FULL_BASE = "0123456789ab" + "8".repeat(28);
+const BASE_COMMIT_PATH = "/2.0/repositories/my-ws/my-repo/commit/0123456789ab";
 
 function client(auth: BitbucketAuth = BEARER) {
   return new BitbucketCloudClient({
@@ -65,12 +67,15 @@ describe("BitbucketCloudClient", () => {
     server = startFakeServer((req) => {
       if (req.path === PR_PATH) return json(CLOUD_PR);
       if (req.path === COMMIT_PATH) return json({ hash: FULL_HEAD });
+      if (req.path === BASE_COMMIT_PATH) return json({ hash: FULL_BASE });
       return notFound();
     });
 
     const pr = await client().getPullRequest();
 
-    expect(server.requests.map((r) => r.path)).toEqual([PR_PATH, COMMIT_PATH]);
+    expect(server.requests.map((r) => r.path).sort()).toEqual(
+      [PR_PATH, COMMIT_PATH, BASE_COMMIT_PATH].sort(),
+    );
     expect(server.requests[1]!.headers.authorization).toBe(
       "Bearer cloud-secret",
     );
@@ -86,19 +91,20 @@ describe("BitbucketCloudClient", () => {
       draft: true,
       sourceBranch: "feature/c",
       targetBranch: "main",
-      // The PR payload only carries the 12-character abbreviation.
+      // The PR payload only carries the 12-character abbreviations.
       headSha: FULL_HEAD,
-      baseSha: "0123456789ab",
+      baseSha: FULL_BASE,
       webUrl: "https://bitbucket.org/my-ws/my-repo/pull-requests/7",
     });
   });
 
-  it("keeps the abbreviated head when the commit lookup fails", async () => {
+  it("keeps the abbreviated hashes when the commit lookup fails", async () => {
     server = startFakeServer((req) =>
       req.path === PR_PATH ? json(CLOUD_PR) : notFound(),
     );
     const pr = await client().getPullRequest();
     expect(pr.headSha).toBe("abcdef123456");
+    expect(pr.baseSha).toBe("0123456789ab");
   });
 
   it("sends HTTP Basic auth for an API token", async () => {

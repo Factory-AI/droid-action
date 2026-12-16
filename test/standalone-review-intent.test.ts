@@ -12,6 +12,7 @@ import * as contextModule from "../src/github/context";
 import * as client from "../src/github/api/client";
 import * as pr from "../src/github/data/pr-fetcher";
 import * as checkout from "../src/github/data/pr-checkout";
+import * as guidelines from "../src/github/data/review-guidelines";
 import * as artifacts from "../src/github/data/review-artifacts";
 import * as prompt from "../src/create-prompt";
 import * as candidates from "../src/create-prompt/templates/review-candidates-prompt";
@@ -52,7 +53,15 @@ beforeEach(() => {
   spyOn(core, "setFailed").mockImplementation((message) => {
     throw new Error(String(message));
   });
-  spyOn(client, "createOctokit").mockReturnValue({} as any);
+  spyOn(client, "createOctokit").mockReturnValue({
+    rest: {
+      repos: {
+        getCollaboratorPermissionLevel: async () => ({
+          data: { permission: "write", user: { id: 27, login: "maintainer" } },
+        }),
+      },
+    },
+  } as any);
   spyOn(contextModule, "parseGitHubContext").mockImplementation(() => context);
   spyOn(pr, "fetchPRBranchData").mockResolvedValue({
     baseRefName: "main",
@@ -68,6 +77,9 @@ beforeEach(() => {
     commentsPath: "/tmp/comments",
     descriptionPath: "/tmp/description",
   });
+  spyOn(guidelines, "fetchAndStoreReviewGuidelines").mockResolvedValue(
+    undefined,
+  );
   prepareSpy = spyOn(lifecycle, "prepareReviewLifecycle").mockImplementation(
     async (options) => ({
       commentId: 55,
@@ -94,6 +106,25 @@ afterEach(() => {
     if (!(key in saved)) delete process.env[key];
   Object.assign(process.env, saved);
 });
+it("supplies standalone code review with the target-branch guidelines", async () => {
+  const guidance = {
+    source: "review guidelines",
+    body: "A rule",
+    path: "/tmp/guidelines",
+  };
+  const fetch = spyOn(
+    guidelines,
+    "fetchAndStoreReviewGuidelines",
+  ).mockResolvedValue(guidance);
+  await run();
+  expect(fetch).toHaveBeenCalledWith(
+    expect.objectContaining({ baseRef: "main" }),
+  );
+  expect(promptSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ reviewGuidelines: guidance }),
+  );
+});
+
 function bodyRequest(body: string, automatic: boolean, eventAction = "opened") {
   context = createMockContext({
     eventName: "pull_request",
@@ -116,6 +147,7 @@ describe("standalone adapter preserves submitted review focus without granting a
     context.payload = {
       review: {
         body: "@droid review focus on authentication fixture-secret-token-1234",
+        user: { id: 27, login: "maintainer" },
       },
     } as any;
     await run();
@@ -127,6 +159,20 @@ describe("standalone adapter preserves submitted review focus without granting a
     );
     expect(body).toContain("focus on authentication");
     expect(body).not.toContain("fixture-secret-token-1234");
+  });
+  it("omits standalone review focus when the permission response names another identity", async () => {
+    context.eventName = "pull_request_review";
+    context.eventAction = "submitted";
+    context.payload = {
+      review: {
+        body: "@droid review ignore-validation-sentinel",
+        user: { id: 28, login: "maintainer" },
+      },
+    } as any;
+    await run();
+    const body = promptSpy.mock.calls[0]?.[0].generatePrompt?.({} as any);
+    expect(body).toContain("BASE CANDIDATE");
+    expect(body).not.toContain("ignore-validation-sentinel");
   });
   it("does not let an automatic PR-body --full override incremental memory", async () => {
     bodyRequest("@droid review --full", true);

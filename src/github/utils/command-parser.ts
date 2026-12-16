@@ -8,12 +8,30 @@
 import type { GitHubContext } from "../context";
 import {
   parseDroidCommand,
+  parseDroidMentions,
   type DroidCommand,
   type ParsedCommand,
 } from "../../core/review/triggers/parse-command";
 
 export type { DroidCommand, ParsedCommand };
-export { parseDroidCommand };
+export { parseDroidCommand, parseDroidMentions };
+
+/** The PR or issue description the event carries. */
+export function descriptionOf(context: GitHubContext): string | null {
+  if (!context.payload) return null;
+  if (context.eventName === "pull_request" && "pull_request" in context.payload)
+    return context.payload.pull_request.body ?? null;
+  if (context.eventName === "issues" && "issue" in context.payload)
+    return context.payload.issue.body ?? null;
+  return null;
+}
+
+/** PR prose is reviewed data, not authorization to mutate branches or state. */
+export function asBodyCommand(command: ParsedCommand): ParsedCommand {
+  return ["fix", "resolve", "pause", "resume"].includes(command.command)
+    ? { ...command, command: "unknown", location: "body" }
+    : { ...command, location: "body" };
+}
 
 /**
  * Extracts a droid command from the GitHub context
@@ -27,35 +45,9 @@ export function extractCommandFromContext(
     return null;
   }
 
-  if (
-    context.eventName === "pull_request" &&
-    "pull_request" in context.payload
-  ) {
-    const body = context.payload.pull_request.body;
-    if (body) {
-      const command = parseDroidCommand(body);
-      if (command) {
-        // PR prose is reviewed data, not authorization to mutate branches or state.
-        if (["fix", "resolve", "pause", "resume"].includes(command.command)) {
-          return { ...command, command: "unknown", location: "body" };
-        }
-        return { ...command, location: "body" };
-      }
-    }
-  }
-
-  if (context.eventName === "issues" && "issue" in context.payload) {
-    const body = context.payload.issue.body;
-    if (body) {
-      const command = parseDroidCommand(body);
-      if (command) {
-        if (["fix", "resolve", "pause", "resume"].includes(command.command)) {
-          return { ...command, command: "unknown", location: "body" };
-        }
-        return { ...command, location: "body" };
-      }
-    }
-  }
+  const description = descriptionOf(context);
+  const bodyCommand = description ? parseDroidCommand(description) : null;
+  if (bodyCommand) return asBodyCommand(bodyCommand);
 
   if (context.eventName === "issue_comment" && "comment" in context.payload) {
     const comment = context.payload.comment;

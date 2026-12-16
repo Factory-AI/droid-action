@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   appendPrCommentMarker,
   COMBINED_REVIEW_COMMENT_RUN_TYPE,
@@ -12,14 +12,31 @@ import {
   readPrCommentRunType,
 } from "../../src/github/operations/comments/common";
 import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import {
+  decodeReviewState,
+  encodeReviewState,
+  summaryMarker,
+} from "../../src/core/review/markers";
 import { DroidRunType } from "../../src/run-type";
 
 describe("comments common helpers", () => {
+  afterEach(() => {
+    delete process.env.REVIEW_JOB_URL;
+  });
+
   it("creates a job run link using the configured GitHub server", () => {
     const link = createJobRunLink("factory", "droid", "12345");
 
     expect(link).toBe(
       `[View job](${GITHUB_SERVER_URL}/factory/droid/actions/runs/12345)`,
+    );
+  });
+
+  it("links the job at REVIEW_JOB_URL when the caller names one", () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+
+    expect(createJobRunLink("factory", "droid", "12345")).toBe(
+      "[View job](https://app.factory.ai/sessions/s1)",
     );
   });
 
@@ -218,5 +235,21 @@ describe("comments common helpers", () => {
     ).toBe(
       "Finding\n\n<!-- factory-pr-inline-comment: run-type=droid-review -->",
     );
+  });
+
+  it("keeps a named summary's marker and state when the model updates progress", () => {
+    const marker = summaryMarker("Droid Review (ab12cd34)");
+    const state = {
+      head: "a".repeat(40),
+      findings: [{ id: "f-1", sev: "P1" as const, state: "open" as const }],
+    };
+    const body = prepareDroidTrackingCommentBody(
+      "Droid is working…",
+      `${marker}\n${encodeReviewState(state)}\n\nOld progress`,
+      DroidRunType.Review,
+    );
+    expect(body.startsWith(`${marker}\n\n`)).toBe(true);
+    expect(decodeReviewState(body)).toEqual(state);
+    expect(body).not.toContain("Old progress");
   });
 });

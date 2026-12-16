@@ -220,7 +220,19 @@ describe("trusted base review configuration", () => {
         manual: false,
         eventAction: "edited",
       }),
-    ).toContain("disabled");
+    ).toBe(
+      "automatic reviews of pull request edits are turned off for this repository",
+    );
+    expect(
+      automaticReviewSkipReason({
+        config: { ...config, review_auto_triggers: ["opened"] },
+        draft: false,
+        manual: false,
+        eventAction: "synchronize",
+      }),
+    ).toBe(
+      "automatic reviews of new pushes are turned off for this repository",
+    );
     expect(
       automaticReviewSkipReason({
         config,
@@ -230,6 +242,37 @@ describe("trusted base review configuration", () => {
       }),
     ).toBeNull();
   });
+
+  it("keeps the GitHub opening-event wording when opened is disabled", () => {
+    expect(
+      automaticReviewSkipReason({
+        config: resolveReviewUxConfig({
+          inputs: { review_auto_triggers: "synchronize" },
+        }),
+        draft: false,
+        eventAction: "opened",
+        manual: false,
+      }),
+    ).toBe(
+      "automatic reviews of newly opened pull requests are turned off for this repository",
+    );
+  });
+
+  it.each(["unrecognized", "toString", "constructor"])(
+    "uses the quoted-event fallback for %s",
+    (eventAction) => {
+      expect(
+        automaticReviewSkipReason({
+          config: resolveReviewUxConfig(),
+          draft: false,
+          eventAction,
+          manual: false,
+        }),
+      ).toBe(
+        `automatic reviews of "${eventAction}" events are turned off for this repository`,
+      );
+    },
+  );
 
   it("falls back to deep for unknown action depth and warns without echoing input", () => {
     const warning = spyOn(console, "warn").mockImplementation(() => {});

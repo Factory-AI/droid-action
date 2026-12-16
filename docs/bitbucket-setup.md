@@ -32,7 +32,7 @@ A fixed path such as `/tmp/droid-action` is fine in Bitbucket Pipelines, where e
 
 [`bitbucket/droid-review.sh`](../bitbucket/droid-review.sh) installs the Droid CLI (and bun, if missing), then:
 
-1. `bitbucket-prepare` finds the pull request, creates or updates the tracking comment (before fetching the diff, so any later failure shows on the PR; an existing tracking comment is reused only if the token's own user wrote it; see the note on Cloud access tokens below), and writes the diff, existing comments, and description to disk.
+1. `bitbucket-prepare` finds the pull request, creates or updates the tracking comment (before fetching the diff, so any later failure shows on the PR; an existing tracking comment is reused only if the token's own user wrote it; see the note on Cloud access tokens below), and writes the diff, comments from the review's posting account, and description to disk.
 2. `droid exec` pass 1 writes candidate findings.
 3. `bitbucket-prepare-validator` builds the validation prompt.
 4. `droid exec` pass 2 writes the approved findings.
@@ -41,7 +41,7 @@ A fixed path such as `/tmp/droid-action` is fine in Bitbucket Pipelines, where e
 
 Both `droid exec` passes run without the Bitbucket credentials in their environment (including any other variable holding the same secret, such as Bamboo's `bamboo_..._SECRET`) and without any tool that can post to the pull request. The steps that hold the credentials run from the action checkout with `bun --config=/dev/null --env-file=/dev/null`, so `.env` or `bunfig.toml` files in the pull request are never loaded. Everything they publish (comments, error details, build statuses) has the job's credentials redacted. They keep `Execute` for investigating the code, so treat the review job like any CI job that builds untrusted code.
 
-The agent needs `bash`, `git`, `curl`, and `bun` 1.2.x (the script installs bun if `unzip` is available). It needs outbound HTTPS to:
+The agent needs `bash`, `git`, `curl`, and `bun` 1.4.5 (the script installs bun if `unzip` is available). It needs outbound HTTPS to:
 
 - `github.com`, to clone droid-action (or your mirror's host, if you change the clone URL).
 - `registry.npmjs.org`, for `bun install` of droid-action's dependencies.

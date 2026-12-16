@@ -1,10 +1,9 @@
-import { GITHUB_SERVER_URL } from "../../api/config";
+import { GITHUB_SERVER_URL, githubJobUrl } from "../../api/config";
 import { sanitizeContent } from "../../utils/sanitizer";
 import {
   decodeReviewState,
   encodeReviewState,
-  hasSummaryMarker,
-  SUMMARY_MARKER,
+  summaryMarkerIn,
 } from "../../../core/review/markers";
 import {
   DroidRunType,
@@ -74,8 +73,7 @@ export function createJobRunLink(
   repo: string,
   runId: string,
 ): string {
-  const jobRunUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${runId}`;
-  return `[View job](${jobRunUrl})`;
+  return `[View job](${githubJobUrl(owner, repo, runId)})`;
 }
 
 export function createBranchLink(
@@ -126,7 +124,9 @@ export function prepareDroidTrackingCommentBody(
     runType,
   );
   let body = prepareDroidCommentBody(content, mergedRunType, kind);
-  if (hasSummaryMarker(currentBody)) {
+  // The stored marker, not this run's, so an update never moves a summary to another check.
+  const marker = summaryMarkerIn(currentBody);
+  if (marker) {
     // Model updates may change visible progress, never incremental memory or active-run identity.
     const state = decodeReviewState(currentBody);
     const active = currentBody
@@ -136,7 +136,7 @@ export function prepareDroidTrackingCommentBody(
           line,
         ),
       );
-    body = [SUMMARY_MARKER, state ? encodeReviewState(state) : "", active, body]
+    body = [marker, state ? encodeReviewState(state) : "", active, body]
       .filter(Boolean)
       .join("\n\n");
   }

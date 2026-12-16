@@ -23,7 +23,7 @@ definitions:
     droid-review:
       - step:
           name: Droid code review
-          image: oven/bun:1.2.11
+          image: oven/bun:1.4.5
           max-time: 60
           script:
             - apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates curl

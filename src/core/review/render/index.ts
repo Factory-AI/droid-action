@@ -1,13 +1,18 @@
 import {
-  SUMMARY_MARKER,
   encodeFindingMarker,
   encodeReviewMarker,
   encodeReviewState,
   encodeSeverityMarker,
   findTopLevelCommentRange,
+  summaryMarker,
   type ReviewState,
   type SeverityCounts,
 } from "../markers";
+import { isUsageLimitError } from "../../../../base-action/src/utils/usage-limit-error";
+import {
+  DEFAULT_REVIEW_CHECK_NAME,
+  reviewCheckNameFromEnvironment,
+} from "../config";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../untrusted-findings";
 import type { FindingLocation, ReviewFinding } from "../validated/types";
 import {
@@ -25,12 +30,14 @@ import {
   stripSummaryMarkers,
   tablePath,
 } from "./helpers";
+import type { ReviewErrorCode } from "./error-codes";
 import type {
   BadgeMode,
   CheckRunInput,
   RenderOptions,
   ReviewRenderInput,
 } from "./types";
+export { parseReviewErrorCode, type ReviewErrorCode } from "./error-codes";
 export type {
   BadgeMode,
   CheckRunInput,
@@ -46,6 +53,7 @@ export {
   truncateReviewText,
 } from "./budget";
 import {
+  contextShortened,
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
@@ -86,7 +94,11 @@ function badges(f: ReviewFinding, options: RenderOptions): string {
   return `${renderBadge(f.severity, options.badges)}${f.security ? ` ${renderBadge("Security", options.badges)}` : ""}`;
 }
 function plainTitle(f: ReviewFinding): string {
-  const value = f.title.replace(/\s+/g, " ").replace(/\.+$/, "").trim();
+  // Redact before the length cut, which could otherwise split a credential.
+  const value = redactSecrets(f.title)
+    .replace(/\s+/g, " ")
+    .replace(/\.+$/, "")
+    .trim();
   return value.length > 70 ? `${value.slice(0, 69)}…` : value;
 }
 function title(f: ReviewFinding): string {
@@ -330,67 +342,159 @@ function inlineCommentBody(
     .filter(Boolean)
     .join("\n\n");
 }
-export function friendlyReviewError(
+/**
+ * Legacy prose-sniffing fallback for older CLIs and callers that did not emit
+ * a structured `errorCode`. Keep isolated here so new failure categories add
+ * structured codes instead of growing regex heuristics.
+ */
+function classifyLegacyReviewErrorCode(
   error: string,
-  platform: RenderOptions["platform"] = "github",
-): {
-  message: string;
-  retry: string;
-} {
+): ReviewErrorCode | undefined {
   const value = error.toLowerCase();
   if (
     /401|unauthori[sz]ed|invalid.*api.?key|factory_api_key|api.?key.*missing/.test(
       value,
     )
   )
-    return {
-      message: "The Factory API key is missing or expired.",
-      retry:
-        "Update the FACTORY_API_KEY secret, then comment `@droid review` to retry.",
-    };
-  if (/429|rate.?limit|quota|credit/.test(value))
-    return {
-      message: "A rate limit or usage quota stopped this review.",
-      retry:
-        "Check your quota or wait for the limit to reset, then comment `@droid review` to retry.",
-    };
+    return "auth_error";
+  if (
+    isUsageLimitError(error) ||
+    /429|rate.?limit|usage.?limit|quota|credit/.test(value)
+  )
+    return "rate_limit";
   if (/fork|secrets.*unavailable/.test(value))
-    return {
-      message: "This fork does not have the credentials needed for a review.",
-      retry:
-        "Ask a maintainer to run the review using the documented fork workflow.",
-    };
+    return "fork_secrets_unavailable";
   if (/403|permission|forbidden|resource not accessible/.test(value))
-    return {
-      message: "Droid does not have permission to finish this review.",
-      retry:
-        "Check the actor and workflow token permissions, then comment `@droid review` to retry.",
-    };
+    return "permission_denied";
+  if (/output limit/.test(value)) return "output_too_large";
   if (/too large|context.*limit|token.*limit/.test(value))
-    return {
-      message: "This change is too large to review in one run.",
-      retry: `Split the change into smaller ${platform === "gitlab" ? "MRs" : "PRs"}, then comment \`@droid review\` to retry.`,
-    };
+    return "context_too_large";
   if (
     /diff.*(?:unavailable|missing)|not found|force.?push|bad revision/.test(
       value,
     )
   )
-    return {
-      message:
-        "The reviewed diff is no longer available, possibly after a force-push.",
-      retry:
-        "Wait for the latest push to finish, then comment `@droid review` to retry.",
-    };
-  if (/timeout|timed out|deadline/.test(value))
-    return {
-      message: "The review timed out before it could finish.",
-      retry: `Comment \`@droid review\` to retry. Split a large ${platform === "gitlab" ? "MR" : "PR"} if this happens again.`,
-    };
-  return {
+    return "diff_unavailable";
+  if (/timeout|timed out|deadline/.test(value)) return "timeout";
+  return undefined;
+}
+
+type ReviewErrorPlatform =
+  | NonNullable<RenderOptions["platform"]>
+  | "bitbucket"
+  | "azure-devops";
+
+const PLATFORM_NAMES: Record<ReviewErrorPlatform, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  bitbucket: "Bitbucket",
+  "azure-devops": "Azure DevOps",
+};
+
+export function friendlyReviewError(
+  error: string,
+  platform: ReviewErrorPlatform = "github",
+  errorCode?: ReviewErrorCode,
+): {
+  message: string;
+  retry: string;
+} {
+  const resolved = errorCode ?? classifyLegacyReviewErrorCode(error);
+  const unit = platform === "gitlab" ? "MR" : "PR";
+  // Bitbucket and Azure DevOps reviews run only from CI, with no comment trigger.
+  const ciOnly = platform === "bitbucket" || platform === "azure-devops";
+  const retry = ciOnly ? "re-run the pipeline" : "comment `@droid review`";
+  const retryFirst = ciOnly ? "Re-run the pipeline" : "Comment `@droid review`";
+  const unexpected = {
     message: "An unexpected error stopped the review.",
-    retry: "Check the job details, then comment `@droid review` to retry.",
+    retry: `Check the job details, then ${retry} to retry.`,
   };
+  switch (resolved) {
+    case "auth_error":
+      return {
+        message: "The Factory API key is missing or expired.",
+        retry: `Update the FACTORY_API_KEY secret, then ${retry} to retry.`,
+      };
+    case "usage_limit":
+    case "rate_limit":
+      return {
+        message: "A rate limit or usage quota stopped this review.",
+        retry: `Check your quota or wait for the limit to reset, then ${retry} to retry.`,
+      };
+    case "fork_secrets_unavailable":
+      return {
+        message: "This fork does not have the credentials needed for a review.",
+        retry:
+          "Ask a maintainer to run the review using the documented fork workflow.",
+      };
+    case "permission_denied":
+      return {
+        message: "Droid does not have permission to finish this review.",
+        retry: `Check the actor and workflow token permissions, then ${retry} to retry.`,
+      };
+    case "model_policy_blocked":
+      return {
+        message:
+          "The selected model is not allowed by your organization's model policy.",
+        retry: `Remove the model override or choose an organization-approved model, then ${retry} to retry.`,
+      };
+    case "reasoning_effort_policy_blocked":
+      return {
+        message:
+          "The selected reasoning effort level is not allowed by your organization's policy.",
+        retry: `Choose an allowed reasoning effort level or contact your organization admin, then ${retry} to retry.`,
+      };
+    case "invalid_model":
+      return {
+        message: "The selected model is not a recognized model id.",
+        retry: `Remove the model override or set a supported model id, then ${retry} to retry.`,
+      };
+    case "context_too_large":
+      return {
+        message: "This change is too large to review in one run.",
+        retry: `Split the change into smaller ${unit}s, then ${retry} to retry.`,
+      };
+    case "output_too_large":
+      return {
+        message: `The review summary is larger than ${PLATFORM_NAMES[platform]} allows in one comment.`,
+        // The failed head can already count as reviewed, so a plain retry may be skipped.
+        retry: ciOnly
+          ? `${retryFirst} to retry.`
+          : "Comment `@droid review --full` to retry.",
+      };
+    case "diff_unavailable":
+      return {
+        message:
+          "The reviewed diff is no longer available, possibly after a force-push.",
+        retry: `Wait for the latest push to finish, then ${retry} to retry.`,
+      };
+    case "timeout":
+      return {
+        message: "The review timed out before it could finish.",
+        retry: `${retryFirst} to retry. Split a large ${unit} if this happens again.`,
+      };
+    case "max_turns_exceeded":
+      return {
+        message:
+          "The review reached the maximum turn limit before it could finish.",
+        retry: `${retryFirst} to retry. Split a large ${unit} if this happens again.`,
+      };
+    case "overloaded":
+    case "network_error":
+      return {
+        message: "A temporary service or network error stopped this review.",
+        retry: `Wait a moment, then ${retry} to retry.`,
+      };
+    case "invalid_request":
+    case "aborted":
+    case undefined:
+      return unexpected;
+    default: {
+      const _exhaustive: never = resolved;
+      void _exhaustive;
+      return unexpected;
+    }
+  }
 }
 function previousReview(input: ReviewRenderInput): string {
   let previous = stripSummaryMarkers(input.previousBody ?? "");
@@ -430,17 +534,64 @@ function previousReview(input: ReviewRenderInput): string {
     ? `#### Previous review${input.previousHead ? ` of ${sha(input.previousHead)}` : ""}\n\n${redactSecrets(previous)}`
     : "";
 }
+const MAX_UNPOSTED_ROWS = 50;
+/**
+ * A failed summary is the only place findings without an inline comment
+ * would appear, so list them, this run's first and then most severe first,
+ * instead of losing them. Only earlier findings are marked `isNew: false`.
+ */
+function unpostedFindings(
+  input: ReviewRenderInput,
+  maxRows = MAX_UNPOSTED_ROWS,
+): string {
+  const rank = { P0: 0, P1: 1, P2: 2 };
+  const unposted = unpostedOf(input).sort(
+    (a, b) =>
+      Number(b.isNew !== false) - Number(a.isNew !== false) ||
+      rank[a.severity] - rank[b.severity] ||
+      Number(b.security) - Number(a.security),
+  );
+  if (!unposted.length) return "";
+  const rows = unposted
+    .slice(0, maxRows)
+    .map(
+      (f) =>
+        `- **${f.severity}**${f.security ? " 🔒" : ""} ${title({ ...f, title: truncateReviewText(f.title, 120) })} · ${findingReference(f, input)}`,
+    );
+  const counts = severityCounts(unposted);
+  return [
+    `#### ${pluralize(unposted.length, "finding")} without an inline comment`,
+    `P0: ${counts.p0} · P1: ${counts.p1} · P2: ${counts.p2}${counts.security ? ` · security: ${counts.security}` : ""}`,
+    rows.join("\n"),
+    unposted.length > rows.length
+      ? `${unposted.length - rows.length} more ${input.jobSummaryUrl ? `in the ${link("job summary", input.jobSummaryUrl)}` : "not listed"}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+function unpostedOf(input: ReviewRenderInput): ReviewFinding[] {
+  return (input.findings ?? []).filter(
+    (f) => (!f.state || f.state === "open") && f.outside_diff,
+  );
+}
+/** Findings without an inline comment that a failed summary counts but does not list. */
+export function unlistedFindingCount(input: ReviewRenderInput): number {
+  return Math.max(0, unpostedOf(input).length - MAX_UNPOSTED_ROWS);
+}
 function reviewSummaryBody(
   input: ReviewRenderInput,
   factoryFixEnabled: boolean,
   compactionNotice = "",
+  maxUnpostedRows?: number,
 ): string {
   const markers = [
-    SUMMARY_MARKER,
+    summaryMarker(),
     input.reviewState ? encodeReviewState(input.reviewState) : "",
   ]
     .filter(Boolean)
     .join("\n");
+  const notice = input.notice ? `> [!NOTE]\n> ${prose(input.notice)}` : "";
   if (input.state === "in_progress")
     return [
       markers,
@@ -451,10 +602,16 @@ function reviewSummaryBody(
       .filter(Boolean)
       .join("\n\n");
   if (input.state === "failed") {
-    const error = friendlyReviewError(input.error ?? "", input.platform);
+    const error = friendlyReviewError(
+      input.error ?? "",
+      input.platform,
+      input.errorCode,
+    );
     return [
       markers,
       `> [!WARNING]\n> **Droid couldn't finish this review.** ${error.message}\n>\n> ${error.retry}${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
+      unpostedFindings(input, maxUnpostedRows),
       input.error ? details("Error details", fenced(input.error)) : "",
       previousReview(input),
       compactionNotice,
@@ -466,6 +623,7 @@ function reviewSummaryBody(
     return [
       markers,
       `> [!IMPORTANT]\n> **Review skipped:** ${prose(input.skipReason ?? "No review was needed.")}\n>\n> Comment \`@droid review --full\` to request a full review.${input.jobUrl ? ` ${link("View job", input.jobUrl)}` : ""}`,
+      notice,
       previousReview(input),
       compactionNotice,
     ]
@@ -491,8 +649,9 @@ function reviewSummaryBody(
       ? `### ${input.blocked ? "🔴 Blocking issues found" : findings.length ? "🟡 Changes recommended" : "🟢 Looks good to merge"}`
       : "",
     input.blocked
-      ? "> [!CAUTION]\n> The Droid Review check is blocking this change at the configured severity threshold."
+      ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? DEFAULT_REVIEW_CHECK_NAME)} check is blocking this change at the configured severity threshold.`
       : "",
+    notice,
     findings.length
       ? input.summary?.body
         ? prose(input.summary.body)
@@ -613,15 +772,18 @@ function checkRunOutput(input: CheckRunInput): {
         `${{ pending: "○", running: "◉", completed: "✅", failed: "⚠️" }[step.status]} ${prose(step.name)}${step.durationSeconds !== undefined ? ` (${duration(step.durationSeconds)})` : ""}`,
     )
     .join("\n\n");
+  const failure =
+    input.state === "failed"
+      ? friendlyReviewError(input.error ?? "", input.platform, input.errorCode)
+          .message
+      : "";
   return {
     title: redactSecrets(title.replace(/\s+/g, " ")).slice(0, 255),
     summary:
-      steps ||
-      (input.state === "failed"
-        ? friendlyReviewError(input.error ?? "", input.platform).message
-        : input.state === "skipped"
-          ? prose(input.skipReason ?? "Review skipped.")
-          : transparency(input, findings)),
+      [steps, failure].filter(Boolean).join("\n\n") ||
+      (input.state === "skipped"
+        ? prose(input.skipReason ?? "Review skipped.")
+        : transparency(input, findings)),
     text: [
       renderCountsTable(findings),
       input.summaryUrl ? link("Review summary", input.summaryUrl) : "",
@@ -631,16 +793,31 @@ function checkRunOutput(input: CheckRunInput): {
       .join("\n\n"),
   };
 }
-export function renderStepSummary(input: ReviewRenderInput): string {
+/** Below the 1 MiB GitHub keeps per step summary; it drops a larger one whole. */
+const MAX_STEP_SUMMARY_BYTES = 900 * 1024;
+/**
+ * `uncapped`, for a failed summary, lists every finding without an inline
+ * comment within the step summary budget, and throws when they do not fit.
+ */
+export function renderStepSummary(
+  input: ReviewRenderInput,
+  uncapped = false,
+): string {
+  // The step summary is the list that link points to.
+  const value = input.jobSummaryUrl
+    ? { ...input, jobSummaryUrl: undefined }
+    : input;
   return fitReviewOutput(
-    input,
+    value,
     (compact) =>
       `## Droid Review\n\n${reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
-        compact === input ? "" : NOTICE,
+        contextShortened(compact, value) ? NOTICE : "",
+        uncapped ? Infinity : undefined,
       )}`,
     "",
+    uncapped ? MAX_STEP_SUMMARY_BYTES : undefined,
   );
 }
 function securityReportBody(input: ReviewRenderInput): string {
@@ -684,7 +861,7 @@ export function renderReviewSummary(input: ReviewRenderInput): string {
       reviewSummaryBody(
         compact,
         input.includeAgentPrompts !== false,
-        compact === input ? "" : NOTICE,
+        contextShortened(compact, input) ? NOTICE : "",
       ),
     "",
   );
@@ -695,7 +872,7 @@ export function renderReviewStateNote(state?: ReviewState): string {
     { state: "clean", reviewState: state },
     (input) =>
       [
-        SUMMARY_MARKER,
+        summaryMarker(),
         input.reviewState ? encodeReviewState(input.reviewState) : "",
       ]
         .filter(Boolean)

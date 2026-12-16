@@ -4,7 +4,7 @@ This file provides guidance to Factory Droid Exec when working with code in this
 
 ## Development Tools
 
-- Runtime: Bun 1.2.11
+- Runtime: Bun 1.4.5
 - TypeScript with strict configuration
 
 ## Common Development Tasks

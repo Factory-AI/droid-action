@@ -5,25 +5,30 @@ import * as core from "@actions/core";
 import { createOctokit, type Octokits } from "../api/client";
 import type { ParsedGitHubContext } from "../context";
 import { DROID_APP_BOT_ID } from "../bot-identity";
-import { GITHUB_SERVER_URL } from "../api/config";
+import { githubJobUrl } from "../api/config";
 import {
   decodeFindingMarker,
   decodeReviewState,
   encodeReviewState,
   findReviewSummaryRange,
   hasSummaryMarker,
-  SUMMARY_MARKER,
   hasReviewSessionMarker,
+  reviewSummaryDelimiters,
+  summaryMarker,
   stripReviewSessionMarkers,
   type ReviewState,
 } from "../../core/review/markers";
 import { planIncrementalReview } from "../../core/review/incremental";
 import {
+  parseReviewErrorCode,
   renderCheckRun,
   renderReviewSummary,
   renderReviewStateNote,
   renderStepSummary,
+  ReviewOutputBudgetError,
+  unlistedFindingCount,
 } from "../../core/review/render";
+import type { ReviewErrorCode } from "../../core/review/render/error-codes";
 import type {
   CheckRunInput,
   ReviewRenderInput,
@@ -33,13 +38,22 @@ import { normalizeFinding } from "../../core/review/validated/finding";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
   createReviewCheck,
+  hasOtherReviewCheck,
   optionalGitHubOperation,
   reviewCheckConclusion,
   reviewCheckExternalId,
+  reviewCheckName,
   updateReviewCheck,
 } from "./review-checks";
-import { reviewConfigFromEnvironment } from "../../core/review/config";
+import {
+  reviewCheckNameFromEnvironment,
+  reviewConfigFromEnvironment,
+} from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
+import {
+  fixedReplyBody,
+  proseFreeState,
+} from "../../core/review/state-retention";
 import { isManualReviewRequest } from "../utils/review-intent";
 import { retryWithBackoff } from "../../utils/retry";
 import { isPermissionError } from "./review-checks";
@@ -55,7 +69,15 @@ export type DroidReviewThread = {
   resolved: boolean;
   url: string;
   findingId: string;
-  comments: Array<{ id: number; body: string }>;
+  comments: Array<{
+    id: number;
+    body: string;
+    /** Written by the identity this run trusts as Droid. */
+    byDroid?: boolean;
+    author?: { id?: number; login: string };
+  }>;
+  /** Whether Droid, not a person, resolved the thread. */
+  resolvedByDroid?: boolean;
 };
 export type ReviewLifecycleRun = {
   owner: string;
@@ -235,16 +257,19 @@ export async function loadBoundReviewLifecycle(
       warn,
     );
     const viewer = await viewerLogin(octokit);
-    if (
-      comment &&
-      (!trustedAuthor(comment.data.user, viewer) ||
-        !hasSummaryMarker(comment.data.body || "") ||
-        !comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
-    )
-      throw new Error(
-        "The prepared summary is not an owned review comment on this PR.",
-      );
     if (comment) {
+      if (!trustedAuthor(comment.data.user, viewer))
+        throw new Error(
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+        );
+      if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
+        throw new Error(
+          `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
+        );
+      if (!hasSummaryMarker(comment.data.body || ""))
+        throw new Error(
+          `The prepared summary comment ${commentId} has no summary marker for the ${reviewCheckName(run.securityOnly)} check; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.commentId = commentId;
       run.state = decodeReviewState(comment.data.body || "") ?? {
         head: "",
@@ -281,19 +306,31 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    if (
-      check &&
-      (check.data.head_sha !== target.head ||
-        !expectedCheckExternalId ||
-        check.data.external_id !== expectedCheckExternalId ||
-        !["Droid Review", "Droid Security Review"].includes(check.data.name))
-    )
-      throw new Error(
-        "The prepared check run does not belong to this reviewed commit.",
-      );
     if (check) {
+      if (check.data.head_sha !== target.head)
+        throw new Error(
+          `The prepared check run ${checkId} is on commit ${check.data.head_sha}, not on the reviewed commit ${target.head}.`,
+        );
+      if (!expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} cannot be bound to this workflow run because the run ID is unknown.`,
+        );
+      if (check.data.external_id !== expectedCheckExternalId)
+        throw new Error(
+          `The prepared check run ${checkId} belongs to workflow run ${check.data.external_id}, not to ${expectedCheckExternalId}.`,
+        );
+      const expectedNames = [
+        ...new Set([reviewCheckName(false), reviewCheckName(true)]),
+      ];
+      if (!expectedNames.includes(check.data.name))
+        throw new Error(
+          `The prepared check run ${checkId} is named ${check.data.name}, not ${expectedNames.join(" or ")}; set the same REVIEW_CHECK_NAME in before and after.`,
+        );
       run.checkId = checkId;
-      run.securityOnly = check.data.name === "Droid Security Review";
+      // A configured name is the same for both kinds of run, so only the
+      // default names tell a security-only check apart.
+      if (reviewCheckName(false) !== reviewCheckName(true))
+        run.securityOnly = check.data.name === reviewCheckName(true);
       run.completed = check.data.status === "completed";
     }
   }
@@ -394,6 +431,39 @@ export async function fetchImmutableReviewDiff(
     throw new Error("GitHub did not return an immutable review diff.");
   return diff;
 }
+/**
+ * Keeps the previous reviewed head's diff to this head, as preparation
+ * computed it, for a posting step that runs no git: GitHub compares three-dot,
+ * which cannot stand for the previous tree after a rebase. Only when
+ * REVIEW_PRIOR_DIFF_PATH names a file the review session cannot write, as
+ * posting trusts it for fixed eligibility.
+ */
+export async function savePreparedPriorDiff(
+  range: { base: string; head: string },
+  diff: string,
+): Promise<void> {
+  const file = process.env.REVIEW_PRIOR_DIFF_PATH;
+  if (file) await fs.writeFile(file, JSON.stringify({ ...range, diff }));
+}
+/** The diff savePreparedPriorDiff kept for exactly this range, if any. */
+export async function readPreparedPriorDiff(range: {
+  base: string;
+  head: string;
+}): Promise<string | undefined> {
+  const file = process.env.REVIEW_PRIOR_DIFF_PATH;
+  if (!file) return undefined;
+  let saved: { base?: unknown; head?: unknown; diff?: unknown } | null;
+  try {
+    saved = JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  return saved?.base === range.base &&
+    saved.head === range.head &&
+    typeof saved.diff === "string"
+    ? saved.diff
+    : undefined;
+}
 export function lifecycleWarning(
   run: ReviewLifecycleRun,
 ): (message: string) => void {
@@ -409,12 +479,18 @@ function checkClient(octokit: Octokits): Octokits {
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
     : octokit;
 }
-type CommentAuthor = { id?: number; login?: string } | null | undefined;
+type CommentAuthor =
+  | { id?: number; login?: string; type?: string }
+  | null
+  | undefined;
 function trustedAuthor(author: CommentAuthor, viewer?: string): boolean {
+  const login = process.env.DROID_BOT_LOGIN || viewer;
   return (
     author?.id === DROID_APP_BOT_ID ||
     (!!author?.login &&
-      author.login === (process.env.DROID_BOT_LOGIN || viewer))
+      (author.login === login ||
+        // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
+        (author.type === "Bot" && `${author.login}[bot]` === login)))
   );
 }
 export async function viewerLogin(
@@ -520,11 +596,29 @@ export async function listDroidThreads(options: {
   owner: string;
   repo: string;
   prNumber: number;
+  includeCommentAuthors?: boolean;
 }): Promise<DroidReviewThread[]> {
   const viewer = await viewerLogin(options.octokit);
+  type Author = {
+    __typename?: string;
+    login: string;
+    databaseId?: number;
+  } | null;
+  const byDroid = (author: Author | undefined) =>
+    trustedAuthor(
+      author
+        ? {
+            id: author.databaseId,
+            login: author.login,
+            type: author.__typename,
+          }
+        : null,
+      viewer,
+    );
   type ThreadNode = {
     id: string;
     isResolved: boolean;
+    resolvedBy?: Author;
     path: string;
     line: number | null;
     diffSide?: "LEFT" | "RIGHT";
@@ -535,7 +629,7 @@ export async function listDroidThreads(options: {
         databaseId: number;
         body: string;
         url: string;
-        author: { login: string; databaseId?: number } | null;
+        author: Author;
       }>;
     };
   };
@@ -554,8 +648,8 @@ export async function listDroidThreads(options: {
     } = await options.octokit.graphql(
       `query DroidReviewThreads($owner:String!,$repo:String!,$number:Int!,$cursor:String) {
         repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-          reviewThreads(first:100,after:$cursor) { nodes { id isResolved path line diffSide startLine comments(first:100) {
-            nodes { databaseId body url author { login ... on User { databaseId } ... on Bot { databaseId } } }
+          reviewThreads(first:100,after:$cursor) { nodes { id isResolved resolvedBy { __typename login ... on User { databaseId } } path line diffSide startLine comments(first:100) {
+            nodes { databaseId body url author { __typename login ... on User { databaseId } ... on Bot { databaseId } } }
             pageInfo { hasNextPage endCursor }
           } } pageInfo { hasNextPage endCursor } }
         } }
@@ -570,22 +664,28 @@ export async function listDroidThreads(options: {
     const page = result.repository.pullRequest.reviewThreads;
     for (const node of page.nodes) {
       const root = node.comments.nodes[0];
-      if (
-        !root ||
-        !trustedAuthor(
-          root.author
-            ? { id: root.author.databaseId, login: root.author.login }
-            : null,
-          viewer,
-        )
-      )
-        continue;
+      if (!root || !byDroid(root.author)) continue;
       const marker = decodeFindingMarker(root.body);
       if (!marker) continue;
-      const comments = node.comments.nodes.map((comment) => ({
+      const toComment = (
+        comment: Pick<
+          ThreadNode["comments"]["nodes"][number],
+          "databaseId" | "body" | "author"
+        >,
+      ) => ({
         id: comment.databaseId,
         body: comment.body,
-      }));
+        byDroid: byDroid(comment.author),
+        ...(options.includeCommentAuthors && comment.author
+          ? {
+              author: {
+                id: comment.author.databaseId,
+                login: comment.author.login,
+              },
+            }
+          : {}),
+      });
+      const comments = node.comments.nodes.map(toComment);
       let commentPage = node.comments.pageInfo;
       const seenCursors = new Set<string>();
       while (commentPage?.hasNextPage) {
@@ -598,24 +698,24 @@ export async function listDroidThreads(options: {
         const next = await options.octokit.graphql<{
           node: {
             comments: {
-              nodes: Array<{ databaseId: number; body: string }>;
+              nodes: Array<
+                Pick<
+                  ThreadNode["comments"]["nodes"][number],
+                  "databaseId" | "body" | "author"
+                >
+              >;
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
             };
           };
         }>(
           `query DroidReviewThreadComments($id:ID!,$cursor:String!) {
             node(id:$id) { ... on PullRequestReviewThread { comments(first:100,after:$cursor) {
-              nodes { databaseId body } pageInfo { hasNextPage endCursor }
+              nodes { databaseId body author { __typename login ... on User { databaseId } ... on Bot { databaseId } } } pageInfo { hasNextPage endCursor }
             } } }
           }`,
           { id: node.id, cursor: after },
         );
-        comments.push(
-          ...next.node.comments.nodes.map((comment) => ({
-            id: comment.databaseId,
-            body: comment.body,
-          })),
-        );
+        comments.push(...next.node.comments.nodes.map(toComment));
         commentPage = next.node.comments.pageInfo;
       }
       threads.push({
@@ -627,6 +727,7 @@ export async function listDroidThreads(options: {
         side: node.diffSide,
         startLine: node.startLine,
         resolved: node.isResolved,
+        resolvedByDroid: node.isResolved && byDroid(node.resolvedBy),
         url: root.url,
         findingId: marker.id,
         comments,
@@ -648,7 +749,7 @@ export async function resolveDroidThread(options: {
   if (options.thread.resolved) return;
   const reply =
     options.reply !== false && options.head
-      ? `✅ Fixed in ${options.head.slice(0, 7)}.`
+      ? fixedReplyBody(options.head)
       : undefined;
   if (
     reply &&
@@ -662,7 +763,11 @@ export async function resolveDroidThread(options: {
         comment_id: options.thread.commentId,
         body: reply,
       });
-    options.thread.comments.push({ id: response.data.id, body: reply });
+    options.thread.comments.push({
+      id: response.data.id,
+      body: reply,
+      byDroid: true,
+    });
   }
   const result = await options.octokit.graphql<{
     resolveReviewThread: { thread: { isResolved: boolean } };
@@ -736,7 +841,7 @@ export async function setReviewPaused(options: {
   };
   state.paused = options.paused;
   if (!options.paused) state.autoRunCount = 0;
-  const body = replaceState(comment?.body || SUMMARY_MARKER, state);
+  const body = replaceState(comment?.body || summaryMarker(), state);
   if (comment)
     await options.octokit.rest.issues.updateComment({
       owner: options.owner,
@@ -813,6 +918,7 @@ export async function prepareReviewLifecycle(options: {
   incrementalBaseSha?: string;
   skipReason?: string;
   run: ReviewLifecycleRun;
+  priorSummaryAuthor?: { id: number; login: string } | null;
 }> {
   // Capture before any awaited operation, never recover identity from the cache.
   const runAttempt = validatedRunAttempt(
@@ -875,19 +981,34 @@ export async function prepareReviewLifecycle(options: {
     warn(
       "Droid could not read review metadata. Check pull-requests: write permissions; this review will continue without incremental memory.",
     );
-  const jobUrl = `${GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${options.context.runId}`;
-  run.checkId = await createReviewCheck({
-    octokit: checkClient(options.octokit),
-    owner,
-    repo,
-    head: run.head,
-    runId: run.runId,
-    runAttempt: run.runAttempt || "1",
-    securityOnly: run.securityOnly,
-    enabled: config.review_check_run,
-    jobUrl,
-    warn,
-  });
+  const jobUrl = reviewJobUrl(run);
+  // A skipped run completes its check as neutral. On a head that already has
+  // a Droid Review check, that check would become the latest and hide the
+  // other one's result from branch protection, so the run creates none there.
+  const leaveChecksAlone =
+    !!run.skipReason &&
+    config.review_check_run &&
+    (await hasOtherReviewCheck({
+      octokit: checkClient(options.octokit),
+      owner,
+      repo,
+      head: run.head,
+      securityOnly: run.securityOnly,
+      warn,
+    }));
+  if (!leaveChecksAlone)
+    run.checkId = await createReviewCheck({
+      octokit: checkClient(options.octokit),
+      owner,
+      repo,
+      head: run.head,
+      runId: run.runId,
+      runAttempt: run.runAttempt || "1",
+      securityOnly: run.securityOnly,
+      enabled: config.review_check_run,
+      jobUrl,
+      warn,
+    });
   await createEyes(
     options.octokit,
     options.context,
@@ -908,8 +1029,10 @@ export async function prepareReviewLifecycle(options: {
   };
   const rendered = renderReviewSummary(input);
   const body = `${config.review_summary === "description" ? renderReviewStateNote(state) : rendered}\n\n${sessionMarker(run, "active")}`;
+  // If the lookup failed we can't tell whether a summary already exists, so
+  // creating one could duplicate it.
   const response =
-    config.review_summary === "off"
+    config.review_summary === "off" || (lookupFailed && !run.commentId)
       ? undefined
       : await optionalGitHubOperation<{ data: { id: number } }>(
           () =>
@@ -961,6 +1084,7 @@ export async function prepareReviewLifecycle(options: {
   return {
     commentId: run.commentId,
     state,
+    priorSummaryAuthor: existing?.user,
     incrementalBaseSha: run.incrementalBaseSha,
     skipReason: run.skipReason,
     run,
@@ -1004,26 +1128,88 @@ export async function advanceReviewLifecycle(options: {
     checkId: run.checkId,
     status: "in_progress",
     ...output,
+    // A hosted run's before opens the check before its session exists, so
+    // the link REVIEW_JOB_URL names can change between parts.
+    jobUrl: reviewJobUrl(run),
     warn: lifecycleWarning(run),
   });
   await saveReviewLifecycle(run);
 }
+function reviewJobUrl(run: ReviewLifecycleRun): string {
+  return githubJobUrl(run.owner, run.repo, run.runId);
+}
+/**
+ * Picks the highest-priority failed step's error message together with that
+ * same step's structured error code so message and code never get mismatched
+ * across pipeline steps.
+ */
+export function selectStepError(
+  env: NodeJS.ProcessEnv,
+  options: { includePrepare?: boolean } = {},
+): { message?: string; code?: ReviewErrorCode } {
+  const candidates: Array<{ message?: string; code?: string }> = [
+    {
+      message: env.DROID_POST_ERROR_MESSAGE,
+      code: env.DROID_POST_ERROR_CODE,
+    },
+    {
+      message: env.DROID_VALIDATOR_ERROR_MESSAGE,
+      code: env.DROID_VALIDATOR_ERROR_CODE,
+    },
+    {
+      message: env.DROID_ERROR_MESSAGE,
+      code: env.DROID_ERROR_CODE,
+    },
+    ...(options.includePrepare === false
+      ? []
+      : [
+          {
+            message: env.PREPARE_ERROR,
+            code: env.PREPARE_ERROR_CODE,
+          },
+        ]),
+  ];
+  for (const candidate of candidates) {
+    const message = candidate.message?.trim() || undefined;
+    const code = parseReviewErrorCode(candidate.code);
+    if (message || code) {
+      return { message, code };
+    }
+  }
+  return {};
+}
+/**
+ * Returns false when no summary was rendered, the one rendered dropped or
+ * capped the findings list, or no write that carries it succeeded, so the
+ * caller can report findings that only the summary carries. A run that a
+ * newer one took over returns true.
+ */
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
   run?: ReviewLifecycleRun;
   input?: ReviewRenderInput;
   error?: string;
-}): Promise<void> {
+  errorCode?: ReviewErrorCode;
+}): Promise<boolean> {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
-  if (!run || run.completed) return;
-  const failed = !!options.error;
+  if (!run || run.completed) return true;
+  const failed = Boolean(options.error || options.errorCode);
+  const prior = options.input ?? run.renderInput ?? { state: "failed" };
   let input: ReviewRenderInput = {
-    ...(options.input ?? run.renderInput ?? { state: "failed" }),
+    ...prior,
     head: run.head,
     base: run.base,
     reviewState: run.state,
     durationSeconds: (Date.now() - Date.parse(run.startedAt)) / 1000,
-    ...(failed ? { state: "failed", error: options.error } : {}),
+    notice: process.env.MODEL_FALLBACK_NOTE?.trim() || undefined,
+    ...(failed
+      ? {
+          state: "failed",
+          error: options.error,
+          errorCode: options.errorCode,
+          jobUrl: prior.jobUrl ?? (run.runId ? reviewJobUrl(run) : undefined),
+        }
+      : {}),
     ...(run.superseded
       ? {
           state: "skipped",
@@ -1031,6 +1217,16 @@ export async function finishReviewLifecycle(options: {
         }
       : {}),
   };
+  // Only the GitHub Actions run page shows the job summary.
+  const jobSummaryUrl =
+    process.env.GITHUB_STEP_SUMMARY &&
+    !process.env.REVIEW_JOB_URL &&
+    run.runId &&
+    unlistedFindingCount(input) > 0
+      ? reviewJobUrl(run)
+      : undefined;
+  if (input.state === "failed") input.jobSummaryUrl = jobSummaryUrl;
+  let stepInput = input;
   if (
     !failed &&
     !run.superseded &&
@@ -1040,28 +1236,119 @@ export async function finishReviewLifecycle(options: {
   )
     run.state.securityReviewedHead = run.head;
   const warn = lifecycleWarning(run);
-  let summary: string;
+  const config = reviewConfigFromEnvironment();
+  const writesSummaryComment =
+    !!run.commentId && !run.superseded && config.review_summary !== "off";
+  const terminalBody = (rendered: string, value: ReviewRenderInput) =>
+    fitReviewOutput(
+      { ...value, reviewState: decodeReviewState(rendered) || run.state },
+      (candidate) =>
+        `${
+          config.review_summary === "description"
+            ? renderReviewStateNote(candidate.reviewState)
+            : redactCredentials(renderReviewSummary(candidate))
+        }\n\n${sessionMarker(run, "completed")}`,
+    );
+  let summarized = false;
+  let body: string | undefined;
   try {
-    summary = redactCredentials(renderReviewSummary(input));
+    const rendered = redactCredentials(renderReviewSummary(input));
+    if (writesSummaryComment) body = terminalBody(rendered, input);
+    summarized = true;
   } catch (error) {
     run.state = run.previousState || { head: "", findings: [] };
-    input = {
+    const failedInput: ReviewRenderInput = {
       state: "failed",
       head: run.head,
+      base: run.base,
+      repositoryUrl: input.repositoryUrl,
       reviewState: run.state,
+      findings: input.findings,
       error: redactCredentials(
         error instanceof Error
           ? error.message
           : "The rendered review exceeded the platform output limit.",
       ),
+      ...(error instanceof ReviewOutputBudgetError
+        ? { errorCode: error.errorCode }
+        : {}),
       jobUrl: input.jobUrl,
+      jobSummaryUrl,
     };
-    summary = redactCredentials(renderReviewSummary(input));
+    // The job summary has room for the list that a smaller tier drops.
+    stepInput = failedInput;
+    // `input` takes each tier before it renders, so the check run below
+    // still completes on the smallest failed input when none fits.
+    for (const candidate of [
+      failedInput,
+      { ...failedInput, findings: undefined },
+      {
+        ...failedInput,
+        repositoryUrl: undefined,
+        findings: undefined,
+        reviewState: proseFreeState(run.state),
+      },
+    ]) {
+      input = candidate;
+      try {
+        const rendered = redactCredentials(renderReviewSummary(candidate));
+        // A tier that fits only without the session marker would fail the
+        // comment write below, so choose it by the exact comment body.
+        if (writesSummaryComment) body = terminalBody(rendered, candidate);
+        summarized = true;
+        break;
+      } catch {}
+    }
+    if (!summarized)
+      core.warning(
+        "Droid could not render a failed review summary; the summary comment was left unchanged.",
+      );
   }
-  const config = reviewConfigFromEnvironment();
+  // Written before the comment, which links to it only when it lists every
+  // finding without an inline comment.
+  let stepListed = false;
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    let complete: string | undefined;
+    if (stepInput.state === "failed")
+      try {
+        complete = renderStepSummary(stepInput, true);
+      } catch {}
+    try {
+      await fs.appendFile(
+        process.env.GITHUB_STEP_SUMMARY,
+        `${redactCredentials(complete ?? renderStepSummary(input))}\n`,
+      );
+      stepListed = true;
+    } catch {
+      core.warning("Droid could not write the job step summary.");
+    }
+    if (
+      input.jobSummaryUrl &&
+      unlistedFindingCount(input) > 0 &&
+      !(complete && stepListed)
+    ) {
+      input = { ...input, jobSummaryUrl: undefined };
+      if (body !== undefined)
+        try {
+          body = terminalBody(
+            redactCredentials(renderReviewSummary(input)),
+            input,
+          );
+        } catch {
+          body = undefined;
+          core.warning(
+            "Droid could not render the summary without its job summary link; the summary comment was left unchanged.",
+          );
+        }
+    }
+  }
   let terminalWriteAttempted = false;
-  if (run.commentId && !run.superseded && config.review_summary !== "off")
-    await optionalGitHubOperation(async () => {
+  // Summary-only findings count as listed only once a write carrying them
+  // succeeds, the job step summary included; a newer run that took over the
+  // summary owns them instead.
+  let listed = false;
+  if (body !== undefined)
+    listed = !!(await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
       )
@@ -1071,19 +1358,11 @@ export async function finishReviewLifecycle(options: {
         owner: run.owner,
         repo: run.repo,
         comment_id: run.commentId,
-        body: fitReviewOutput(
-          { ...input, reviewState: decodeReviewState(summary) || run.state },
-          (value) =>
-            `${
-              config.review_summary === "description"
-                ? renderReviewStateNote(value.reviewState)
-                : redactCredentials(renderReviewSummary(value))
-            }\n\n${sessionMarker(run, "completed")}`,
-        ),
+        body,
       });
-    }, warn);
-  if (!run.superseded && config.review_summary === "description")
-    await publishDescriptionSummary(options.octokit, run, input);
+    }, warn));
+  if (summarized && !run.superseded && config.review_summary === "description")
+    listed = await publishDescriptionSummary(options.octokit, run, input);
   const last = run.steps.at(-1);
   if (last?.status === "running") {
     last.status = failed ? "failed" : "completed";
@@ -1096,39 +1375,81 @@ export async function finishReviewLifecycle(options: {
           .reduce((sum, step) => sum + (step.durationSeconds || 0), 0),
     );
   }
-  const conclusion = reviewCheckConclusion(
-    input.findings || [],
-    {
-      failOnSeverity: config.fail_on_severity,
-      securityBlockOnCritical: config.security_block_on_critical,
-      securityBlockOnHigh: config.security_block_on_high,
-    },
-    failed || input.state === "failed",
-  );
-  const output = renderCheckRun({
-    ...input,
-    phase: "completed",
-    steps: run.steps,
-  });
+  const policy = {
+    failOnSeverity: config.fail_on_severity,
+    securityBlockOnCritical: config.security_block_on_critical,
+    securityBlockOnHigh: config.security_block_on_high,
+  };
+  // A validated blocking finding still blocks when the review or its summary
+  // failed afterwards.
+  let conclusion =
+    reviewCheckConclusion(prior.findings || [], policy) === "failure"
+      ? "failure"
+      : reviewCheckConclusion(
+          input.findings || [],
+          policy,
+          failed || input.state === "failed",
+        );
+  if (input.state === "skipped")
+    // A check made before the run knew it would skip must not pass the head
+    // over another Droid Review check while the findings it skipped to block.
+    conclusion =
+      run.checkId &&
+      reviewCheckConclusion(stateFindings(run.state), policy) === "failure" &&
+      (await hasOtherReviewCheck({
+        octokit: checkClient(options.octokit),
+        owner: run.owner,
+        repo: run.repo,
+        head: run.head,
+        securityOnly: run.securityOnly,
+        exceptId: run.checkId,
+        warn,
+      }))
+        ? "failure"
+        : "neutral";
+  let output: ReturnType<typeof renderCheckRun>;
+  try {
+    output = renderCheckRun({
+      ...input,
+      phase: "completed",
+      steps: run.steps,
+    });
+  } catch {
+    core.warning("Droid could not render the review check details.");
+    output = {
+      title: input.state === "failed" ? "Review failed" : "Review finished",
+      summary: "Droid could not render the details of this review.",
+      text: "",
+    };
+  }
   if (
     config.review_summary === "off" &&
     input.findings?.some((finding) => finding.outside_diff)
   )
-    output.text = fitReviewOutput(
-      { ...input, reviewState: undefined, previousBody: undefined },
-      (candidate) =>
-        `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
-    );
-  await updateReviewCheck({
+    try {
+      output.text = fitReviewOutput(
+        { ...input, reviewState: undefined, previousBody: undefined },
+        (candidate) =>
+          `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
+      );
+      listed = true;
+    } catch {
+      core.warning(
+        "Droid could not add findings without an inline comment to the review check.",
+      );
+    }
+  const checkWritten = await updateReviewCheck({
     octokit: checkClient(options.octokit),
     owner: run.owner,
     repo: run.repo,
     checkId: run.checkId,
     status: "completed",
-    conclusion: input.state === "skipped" ? "neutral" : conclusion,
+    conclusion,
     ...output,
+    jobUrl: reviewJobUrl(run),
     warn,
   });
+  if (config.review_summary === "off") listed &&= checkWritten;
   if (config.review_reactions && run.reaction && !run.superseded) {
     const { id, targetId, kind } = run.reaction;
     await optionalGitHubOperation(async () => {
@@ -1154,12 +1475,8 @@ export async function finishReviewLifecycle(options: {
               reaction_id: id,
             });
     }, warn);
-    const content =
-      failed || input.state === "failed"
-        ? "confused"
-        : input.state === "clean"
-          ? "hooray"
-          : undefined;
+    // Failures are explained by the summary above, not an ambiguous reaction.
+    const content = input.state === "clean" ? "hooray" : undefined;
     if (content)
       await optionalGitHubOperation(async () => {
         if (!(await ownsReviewSummary(options.octokit, run, true))) return;
@@ -1185,14 +1502,22 @@ export async function finishReviewLifecycle(options: {
               });
       }, warn);
   }
-  if (process.env.GITHUB_STEP_SUMMARY)
-    await fs.appendFile(
-      process.env.GITHUB_STEP_SUMMARY,
-      `${redactCredentials(renderStepSummary(input))}\n`,
-    );
   run.completed = true;
   run.renderInput = input;
   await saveReviewLifecycle(run);
+  // This run's findings are listed first, so one goes unlisted only when
+  // they alone pass the row cap; older findings past it do not fail the step.
+  const unlistedFromThisRun = unlistedFindingCount({
+    ...input,
+    findings: input.findings?.filter((finding) => finding.isNew !== false),
+  });
+  return (
+    summarized &&
+    input.findings === prior.findings &&
+    (!!run.superseded ||
+      ((listed || stepListed) &&
+        (input.state !== "failed" || unlistedFromThisRun === 0)))
+  );
 }
 export function stateFindings(state: ReviewState): ReviewFinding[] {
   return state.findings.flatMap((item) => {
@@ -1218,15 +1543,15 @@ export function stateFindings(state: ReviewState): ReviewFinding[] {
   });
 }
 
-const DESCRIPTION_START = "<!-- droid-review-summary:start -->";
-const DESCRIPTION_END = "<!-- droid-review-summary:end -->";
-/** Only exact top-level marker pairs own description text. */
+/** Only exact top-level marker pairs own description text, one pair per check name. */
 export function replaceReviewDescription(
   body: string,
   summary: string,
+  checkName = reviewCheckNameFromEnvironment(),
 ): string {
-  const range = findReviewSummaryRange(body, "github");
-  const block = `${DESCRIPTION_START}\n<a id="droid-review-summary"></a>\n\n${summary}\n${DESCRIPTION_END}`;
+  const range = findReviewSummaryRange(body, "github", checkName);
+  const { start, end } = reviewSummaryDelimiters("github", checkName);
+  const block = `${start}\n<a id="droid-review-summary"></a>\n\n${summary}\n${end}`;
   if (!range)
     return `${body}${body && !body.endsWith("\n\n") ? (body.endsWith("\n") ? "\n" : "\n\n") : ""}${block}`;
   return body.slice(0, range.start) + block + body.slice(range.end);
@@ -1235,18 +1560,18 @@ async function publishDescriptionSummary(
   octokit: Octokits,
   run: ReviewLifecycleRun,
   input: ReviewRenderInput,
-): Promise<void> {
-  await optionalGitHubOperation(async () => {
+): Promise<boolean> {
+  return !!(await optionalGitHubOperation(async () => {
     if (!(await ownsReviewSummary(octokit, run, true))) return;
     const body = replaceReviewDescription(
       run.pullRequest!.body,
       renderReviewSummary(input),
     );
-    await octokit.rest.pulls.update({
+    return octokit.rest.pulls.update({
       owner: run.owner,
       repo: run.repo,
       pull_number: run.prNumber,
       body,
     });
-  }, lifecycleWarning(run));
+  }, lifecycleWarning(run)));
 }

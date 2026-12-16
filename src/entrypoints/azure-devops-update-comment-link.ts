@@ -82,6 +82,7 @@ export async function run(
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
     errorDetails: success ? null : await errorDetails(env),
+    errorCode: success ? null : telemetry.errorCode,
     securityReviewRan: state.securityReviewEnabled,
     telemetry: {
       totalNumTurns: telemetry.totalNumTurns,

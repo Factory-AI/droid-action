@@ -56,6 +56,7 @@ type Fake = {
 const CLOUD_REPO = "/2.0/repositories/acme/web-app";
 const DC_REPO = "/bitbucket/rest/api/1.0/projects/PLAT/repos/billing";
 const FULL_SHA = "abcdef123456" + "0".repeat(28);
+const FULL_BASE_SHA = "0123456789ab" + "0".repeat(28);
 const BOT = "droid-bot";
 
 function startCloud(fake: Omit<Fake, "server">): Fake {
@@ -96,6 +97,8 @@ function startCloud(fake: Omit<Fake, "server">): Fake {
       return new Response(APP_TS_DIFF);
     if (p === `${CLOUD_REPO}/commit/abcdef123456`)
       return json({ hash: FULL_SHA });
+    if (p === `${CLOUD_REPO}/commit/0123456789ab`)
+      return json({ hash: FULL_BASE_SHA });
     if (
       p === `${CLOUD_REPO}/pullrequests/42/comments` &&
       req.method === "GET"
@@ -243,6 +246,7 @@ function startDataCenter(fake: Omit<Fake, "server">): Fake {
 }
 
 const ENV_KEYS = [
+  "DROID_WORK_DIR",
   "BITBUCKET_WORKSPACE",
   "BITBUCKET_REPO_SLUG",
   "BITBUCKET_PR_ID",
@@ -311,6 +315,8 @@ beforeEach(async () => {
     delete process.env[k];
   }
   process.env.DROID_PROMPT_FILE = path.join(tmp, "droid-prompt.txt");
+  // Not a git checkout, so the base-ref helper never reaches a real remote.
+  process.env.DROID_WORK_DIR = tmp;
   process.env.FACTORY_API_KEY = "fk-test";
   process.env.DROID_BITBUCKET_TOKEN = "bb-secret";
 });
@@ -473,6 +479,7 @@ describe("Bitbucket Cloud review steps", () => {
     expect(prompt).toContain("security-reviewer");
     const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
     expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain(`export FACTORY_REVIEW_BASE_REF='${FULL_BASE_SHA}'`);
     expect(shim).toContain('"platform":"bitbucket"');
     expect(shim).toContain('"runId":"{pipe}"');
     expect(shim).not.toContain("bb-secret");
@@ -536,6 +543,31 @@ describe("Bitbucket Cloud review steps", () => {
       ["INPROGRESS", "SUCCESSFUL"],
     );
   });
+
+  it.each([
+    ["Cloud with account lookup", useCloud, false],
+    ["Cloud without account lookup", useCloud, true],
+    ["Data Center", useDataCenter, false],
+  ] as const)(
+    "includes only the posting account's comments on %s",
+    async (_, setup, identityUnknown) => {
+      setup({
+        identityUnknown,
+        comments: [
+          { id: 7, body: "Previous review observation.", parentId: null },
+          { id: 8, body: "Thanks for reviewing.", parentId: 7, author: "ada" },
+        ],
+      });
+
+      const state = await prepare(deps);
+      const comments = JSON.parse(
+        await fs.readFile(state.commentsPath!, "utf8"),
+      );
+      expect(comments.map(({ body }: { body: string }) => body)).toEqual([
+        "Previous review observation.",
+      ]);
+    },
+  );
 
   it("reuses the existing tracking comment instead of posting a new one", async () => {
     const f = useCloud({
@@ -798,9 +830,34 @@ describe("Bitbucket Cloud review steps", () => {
     expect(f.comments[0]!.body).toContain(
       "droid exec pass 1 (candidates) failed",
     );
+    expect(f.comments[0]!.body).toContain(
+      "An unexpected error stopped the review. Check the job details, then re-run the pipeline to retry.",
+    );
     expect(reqs(f, "POST", "/statuses/build").at(-1)!.body.state).toBe(
       "FAILED",
     );
+  });
+
+  it("explains the structured failure code a review pass logged", async () => {
+    const f = useCloud();
+    await prepare(deps);
+    const pass1 = path.join(tmp, "pass1.jsonl");
+    await fs.writeFile(
+      pass1,
+      '{"type":"error","source":"agent_loop","error_code":"usage_limit","message":"Quota reached"}\n',
+    );
+    process.env.DROID_PASS1_LOG = pass1;
+    process.env.DROID_SUCCESS = "false";
+    await writeErrorFile("droid exec pass 1 (candidates) failed");
+
+    await updateComment({ retryDelayMs: 0 });
+
+    const body = f.comments[0]!.body;
+    expect(body).toContain(
+      "A rate limit or usage quota stopped this review. Check your quota or wait for the limit to reset, then re-run the pipeline to retry.",
+    );
+    expect(body).toContain("droid exec pass 1 (candidates) failed");
+    expect(body).not.toContain("@droid");
   });
 
   it("never publishes a file the error path was symlinked to", async () => {
@@ -972,6 +1029,25 @@ describe("Bitbucket Cloud review steps", () => {
 });
 
 describe("Bitbucket Data Center review steps (Jenkins)", () => {
+  it("uses the created comment's author when the account lookup differs", async () => {
+    useDataCenter({
+      comments: [
+        { id: 7, body: "Previous review observation.", parentId: null },
+        { id: 8, body: "Thanks for reviewing.", parentId: null, author: "ada" },
+      ],
+      override: (req) =>
+        req.path === "/bitbucket/plugins/servlet/applinks/whoami"
+          ? new Response("other-account")
+          : undefined,
+    });
+
+    const state = await prepare(deps);
+    const comments = JSON.parse(await fs.readFile(state.commentsPath!, "utf8"));
+    expect(comments.map(({ body }: { body: string }) => body)).toEqual([
+      "Previous review observation.",
+    ]);
+  });
+
   it("reads the review guidelines from the target branch via the raw endpoint", async () => {
     const f = useDataCenter({ guidelines: "# Billing rules\n- Round VAT.\n" });
 
@@ -996,6 +1072,64 @@ describe("Bitbucket Data Center review steps (Jenkins)", () => {
     await prepareValidator();
     expect(await fs.readFile(state.promptPath!, "utf8")).toContain(block);
   });
+  it("fetches the base commit with the server-scoped credential in the environment", async () => {
+    const f = useDataCenter();
+    // A stand-in git that records each call and fails, like a fetch from a
+    // Jenkins clone that kept no credentials.
+    const bin = path.join(tmp, "bin");
+    const log = path.join(tmp, "git-calls.log");
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, "git"),
+      `#!/bin/sh\n{ echo "--"; for a in "$@"; do echo "arg:$a"; done; env | grep '^GIT_CONFIG_'; } >> '${log}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+    let state;
+    try {
+      state = await prepare(deps);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+
+    const calls = (await fs.readFile(log, "utf8"))
+      .split("--\n")
+      .filter(Boolean)
+      .map((call) => {
+        const lines = call.trim().split("\n");
+        return {
+          args: lines
+            .filter((l) => l.startsWith("arg:"))
+            .map((l) => l.slice(4)),
+          env: lines.filter((l) => l.startsWith("GIT_CONFIG_")),
+        };
+      });
+    const fetches = calls.filter((c) => c.args[0] === "fetch");
+    expect(fetches.map((c) => c.args.at(-1))).toEqual([
+      "d".repeat(40),
+      "refs/heads/main",
+    ]);
+    for (const fetch of fetches) {
+      expect(fetch.args.join(" ")).not.toContain("bb-secret");
+      expect(fetch.env).toEqual(
+        expect.arrayContaining([
+          "GIT_CONFIG_COUNT=1",
+          `GIT_CONFIG_KEY_0=http.${f.server.url}/bitbucket/.extraHeader`,
+          "GIT_CONFIG_VALUE_0=Authorization: Bearer bb-secret",
+        ]),
+      );
+    }
+
+    expect(state.shouldRunReview).toBe(true);
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain(
+      `export FACTORY_REVIEW_BASE_REF='${"d".repeat(40)}'`,
+    );
+    expect(shim).not.toContain("bb-secret");
+    expect(shim).not.toContain("GIT_CONFIG");
+  });
+
   it("runs the full flow from CHANGE_URL with DC anchors and versioned updates", async () => {
     const f = useDataCenter();
     process.env.BUILD_STATUS = "true";

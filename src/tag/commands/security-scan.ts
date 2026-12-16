@@ -21,6 +21,17 @@ type SecurityScanCommandOptions = {
   runType?: DroidRunType | null;
 };
 
+/** A full scan's model: SECURITY_MODEL, else REVIEW_MODEL, as policy allows. */
+export function securityScanModel() {
+  return applyModelPolicyFallback(
+    {
+      model:
+        process.env.SECURITY_MODEL?.trim() || process.env.REVIEW_MODEL?.trim(),
+    },
+    { flowLabel: "security scan", modelInputName: "security_model" },
+  );
+}
+
 export async function prepareSecurityScanMode({
   context,
   octokit,
@@ -113,14 +124,7 @@ export async function prepareSecurityScanMode({
   const droidArgParts: string[] = [];
   droidArgParts.push(`--enabled-tools "${allowedTools.join(",")}"`);
 
-  // Add model override if specified (prefer SECURITY_MODEL, fallback to REVIEW_MODEL)
-  const { model: securityModel, fallbackNote } = await applyModelPolicyFallback(
-    {
-      model:
-        process.env.SECURITY_MODEL?.trim() || process.env.REVIEW_MODEL?.trim(),
-    },
-    { flowLabel: "security scan", modelInputName: "security_model" },
-  );
+  const { model: securityModel, fallbackNote } = await securityScanModel();
   if (securityModel) {
     droidArgParts.push(`--model "${securityModel}"`);
   }

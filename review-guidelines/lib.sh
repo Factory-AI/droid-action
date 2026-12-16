@@ -10,11 +10,12 @@
 # default branch). The token never goes to a step output or $GITHUB_ENV, so
 # no later step can read it.
 github_token() {
-  local tmp
+  local permissions="${1:?GitHub App token permissions are required}" tmp
   tmp=$(mktemp -d)
   # @actions/core refuses to write a step output to a file that does not exist.
   : > "$tmp/output"
-  if ! GITHUB_OUTPUT="$tmp/output" GITHUB_TOKEN_FILE="$tmp/token" \
+  if ! APP_TOKEN_PERMISSIONS="$permissions" \
+    GITHUB_OUTPUT="$tmp/output" GITHUB_TOKEN_FILE="$tmp/token" \
     bun --config=/dev/null --env-file=/dev/null \
       run "$ACTION_ROOT/src/entrypoints/get-token.ts" >&2; then
     rm -rf "$tmp"

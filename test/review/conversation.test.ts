@@ -13,12 +13,19 @@ import { tmpdir } from "os";
 import path from "path";
 import { createHash } from "crypto";
 import type { Octokits } from "../../src/github/api/client";
+import type { CommentPermissionClient } from "../../src/github/data/comment-trust";
 import { prepareTagExecution } from "../../src/tag";
 import * as actors from "../../src/github/validation/actor";
 import * as reviewMode from "../../src/tag/commands/review";
+import * as createInitial from "../../src/github/operations/comments/create-initial";
+import * as prFetcher from "../../src/github/data/pr-fetcher";
+import { git } from "../helpers/git";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
 
 const head = "a".repeat(40);
+type CheckPermission = NonNullable<
+  CommentPermissionClient["repos"]
+>["getCollaboratorPermissionLevel"];
 const thread: lifecycle.DroidReviewThread = {
   nodeId: "thread",
   commentId: 100,
@@ -29,8 +36,17 @@ const thread: lifecycle.DroidReviewThread = {
   url: "https://github.com/org/repo/pull/12#discussion_r100",
   findingId: "f-1",
   comments: [
-    { id: 100, body: "Verified finding" },
-    { id: 101, body: "@droid why?" },
+    {
+      id: 100,
+      body: "Verified finding",
+      author: { id: 138933559, login: "factory-droid[bot]" },
+    },
+    { id: 101, body: "@droid why?", author: { id: 12, login: "maintainer" } },
+    {
+      id: 103,
+      body: "denied-reply-sentinel",
+      author: { id: 13, login: "reader" },
+    },
   ],
 };
 describe("command execution isolation and replies", () => {
@@ -44,6 +60,8 @@ describe("command execution isolation and replies", () => {
     exportSpy: ReturnType<typeof spyOn>;
   let replies: any[], issueComments: any[];
   let client: Octokits;
+  let reviewsError: Error | undefined;
+  let checkPermission: CheckPermission | undefined;
   let actorSpy: ReturnType<typeof spyOn>;
   let reviewSpy: ReturnType<typeof spyOn>;
   beforeEach(async () => {
@@ -71,9 +89,15 @@ describe("command execution isolation and replies", () => {
     exportSpy = spyOn(core, "exportVariable").mockImplementation(() => {});
     replies = [];
     issueComments = [];
+    reviewsError = undefined;
+    checkPermission = undefined;
     client = {
       rest: {
         pulls: {
+          listReviews: async () => {
+            if (reviewsError) throw reviewsError;
+            return { data: [] };
+          },
           get: async () => ({
             data: {
               head: {
@@ -90,12 +114,28 @@ describe("command execution isolation and replies", () => {
           },
         },
         issues: {
+          listComments: async () => ({ data: [] }),
           createComment: async (value: any) => {
             issueComments.push(value);
             return { data: {} };
           },
         },
         repos: {
+          getCollaboratorPermissionLevel: async (
+            options: Parameters<CheckPermission>[0],
+          ) => {
+            if (checkPermission) return checkPermission(options);
+            const { username } = options;
+            return {
+              data: {
+                permission: username === "maintainer" ? "write" : "read",
+                user: {
+                  id: username === "maintainer" ? 12 : 13,
+                  login: username,
+                },
+              },
+            };
+          },
           getContent: async () => ({
             data: {
               type: "file",
@@ -133,7 +173,12 @@ describe("command execution isolation and replies", () => {
         reviewConfig: resolveReviewUxConfig(),
       },
       payload: {
-        comment: { id: 101, in_reply_to_id: 100, body: "@droid why?" },
+        comment: {
+          id: 101,
+          in_reply_to_id: 100,
+          body: "@droid why?",
+          user: { id: 12, login: "maintainer" },
+        },
       } as any,
     });
   function output(name: string): string {
@@ -153,6 +198,24 @@ describe("command execution isolation and replies", () => {
     expect(output("run_code_review")).toBe("false");
     expect(output("droid_args")).toBe("");
   });
+  test("never prepares a question from an unverified trigger author", async () => {
+    const event = context(true);
+    event.payload = {
+      comment: {
+        id: 101,
+        in_reply_to_id: 100,
+        body: "@droid why? denied-trigger",
+        user: { id: 13, login: "maintainer" },
+      },
+    } as any;
+    const result = await prepareTagExecution({
+      context: event,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.reason).toBe("unverified_command_author");
+    expect(output("command_output_path")).toBe("");
+  });
   test("the real dispatcher routes unknown comments to help even with automatic review enabled", async () => {
     const automatic = context();
     automatic.inputs.automaticReview = true;
@@ -168,6 +231,345 @@ describe("command execution isolation and replies", () => {
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
   });
+  const kept = "| Comments | Only @droid tag replies |";
+  const described = (
+    eventName: "pull_request" | "issues",
+    eventAction: string,
+    changes?: object,
+    body = `${kept}\n\nEdited summary`,
+  ) => {
+    const entity = context();
+    entity.eventName = eventName;
+    entity.eventAction = eventAction;
+    entity.isPR = eventName === "pull_request";
+    entity.payload = {
+      [eventName === "pull_request" ? "pull_request" : "issue"]: { body },
+      ...(changes ? { changes } : {}),
+    } as any;
+    return entity;
+  };
+  test.each([
+    [
+      "a body edit",
+      "pull_request",
+      "edited",
+      { body: { from: kept } },
+      undefined,
+    ],
+    [
+      "a title edit",
+      "pull_request",
+      "edited",
+      { title: { from: "Old" } },
+      undefined,
+    ],
+    ["a push", "pull_request", "synchronize", undefined, undefined],
+    [
+      "an issue body edit",
+      "issues",
+      "edited",
+      { body: { from: kept } },
+      undefined,
+    ],
+    [
+      "a spacing-only edit",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid help" } },
+      "@droid  help",
+    ],
+    [
+      "removing another command",
+      "pull_request",
+      "edited",
+      { body: { from: `${kept}\n\n@droid review` } },
+      undefined,
+    ],
+    [
+      "an edit around prose that cannot fix",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid fix" } },
+      "@droid fix\n\nEdited summary",
+    ],
+  ] as const)(
+    "a description mention kept through %s gets no repeat help or review",
+    async (_name, eventName, eventAction, changes, body) => {
+      const result = await prepareTagExecution({
+        context: described(eventName, eventAction, changes, body),
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(result.skipped).toBe(true);
+      expect(issueComments).toHaveLength(0);
+      expect(reviewSpy).not.toHaveBeenCalled();
+      expect(output("run_code_review")).toBe("false");
+    },
+  );
+  test.each([
+    ["an opened PR", "pull_request", "opened", undefined, undefined],
+    [
+      "an edit adding it",
+      "pull_request",
+      "edited",
+      { body: { from: "Summary" } },
+      undefined,
+    ],
+    [
+      "an edit changing it",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid help" } },
+      undefined,
+    ],
+    ["an opened issue", "issues", "opened", undefined, undefined],
+    [
+      "an edit turning a bare mention into a command",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid" } },
+      "@droid frobnicate",
+    ],
+    [
+      "an edit replacing an unknown command",
+      "pull_request",
+      "edited",
+      { body: { from: "@droid frobnicate" } },
+      "@droid typo",
+    ],
+    [
+      "an edit adding a second unknown command",
+      "pull_request",
+      "edited",
+      { body: { from: kept } },
+      `${kept}\n\n@droid frobnicate`,
+    ],
+  ] as const)(
+    "a description mention new in %s gets one help reply",
+    async (_name, eventName, eventAction, changes, body) => {
+      const result = await prepareTagExecution({
+        context: described(eventName, eventAction, changes, body),
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(result.skipped).toBe(true);
+      expect(issueComments).toHaveLength(1);
+      expect(issueComments[0].body).toContain("### Droid commands");
+      expect(reviewSpy).not.toHaveBeenCalled();
+    },
+  );
+  /** Prepares a Factory run's command, returning what after hands its publisher. */
+  async function factoryCommand(body: string) {
+    const automation = context();
+    automation.inputs.factoryAutomation = true;
+    automation.payload = { comment: { id: 101, body } } as any;
+    const initialSpy = spyOn(createInitial, "createInitialComment");
+    try {
+      await prepareTagExecution({
+        context: automation,
+        octokit: client,
+        githubToken: "unused",
+      });
+      expect(initialSpy).not.toHaveBeenCalled();
+    } finally {
+      initialSpy.mockRestore();
+    }
+    const prompt = await readFile(
+      path.join(dir, "droid-prompts/droid-prompt.txt"),
+      "utf8",
+    );
+    expect(prompt).toContain(path.basename(output("command_output_path")));
+    expect(prompt).not.toContain("github_pr___update_pr_description");
+    return {
+      owner: "org",
+      repo: "repo",
+      prNumber: 12,
+      actor: "maintainer",
+      mode: output("command_mode") as "fill" | "security-full",
+      expectedHead: output("command_expected_head"),
+      fixMode: "commit" as const,
+      outputPath: output("command_output_path"),
+      success: true,
+    };
+  }
+  test.each([false, true])(
+    "Factory fill publishes even if comment context unavailable: %s",
+    async (unavailable) => {
+      const prSpy = spyOn(prFetcher, "fetchPRBranchData").mockResolvedValue({
+        baseRefName: "main",
+        headRefName: "feature",
+        headRefOid: head,
+        isFork: false,
+        title: "PR",
+        body: "",
+      });
+      if (unavailable)
+        reviewsError = Object.assign(new Error("forbidden"), { status: 403 });
+      const options = await factoryCommand("@droid fill").finally(() => {
+        prSpy.mockRestore();
+      });
+      expect(options).toMatchObject({ mode: "fill", expectedHead: head });
+      expect(
+        await readFile(
+          path.join(dir, "droid-prompts", "droid-prompt.txt"),
+          "utf8",
+        ),
+      ).toContain(
+        unavailable
+          ? "No verified PR comments or submitted reviews were supplied."
+          : "Read the prepared, author-verified PR comments and submitted reviews",
+      );
+      await writeFile(options.outputPath, "## Summary\nNew changes");
+      const bodies: string[] = [];
+      client.rest.pulls.get = (async () => ({
+        data: {
+          body: "Author notes\n\n<!-- droid-fill:start -->\nold\n<!-- droid-fill:end -->",
+          head: { sha: head },
+        },
+      })) as unknown as typeof client.rest.pulls.get;
+      client.rest.pulls.update = (async (value: { body: string }) => {
+        bodies.push(value.body);
+        return { data: {} };
+      }) as unknown as typeof client.rest.pulls.update;
+      await postCommand(client, options);
+      expect(bodies).toEqual([
+        "Author notes\n\n<!-- droid-fill:start -->\n## Summary\nNew changes\n\n<sub>Generated by Droid from aaaaaaa · edit freely</sub>\n<!-- droid-fill:end -->",
+      ]);
+      expect(issueComments.map((comment) => comment.body)).toEqual([
+        "Droid updated its generated block in the PR description.",
+      ]);
+      expect(listSpy).not.toHaveBeenCalled();
+    },
+  );
+  test("on a Factory run, after pushes the @droid security --full commits and opens the report PR", async () => {
+    // A bare clone stands in for GitHub.
+    const work = path.join(dir, "work");
+    const remote = path.join(dir, "github/org/repo.git");
+    git(dir, "init", "-q", work);
+    git(work, "config", "user.name", "D");
+    git(work, "config", "user.email", "d@example.com");
+    git(work, "commit", "-q", "--allow-empty", "-m", "base");
+    const source = git(work, "rev-parse", "HEAD");
+    git(dir, "clone", "-q", "--bare", work, remote);
+    client.rest.repos.getCommit = (async () => ({
+      data: { sha: source },
+    })) as unknown as typeof client.rest.repos.getCommit;
+    const branchSpy = spyOn(
+      prFetcher,
+      "fetchRepoDefaultBranch",
+    ).mockResolvedValue("main");
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      SECURITY_MODEL: "security-model",
+      REVIEW_MODEL: "review-model",
+      // Sends the publisher's GitHub URLs to the bare clone. The longer prefix
+      // wins over a rewrite of all of github.com in the user's git config.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.file://${dir}/github/org/.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://github.com/org/",
+    });
+    try {
+      const options = await factoryCommand("@droid security --full").finally(
+        () => branchSpy.mockRestore(),
+      );
+      const prompts = path.join(dir, "droid-prompts");
+      expect(options).toMatchObject({
+        expectedHead: source,
+        outputPath: path.join(prompts, "security_report_validated.json"),
+      });
+      expect(output("install_security_skills")).toBe("true");
+      expect(output("review_model")).toBe("security-model");
+      const bundle = path.join(prompts, "security_report.bundle");
+      expect(
+        await readFile(path.join(prompts, "droid-prompt.txt"), "utf8"),
+      ).toContain(`git bundle create ${bundle} ${source}..HEAD`);
+      // The session commits its patch and bundles it.
+      git(
+        work,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "fix(security): [VULN-001]",
+      );
+      const fix = git(work, "rev-parse", "HEAD");
+      git(work, "bundle", "create", bundle, `${source}..HEAD`);
+      await writeFile(
+        options.outputPath,
+        `{"securityReport":{"sourceRevision":"${source}","outcomes":[{"id":"VULN-001","disposition":"patched","fixCommit":"${fix}","verification":"Tenant test passes"}]},"results":[{"status":"approved","comment":{"id":"VULN-001","title":"Tenant isolation fails","severity":"P1","security":true,"path":"auth.ts","line":1,"body":"A tenant reads another tenant's data.","outside_diff":true}}]}`,
+      );
+      const date = new Date().toISOString().slice(0, 10);
+      const branch = `droid/security-report-${date}`;
+      const created: any[] = [];
+      const bodies: string[] = [];
+      Object.assign(client.rest.repos, {
+        get: async () => ({ data: { default_branch: "main" } }),
+      });
+      const user = { login: "droid-bot" };
+      Object.assign(client.rest.pulls, {
+        create: async (value: unknown) => {
+          created.push(value);
+          return {
+            data: { number: 13, html_url: "https://github.com/pr/13", user },
+          };
+        },
+        get: async () => ({
+          data: {
+            state: "open",
+            user,
+            head: { ref: branch, sha: fix, repo: { full_name: "org/repo" } },
+            base: { ref: "main", repo: { full_name: "org/repo" } },
+          },
+        }),
+        update: async (value: { body: string }) => {
+          bodies.push(value.body);
+          return { data: {} };
+        },
+      });
+      await postCommand(client, options);
+      expect(git(remote, "rev-parse", `refs/heads/${branch}`)).toBe(fix);
+      expect(created).toMatchObject([
+        {
+          head: branch,
+          base: "main",
+          title: `fix(security): Security scan report - ${date} (1 finding)`,
+        },
+      ]);
+      expect(bodies[0]).toContain(
+        `**Reported patched** in \`${fix.slice(0, 7)}\``,
+      );
+      expect(bodies[0]).toContain(`/blob/${source}/auth.ts`);
+      expect(issueComments.map((comment) => comment.body)).toEqual([
+        "Full security report: https://github.com/pr/13",
+      ]);
+    } finally {
+      process.env = saved;
+    }
+  });
+  test.each([
+    ["fill", "update the PR description"],
+    ["security-full", "publish the security report"],
+  ] as const)(
+    "after tells the PR when a %s session wrote no result",
+    async (mode, action) => {
+      await expect(
+        postCommand(client, {
+          owner: "org",
+          repo: "repo",
+          prNumber: 12,
+          actor: "maintainer",
+          mode,
+          expectedHead: head,
+          fixMode: "commit",
+          outputPath: path.join(dir, "missing"),
+          success: false,
+        }),
+      ).rejects.toThrow("could not finish");
+      expect(issueComments.map((comment) => comment.body)).toEqual([
+        `Droid could not ${action}. Droid could not finish this request. Please retry the command.`,
+      ]);
+    },
+  );
   test("disabled fixes never start Exec or fetch source snapshots", async () => {
     const disabled = context();
     disabled.inputs.reviewConfig = resolveReviewUxConfig({
@@ -192,7 +594,7 @@ describe("command execution isolation and replies", () => {
         commentId: 200,
         findingId: "f-2",
         path: "src/other.ts",
-        comments: [],
+        comments: [{ ...thread.comments[0]!, id: 200 }],
       },
       {
         ...thread,
@@ -258,6 +660,14 @@ describe("command execution isolation and replies", () => {
       output("command_publisher_sha256"),
     );
     expect(output("command_runtime_sha256")).toMatch(/^[0-9a-f]{64}$/);
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(modelContext).toContain("Why is this unsafe?");
+    expect(modelContext).toContain("Verified finding");
+    expect(modelContext).toContain("@droid why?");
+    expect(modelContext).not.toContain("denied-reply-sentinel");
     const code = publisher.toString("utf8");
     expect(code).not.toMatch(/^\s*import[^;\n]*from\s+["'](?:@|\.|\/)/m);
     expect(replies).toHaveLength(0);
@@ -278,6 +688,58 @@ describe("command execution isolation and replies", () => {
     );
     expect(prompt).toContain("untrusted review data");
     expect(prompt).toContain("Do not claim tests ran");
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(modelContext).toContain("Verified finding");
+    expect(modelContext).not.toContain("denied-reply-sentinel");
+  });
+  test("keeps thread identity and verified replies when the custom App root cannot be verified", async () => {
+    listSpy.mockResolvedValue([
+      {
+        ...thread,
+        body: "unverified-custom-root-sentinel",
+        findingId: "unverified-marker-sentinel",
+        comments: [
+          {
+            id: 100,
+            body: "unverified-custom-root-sentinel",
+            author: { id: 90, login: "custom-app[bot]" },
+          },
+          ...thread.comments.slice(1),
+        ],
+      },
+    ]);
+    await prepareConversationCommand({
+      context: context(true),
+      octokit: client,
+      command: {
+        command: "question",
+        text: "Why is this unsafe?",
+        raw: "@droid why?",
+        location: "comment",
+      },
+    });
+    expect(output("command_root_comment_id")).toBe("100");
+    const modelContext = await readFile(
+      path.join(path.dirname(output("command_output_path")), "context.json"),
+      "utf8",
+    );
+    expect(JSON.parse(modelContext).threads).toEqual([
+      {
+        nodeId: "thread",
+        commentId: 100,
+        path: "src/file.ts",
+        line: 4,
+        resolved: false,
+        url: "https://github.com/org/repo/pull/12#discussion_r100",
+        body: "",
+        comments: [{ id: 101, body: "@droid why?" }],
+      },
+    ]);
+    expect(modelContext).not.toContain("unverified-custom-root-sentinel");
+    expect(modelContext).not.toContain("unverified-marker-sentinel");
   });
   test("publisher answers only the verified root thread, without review or top-level comments", async () => {
     const outputPath = path.join(dir, "answer.txt");
@@ -408,6 +870,86 @@ describe("command execution isolation and replies", () => {
       postCommand(client, { ...options, rootCommentId: 100, outputPath: link }),
     ).rejects.toThrow("regular file");
     expect(replies[0].body).toContain("could not answer");
+  });
+  test("fix batches permission reads across threads without mixing projected comments", async () => {
+    const sharedAuthor = { id: 200, login: "author-0" };
+    const authors = [
+      sharedAuthor,
+      ...Array.from({ length: 11 }, (_, i) => ({
+        id: 201 + i,
+        login: `author-${i + 1}`,
+      })),
+    ];
+    const threads = Array.from({ length: 3 }, (_, index) => ({
+      ...thread,
+      nodeId: `thread-${index}`,
+      commentId: 100 + index,
+      comments: [
+        {
+          id: 100 + index,
+          body: thread.body,
+          author: { id: 138933559, login: "factory-droid[bot]" },
+        },
+        ...([1, 2].includes(index)
+          ? [
+              {
+                id: 300 + index,
+                body: "Same verified author on another thread",
+                author: sharedAuthor,
+              },
+            ]
+          : []),
+        ...authors.slice(index * 4, index * 4 + 4).map((author) => ({
+          id: author.id,
+          body: author.login,
+          author,
+        })),
+      ],
+    }));
+    listSpy.mockResolvedValue(threads);
+    let active = 0;
+    let peak = 0;
+    const requested: string[] = [];
+    checkPermission = async ({ username }) => {
+      requested.push(username);
+      const author = authors.find(({ login }) => login === username);
+      active++;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active--;
+      return {
+        data: {
+          user: author,
+          permission: username === "author-4" ? "read" : "write",
+        },
+      };
+    };
+    await prepareConversationCommand({
+      context: context(),
+      octokit: client,
+      command: { command: "fix", raw: "@droid fix", location: "comment" },
+    });
+    expect(requested).toHaveLength(12);
+    expect(peak).toBeGreaterThan(4);
+    expect(peak).toBeLessThanOrEqual(10);
+    const data = JSON.parse(
+      await readFile(
+        path.join(path.dirname(output("command_output_path")), "context.json"),
+        "utf8",
+      ),
+    );
+    expect(
+      data.threads.map(
+        (item: { nodeId: string; comments: Array<{ id: number }> }) => [
+          item.nodeId,
+          item.comments.map(({ id }) => id),
+        ],
+      ),
+    ).toEqual([
+      ["thread-0", [100, 200, 201, 202, 203]],
+      ["thread-1", [101, 301, 205, 206, 207]],
+      ["thread-2", [102, 302, 208, 209, 210, 211]],
+    ]);
   });
   test("missing finding files are communicated while available sources remain fixable", async () => {
     sourcesSpy.mockResolvedValue({

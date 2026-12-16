@@ -80,11 +80,15 @@ inputs:
     required: false
     default: ""
   review_reactions:
-    description: "Lifecycle reactions: eyes while running, hooray when clean, confused on failure. Effective default true; no thumbs-up/down."
+    description: "Lifecycle reactions: eyes while running, hooray when clean; a failed run is explained in the review summary instead. Effective default true; no thumbs-up/down."
     required: false
     default: ""
   review_check_run:
     description: "Create the Droid Review check run with the caller token. Effective default true; missing checks write warns once."
+    required: false
+    default: ""
+  review_check_name:
+    description: "Name of the Droid review check, for security-only runs too. Each name keeps its own summary comment and review state. Default: Droid Review, or Droid Security Review when security-only. Setting either default name is the same as leaving it empty."
     required: false
     default: ""
   fail_on_severity:
@@ -171,7 +175,7 @@ runs:
     - name: Install Bun
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
       with:
-        bun-version: 1.2.11
+        bun-version: 1.4.5
 
     - name: Install Dependencies
       shell: bash
@@ -225,6 +229,7 @@ runs:
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/generate-review-prompt.ts
       env:
+        DROID_GITHUB_ACTION_REF: ${{ github.action_ref }}
         REVIEW_CONFIG_JSON: ""
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -251,6 +256,7 @@ runs:
         REVIEW_BADGES: ${{ inputs.review_badges }}
         REVIEW_REACTIONS: ${{ inputs.review_reactions }}
         REVIEW_CHECK_RUN: ${{ inputs.review_check_run }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
         REVIEW_INCREMENTAL: ${{ inputs.review_incremental }}
         REVIEW_AUTO_RESOLVE: ${{ inputs.review_auto_resolve }}
@@ -340,6 +346,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -375,6 +382,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -415,6 +423,9 @@ runs:
         ENV: ""
         BASH_ENV: ""
         DROID_COMMAND_MODE: ""
+        # The commit the CLI reads REVIEW.md from, not the checked-out change.
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prompt.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
         INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_DROID_ARGS: ${{ steps.prompt.outputs.droid_args }}
         INPUT_MCP_TOOLS: ${{ steps.prompt.outputs.mcp_tools }}
@@ -477,6 +488,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -512,6 +524,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -634,7 +647,9 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_CANDIDATES_PATH: ${{ inputs.review_candidates_path }}
-        REVIEW_DEPTH: ${{ fromJSON(steps.prompt.outputs.review_config_json).review_depth }}
+        # GitHub reads this environment variable before deciding whether to skip
+        # the step. If preparation stopped early, it may not have written JSON.
+        REVIEW_DEPTH: ${{ fromJSON(steps.prompt.outputs.review_config_json || '{}').review_depth }}
         REVIEW_MODEL: ${{ steps.prompt.outputs.review_model }}
         REASONING_EFFORT: ${{ steps.prompt.outputs.review_reasoning_effort }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}
@@ -705,6 +720,7 @@ runs:
           REVIEW_AUTOMATIC="${REVIEW_AUTOMATIC:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_HEAD_SHA="${REVIEW_HEAD_SHA:-}" \
+          FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
           REVIEW_RUNTIME_SHA256="${REVIEW_RUNTIME_SHA256:-}" \
           REVIEW_RUNTIME_PATH="${REVIEW_RUNTIME_PATH:-}" \
@@ -739,6 +755,9 @@ runs:
         REVIEW_AUTOMATIC: ${{ steps.prompt.outputs.review_automatic }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_HEAD_SHA: ${{ steps.prompt.outputs.review_head_sha }}
+        # The commit the CLI reads REVIEW.md from, not the checked-out change.
+        # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
+        FACTORY_REVIEW_BASE_REF: ${{ steps.prompt.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
         REVIEW_RUNTIME_SHA256: ${{ steps.prompt.outputs.review_runtime_sha256 }}
         REVIEW_RUNTIME_PATH: ${{ steps.prompt.outputs.review_runtime_path }}
@@ -817,6 +836,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -852,6 +872,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -929,6 +950,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -947,11 +969,13 @@ runs:
           REVIEW_POST_RESULTS_PATH="${REVIEW_POST_RESULTS_PATH:-}" \
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
+          MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prompt.outputs.droid_exec_run_type }}
         REASONING_EFFORT: ${{ steps.prompt.outputs.review_reasoning_effort }}
         REVIEW_MODEL: ${{ steps.prompt.outputs.review_model }}
+        MODEL_FALLBACK_NOTE: ${{ steps.prompt.outputs.model_fallback_note || steps.prepare_validator.outputs.model_fallback_note || steps.review.outputs.model_fallback_note || steps.validator.outputs.model_fallback_note || '' }}
         RUNNER_TEMP: ${{ runner.temp }}
         GITHUB_ACTOR: ${{ github.actor }}
         GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -970,6 +994,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1046,6 +1071,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1068,8 +1094,11 @@ runs:
           PREPARE_SUCCESS="${PREPARE_SUCCESS:-}" \
           DROID_SUCCESS="${DROID_SUCCESS:-}" \
           DROID_ERROR_MESSAGE="${DROID_ERROR_MESSAGE:-}" \
+          DROID_ERROR_CODE="${DROID_ERROR_CODE:-}" \
           DROID_VALIDATOR_ERROR_MESSAGE="${DROID_VALIDATOR_ERROR_MESSAGE:-}" \
+          DROID_VALIDATOR_ERROR_CODE="${DROID_VALIDATOR_ERROR_CODE:-}" \
           DROID_POST_ERROR_MESSAGE="${DROID_POST_ERROR_MESSAGE:-}" \
+          DROID_POST_ERROR_CODE="${DROID_POST_ERROR_CODE:-}" \
           REVIEW_POST_RESULTS_PATH="${REVIEW_POST_RESULTS_PATH:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
@@ -1089,6 +1118,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1119,8 +1149,11 @@ runs:
         PREPARE_SUCCESS: "true"
         DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
+        DROID_ERROR_CODE: ${{ steps.review.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}
+        DROID_VALIDATOR_ERROR_CODE: ${{ steps.validator.outputs.error_code || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
+        DROID_POST_ERROR_CODE: ${{ steps.post_review.outputs.error_code || '' }}
         REVIEW_POST_RESULTS_PATH: ${{ runner.temp }}/droid-prompts/review_post_results.json
 
     - name: Review lifecycle finalize
@@ -1177,6 +1210,7 @@ runs:
           REVIEW_SECURITY_ONLY="${REVIEW_SECURITY_ONLY:-}" \
           REVIEW_INCREMENTAL_BASE_SHA="${REVIEW_INCREMENTAL_BASE_SHA:-}" \
           REVIEW_CONFIG_JSON="${REVIEW_CONFIG_JSON:-}" \
+          REVIEW_CHECK_NAME="${REVIEW_CHECK_NAME:-}" \
           REVIEW_REACTION_KIND="${REVIEW_REACTION_KIND:-}" \
           REVIEW_REACTION_TARGET="${REVIEW_REACTION_TARGET:-}" \
           REVIEW_REACTION_ID="${REVIEW_REACTION_ID:-}" \
@@ -1193,8 +1227,11 @@ runs:
           REVIEW_PHASE="${REVIEW_PHASE:-}" \
           DROID_SUCCESS="${DROID_SUCCESS:-}" \
           DROID_ERROR_MESSAGE="${DROID_ERROR_MESSAGE:-}" \
+          DROID_ERROR_CODE="${DROID_ERROR_CODE:-}" \
           DROID_VALIDATOR_ERROR_MESSAGE="${DROID_VALIDATOR_ERROR_MESSAGE:-}" \
+          DROID_VALIDATOR_ERROR_CODE="${DROID_VALIDATOR_ERROR_CODE:-}" \
           DROID_POST_ERROR_MESSAGE="${DROID_POST_ERROR_MESSAGE:-}" \
+          DROID_POST_ERROR_CODE="${DROID_POST_ERROR_CODE:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prompt.outputs.droid_exec_run_type }}
@@ -1216,6 +1253,7 @@ runs:
         REVIEW_SECURITY_ONLY: ${{ steps.prompt.outputs.review_security_only }}
         REVIEW_INCREMENTAL_BASE_SHA: ${{ steps.prompt.outputs.review_incremental_base_sha }}
         REVIEW_CONFIG_JSON: ${{ steps.prompt.outputs.review_config_json }}
+        REVIEW_CHECK_NAME: ${{ inputs.review_check_name }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1240,8 +1278,11 @@ runs:
         REVIEW_PHASE: finalize
         DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
+        DROID_ERROR_CODE: ${{ steps.review.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}
+        DROID_VALIDATOR_ERROR_CODE: ${{ steps.validator.outputs.error_code || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
+        DROID_POST_ERROR_CODE: ${{ steps.post_review.outputs.error_code || '' }}
 
     # Must stay the last step: everything above may still call GitHub with the
     # token. A provided github_token belongs to the caller and is left alone.

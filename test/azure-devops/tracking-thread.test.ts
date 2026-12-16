@@ -72,6 +72,33 @@ describe("buildTrackingCommentBody", () => {
   });
 });
 
+describe("failure explanation", () => {
+  it("explains a structured failure code above the raw details, with a pipeline retry", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      errorDetails: "droid exec pass 2 (validator) failed",
+      errorCode: "context_too_large",
+    });
+    const friendly =
+      "This change is too large to review in one run. Split the change into smaller PRs, then re-run the pipeline to retry.";
+    expect(body).toContain(friendly);
+    expect(body.indexOf(friendly)).toBeLessThan(
+      body.indexOf("<summary>Error details</summary>"),
+    );
+    expect(body).not.toContain("@droid");
+  });
+
+  it("classifies the error text when no failure code was reported", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      errorDetails: "request timed out",
+    });
+    expect(body).toContain("The review timed out before it could finish.");
+    expect(body).toContain("Re-run the pipeline to retry.");
+    expect(body).not.toContain("@droid");
+  });
+});
+
 const OWNER = "8a7b6c5d-build-service";
 const owned = (over: Partial<AdoComment> = {}): AdoComment => ({
   id: 1,

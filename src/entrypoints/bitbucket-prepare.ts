@@ -21,6 +21,7 @@ import {
   type ParsedBitbucketContext,
 } from "../bitbucket/context";
 import {
+  bitbucketGitAuthEnv,
   isUnexpandedReference,
   resolveBitbucketAuth,
   withoutBitbucketCredentials,
@@ -37,6 +38,11 @@ import {
 } from "../bitbucket/operations/tracking-comment";
 import { computeReviewArtifacts } from "../bitbucket/data/review-artifacts";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
+import {
+  prepareReviewBaseRef,
+  REVIEW_BASE_REF_ENV,
+} from "../core/review/base-ref";
+import { createGitRunner } from "../utils/git";
 import {
   generateBitbucketCandidatesPrompt,
   type BitbucketReviewPromptContext,
@@ -349,6 +355,7 @@ export async function run(
   const currentUserId = await client.getCurrentUserId();
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
+  let postingAccountId = currentUserId;
   if (existing) {
     await client.updateComment(existing.id, runningBody);
     trackingCommentId = existing.id;
@@ -356,6 +363,7 @@ export async function run(
   } else {
     const created = await client.createComment(runningBody);
     trackingCommentId = created.id;
+    postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
     if (!currentUserId) {
       await deleteStaleTrackingComments(client, comments, created);
@@ -382,6 +390,7 @@ export async function run(
     client,
     pr,
     comments,
+    postingAccountId,
     outDir: promptsDir(),
   });
   if (artifacts.diffTruncated) {
@@ -427,6 +436,18 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
+    // Jenkins and Bamboo clones keep no credentials, so the fetch of a base
+    // commit that is not local needs the API credential.
+    [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
+      createGitRunner(
+        process.env.DROID_WORK_DIR || process.cwd(),
+        target.variant === "datacenter"
+          ? { env: bitbucketGitAuthEnv(target.serverUrl, auth) }
+          : {},
+      ),
+      pr.baseSha,
+      { branch: pr.targetBranch },
+    ),
   });
 
   const reviewGuidelines = pr.targetBranch

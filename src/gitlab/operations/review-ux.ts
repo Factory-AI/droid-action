@@ -17,6 +17,11 @@ import {
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { findOwnTrackingNote } from "./post-target";
+import {
+  fixedReplyBody,
+  proseFreeState,
+  lastFixedIn,
+} from "../../core/review/state-retention";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -42,9 +47,10 @@ export async function loadReviewMemory(
   client: GitlabClient,
   projectId: string | number,
   mrIid: number,
+  currentUser = client.getCurrentUser(),
 ) {
   const [user, notes] = await Promise.all([
-    client.getCurrentUser(),
+    currentUser,
     client.listNotes(projectId, mrIid),
   ]);
   const note = findOwnTrackingNote(notes, user.id);
@@ -60,6 +66,29 @@ export function discussionFinding(
   );
   if (!note) return null;
   return { note, marker: decodeFindingMarker(note.body)! };
+}
+
+/**
+ * The state of an owned discussion that is missing from saved state. Droid
+ * posts its fixed reply right before it resolves the discussion, and a kept
+ * resolved record stays resolved whatever happens to the discussion later, so
+ * a resolved discussion with that reply is restored as resolved. GitLab never
+ * keeps `fixedIn` for a kept record, so none is restored here either.
+ */
+export function recoveredDiscussionState(
+  discussion: GitlabDiscussion,
+  note: GitlabDiscussion["notes"][number],
+  userId: number,
+): ReviewStateFinding["state"] {
+  if (!note.resolved) return "open";
+  return lastFixedIn(
+    discussion.notes.map((reply) => ({
+      body: reply.body,
+      byDroid: reply.author?.id === userId,
+    })),
+  )
+    ? "resolved"
+    : "dismissed";
 }
 
 export function reconcileDiscussionState(
@@ -125,23 +154,27 @@ export function renderGitlabSummary(input: ReviewRenderInput): string {
     return renderReviewSummary({ ...input, platform: "gitlab" });
   } catch (error) {
     if (!(error instanceof ReviewOutputBudgetError)) throw error;
-    return renderReviewSummary({
+    const failed: ReviewRenderInput = {
       platform: "gitlab",
       state: "failed",
       head: input.head,
+      base: input.base,
+      repositoryUrl: input.repositoryUrl,
       jobUrl: input.jobUrl,
-      error:
-        "The review output is too large to post safely. Reduce the review scope or summary sections, then retry.",
-      ...(input.reviewState
-        ? {
-            reviewState: {
-              ...input.reviewState,
-              findings: input.reviewState.findings.map(
-                ({ finding: _finding, body: _body, ...finding }) => finding,
-              ),
-            },
-          }
-        : {}),
+      error: error.message,
+      errorCode: error.errorCode,
+      findings: input.findings,
+      reviewState: input.reviewState,
+    };
+    // The last tier has no prose left to drop, so its error propagates.
+    for (const tier of [failed, { ...failed, findings: undefined }])
+      try {
+        return renderReviewSummary(tier);
+      } catch {}
+    return renderReviewSummary({
+      ...failed,
+      findings: undefined,
+      reviewState: input.reviewState && proseFreeState(input.reviewState),
     });
   }
 }
@@ -212,7 +245,7 @@ export async function updateLifecycleAward(
   client: GitlabClient,
   projectId: string | number,
   mrIid: number,
-  phase: "running" | "clean" | "failed" | "done",
+  phase: "running" | "clean" | "done",
   enabled = true,
   knownOwnAward?: LifecycleAwardContext | null,
 ): Promise<LifecycleAwardContext | null> {
@@ -228,14 +261,9 @@ export async function updateLifecycleAward(
       knownOwnAward.id > 0
     )
       await client.removeAward(projectId, mrIid, knownOwnAward.id);
+    // Failures are explained by the review note, not an ambiguous award.
     const target =
-      phase === "running"
-        ? "eyes"
-        : phase === "clean"
-          ? "tada"
-          : phase === "failed"
-            ? "confused"
-            : null;
+      phase === "running" ? "eyes" : phase === "clean" ? "tada" : null;
     if (!target) return null;
     const award = await client.addAward(projectId, mrIid, target);
     return Number.isSafeInteger(award.id) && award.id > 0
@@ -291,7 +319,7 @@ export async function resolveFixedDiscussions(options: {
         projectId,
         mr.iid,
         discussion.id,
-        `✅ Fixed in ${mr.diff_refs.head_sha.slice(0, 7)}.`,
+        fixedReplyBody(mr.diff_refs.head_sha),
       );
       await client.resolveDiscussion(projectId, mr.iid, discussion.id);
       finding.state = "resolved";

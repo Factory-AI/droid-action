@@ -94,7 +94,7 @@ spec:
       description: "image, emoji, or text. Effective default: image."
       default: ""
     review_reactions:
-      description: "eyes / tada (clean) / confused lifecycle awards. Default: true."
+      description: "eyes / tada (clean) lifecycle awards; a failed run is explained in the review note instead. Default: true."
       default: ""
     review_check_run:
       description: "Publish Droid Review commit status (GitLab check-run analog). Default: true."
@@ -205,7 +205,7 @@ spec:
 ---
 droid-review:
   stage: $[[ inputs.stage ]]
-  image: oven/bun:1.2.11
+  image: oven/bun:1.4.5
   resource_group: "droid-review-$CI_MERGE_REQUEST_IID"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

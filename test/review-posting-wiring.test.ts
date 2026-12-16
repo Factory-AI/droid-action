@@ -96,6 +96,24 @@ describe("review safety wiring", () => {
     });
   }
 
+  // The post step finishes the review summary, which shows the note.
+  for (const relativePath of [
+    "action.yml",
+    "review/action.yml",
+    "security/action.yml",
+  ]) {
+    it(`gives the post step the model-policy fallback note in ${relativePath}`, () => {
+      const step = stepById(loadAction(relativePath), "post_review");
+
+      expect(step.run).toContain(
+        'MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}"',
+      );
+      expect(step.env.MODEL_FALLBACK_NOTE).toContain(
+        "outputs.model_fallback_note",
+      );
+    });
+  }
+
   it("exposes max_turns through the reusable base action", () => {
     const action = loadAction("base-action/action.yml");
 

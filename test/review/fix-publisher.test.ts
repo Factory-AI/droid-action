@@ -24,6 +24,8 @@ function fixture(
     fork?: boolean;
     protected?: boolean;
     writable?: boolean;
+    permissions?: Record<string, boolean>;
+    blobErrors?: Error[];
     permission?: string;
     forkPermission?: string;
     branch?: string;
@@ -66,7 +68,9 @@ function fixture(
       get: async () => ({
         data: {
           node_id: options.missingRepositoryId ? undefined : "repository-node",
-          permissions: { push: options.writable !== false },
+          permissions: options.permissions ?? {
+            push: options.writable !== false,
+          },
           default_branch: options.defaultBranch ?? "trunk",
         },
       }),
@@ -139,6 +143,8 @@ function fixture(
       }),
       createBlob: async (args: any) => {
         blobs.push(args);
+        const error = options.blobErrors?.shift();
+        if (error) throw error;
         return { data: { sha: "new-blob" } };
       },
       createTree: async (args: any) => {
@@ -440,5 +446,81 @@ describe("trusted fix publisher", () => {
       }),
     ).rejects.toThrow("No changes");
     expect(empty.commits).toHaveLength(0);
+  });
+});
+
+const ALL_FALSE = {
+  admin: false,
+  maintain: false,
+  pull: false,
+  push: false,
+  triage: false,
+};
+const resourceNotAccessible = Object.assign(
+  new Error("Resource not accessible by integration"),
+  { status: 403 },
+);
+const rateLimited = Object.assign(
+  new Error("API rate limit exceeded for installation ID 1."),
+  { status: 403 },
+);
+
+describe("fix publisher token write access", () => {
+  test("publishes on a same-repo PR when the token reports every permission as false", async () => {
+    const f = fixture({ permissions: ALL_FALSE });
+    await expect(fetchFixSources(f.client, binding)).resolves.toMatchObject({
+      sources: [{ path: "src/file.ts" }],
+    });
+    const result = await publishReviewFix(f.client, binding, proposal);
+    expect(f.mutations).toHaveLength(1);
+    expect(f.currentHead()).toBe(fixed);
+    expect(result.body).toContain(fixed);
+  });
+  test("refuses a same-repo token that can read but not push before any write", async () => {
+    const f = fixture({ permissions: { ...ALL_FALSE, pull: true } });
+    await expect(fetchFixSources(f.client, binding)).rejects.toThrow(
+      "contents: write access is required",
+    );
+    await expect(publishReviewFix(f.client, binding, proposal)).rejects.toThrow(
+      "contents: write access is required",
+    );
+    expect(f.blobs).toHaveLength(0);
+    expect(f.trees).toHaveLength(0);
+  });
+  test("still refuses a fork whose token reports every permission as false", async () => {
+    const f = fixture({ fork: true, permissions: ALL_FALSE });
+    await expect(publishReviewFix(f.client, binding, proposal)).rejects.toThrow(
+      "Droid cannot fix this fork",
+    );
+    expect(f.blobs).toHaveLength(0);
+    expect(f.refs).toHaveLength(0);
+  });
+  test.each([
+    ["every permission false", ALL_FALSE],
+    ["push reported", { ...ALL_FALSE, pull: true, push: true }],
+  ])(
+    "explains a refused first write once, without retrying or writing further (%s)",
+    async (_, permissions) => {
+      const f = fixture({ permissions, blobErrors: [resourceNotAccessible] });
+      const error = await publishReviewFix(f.client, binding, proposal).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain(
+        "Grant `contents: write` in the workflow's `permissions`",
+      );
+      expect(f.blobs).toHaveLength(1);
+      expect(f.trees).toHaveLength(0);
+      expect(f.commits).toHaveLength(0);
+      expect(f.mutations).toHaveLength(0);
+      expect(f.refs).toHaveLength(0);
+      expect(f.prs).toHaveLength(0);
+    },
+  );
+  test("retries a rate-limited first write instead of reporting missing access", async () => {
+    const f = fixture({ permissions: ALL_FALSE, blobErrors: [rateLimited] });
+    const result = await publishReviewFix(f.client, binding, proposal);
+    expect(f.blobs).toHaveLength(2);
+    expect(result.body).toContain(fixed);
   });
 });

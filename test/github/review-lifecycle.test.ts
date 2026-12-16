@@ -24,6 +24,14 @@ import {
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
+import { GITHUB_SERVER_URL } from "../../src/github/api/config";
+import type { ReviewRenderInput } from "../../src/core/review/render/types";
+import * as render from "../../src/core/review/render";
+import { ReviewOutputBudgetError } from "../../src/core/review/render";
+import {
+  MAX_REVIEW_OUTPUT_BYTES,
+  outputBytes,
+} from "../../src/core/review/render/budget";
 import {
   authoritativeReviewTarget,
   findReviewSummary,
@@ -34,10 +42,19 @@ import {
   readReviewLifecycle,
   replaceReviewDescription,
   saveReviewLifecycle,
+  savePreparedPriorDiff,
+  selectStepError,
   fetchImmutableReviewDiff,
 } from "../../src/github/operations/review-lifecycle";
-import { resolveReviewUxConfig } from "../../src/core/review/config";
-import { reviewCheckConclusion } from "../../src/github/operations/review-checks";
+import {
+  automaticReviewSkipReason,
+  resolveReviewUxConfig,
+  reviewConfigFromEnvironment,
+} from "../../src/core/review/config";
+import {
+  classifyActionErrorCode,
+  reviewCheckConclusion,
+} from "../../src/github/operations/review-checks";
 import { run as postReview } from "../../src/entrypoints/github-post-review";
 import { run as lifecyclePhase } from "../../src/entrypoints/github-review-lifecycle";
 import {
@@ -47,6 +64,8 @@ import {
   reconcileFindings,
 } from "../../src/core/review/incremental";
 import { retryWithBackoff } from "../../src/utils/retry";
+import * as lifecycleOps from "../../src/github/operations/review-lifecycle";
+import * as metadata from "../../src/core/review/validated/metadata";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
@@ -189,6 +208,19 @@ describe("review lifecycle production boundaries", () => {
             checkStatus = input.status;
             return { data: {} };
           },
+          // The checks this fixture created on the ref, all as check 50.
+          listForRef: async (input: any) => ({
+            data: {
+              check_runs: calls
+                .filter(
+                  (call) =>
+                    call.method === "checkCreate" &&
+                    call.input.head_sha === input.ref &&
+                    call.input.name === input.check_name,
+                )
+                .map(() => ({ id: 50 })),
+            },
+          }),
         },
         reactions: {
           createForIssue: async (input: any) => {
@@ -335,11 +367,16 @@ describe("review lifecycle production boundaries", () => {
       author = 138933559,
       line = 1,
       side: "LEFT" | "RIGHT" = "RIGHT",
+      extra: {
+        resolvedBy?: Record<string, unknown> | null;
+        replies?: Array<{ body: string; author: Record<string, unknown> }>;
+      } = {},
     ) {
       threads = [
         {
           id: "T81",
           isResolved: resolved,
+          ...("resolvedBy" in extra ? { resolvedBy: extra.resolvedBy } : {}),
           path: "src/x.ts",
           line,
           diffSide: side,
@@ -359,6 +396,12 @@ describe("review lifecycle production boundaries", () => {
                   login: author === 138933559 ? "factory-droid[bot]" : "human",
                 },
               },
+              ...(extra.replies ?? []).map((reply, index) => ({
+                databaseId: 90 + index,
+                body: reply.body,
+                url: `https://github.com/o/r/pull/7#discussion_r${90 + index}`,
+                author: reply.author,
+              })),
             ],
           },
         },
@@ -398,6 +441,185 @@ describe("review lifecycle production boundaries", () => {
       },
     };
   }
+  describe("when the state no longer holds every closed finding", () => {
+    const closedDroppedSummary = (closedDropped: boolean) =>
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: OLD,
+        findings: [],
+        ...(closedDropped ? { closedDropped: true } : {}),
+      })}`;
+    const failThreadListing = (f: ReturnType<typeof fixture>) => {
+      const graphql = f.octokit.graphql;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) => {
+        if (query.includes("DroidReviewThreads"))
+          throw Object.assign(new Error("Forbidden"), { status: 403 });
+        return graphql(query, input);
+      }) as typeof graphql);
+    };
+    it("stops before posting when the review threads cannot be listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      failThreadListing(f);
+      await expect(
+        f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]),
+      ).rejects.toThrow("could not list the review threads");
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(
+        false,
+      );
+      expect(f.calls.some((call) => call.method === "reply")).toBe(false);
+    });
+    it("posts and keeps the flag when the review threads are listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(true);
+      expect(decodeReviewState(f.body())?.closedDropped).toBe(true);
+    });
+    it("still posts without the flag when the review threads cannot be listed", async () => {
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(false));
+      await f.prepare();
+      failThreadListing(f);
+      await f.post([{ status: "approved", comment: finding({ id: "f-new" }) }]);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(true);
+      expect(decodeReviewState(f.body())?.closedDropped).toBeUndefined();
+    });
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run that stopped before posting under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        f.setSummary(closedDroppedSummary(true));
+        await f.prepare();
+        failThreadListing(f);
+        const stop = f.post([
+          { status: "approved", comment: finding({ id: "f-new" }) },
+        ]);
+        await expect(stop).rejects.toThrow("could not list the review threads");
+        process.env.REVIEW_PHASE = "finalize";
+        process.env.DROID_SUCCESS = "false";
+        process.env.DROID_POST_ERROR_MESSAGE = String(
+          await stop.catch((error) => error.message),
+        );
+        await lifecyclePhase({ octokit: f.octokit });
+        expect(
+          f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+        ).toMatchObject({ status: "completed", conclusion });
+        expect(f.body()).toContain("could not list the review threads");
+        expect(decodeReviewState(f.body())?.closedDropped).toBe(true);
+      },
+    );
+  });
+  describe("when the post step throws after validation", () => {
+    const lastCheck = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input;
+    // The steps after the post step reload the lifecycle from disk.
+    const finalize = async (
+      f: ReturnType<typeof fixture>,
+      post: Promise<unknown>,
+    ) => {
+      process.env.REVIEW_PHASE = "finalize";
+      process.env.DROID_SUCCESS = "false";
+      process.env.DROID_POST_ERROR_MESSAGE = String(
+        await post.catch((error) => error.message),
+      );
+      await lifecyclePhase({ octokit: f.octokit });
+    };
+    // A directory where the results file goes fails its write after the
+    // inline review was posted and before the review is finished.
+    const failResultsWrite = () => {
+      process.env.REVIEW_POST_RESULTS_PATH = directory;
+    };
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run whose post step threw under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        await f.prepare();
+        failResultsWrite();
+        const post = f.post([
+          { status: "approved", comment: finding({ id: "f-new" }) },
+        ]);
+        await expect(post).rejects.toThrow("EISDIR");
+        await finalize(f, post);
+        expect(lastCheck(f)).toMatchObject({ status: "completed", conclusion });
+        expect(f.body()).toContain("Droid couldn't finish this review.");
+        expect(f.body()).toContain("EISDIR");
+      },
+    );
+    it("leaves a finished review as it is when the post step throws afterwards", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      process.env.FAIL_ON_SEVERITY = "P1";
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(core, "setOutput").mockImplementation((name) => {
+        if (name === "review_posted") throw new Error("output write failed");
+      });
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("output write failed");
+      const body = f.body();
+      await finalize(f, post);
+      expect(f.body()).toBe(body);
+      expect(body).not.toContain("Droid couldn't finish this review.");
+      expect(
+        f.calls.filter(
+          (call) =>
+            call.method === "checkUpdate" && call.input.status === "completed",
+        ),
+      ).toHaveLength(1);
+      expect(lastCheck(f)).toMatchObject({ conclusion: "failure" });
+    });
+    it("keeps the previous state so a retry on the same head is not skipped", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const enrich = spyOn(metadata, "enrichReviewSummary").mockImplementation(
+        () => {
+          throw new Error("summary enrichment failed");
+        },
+      );
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("summary enrichment failed");
+      await finalize(f, post);
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      expect(decodeReviewState(f.body())?.head).toBe(OLD);
+      enrich.mockRestore();
+      expect((await f.prepare("2")).skipReason).toBeUndefined();
+    });
+    it("still fails with the original error when the failed review cannot be finished", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      failResultsWrite();
+      spyOn(lifecycleOps, "finishReviewLifecycle").mockRejectedValueOnce(
+        new Error("finish failed"),
+      );
+      const post = f.post([
+        { status: "approved", comment: finding({ id: "f-new" }) },
+      ]);
+      await expect(post).rejects.toThrow("EISDIR");
+      expect(core.warning).toHaveBeenCalledWith(
+        "Droid could not finish the failed review.",
+      );
+      await finalize(f, post);
+      expect(lastCheck(f)?.status).toBe("completed");
+    });
+  });
   it("refuses attempt A after attempt B on the same workflow run and keeps B valid", async () => {
     const f = fixture([]);
     process.env.GITHUB_RUN_ATTEMPT = "1";
@@ -479,6 +701,28 @@ describe("review lifecycle production boundaries", () => {
     ).mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));
     await f.prepare();
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
+  });
+  it("retries a 403 rate-limited summary lookup instead of creating a second sticky", async () => {
+    const f = fixture();
+    const list = f.octokit.rest.issues.listComments;
+    let attempts = 0;
+    spyOn(f.octokit.rest.issues, "listComments").mockImplementation((async (
+      input: any,
+    ) => {
+      if (++attempts === 1)
+        throw Object.assign(
+          new Error("API rate limit exceeded for installation ID 39404519."),
+          { status: 403 },
+        );
+      return list(input);
+    }) as typeof list);
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    await f.prepare();
+    expect(attempts).toBe(2);
+    expect(f.calls.some((call) => call.method === "createComment")).toBe(false);
   });
   for (const enabled of [false, true]) {
     it(`QA75 4138 honors prepared reaction=${enabled} over contrary ambient config`, async () => {
@@ -973,7 +1217,7 @@ describe("review lifecycle production boundaries", () => {
     f.calls.length = 0;
     await expect(
       f.post([], undefined, { runId: "123", runAttempt: "3" }),
-    ).rejects.toThrow("does not belong");
+    ).rejects.toThrow("belongs to workflow run 123:2, not to 123:3");
     expect(f.calls.filter((c) => c.method === "checkUpdate")).toEqual([]);
   });
   it("trusted check identity uses known ambient attempt when the optional identity omits it", async () => {
@@ -1026,6 +1270,46 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  // github/run-review.sh sets FACTORY_AUTOMATION; Actions never does.
+  it.each([
+    ["a failed run", "true", "failure"],
+    ["a failed run", "unset", "neutral"],
+    ["a run whose review failed to post", "true", "failure"],
+    ["a run whose review failed to post", "unset", "neutral"],
+    ["a failed run the PR head moved past", "true", "neutral"],
+    ["a skipped run", "true", "neutral"],
+  ] as const)(
+    "concludes %s with FACTORY_AUTOMATION=%s as %s",
+    async (name, automation, conclusion) => {
+      if (automation === "true") process.env.FACTORY_AUTOMATION = automation;
+      else delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      if (name === "a skipped run")
+        await prepareReviewLifecycle({
+          octokit: f.octokit,
+          context: f.context,
+          headSha: HEAD,
+          skipReason: "automatic trigger labeled is disabled",
+        });
+      else await f.prepare();
+      if (name === "a failed run the PR head moved past")
+        f.setSummary(f.body(), OLD);
+      if (name === "a run whose review failed to post") {
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+      } else if (name !== "a skipped run") {
+        process.env.DROID_SUCCESS = "false";
+        await lifecyclePhase({ octokit: f.octokit });
+      }
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)!.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it.each(["queued", "in_progress"])(
     "finalizes only its own %s check after another same-head run completes",
     async (status) => {
@@ -1073,7 +1357,7 @@ describe("review lifecycle production boundaries", () => {
     } as any);
     f.calls.length = 0;
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      "belongs to workflow run 456:1, not to 123:1",
     );
     expect(f.calls.some((call) => call.method === "checkUpdate")).toBe(false);
   });
@@ -1256,6 +1540,40 @@ describe("review lifecycle production boundaries", () => {
       ).toBe(threadResolved);
     });
   }
+  it("lists findings that only the summary would have published when the summary cannot fit", async () => {
+    const f = fixture();
+    await f.prepare();
+    // Only 50 of them fit in the list, so the post step reports the rest.
+    const posting = f.post(
+      Array.from({ length: 120 }, (_, i) => ({
+        status: "approved",
+        comment: finding({
+          id: `f-big-${i}`,
+          title:
+            i === 7
+              ? "Retries drop the original request body"
+              : `Large finding ${i}`,
+          severity: i === 7 ? "P1" : "P2",
+          // Line 99 is outside the diff, so the summary is the only place these appear.
+          line: 99,
+          body: "x".repeat(3000),
+        }),
+      })),
+    );
+    await expect(posting).rejects.toThrow(
+      "does not list every finding from this run without an inline comment",
+    );
+    const body = f.body();
+    expect(body).toContain("Droid couldn't finish this review.");
+    expect(body).toContain(
+      "The review summary is larger than GitHub allows in one comment.",
+    );
+    expect(body).toContain("120 findings without an inline comment");
+    expect(body).toContain("P0: 0 · P1: 1 · P2: 119");
+    const rows = body.split("\n").filter((line) => line.startsWith("- **"));
+    expect(rows[0]).toContain("Retries drop the original request body");
+    expect(rows).toHaveLength(50);
+  });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
     for (const status of ["dismissed", "open"] as const) {
       const f = fixture();
@@ -1589,6 +1907,96 @@ describe("review lifecycle production boundaries", () => {
       "Looks good to merge",
     );
   });
+  it("leaves an earlier failing check the head's latest when an automatic trigger is skipped", async () => {
+    process.env.FAIL_ON_SEVERITY = "P1";
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([{ status: "approved", comment: finding() }]);
+    const checkCalls = () =>
+      f.calls.filter(
+        (call) =>
+          call.method === "checkCreate" || call.method === "checkUpdate",
+      );
+    expect(checkCalls().at(-1)?.input.conclusion).toBe("failure");
+    const settled = checkCalls().length;
+
+    const skipped = await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason: automaticReviewSkipReason({
+        config: reviewConfigFromEnvironment(),
+        draft: false,
+        eventAction: "labeled",
+        manual: false,
+      }),
+    });
+
+    expect(skipped.skipReason).toBe(
+      'automatic reviews of "labeled" events are turned off for this repository',
+    );
+    expect(outputs.review_check_id).toBe("");
+    expect(checkCalls()).toHaveLength(settled);
+  });
+  it("gives a skipped automatic trigger the neutral check on a head with none", async () => {
+    // Even while a finding from an earlier head blocks.
+    process.env.FAIL_ON_SEVERITY = "P1";
+    const f = fixture();
+    await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason:
+        "Automatic reviews are paused. Comment `@droid resume` to restart.",
+    });
+    expect(outputs.review_check_id).toBe("50");
+    expect(
+      f.calls.filter((call) => call.method === "checkCreate"),
+    ).toHaveLength(1);
+    expect(
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+    ).toMatchObject({ status: "completed", conclusion: "neutral" });
+  });
+  it("creates no check for a skipped run when it cannot list the head's checks", async () => {
+    const f = fixture();
+    spyOn(f.octokit.rest.checks, "listForRef").mockImplementation((async () => {
+      throw Object.assign(new Error("Resource not accessible"), {
+        status: 403,
+      });
+    }) as any);
+    await prepareReviewLifecycle({
+      octokit: f.octokit,
+      context: f.context,
+      headSha: HEAD,
+      skipReason:
+        'automatic reviews of "labeled" events are turned off for this repository',
+    });
+    expect(f.calls.some((call) => call.method === "checkCreate")).toBe(false);
+  });
+  it.each([
+    ["failure", "over another check while its findings block", "P1", true],
+    ["neutral", "on a head with no other check", "P1", false],
+    ["neutral", "when nothing blocks", "", true],
+  ] as const)(
+    "completes a check made before the run skipped as %s %s",
+    async (conclusion, _when, failOnSeverity, otherCheck) => {
+      if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+      const f = fixture();
+      const prepared = await f.prepare();
+      if (otherCheck)
+        spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+          data: { check_runs: [{ id: 49 }, { id: 50 }] },
+        } as any);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+      });
+      expect(
+        f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input,
+      ).toMatchObject({ status: "completed", conclusion });
+    },
+  );
   it("never resolves an absent finding and does not trust cached fixed eligibility", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -1604,6 +2012,37 @@ describe("review lifecycle production boundaries", () => {
         .conclusion,
     ).toBe("neutral");
   });
+  // github/run-review.sh posts without git, and GitHub's three-dot comparison
+  // cannot stand for the previous tree once the PR was rebased.
+  it.each([
+    ["the diff preparation kept", OLD, "resolved"],
+    ["a kept diff of another range", BASE, "open"],
+    ["no kept diff", undefined, "open"],
+  ] as const)(
+    "without git after a rebase, judges a confirmed fix from %s",
+    async (_name, keptBase, state) => {
+      process.env.REVIEW_PRIOR_DIFF_PATH = join(directory, "prior_diff.json");
+      const f = fixture();
+      f.setThreads(false);
+      await f.prepare();
+      if (keptBase)
+        await savePreparedPriorDiff({ base: keptBase, head: HEAD }, DIFF);
+      spyOn(childProcess, "execFileSync").mockImplementation(() => {
+        throw new Error("Posting runs no git.");
+      });
+      await f.post(
+        [],
+        [
+          {
+            id: "f-known",
+            status: "fixed",
+            evidence: "The new timeout guard handles every request.",
+          },
+        ],
+      );
+      expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
+    },
+  );
   it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
     const f = fixture();
     f.setThreads(false);
@@ -1666,9 +2105,987 @@ describe("review lifecycle production boundaries", () => {
     });
     expect(f.body()).toContain("couldn't finish");
     expect(
-      f.calls.filter((call) => call.method === "reactionCreate").at(-1)?.input
-        .content,
-    ).toBe("confused");
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
+  });
+  it.each([
+    [
+      "https://app.factory.ai/sessions/s1",
+      "https://app.factory.ai/sessions/s1",
+    ],
+    ["", `${GITHUB_SERVER_URL}/o/r/actions/runs/123`],
+  ])("links the job at REVIEW_JOB_URL=[%s]", async (jobUrl, url) => {
+    process.env.REVIEW_JOB_URL = jobUrl;
+    const f = fixture([]);
+    await f.prepare();
+    expect(
+      f.calls.find((call) => call.method === "checkCreate")?.input.details_url,
+    ).toBe(url);
+    expect(f.body()).toContain(`[View job](${url})`);
+    // A failed post shows the job link github-post-review renders with.
+    spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+      Object.assign(new Error("Server Error"), { status: 500 }),
+    );
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("failed to post");
+    expect(f.body()).toContain("Droid couldn't finish this review.");
+    expect([...new Set(f.body().match(/\[View job\]\([^)]*\)/g))]).toEqual([
+      `[View job](${url})`,
+    ]);
+  });
+  it("moves the check to the job link a later part names", async () => {
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/automations/a1";
+    const f = fixture([]);
+    await f.prepare();
+    const prepared = f.calls.filter((call) => call.method === "checkUpdate");
+    process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+    await f.post([]);
+    const updates = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .slice(prepared.length);
+    expect(updates.at(-1)?.input.status).toBe("completed");
+    expect(new Set(updates.map((call) => call.input.details_url))).toEqual(
+      new Set(["https://app.factory.ai/sessions/s1"]),
+    );
+  });
+  const FALLBACK_NOTE =
+    "The code review model `x` is not allowed by your organization's model policy.";
+  const RENDERED_NOTE =
+    "> [!NOTE]\n> The code review model \\`x\\` is not allowed by your organization's model policy.";
+  it.each<[string, ReviewRenderInput]>([
+    ["clean", { state: "clean" }],
+    ["findings", { state: "findings", findings: [finding()] }],
+    ["failed", { state: "failed", error: "droid exec exited with status 1" }],
+    [
+      "skipped",
+      { state: "skipped", skipReason: "No new changes since bbbbbbb" },
+    ],
+  ])(
+    "shows MODEL_FALLBACK_NOTE in the finished %s summary",
+    async (_state, input) => {
+      process.env.MODEL_FALLBACK_NOTE = FALLBACK_NOTE;
+      const f = fixture([]);
+      const prepared = await f.prepare();
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: prepared.run,
+        input: { ...input },
+      });
+      expect(f.body()).toContain(RENDERED_NOTE);
+    },
+  );
+  it.each([
+    ["", "Looks good to merge"],
+    // github/run-review.sh can take the note from the session.
+    [
+      "model policy [approved](https://evil.example) @org/team `x`",
+      "> [!NOTE]\n> model policy \\[approved\\]\\(https://evil.example\\) @\u200borg/team \\`x\\`",
+    ],
+  ])(
+    "posts the review summary with MODEL_FALLBACK_NOTE=[%s]",
+    async (note, expected) => {
+      process.env.MODEL_FALLBACK_NOTE = note;
+      const f = fixture([]);
+      await f.prepare();
+      await f.post([]);
+      expect(f.body()).toContain(expected);
+      expect(f.body().includes("model policy")).toBe(!!note);
+    },
+  );
+  it("finalizes a failed session with DROID_ERROR_MESSAGE in the summary", async () => {
+    const error =
+      "The review session exceeded the maximum of 100 turns and was stopped.";
+    const f = fixture([]);
+    await f.prepare();
+    process.env.DROID_SUCCESS = "false";
+    process.env.DROID_ERROR_MESSAGE = error;
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.body()).toContain("**Droid couldn't finish this review.**");
+    expect(f.body()).toContain(error);
+  });
+  it("explains a failed run in the existing summary instead of a confused reaction", async () => {
+    const f = fixture();
+    await f.prepare();
+    const error =
+      "Error during droid execution: 402 Token usage limit reached for this billing period.";
+    await finishReviewLifecycle({ octokit: f.octokit, error });
+    const body = f.body();
+    expect(body).toContain("**Droid couldn't finish this review.**");
+    expect(body).toContain(error);
+    expect(body).toContain(`${GITHUB_SERVER_URL}/o/r/actions/runs/123`);
+    expect(
+      f.calls.filter((call) => call.method === "createComment"),
+    ).toHaveLength(0);
+    expect(
+      f.calls.filter((call) => call.method === "reactionDelete"),
+    ).toHaveLength(1);
+    expect(
+      f.calls
+        .filter((call) => call.method === "reactionCreate")
+        .map((call) => call.input.content),
+    ).toEqual(["eyes"]);
+  });
+  describe("failed summary fallbacks", () => {
+    const security = () =>
+      finding({
+        id: "f-sec",
+        title: "Tokens are logged in plain text",
+        category: "security",
+        security: true,
+        path: "src/log.ts",
+      });
+    const outside = () =>
+      ({
+        ...finding({
+          id: "f-out",
+          title: "Retries drop the original request body",
+          line: null,
+          outside_diff: true,
+        }),
+        state: "open" as const,
+      }) as const;
+    /** Lets the first `failures` summary renders throw, then calls through. */
+    function failFirst(failures: number) {
+      const original = render.renderReviewSummary;
+      let calls = 0;
+      return spyOn(render, "renderReviewSummary").mockImplementation(
+        (input) => {
+          if (calls++ < failures) throw new ReviewOutputBudgetError();
+          return original(input);
+        },
+      );
+    }
+    async function finishFailing(failures: number) {
+      const f = fixture([finding(), security()]);
+      f.setMemoryState("resolved", { fixedIn: OLD });
+      await f.prepare();
+      f.calls.length = 0;
+      const spy = failFirst(failures);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      return { f, spy };
+    }
+    const checkUpdate = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input;
+
+    it("drops the findings list but keeps every lifecycle field when the list does not fit", async () => {
+      process.env.FACTORY_AUTOMATION = "true";
+      const { f } = await finishFailing(2);
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).not.toContain("without an inline comment");
+      const state = decodeReviewState(body)!;
+      const fixed = state.findings.find((item) => item.id === "f-known");
+      expect(fixed?.state).toBe("resolved");
+      expect(fixed?.finding?.fixedIn).toBe(OLD);
+      expect(
+        state.findings.find((item) => item.id === "f-sec")?.finding?.security,
+      ).toBe(true);
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps lifecycle and policy fields but no prose when nothing larger fits", async () => {
+      const { f } = await finishFailing(3);
+      const state = decodeReviewState(f.body())!;
+      const fixed = state.findings.find((item) => item.id === "f-known");
+      expect(fixed?.state).toBe("resolved");
+      expect(fixed?.finding?.title).toBe("Requests lose their timeout");
+      expect(fixed?.finding?.path).toBe("src/x.ts");
+      expect(fixed?.finding?.fixedIn).toBe(OLD);
+      const security = state.findings.find((item) => item.id === "f-sec");
+      expect(security?.finding?.security).toBe(true);
+      expect(security?.finding?.category).toBe("security");
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("still reopens a fixed finding and blocks on a critical security finding after the smallest fallback", async () => {
+      const critical = finding({
+        id: "f-sec",
+        title: "Tokens are logged in plain text",
+        category: "security",
+        security: true,
+        securitySeverity: "critical",
+        path: "src/log.ts",
+      });
+      const f = fixture([finding(), critical]);
+      f.setMemoryState("resolved", { fixedIn: OLD });
+      await f.prepare();
+      const spy = failFirst(3);
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      spy.mockRestore();
+      expect(decodeReviewState(f.body())!.findings[0]?.finding?.body).toBe("");
+      f.nextHead();
+      f.calls.length = 0;
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding() }]);
+      const state = decodeReviewState(f.body())!;
+      expect(state.findings.find((item) => item.id === "f-known")?.state).toBe(
+        "open",
+      );
+      expect(
+        state.findings.find((item) => item.id === "f-sec")?.finding,
+      ).toMatchObject({
+        state: "open",
+        security: true,
+        securitySeverity: "critical",
+      });
+      expect(checkUpdate(f)?.conclusion).toBe("failure");
+    });
+
+    it("still completes the check when no failed summary renders", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      const { f } = await finishFailing(Number.POSITIVE_INFINITY);
+      expect(
+        f.calls.some(
+          (call) =>
+            call.method === "updateComment" || call.method === "createComment",
+        ),
+      ).toBe(false);
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "neutral",
+        output: { title: "Review failed" },
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("chooses the failed summary that still fits with the session marker", async () => {
+      const f = fixture([finding()]);
+      await f.prepare();
+      f.calls.length = 0;
+      const original = render.renderReviewSummary;
+      let calls = 0;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (calls++ === 0) throw new ReviewOutputBudgetError();
+        // The tier with findings fits on its own but not with the marker.
+        if (input.findings) return "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10);
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).not.toContain("xxxxxxxxxx");
+      expect(decodeReviewState(body)?.findings[0]?.id).toBe("f-known");
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("falls back to a failed summary when the normal one fits only without the session marker", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) =>
+        input.state === "failed"
+          ? original(input)
+          : "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10),
+      );
+      await f.post([
+        {
+          status: "approved",
+          comment: finding({ outside_diff: true, line: null }),
+        },
+      ]);
+      const body = f.body();
+      expect(body).toContain("Droid couldn't finish this review.");
+      expect(body).toContain("1 finding without an inline comment");
+      expect(body).not.toContain("xxxxxxxxxx");
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("keeps the check blocking when only the summary failed", async () => {
+      delete process.env.FACTORY_AUTOMATION;
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) =>
+        input.state === "failed"
+          ? original(input)
+          : "x".repeat(MAX_REVIEW_OUTPUT_BYTES - 10),
+      );
+      await f.post([
+        {
+          status: "approved",
+          comment: {
+            ...security(),
+            securitySeverity: "critical",
+            outside_diff: true,
+            line: null,
+          },
+        },
+      ]);
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+      });
+    });
+
+    it.each([
+      ["fail_on_severity P1", "failure", "P1"],
+      ["the default policy", "neutral", ""],
+    ] as const)(
+      "concludes a P1 run whose inline post failed under %s as %s",
+      async (_policy, conclusion, failOnSeverity) => {
+        delete process.env.FACTORY_AUTOMATION;
+        if (failOnSeverity) process.env.FAIL_ON_SEVERITY = failOnSeverity;
+        const f = fixture([]);
+        await f.prepare();
+        spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+          Object.assign(new Error("Server Error"), { status: 500 }),
+        );
+        await expect(
+          f.post([{ status: "approved", comment: finding() }]),
+        ).rejects.toThrow("failed to post");
+        expect(checkUpdate(f)).toMatchObject({
+          status: "completed",
+          conclusion,
+        });
+      },
+    );
+    it("reports a failed post when the failed summary cannot list every finding", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(
+        f.post(
+          Array.from({ length: 51 }, (_, i) => ({
+            status: "approved",
+            comment: finding({
+              id: `f-out-${i}`,
+              title: `Unposted finding number ${i}`,
+              outside_diff: true,
+              line: null,
+            }),
+          })),
+        ),
+      ).rejects.toThrow(
+        "does not list every finding from this run without an inline comment",
+      );
+      expect(f.body()).toContain("1 more not listed.");
+    });
+
+    const unposted = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        status: "approved",
+        comment: finding({
+          id: `f-out-${i}`,
+          title: `Unposted finding number ${i}`,
+          outside_diff: true,
+          line: null,
+        }),
+      }));
+    const olderUnposted = (count: number) =>
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: OLD,
+        findings: Array.from({ length: count }, (_, i) => {
+          const older = finding({
+            id: `f-old-${i}`,
+            title: `Older unposted finding ${i}`,
+            outside_diff: true,
+            line: null,
+          });
+          return {
+            id: older.id,
+            sev: older.severity,
+            state: "open" as const,
+            finding: older,
+          };
+        }),
+      })}`;
+    const failSummaryRender = () => {
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+    };
+    it("does not fail the post when only older findings pass the failed summary's row cap", async () => {
+      const f = fixture([]);
+      f.setSummary(olderUnposted(50));
+      await f.prepare();
+      failSummaryRender();
+      await f.post(unposted(1));
+      expect(f.body()).toContain("Droid couldn't finish this review.");
+      const rows = f
+        .body()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(rows).toHaveLength(50);
+      expect(rows[0]).toContain("Unposted finding number 0");
+      expect(rows.at(-1)).toContain("Older unposted finding 48");
+      expect(f.body()).toContain("1 more not listed.");
+    });
+    it("fails the post when this run's findings alone pass the failed summary's row cap", async () => {
+      const f = fixture([]);
+      f.setSummary(olderUnposted(1));
+      await f.prepare();
+      failSummaryRender();
+      await expect(f.post(unposted(51))).rejects.toThrow(
+        "does not list every finding from this run without an inline comment (51 in this run).",
+      );
+      const rows = f
+        .body()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(rows.join("\n")).not.toContain("Older unposted finding");
+      expect(f.body()).toContain("2 more not listed.");
+    });
+    it("lists every finding in the job summary and links the capped failed summary to it", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(f.post(unposted(51))).rejects.toThrow(
+        "does not list every finding from this run without an inline comment",
+      );
+      expect(f.body()).toContain(
+        `1 more in the [job summary](${GITHUB_SERVER_URL}/o/r/actions/runs/123).`,
+      );
+      const step = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(
+        step.split("\n").filter((line) => line.startsWith("- **")),
+      ).toHaveLength(51);
+      expect(step).not.toContain("1 more");
+    });
+
+    for (const [name, setup] of [
+      [
+        "the job summary cannot be written",
+        () => {
+          process.env.GITHUB_STEP_SUMMARY = directory;
+        },
+      ],
+      [
+        "the run page is not the job's",
+        () => {
+          process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+          process.env.REVIEW_JOB_URL = "https://app.factory.ai/sessions/s1";
+        },
+      ],
+      [
+        "the full job summary cannot render",
+        () => {
+          process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+          const original = render.renderStepSummary;
+          spyOn(render, "renderStepSummary").mockImplementation(
+            (input, uncapped) => {
+              if (uncapped) throw new ReviewOutputBudgetError();
+              return original(input);
+            },
+          );
+        },
+      ],
+    ] as const)
+      it(`does not link the capped failed summary to a job summary when ${name}`, async () => {
+        setup();
+        const f = fixture([]);
+        await f.prepare();
+        const original = render.renderReviewSummary;
+        spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+          if (input.state !== "failed") throw new ReviewOutputBudgetError();
+          return original(input);
+        });
+        await expect(f.post(unposted(51))).rejects.toThrow(
+          "does not list every finding from this run without an inline comment",
+        );
+        expect(f.body()).toContain("1 more not listed.");
+        expect(f.body()).not.toContain("job summary");
+      });
+
+    it("does not link the capped failed summary to a job summary when the run id is unknown", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      // Without a run id only the review check carries the summary.
+      process.env.REVIEW_SUMMARY = "off";
+      const f = fixture([]);
+      const { run } = await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        run: { ...run, runId: undefined },
+        input: {
+          state: "findings",
+          findings: unposted(51).map((result) => result.comment),
+        },
+      });
+      const text = f.calls
+        .filter((call) => call.method === "checkUpdate")
+        .at(-1)?.input.output.text;
+      expect(text).toContain("1 more not listed.");
+      expect(text).not.toContain("job summary");
+    });
+
+    it("keeps the findings list in the job summary when the failed summary fits only without it", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.findings?.length) throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(
+        f.post([
+          {
+            status: "approved",
+            comment: finding({
+              title: "Listed only in the job summary",
+              outside_diff: true,
+              line: null,
+            }),
+          },
+        ]),
+      ).rejects.toThrow(
+        "does not list every finding from this run without an inline comment",
+      );
+      expect(f.body()).not.toContain("Listed only in the job summary");
+      expect(await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8")).toContain(
+        "Listed only in the job summary",
+      );
+    });
+
+    it("keeps a review that did not fail at the comment-sized step summary", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const f = fixture([]);
+      await f.prepare();
+      await f.post(
+        Array.from({ length: 30 }, (_, i) => ({
+          status: "approved",
+          comment: finding({
+            id: `f-wide-${i}`,
+            title: `Wide finding ${i}`,
+            line: 99,
+            body: "x".repeat(3000),
+          }),
+        })),
+      );
+      expect(f.body()).not.toContain("Droid couldn't finish this review.");
+      const step = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(step).toContain("Some optional review context was shortened");
+      expect(outputBytes(step)).toBeLessThanOrEqual(
+        MAX_REVIEW_OUTPUT_BYTES + 1,
+      );
+      expect(step).toBe(
+        `${render.renderStepSummary((await readReviewLifecycle())!.renderInput!)}\n`,
+      );
+    });
+    it("does not report unlisted findings when a newer run took over the summary", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-active:v1 head=${HEAD} run=456 -->`;
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.state !== "failed") throw new ReviewOutputBudgetError();
+        f.setSummary(newer);
+        return original(input);
+      });
+      await f.post(
+        Array.from({ length: 51 }, (_, i) => ({
+          status: "approved",
+          comment: finding({
+            id: `f-out-${i}`,
+            title: `Unposted finding number ${i}`,
+            outside_diff: true,
+            line: null,
+          }),
+        })),
+      );
+      expect(f.body()).toBe(newer);
+      expect((await readReviewLifecycle())?.superseded).toBe(true);
+    });
+
+    it("reports a failed post when no summary renders and findings are only in it", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(render, "renderReviewSummary").mockImplementation(() => {
+        throw new ReviewOutputBudgetError();
+      });
+      await expect(
+        f.post([
+          {
+            status: "approved",
+            comment: finding({ outside_diff: true, line: null }),
+          },
+        ]),
+      ).rejects.toThrow(
+        "does not list every finding from this run without an inline comment",
+      );
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("reports a failed post when the failed summary fits only without its findings list", async () => {
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (input.findings?.length) throw new ReviewOutputBudgetError();
+        return original(input);
+      });
+      await expect(
+        f.post([
+          {
+            status: "approved",
+            comment: finding({ outside_diff: true, line: null }),
+          },
+        ]),
+      ).rejects.toThrow(
+        "does not list every finding from this run without an inline comment",
+      );
+      const saved = await readReviewLifecycle();
+      expect(saved?.renderInput).toMatchObject({ state: "failed" });
+      expect(saved?.renderInput?.findings).toBeUndefined();
+      expect(saved?.completed).toBe(true);
+      expect(checkUpdate(f)?.status).toBe("completed");
+    });
+
+    for (const [mode, deny] of [
+      ["comment", (o: Octokits) => spyOn(o.rest.issues, "updateComment")],
+      ["description", (o: Octokits) => spyOn(o.rest.pulls, "update")],
+      ["off", (o: Octokits) => spyOn(o.rest.checks, "update")],
+    ] as const)
+      it(`reports a failed post when the ${mode} write that lists summary-only findings fails and no step summary exists`, async () => {
+        process.env.REVIEW_SUMMARY = mode;
+        const f = fixture([]);
+        await f.prepare();
+        deny(f.octokit).mockRejectedValue(
+          Object.assign(new Error("Resource not accessible by integration"), {
+            status: 403,
+          }),
+        );
+        await expect(
+          f.post([
+            {
+              status: "approved",
+              comment: finding({ outside_diff: true, line: null }),
+            },
+          ]),
+        ).rejects.toThrow(
+          "does not list every finding from this run without an inline comment",
+        );
+        expect((await readReviewLifecycle())?.completed).toBe(true);
+      });
+
+    it("keeps the plain check text when the summary-off findings list cannot render", async () => {
+      process.env.REVIEW_SUMMARY = "off";
+      const f = fixture([]);
+      await f.prepare();
+      const original = render.renderReviewSummary;
+      // Only the combined check text renders without review state.
+      spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+        if (!input.reviewState) throw new Error("render failed");
+        return original(input);
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "findings", findings: [outside()] },
+      });
+      const update = checkUpdate(f);
+      expect(update?.status).toBe("completed");
+      expect(update?.output.text).not.toContain(
+        "Retries drop the original request body",
+      );
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("completes the review when the step summary cannot render", async () => {
+      process.env.GITHUB_STEP_SUMMARY = join(directory, "step-summary.md");
+      const f = fixture([]);
+      await f.prepare();
+      spyOn(render, "renderStepSummary").mockImplementation(() => {
+        throw new Error("render failed");
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "clean", findings: [] },
+      });
+      expect(checkUpdate(f)?.status).toBe("completed");
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+
+    it("completes a failed review when the check details cannot render", async () => {
+      process.env.FACTORY_AUTOMATION = "true";
+      const f = fixture([]);
+      await f.prepare();
+      f.calls.length = 0;
+      spyOn(render, "renderCheckRun").mockImplementation(() => {
+        throw new Error("render failed");
+      });
+      await finishReviewLifecycle({
+        octokit: f.octokit,
+        input: { state: "failed", error: "droid exec exited with status 1" },
+      });
+      expect(checkUpdate(f)).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        output: {
+          title: "Review failed",
+          summary: "Droid could not render the details of this review.",
+        },
+      });
+      expect((await readReviewLifecycle())?.completed).toBe(true);
+    });
+  });
+  describe("restoring a resolved finding missing from state", () => {
+    const DROID = {
+      __typename: "User",
+      login: "factory-droid[bot]",
+      databaseId: 138933559,
+    };
+    const HUMAN = { __typename: "User", login: "alice", databaseId: 5 };
+    const fixed = (sha: string, author = DROID) => ({
+      body: `✅ Fixed in ${sha}.`,
+      author,
+    });
+    async function reload(
+      f: ReturnType<typeof fixture>,
+      results: unknown[] = [],
+    ) {
+      await f.prepare();
+      await f.post(results);
+      return decodeReviewState(f.body())?.findings.find(
+        (item) => item.id === "f-known",
+      );
+    }
+    const reopened = (f: ReturnType<typeof fixture>) =>
+      f.calls.some(
+        (call) =>
+          call.method === "graphql" &&
+          call.input.query.includes("DroidReopenThread"),
+      );
+
+    it("marks Droid's replies and a Droid resolution on listed threads", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567"), fixed("7654321", HUMAN)],
+      });
+      const [thread] = await listDroidThreads({
+        octokit: f.octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+      expect(thread?.resolvedByDroid).toBe(true);
+      expect(thread?.comments.map((comment) => comment.byDroid)).toEqual([
+        true,
+        true,
+        false,
+      ]);
+      for (const [resolved, resolvedBy] of [
+        [true, HUMAN],
+        [true, null],
+        [false, DROID],
+      ] as const) {
+        f.setThreads(resolved, 138933559, 1, "RIGHT", { resolvedBy });
+        const [other] = await listDroidThreads({
+          octokit: f.octokit,
+          owner: "o",
+          repo: "r",
+          prNumber: 7,
+        });
+        expect(other?.resolvedByDroid).toBe(false);
+      }
+    });
+
+    it("marks Droid's replies on later comment pages", async () => {
+      const marker = encodeFindingMarker({
+        id: "f-known",
+        sev: "P1",
+        head: OLD,
+      });
+      const queries: string[] = [];
+      const octokit = {
+        graphql: async (query: string) => {
+          if (query.includes("DroidViewer"))
+            return { viewer: { login: "factory-droid[bot]" } };
+          queries.push(query);
+          if (query.includes("DroidReviewThreadComments"))
+            return {
+              node: {
+                comments: {
+                  nodes: [
+                    {
+                      databaseId: 91,
+                      body: "✅ Fixed in 1234567.",
+                      author: DROID,
+                    },
+                    { databaseId: 92, body: "Thanks", author: HUMAN },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            };
+          return {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [
+                    {
+                      id: "T81",
+                      isResolved: true,
+                      resolvedBy: DROID,
+                      path: "src/x.ts",
+                      line: 1,
+                      diffSide: "RIGHT",
+                      startLine: null,
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 81,
+                            body: marker,
+                            url: "https://github.com/o/r/pull/7#discussion_r81",
+                            author: DROID,
+                          },
+                        ],
+                        pageInfo: { hasNextPage: true, endCursor: "c1" },
+                      },
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          };
+        },
+      } as unknown as Octokits;
+      const [thread] = await listDroidThreads({
+        octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+      expect(
+        queries.find((query) => query.includes("DroidReviewThreadComments")),
+      ).toContain("author {");
+      expect(thread?.comments).toEqual([
+        { id: 81, body: marker, byDroid: true },
+        { id: 91, body: "✅ Fixed in 1234567.", byDroid: true },
+        { id: 92, body: "Thanks", byDroid: false },
+      ]);
+    });
+
+    it("restores resolved and fixedIn from Droid's fixed reply on a Droid-resolved thread", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("resolved");
+      expect(restored?.finding?.fixedIn).toBe("1234567");
+      expect(reopened(f)).toBe(false);
+      expect(f.calls.some((call) => call.method === "createReview")).toBe(
+        false,
+      );
+    });
+
+    it("reopens a restored fixed finding the model raises again, as a kept one would be", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      const restored = await reload(f, [
+        { status: "approved", comment: finding() },
+      ]);
+      expect(restored?.state).toBe("open");
+      expect(reopened(f)).toBe(true);
+    });
+
+    it("links a reopened finding to its discussion after its record was compacted", async () => {
+      const f = fixture();
+      f.setMemoryState("resolved", { fixedIn: "1234567" });
+      // The compact closed record keeps the thread id but not its link.
+      expect(f.body()).not.toContain("discussion_r81");
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567")],
+      });
+      await f.prepare();
+      await f.post([{ status: "approved", comment: finding() }]);
+      expect(reopened(f)).toBe(true);
+      const visible = f.body().replace(/<!--[\s\S]*?-->/g, "");
+      expect(visible).toContain("https://github.com/o/r/pull/7#discussion_r81");
+    });
+
+    it("takes the last of several fixed replies", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [
+          fixed("1111111"),
+          { body: "Reopened", author: HUMAN },
+          fixed("2222222"),
+        ],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("resolved");
+      expect(restored?.finding?.fixedIn).toBe("2222222");
+    });
+
+    it("keeps a dismissal when the fixed reply was not written by Droid", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [fixed("1234567", HUMAN)],
+      });
+      const restored = await reload(f);
+      expect(restored?.state).toBe("dismissed");
+      expect(restored?.finding?.fixedIn).toBeUndefined();
+    });
+
+    it("keeps a dismissal when a person resolved a thread Droid had marked fixed", async () => {
+      for (const resolvedBy of [HUMAN, null]) {
+        const f = fixture([]);
+        f.setThreads(true, 138933559, 1, "RIGHT", {
+          resolvedBy,
+          replies: [fixed("1234567")],
+        });
+        const restored = await reload(f);
+        expect(restored?.state).toBe("dismissed");
+        expect(restored?.finding?.fixedIn).toBeUndefined();
+      }
+    });
+
+    it("keeps a dismissal when Droid's reply has more than the fixed line", async () => {
+      const f = fixture([]);
+      f.setThreads(true, 138933559, 1, "RIGHT", {
+        resolvedBy: DROID,
+        replies: [
+          { body: "✅ Fixed in 1234567. Also renamed x.", author: DROID },
+        ],
+      });
+      expect((await reload(f))?.state).toBe("dismissed");
+    });
   });
   it("does not let marker-shaped human thread roots authorize resolution", async () => {
     const f = fixture();
@@ -1798,7 +3215,7 @@ describe("review lifecycle production boundaries", () => {
       },
     } as any);
     await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-      "does not belong",
+      `is on commit ${OLD}, not on the reviewed commit`,
     );
   });
 });
@@ -1966,5 +3383,92 @@ describe("incremental and check policy invariants", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("pairs step error message and error code from the same winning step", () => {
+    // Post step failed without an error code while droid step had a usage_limit code:
+    // never mix post's message with droid's code.
+    expect(
+      selectStepError({
+        DROID_POST_ERROR_MESSAGE: "Failed to create review",
+        DROID_ERROR_MESSAGE: "Usage limit reached",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: "Failed to create review",
+      code: undefined,
+    });
+
+    // When the winning step has both, keep them paired.
+    expect(
+      selectStepError({
+        DROID_POST_ERROR_MESSAGE: "Output exceeded budget",
+        DROID_POST_ERROR_CODE: "output_too_large",
+        DROID_ERROR_MESSAGE: "Usage limit reached",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: "Output exceeded budget",
+      code: "output_too_large",
+    });
+
+    // A step with only an error_code still wins over lower-priority steps.
+    expect(
+      selectStepError({
+        DROID_VALIDATOR_ERROR_CODE: "timeout",
+        DROID_ERROR_MESSAGE: "Earlier failure",
+        DROID_ERROR_CODE: "usage_limit",
+      }),
+    ).toEqual({
+      message: undefined,
+      code: "timeout",
+    });
+
+    // includePrepare: false ignores prepare; unknown codes degrade to undefined.
+    expect(
+      selectStepError(
+        {
+          PREPARE_ERROR: "Write permission required",
+          PREPARE_ERROR_CODE: "permission_denied",
+          DROID_ERROR_MESSAGE: "Earlier failure",
+          DROID_ERROR_CODE: "future_unknown_code",
+        },
+        { includePrepare: false },
+      ),
+    ).toEqual({
+      message: "Earlier failure",
+      code: undefined,
+    });
+  });
+
+  it("classifies action-side errors into structured ReviewErrorCode values", () => {
+    expect(classifyActionErrorCode(new ReviewOutputBudgetError())).toBe(
+      "output_too_large",
+    );
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Too many requests"), { status: 429 }),
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("API rate limit exceeded"), { status: 403 }),
+      ),
+    ).toBe("rate_limit");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Resource not accessible by integration"), {
+          status: 403,
+        }),
+      ),
+    ).toBe("permission_denied");
+    expect(
+      classifyActionErrorCode(
+        Object.assign(new Error("Missing token"), { errorCode: "auth_error" }),
+      ),
+    ).toBe("auth_error");
+    expect(
+      classifyActionErrorCode(new Error("Unexpected crash")),
+    ).toBeUndefined();
   });
 });

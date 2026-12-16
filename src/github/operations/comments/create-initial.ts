@@ -28,9 +28,11 @@ import { DROID_APP_BOT_ID } from "../../bot-identity";
 import {
   decodeReviewState,
   hasSummaryMarker,
-  SUMMARY_MARKER,
+  summaryMarker,
+  summaryMarkerIn,
 } from "../../../core/review/markers";
 import { renderReviewSummary } from "../../../core/review/render";
+import { reviewCheckNameFromEnvironment } from "../../../core/review/config";
 
 export async function createInitialComment(
   octokit: Octokit,
@@ -70,6 +72,7 @@ export async function createInitialComment(
       (isPullRequestEvent(context) ||
         (reviewTracking && !isPullRequestReviewCommentEvent(context)))
     ) {
+      const checkName = reviewCheckNameFromEnvironment();
       let existingComment;
       for (let page = 1; !existingComment; page++) {
         const comments = await octokit.rest.issues.listComments({
@@ -84,9 +87,14 @@ export async function createInitialComment(
           const configuredBotMatch =
             !!process.env.DROID_BOT_LOGIN &&
             comment.user?.login === process.env.DROID_BOT_LOGIN;
+          const body = comment.body || "";
+          // Another check's summary is never adopted, and a named check
+          // adopts only its own summary, not an older unmarked comment.
           const markerMatch =
-            hasSummaryMarker(comment.body || "") ||
-            !!readPrCommentRunType(comment.body || "", "issue-comment");
+            hasSummaryMarker(body, checkName) ||
+            (!checkName &&
+              !summaryMarkerIn(body) &&
+              !!readPrCommentRunType(body, "issue-comment"));
           return (idMatch || configuredBotMatch) && markerMatch;
         });
         if (comments.data.length < 100) break;
@@ -109,8 +117,8 @@ export async function createInitialComment(
             ? COMBINED_REVIEW_COMMENT_RUN_TYPE
             : prValidationRunType,
         );
-        if (reviewTracking && !hasSummaryMarker(issueCommentBody))
-          issueCommentBody = `${SUMMARY_MARKER}\n\n${issueCommentBody}`;
+        if (reviewTracking && !hasSummaryMarker(issueCommentBody, checkName))
+          issueCommentBody = `${summaryMarker(checkName)}\n\n${issueCommentBody}`;
         response = await octokit.rest.issues.updateComment({
           owner,
           repo,

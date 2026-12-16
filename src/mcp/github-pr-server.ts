@@ -9,6 +9,12 @@ import { withRequestRedaction } from "../github/api/client";
 import { updateGeneratedDescription } from "../core/review/fill";
 import { retryWithBackoff } from "../utils/retry";
 import { redactCredentials } from "../utils/redact-credentials";
+import {
+  createCommentTrust,
+  trustedComments,
+  type CommentPermissionClient,
+} from "../github/data/comment-trust";
+import { record } from "../core/review/validated/finding";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
 export { replyToPullRequestComment };
 import { parseSecurityReport } from "../core/review/security-report";
@@ -39,7 +45,7 @@ export interface UpdateDescriptionParams {
 }
 
 export type OctokitLike = {
-  rest: {
+  rest: CommentPermissionClient & {
     pulls: {
       update: (...args: any[]) => Promise<any>;
       get: (...args: any[]) => Promise<any>;
@@ -297,10 +303,15 @@ export async function listReviewAndIssueComments({
       per_page: perPage,
     }),
   ]);
-
+  const trust = createCommentTrust(octokit.rest, owner, repo);
+  const author = (comment: unknown) => record(record(comment)?.user);
+  const [trustedIssues, trustedInline] = await Promise.all([
+    trustedComments(issueComments.data, author, trust),
+    trustedComments(reviewComments.data, author, trust),
+  ]);
   return {
-    issueComments: issueComments.data,
-    reviewComments: reviewComments.data,
+    issueComments: trustedIssues,
+    reviewComments: trustedInline,
   };
 }
 
@@ -785,7 +796,7 @@ export function createGitHubPRServer({
 
   server.tool(
     "list_review_comments",
-    "List review and issue comments for a PR",
+    "List review and issue comments from verified authors for a PR",
     {
       pr_number: z.number().int().describe("PR number to inspect"),
       per_page: z
@@ -810,7 +821,7 @@ export function createGitHubPRServer({
           content: [
             {
               type: "text",
-              text: JSON.stringify(result),
+              text: redactCredentials(JSON.stringify(result)),
             },
           ],
         };
