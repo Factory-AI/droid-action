@@ -787,13 +787,10 @@ describe("workflow single-pass wiring invariants", () => {
     expect(jobs["droid-review"].variables.DROID_SINGLE_PASS_TEMPLATE).toBe(
       "true",
     );
-    const beforeScript = jobs["droid-review"].before_script as string[];
-    const versionStep = beforeScript.find((line) =>
-      line.includes("droid --version"),
+    const beforeScript = (jobs["droid-review"].before_script as string[]).join(
+      "\n",
     );
-    expect(versionStep).toBeDefined();
-    expect(versionStep).not.toBe("droid --version");
-    expect(versionStep).toContain("||");
+    expect(beforeScript).not.toContain("droid --version");
     const script = jobs["droid-review"].script.join("\n");
     expect(script).toContain("DROID_SINGLE_PASS:-");
     expect(script).toContain("DROID_SESSION_TAG_FULL:-code-review");

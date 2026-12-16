@@ -144,19 +144,20 @@ describe("templates/droid-review.yml", () => {
     expect(await exists(path.join(tmp, "pwned"))).toBe(false);
   }, 60_000);
 
-  it("keeps the informational before_script droid --version probe non-fatal under set -e", async () => {
+  it("does not run an unbounded droid --version probe before runtime freezing so stalling CLIs reach gitlab-prepare", async () => {
     const job = await loadJob();
-    const versionStep = job.before_script.find((s) =>
-      s.includes("droid --version"),
-    );
-    expect(versionStep).toBeDefined();
+    expect(job.before_script.join("\n")).not.toContain("droid --version");
     await fs.writeFile(
       path.join(tmp, "bin", "droid"),
-      '#!/bin/sh\necho "broken binary" >&2\nexit 127\n',
+      "#!/bin/sh\nsleep 60\n",
       { mode: 0o755 },
     );
-    const result = await runStep(`set -euo pipefail\n${versionStep}`);
+    const result = await runStep(
+      'set -euo pipefail\n. "$DROID_ACTION_DIR/gitlab/freeze-runtime.sh"\ndroid_freeze_runtime\nprintf "%s" "$DROID_FROZEN_CLI"',
+    );
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("gitlab-prepare");
-  }, 30_000);
+    expect(result.stdout.trim().split("\n").at(-1)).toBe(
+      await fs.realpath(path.join(tmp, "bin", "droid")),
+    );
+  }, 15_000);
 });

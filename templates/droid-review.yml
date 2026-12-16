@@ -267,10 +267,6 @@ droid-review:
     - cd "$CI_PROJECT_DIR"
     - curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
     - export PATH="$HOME/.local/bin:$PATH"
-    # Informational version log only; keep non-fatal so gitlab-prepare owns CLI
-    # compatibility diagnostics and MR failure reporting.
-    - |
-      droid --version || echo "warning: droid --version exited non-zero; continuing so gitlab-prepare can report compatibility diagnostics"
     # Copy bundled custom droids (e.g. security-reviewer) into the runner's
     # ~/.factory/droids so the Skill / Task subagents can find them. Mirrors
     # the GitHub action's "Setup Custom Droids" step.
