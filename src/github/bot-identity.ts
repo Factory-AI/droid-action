@@ -1,2 +1,48 @@
-// Stable GitHub user ID for the Factory Droid App.
+// Stable GitHub user ID and REST login of the Factory Droid App.
 export const DROID_APP_BOT_ID = 138933559;
+export const DROID_APP_BOT_LOGIN = "factory-droid[bot]";
+
+export type BotCommentAuthor =
+  | { id?: number; login?: string; type?: string }
+  | null
+  | undefined;
+
+/** The login of the account the token posts as, or undefined when GitHub does not say. */
+export async function viewerLogin(octokit: {
+  graphql: <T>(query: string) => Promise<T>;
+}): Promise<string | undefined> {
+  try {
+    const result = await octokit.graphql<{ viewer: { login: string } }>(
+      "query DroidViewer { viewer { login } }",
+    );
+    return result.viewer.login;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the author is the bot this run posts as: DROID_BOT_LOGIN, else the
+ * token's viewer. Hosted and CI reviews can run on one pull request as
+ * different GitHub Apps, so a run must not take another App's comments as its
+ * own. The pinned App ID counts only for a run that posts as that App, or one
+ * whose identity GitHub did not report.
+ */
+export function isOwnBotAuthor(
+  author: BotCommentAuthor,
+  viewer?: string,
+): boolean {
+  const login = process.env.DROID_BOT_LOGIN || viewer;
+  if (
+    author?.id === DROID_APP_BOT_ID &&
+    (!login || login === DROID_APP_BOT_LOGIN)
+  )
+    return true;
+  return (
+    !!login &&
+    !!author?.login &&
+    (author.login === login ||
+      // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
+      (author.type === "Bot" && `${author.login}[bot]` === login))
+  );
+}

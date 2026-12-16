@@ -24,7 +24,7 @@ import {
 import type { Octokit } from "@octokit/rest";
 import { getPrValidationRunType, type DroidRunType } from "../../../run-type";
 import * as core from "@actions/core";
-import { DROID_APP_BOT_ID } from "../../bot-identity";
+import { isOwnBotAuthor, viewerLogin } from "../../bot-identity";
 import {
   decodeReviewState,
   hasSummaryMarker,
@@ -73,6 +73,9 @@ export async function createInitialComment(
         (reviewTracking && !isPullRequestReviewCommentEvent(context)))
     ) {
       const checkName = reviewCheckNameFromEnvironment();
+      const viewer = process.env.DROID_BOT_LOGIN
+        ? undefined
+        : await viewerLogin(octokit);
       let existingComment;
       for (let page = 1; !existingComment; page++) {
         const comments = await octokit.rest.issues.listComments({
@@ -83,10 +86,6 @@ export async function createInitialComment(
           page,
         });
         existingComment = comments.data.find((comment) => {
-          const idMatch = comment.user?.id === DROID_APP_BOT_ID;
-          const configuredBotMatch =
-            !!process.env.DROID_BOT_LOGIN &&
-            comment.user?.login === process.env.DROID_BOT_LOGIN;
           const body = comment.body || "";
           // Another check's summary is never adopted, and a named check
           // adopts only its own summary, not an older unmarked comment.
@@ -95,7 +94,7 @@ export async function createInitialComment(
             (!checkName &&
               !summaryMarkerIn(body) &&
               !!readPrCommentRunType(body, "issue-comment"));
-          return (idMatch || configuredBotMatch) && markerMatch;
+          return isOwnBotAuthor(comment.user, viewer) && markerMatch;
         });
         if (comments.data.length < 100) break;
       }
