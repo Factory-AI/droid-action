@@ -147,31 +147,25 @@ export async function hasOtherReviewCheck(options: {
   warn: (message: string) => void;
   onError?: boolean;
 }): Promise<boolean> {
-  try {
-    const { data } = await retryWithBackoff(
-      () =>
-        options.octokit.rest.checks.listForRef({
-          owner: options.owner,
-          repo: options.repo,
-          ref: options.head,
-          check_name: reviewCheckName(options.securityOnly),
-          filter: "all",
-          per_page: 100,
-        }),
-      {
-        maxAttempts: 3,
-        initialDelayMs: 250,
-        maxDelayMs: 1000,
-        shouldRetry: (error) => !isPermissionError(error),
-      },
-    );
-    return data.check_runs.some((check) => check.id !== options.exceptId);
-  } catch {
-    options.warn(
-      "Droid could not list this commit's checks, so the skipped review left them as they were.",
-    );
-    return options.onError ?? true;
-  }
+  const response = await optionalGitHubOperation(
+    () =>
+      options.octokit.rest.checks.listForRef({
+        owner: options.owner,
+        repo: options.repo,
+        ref: options.head,
+        check_name: reviewCheckName(options.securityOnly),
+        filter: "all",
+        per_page: 100,
+      }),
+    () =>
+      options.warn(
+        "Droid could not list this commit's checks, so the skipped review left them as they were.",
+      ),
+  );
+  if (!response) return options.onError ?? true;
+  return response.data.check_runs.some(
+    (check) => check.id !== options.exceptId,
+  );
 }
 
 export function reviewCheckExternalId(

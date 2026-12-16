@@ -126,6 +126,7 @@ case "$*" in
     [ -z "\${DROID_ERROR_MESSAGE:-}" ] || echo "lifecycle-droid-error [$DROID_ERROR_MESSAGE]" >> "$STUB_LOG"
     code="\${DROID_POST_ERROR_CODE:-}\${DROID_VALIDATOR_ERROR_CODE:-}\${DROID_ERROR_CODE:-}\${PREPARE_ERROR_CODE:-}"
     [ -z "$code" ] || echo "lifecycle-error-code [$code]" >> "$STUB_LOG"
+    [ -z "\${REVIEW_POSTED:-}" ] || echo "lifecycle-posted [$REVIEW_POSTED]" >> "$STUB_LOG"
     echo "lifecycle phase=$REVIEW_PHASE check=$REVIEW_CHECK_ID head=$REVIEW_HEAD_SHA success=\${DROID_SUCCESS-unset} error=\${DROID_POST_ERROR_MESSAGE:-}\${DROID_VALIDATOR_ERROR_MESSAGE:-}\${PREPARE_ERROR:-} pr=$PR_NUMBER" >> "$STUB_LOG"
     ;;
   *prepare-validator.ts)
@@ -153,6 +154,7 @@ case "$*" in
       [ -z "\${STUB_POST_ERROR_CODE:-}" ] || out error_code "$STUB_POST_ERROR_CODE"
       exit 1
     fi
+    [ -z "\${STUB_REVIEW_POSTED:-}" ] || out review_posted "$STUB_REVIEW_POSTED"
     ;;
   *github-post-command.ts)
     echo "post-command token=$GITHUB_TOKEN mode=$COMMAND_MODE fix_mode=$COMMAND_FIX_MODE pr=$COMMAND_PR_NUMBER root=$COMMAND_ROOT_COMMENT_ID head=$COMMAND_EXPECTED_HEAD actor=$COMMAND_ACTOR repo=$REPO_OWNER/$REPO_NAME success=$DROID_SUCCESS output=$COMMAND_OUTPUT_PATH:$(cat "$COMMAND_OUTPUT_PATH" 2>/dev/null)" >> "$STUB_LOG"
@@ -689,6 +691,18 @@ describe("github/run-review.sh after", () => {
     );
     expect(run.calls).not.toContain("phase=finalize");
   });
+  it.each(["superseded", "superseded_blocking"])(
+    "runs check-only finalization when posting reports %s without failing after",
+    (reviewPosted) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const run = m.run("after", { STUB_REVIEW_POSTED: reviewPosted });
+      expect(run.status).toBe(0);
+      expect(run.calls).toContain(
+        `lifecycle-posted [${reviewPosted}]\nlifecycle phase=finalize check=11 head=${HEAD}`,
+      );
+    },
+  );
 
   it("stops reading a session file that never ends", () => {
     const m = machine();

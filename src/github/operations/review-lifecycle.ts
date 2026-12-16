@@ -582,9 +582,7 @@ async function ownsReviewSummary(
       (allowCompleted && hasSession(body, run, "completed")));
   if (!owned) {
     run.superseded = true;
-    const prev = takeoverState.get(run);
     takeoverState.set(run, {
-      ...prev,
       sameHead: pr.data.head.sha === run.head,
       ...(trustedSummary
         ? {
