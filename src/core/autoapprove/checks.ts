@@ -94,38 +94,42 @@ function splitUnquotedLines(command: string): string[] {
 function stripUnquotedFdPrefixes(line: string): string {
   let out = "";
   let quote: "'" | '"' | undefined;
+  let atBoundary = true;
+  let lastWasRedir = false;
   let i = 0;
   while (i < line.length) {
     const ch = line[i]!;
     if (quote === "'") {
       out += ch;
       if (ch === "'") quote = undefined;
+      atBoundary = false;
+      lastWasRedir = false;
       i += 1;
       continue;
     }
     if (ch === "\\") {
       out += line.slice(i, i + 2);
+      atBoundary = false;
+      lastWasRedir = false;
       i += Math.min(2, line.length - i);
       continue;
     }
     if (quote === '"') {
       out += ch;
       if (ch === '"') quote = undefined;
+      atBoundary = false;
+      lastWasRedir = false;
       i += 1;
       continue;
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
       out += ch;
+      atBoundary = false;
+      lastWasRedir = false;
       i += 1;
       continue;
     }
-    const prev = i > 0 ? line[i - 1]! : "";
-    const prevPrev = i > 1 ? line[i - 2]! : "";
-    const atBoundary =
-      prev === "" ||
-      /[\s;|()]/u.test(prev) ||
-      (prev === "&" && prevPrev !== "<" && prevPrev !== ">");
     if (ch === "#" && atBoundary) {
       out += line.slice(i);
       break;
@@ -138,10 +142,14 @@ function stripUnquotedFdPrefixes(line: string): string {
       const next = line[end];
       if (next === "<" || next === ">") {
         i = end;
+        atBoundary = false;
+        lastWasRedir = false;
         continue;
       }
     }
     out += ch;
+    atBoundary = /[\s;|()]/u.test(ch) || (ch === "&" && !lastWasRedir);
+    lastWasRedir = ch === "<" || ch === ">";
     i += 1;
   }
   return out;
@@ -277,7 +285,11 @@ export function rejectCheckCommand(
       }
     }
   };
-  const updateGlobOptions = (cmdWords: string[], assignments: string[]) => {
+  const updateGlobOptions = (
+    cmdWords: string[],
+    assignments: string[],
+    hasGlobArg: boolean,
+  ) => {
     if (cmdWords.length === 0) {
       applyGlobIgnoreAssignments(assignments);
       return;
@@ -300,6 +312,10 @@ export function rejectCheckCommand(
       return;
     }
     if (cmd === "shopt") {
+      if (hasGlobArg) {
+        globUnsupported = true;
+        return;
+      }
       let mode: "set" | "unset" | undefined;
       let shellSetOption = false;
       let idx = 0;
@@ -482,11 +498,13 @@ export function rejectCheckCommand(
       let redirOp: string | undefined;
       let cmdWords: string[] = [];
       let cmdAssignments: string[] = [];
+      let cmdHasGlobArg = false;
       const flushSimpleCmd = () => {
         if (cmdWords.length > 0 || cmdAssignments.length > 0) {
-          updateGlobOptions(cmdWords, cmdAssignments);
+          updateGlobOptions(cmdWords, cmdAssignments, cmdHasGlobArg);
           cmdWords = [];
           cmdAssignments = [];
+          cmdHasGlobArg = false;
         }
       };
       for (const token of segment) {
@@ -494,15 +512,10 @@ export function rejectCheckCommand(
           if (token.op === "glob" && typeof token.pattern === "string") {
             const rejected = checkGlobPattern(token.pattern, physicalCwd);
             if (rejected) return rejected;
-            if (
-              cmdWords[0] === "shopt" ||
-              (cmdWords[0] === "builtin" && cmdWords[1] === "shopt")
-            ) {
-              globUnsupported = true;
-            }
             if (redirOp) {
               redirOp = undefined;
             } else {
+              cmdHasGlobArg = true;
               expectCommand = false;
             }
           } else if (REDIR_OPS.has(token.op)) {

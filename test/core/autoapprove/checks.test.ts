@@ -347,6 +347,9 @@ describe("rerunCitedChecks", () => {
       await writeFile(join(edgeCheckout, "setup.sh"), "shopt -s dotglob\n");
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "probe.sh"));
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "2"));
+      await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "sample;2"));
+      await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "ok;"));
+      await writeFile(join(edgeCheckout, "ok;2"), "#!/bin/sh\nexit 0\n");
       await symlink(
         join(scratch, "probe.sh"),
         join(edgeCheckout, ".visible.sh"),
@@ -460,9 +463,15 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Numeric argument before a redirection is still validated as a path.
+          // Numeric argument before a redirection and escaped-separator filenames
+          // are validated as paths rather than stripped as fd prefixes.
           {
             command: "cd evidence/head && bash 2 >local.log",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "cd evidence/head && bash sample\\;2>local.log",
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -506,9 +515,17 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
+          // Escaped semicolon filename ending in 2 runs even when the shorter
+          // prefix points outside, and a shopt redirection wildcard does not
+          // taint later globs.
+          {
+            command: "cd evidence/head && bash ok\\;2>local.log && exit 5",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
           {
             command:
-              "cd evidence/head && shopt -u dotglob && bash *visible.sh # extglob dotglob",
+              "cd evidence/head && shopt -u dotglob < app.t? && bash *visible.sh # extglob dotglob",
             exitCode: 0,
             covers: ["visible.sh"],
           },
@@ -528,18 +545,25 @@ describe("rerunCitedChecks", () => {
         },
         { index: 5, outcome: "rejected", reason: "outside_path" },
         { index: 6, outcome: "rejected", reason: "outside_path" },
-        { index: 7, outcome: "rejected", reason: "unsupported_syntax" },
-        { index: 8, outcome: "rejected", reason: "outside_path" },
+        { index: 7, outcome: "rejected", reason: "outside_path" },
+        { index: 8, outcome: "rejected", reason: "unsupported_syntax" },
         { index: 9, outcome: "rejected", reason: "outside_path" },
         { index: 10, outcome: "rejected", reason: "outside_path" },
+        { index: 11, outcome: "rejected", reason: "outside_path" },
         {
-          index: 11,
+          index: 12,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 12,
+          index: 13,
+          outcome: "ran",
+          exitCode: 5,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 14,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
