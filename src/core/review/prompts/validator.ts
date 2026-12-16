@@ -161,7 +161,7 @@ ${skillInstruction}`;
       }`;
 
   const resultsNote = single
-    ? `* Include the exact \`meta.headSha\` (\`${headSha}\`), a non-empty \`reviewSummary.body\`, and \`id\`, \`title\`, \`severity\` (P0, P1, or P2), \`verification\`, and \`commit_id\` (\`${headSha}\`) for every approved finding. Every approved finding must have a unique \`id\`, every approved security finding must set \`securitySeverity\` to critical, high, medium, or low, and \`findingResolutions\` must not contain conflicting \`open\` and \`fixed\` entries for the same \`id\`.`
+    ? `* Include \`"version": 1\`, the exact full \`meta.headSha\` (\`${headSha}\`, never an incremental base commit), a non-empty \`reviewSummary.body\`, and \`id\`, \`title\`, \`severity\` (P0, P1, or P2), \`verification\`, and \`commit_id\` (\`${headSha}\`) for every approved finding. Every approved finding must have a unique \`id\`, every approved security finding must set \`securitySeverity\` to critical, high, medium, or low, and \`findingResolutions\` must not contain conflicting \`open\` and \`fixed\` entries for the same \`id\`.`
     : `* \`results\` MUST have exactly one entry per candidate, in the same order.`;
 
   return redactSecrets(`${introduction}

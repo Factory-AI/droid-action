@@ -82,6 +82,22 @@ function asCommitSha(value: unknown): string | null {
     : null;
 }
 
+/**
+ * Resolve a single-pass commit SHA against the caller-bound expected head.
+ *
+ * Omitted values fall back to the expected head and 7+ hex prefixes of it
+ * normalize to the full SHA; any explicit mismatch or invalid value returns
+ * null so callers still fail closed.
+ */
+function resolveSinglePassCommitSha(
+  value: unknown,
+  expectedHead: string,
+): string | null {
+  if (value === undefined || value === null) return expectedHead;
+  const sha = asCommitSha(value)?.toLowerCase();
+  return sha && expectedHead.startsWith(sha) ? expectedHead : null;
+}
+
 /** The line a comment anchors to, on whichever side applies. */
 export function validatedAnchorLine(
   comment: ValidatedReviewComment,
@@ -125,9 +141,14 @@ export function parseValidatedReview(
     if (!expectedHead) {
       throw new InvalidValidatedReviewError("missing expected review head");
     }
-    if (root.version !== 1) {
+    if (
+      root.version !== undefined &&
+      root.version !== null &&
+      root.version !== 1 &&
+      root.version !== "1"
+    ) {
       throw new InvalidValidatedReviewError(
-        "missing or unsupported `version` (expected 1)",
+        "unsupported `version` (expected 1)",
       );
     }
   }
@@ -143,14 +164,21 @@ export function parseValidatedReview(
   let rejectedCount = 0;
 
   const meta = asRecord(root.meta);
+  if (singlePass && root.meta !== undefined && root.meta !== null && !meta) {
+    throw new InvalidValidatedReviewError("invalid `meta` object");
+  }
   const shas = new Set<string>();
-  const metaSha = meta ? asCommitSha(meta.headSha) : null;
-  if (metaSha) shas.add(metaSha.toLowerCase());
-  if (singlePass && (!metaSha || metaSha.toLowerCase() !== expectedHead)) {
+  const metaSha = singlePass
+    ? resolveSinglePassCommitSha(meta?.headSha, expectedHead!)
+    : meta
+      ? asCommitSha(meta.headSha)
+      : null;
+  if (singlePass && !metaSha) {
     throw new InvalidValidatedReviewError(
-      "missing or mismatched `meta.headSha`",
+      "mismatched or invalid `meta.headSha`",
     );
   }
+  if (metaSha) shas.add(metaSha.toLowerCase());
 
   const summary = asRecord(root.reviewSummary);
   if (singlePass && (!summary || !asNonEmptyString(summary.body))) {
@@ -254,7 +282,9 @@ export function parseValidatedReview(
       return skip("approved comment has an invalid `severity`", filePath);
     }
 
-    const commentSha = asCommitSha(comment.commit_id);
+    const commentSha = singlePass
+      ? resolveSinglePassCommitSha(comment.commit_id, expectedHead!)
+      : asCommitSha(comment.commit_id);
     if (singlePass) {
       if (!asNonEmptyString(comment.id)) {
         return skip("approved comment is missing `id`", filePath);
@@ -265,9 +295,9 @@ export function parseValidatedReview(
       if (!asNonEmptyString(comment.verification)) {
         return skip("approved comment is missing `verification`", filePath);
       }
-      if (!commentSha || commentSha.toLowerCase() !== expectedHead) {
+      if (!commentSha) {
         return skip(
-          "approved comment is missing or mismatched `commit_id`",
+          "approved comment has mismatched or invalid `commit_id`",
           filePath,
         );
       }

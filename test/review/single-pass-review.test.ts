@@ -325,7 +325,100 @@ describe("strict single-pass validated review parsing", () => {
     ).toThrow(/invalid `securitySeverity`/);
   });
 
-  it("rejects missing version, mismatched headSha, missing summary, P3 severity, missing verification, and bad anchors", () => {
+  it("normalizes omitted version and omitted or abbreviated matching head SHAs in single-pass mode", () => {
+    const omitted = validSinglePassPayload();
+    delete (omitted as Record<string, unknown>).version;
+    delete (omitted as Record<string, unknown>).meta;
+    delete (omitted.results[0]!.comment as Record<string, unknown>).commit_id;
+
+    const parsedOmitted = parseValidatedReview(JSON.stringify(omitted), {
+      headSha: HEAD_SHA,
+    });
+    expect(parsedOmitted.approvedCount).toBe(1);
+    expect(parsedOmitted.commitId).toBe(HEAD_SHA);
+    expect(parsedOmitted.conflictingCommitIds).toBe(false);
+
+    const emptyMeta = validSinglePassPayload({ meta: {} });
+    const parsedEmptyMeta = parseValidatedReview(JSON.stringify(emptyMeta), {
+      headSha: HEAD_SHA,
+    });
+    expect(parsedEmptyMeta.approvedCount).toBe(1);
+    expect(parsedEmptyMeta.commitId).toBe(HEAD_SHA);
+    expect(parsedEmptyMeta.conflictingCommitIds).toBe(false);
+
+    const abbreviated = validSinglePassPayload({
+      version: "1",
+      meta: { headSha: HEAD_SHA.slice(0, 8).toUpperCase() },
+    });
+    (abbreviated.results[0]!.comment as Record<string, unknown>).commit_id =
+      HEAD_SHA.slice(0, 7);
+
+    const parsedAbbrev = parseValidatedReview(JSON.stringify(abbreviated), {
+      headSha: HEAD_SHA,
+    });
+    expect(parsedAbbrev.approvedCount).toBe(1);
+    expect(parsedAbbrev.commitId).toBe(HEAD_SHA);
+    expect(parsedAbbrev.conflictingCommitIds).toBe(false);
+  });
+
+  it("still rejects unsupported version, invalid meta, and any mismatched or malformed headSha or commit_id", () => {
+    for (const badVersion of [2, 0, "2", "", true]) {
+      expect(() =>
+        parseValidatedReview(
+          JSON.stringify(validSinglePassPayload({ version: badVersion })),
+          { headSha: HEAD_SHA },
+        ),
+      ).toThrow(/unsupported `version`/);
+    }
+
+    for (const badMeta of ["not-an-object", [], 42]) {
+      expect(() =>
+        parseValidatedReview(
+          JSON.stringify(validSinglePassPayload({ meta: badMeta })),
+          { headSha: HEAD_SHA },
+        ),
+      ).toThrow(/invalid `meta`/);
+    }
+
+    for (const badHead of [
+      OTHER_SHA,
+      OTHER_SHA.slice(0, 8),
+      HEAD_SHA.slice(0, 6),
+      "",
+      "<head sha>",
+    ]) {
+      expect(() =>
+        parseValidatedReview(
+          JSON.stringify(
+            validSinglePassPayload({ meta: { headSha: badHead } }),
+          ),
+          { headSha: HEAD_SHA },
+        ),
+      ).toThrow(/meta\.headSha/);
+    }
+
+    const mismatchedComment = validSinglePassPayload();
+    delete (mismatchedComment as Record<string, unknown>).meta;
+    (
+      mismatchedComment.results[0]!.comment as Record<string, unknown>
+    ).commit_id = OTHER_SHA.slice(0, 8);
+    expect(() =>
+      parseValidatedReview(JSON.stringify(mismatchedComment), {
+        headSha: HEAD_SHA,
+      }),
+    ).toThrow(/commit_id/);
+
+    const shortCommentSha = validSinglePassPayload();
+    (shortCommentSha.results[0]!.comment as Record<string, unknown>).commit_id =
+      HEAD_SHA.slice(0, 6);
+    expect(() =>
+      parseValidatedReview(JSON.stringify(shortCommentSha), {
+        headSha: HEAD_SHA,
+      }),
+    ).toThrow(/commit_id/);
+  });
+
+  it("rejects unsupported version, mismatched headSha, missing summary, P3 severity, missing verification, and bad anchors", () => {
     expect(() =>
       parseValidatedReview(
         JSON.stringify(validSinglePassPayload({ version: 2 })),
