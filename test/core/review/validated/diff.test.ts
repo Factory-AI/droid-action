@@ -118,4 +118,24 @@ diff --git "a/docs/\\303\\251.txt" "b/docs/\\303\\251.txt"
     expect(index.has("y")).toBe(true);
     expect(index.has("x b/y b/x")).toBe(true);
   });
+
+  it("indexes header-only copies only under their destination so source anchors stay intact", () => {
+    const patch = [
+      "diff --git a/alpha b/alpha",
+      "index 1111111..2222222 100644",
+      "--- a/alpha",
+      "+++ b/alpha",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "diff --git a/alpha b/other b/file",
+      "similarity index 100%",
+      "copy from alpha",
+      "copy to other b/file",
+      "",
+    ].join("\n");
+    const index = buildUnifiedDiffIndex(patch);
+    expect(index.get("alpha")?.newLines.get(1)).toBe("added");
+    expect(index.has("other b/file")).toBe(true);
+  });
 });

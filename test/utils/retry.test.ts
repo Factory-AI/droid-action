@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { retryWithBackoff } from "../../src/utils/retry";
+import { parseRetryAfterMs, retryWithBackoff } from "../../src/utils/retry";
 
 describe("retryWithBackoff", () => {
   let timeoutSpy: ReturnType<typeof spyOn>;
@@ -89,5 +89,21 @@ describe("retryWithBackoff", () => {
 
     expect(attempts).toBe(1);
     expect(timeoutSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("parseRetryAfterMs", () => {
+  it("parses non-negative delay-seconds and HTTP-date values", () => {
+    const now = Date.parse("Tue, 14 Nov 2023 22:13:20 GMT");
+    expect(parseRetryAfterMs("30", now)).toBe(30_000);
+    expect(parseRetryAfterMs(0, now)).toBe(0);
+    expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:50 GMT", now)).toBe(
+      30_000,
+    );
+    expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:00 GMT", now)).toBe(0);
+    expect(parseRetryAfterMs("-5", now)).toBeUndefined();
+    expect(parseRetryAfterMs("   ", now)).toBeUndefined();
+    expect(parseRetryAfterMs("not-a-date", now)).toBeUndefined();
+    expect(parseRetryAfterMs(null, now)).toBeUndefined();
   });
 });

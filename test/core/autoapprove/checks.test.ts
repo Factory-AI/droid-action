@@ -52,6 +52,9 @@ describe("rejectCheckCommand", () => {
     expect(check("cd nonexistent/a/b; bash ../../probe.sh")).toBe(
       "outside_path",
     );
+    expect(
+      check("printf '%s\\n' '&& cd evidence/head &&' && bash ../probe.sh"),
+    ).toBe("outside_path");
     expect(check("cd evidence/head || bash ../probe.sh")).toBe("outside_path");
     expect(rejectCheckCommand("node ../probe.js", "/home/runner", "/tmp")).toBe(
       "outside_path",
@@ -278,6 +281,58 @@ describe("rerunCitedChecks", () => {
     } finally {
       nowSpy.mockRestore();
       Date.now = realNow;
+    }
+  });
+
+  it("rejects tracked directory symlinks that redirect cited checks outside the workspace", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "autoapprove-symlink-"));
+    const symlinkRepoDir = await mkdtemp(
+      join(tmpdir(), "autoapprove-symlink-repo-"),
+    );
+    try {
+      await mkdir(join(scratch, "deep"), { recursive: true });
+      await writeFile(join(scratch, "probe.sh"), "#!/bin/sh\nexit 0\n");
+      const symlinkCheckout = await createOriginAndCheckout(symlinkRepoDir);
+      await writeFile(join(symlinkCheckout, "app.ts"), "export const x = 1;\n");
+      await symlink(join(scratch, "deep"), join(symlinkCheckout, "link"));
+      const symlinkHead = await commit(symlinkCheckout, "add symlink");
+
+      const runs = await rerunCitedChecks({
+        repoDir: symlinkCheckout,
+        headSha: symlinkHead,
+        evidence: incrementalEvidence(["app.ts"]),
+        checks: [
+          {
+            command: "cd evidence/head/link && bash ../../probe.sh",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "bash evidence/head/link/../../probe.sh",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "cd evidence/head && test -f ../checks/probe.sh",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+        ],
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      });
+      expect(runs).toEqual([
+        { index: 0, outcome: "rejected", reason: "outside_path" },
+        { index: 1, outcome: "rejected", reason: "outside_path" },
+        {
+          index: 2,
+          outcome: "ran",
+          exitCode: 0,
+          durationMs: expect.any(Number),
+        },
+      ]);
+    } finally {
+      await rm(symlinkRepoDir, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
     }
   });
 

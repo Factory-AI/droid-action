@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AutoapproveError } from "../../core/autoapprove/types";
-import { retryWithBackoff } from "../../utils/retry";
+import { parseRetryAfterMs, retryWithBackoff } from "../../utils/retry";
 import type { Octokits } from "../api/client";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -12,27 +12,54 @@ const PullRequestSchema = z.object({
   base: z.object({ sha: z.string() }),
 });
 
-function retryAfterMs(error: Error): number | undefined {
-  const response =
-    "response" in error &&
-    typeof error.response === "object" &&
-    error.response !== null
-      ? (error.response as { headers?: Record<string, unknown> })
-      : undefined;
-  const raw = response?.headers?.["retry-after"];
-  if (typeof raw !== "string" && typeof raw !== "number") return undefined;
-  const text = String(raw).trim();
-  if (!text) return undefined;
-  if (/^\d+$/u.test(text)) return Number(text) * 1000;
-  const dateMs = Date.parse(text);
-  if (Number.isNaN(dateMs)) return undefined;
-  return Math.max(0, dateMs - Date.now());
+function responseHeaders(error: Error): Record<string, unknown> | undefined {
+  if (
+    !("response" in error) ||
+    typeof error.response !== "object" ||
+    error.response === null
+  ) {
+    return undefined;
+  }
+  return (error.response as { headers?: Record<string, unknown> }).headers;
+}
+
+function retryWaitHintMs(error: Error): number | undefined {
+  const headers = responseHeaders(error);
+  if (!headers) return undefined;
+  const retryAfter = headers["retry-after"];
+  if (typeof retryAfter === "string" || typeof retryAfter === "number") {
+    const ms = parseRetryAfterMs(retryAfter);
+    if (ms !== undefined) return ms;
+  }
+  if (String(headers["x-ratelimit-remaining"] ?? "").trim() === "0") {
+    const reset = headers["x-ratelimit-reset"];
+    if (typeof reset === "string" || typeof reset === "number") {
+      const text = String(reset).trim();
+      if (/^\d+$/u.test(text)) {
+        return Math.max(0, Number(text) * 1000 - Date.now());
+      }
+    }
+  }
+  return undefined;
+}
+
+function isRateLimited403(error: Error): boolean {
+  const headers = responseHeaders(error);
+  if (!headers) return false;
+  const retryAfter = headers["retry-after"];
+  if (
+    (typeof retryAfter === "string" || typeof retryAfter === "number") &&
+    parseRetryAfterMs(retryAfter) !== undefined
+  ) {
+    return true;
+  }
+  return String(headers["x-ratelimit-remaining"] ?? "").trim() === "0";
 }
 
 /**
  * Reads the pull request facts Factory otherwise supplies, for an autoapprove
  * judge run offline. A request GitHub did not answer, or answered with a
- * server error or bounded 429 rate limit, is made up to three times.
+ * server error or bounded rate limit, is made up to three times.
  */
 export async function fetchPullRequestAutoapproveSummary({
   octokits,
@@ -62,14 +89,16 @@ export async function fetchPullRequestAutoapproveSummary({
         shouldRetry: (error) => {
           if (!("status" in error)) return true;
           const status = Number(error.status);
-          if (status === 429) {
-            const waitMs = retryAfterMs(error);
-            return waitMs === undefined || waitMs <= MAX_RETRY_AFTER_MS;
-          }
-          return status >= 500;
+          const retryable =
+            status === 429 ||
+            status >= 500 ||
+            (status === 403 && isRateLimited403(error));
+          if (!retryable) return false;
+          const waitMs = retryWaitHintMs(error);
+          return waitMs === undefined || waitMs <= MAX_RETRY_AFTER_MS;
         },
         retryDelayMs: (error, defaultDelayMs) => {
-          const waitMs = retryAfterMs(error);
+          const waitMs = retryWaitHintMs(error);
           return waitMs === undefined
             ? defaultDelayMs
             : Math.min(Math.max(waitMs, defaultDelayMs), MAX_RETRY_AFTER_MS);

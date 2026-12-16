@@ -128,6 +128,121 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("honors x-ratelimit-reset on primary rate-limited 429 and 403 responses without Retry-After", async () => {
+    const now = 1_700_000_000_000;
+    const delays: number[] = [];
+    const nowSpy = spyOn(Date, "now").mockReturnValue(now);
+    const timeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: Parameters<typeof setTimeout>[0],
+      ms?: number,
+    ) => {
+      delays.push(ms ?? 0);
+      if (typeof handler === "function") handler();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout);
+    try {
+      const { octokits, requests } = createStubOctokits([
+        {
+          status: 429,
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(now / 1000) + 30),
+          },
+          body: { message: "API rate limit exceeded" },
+        },
+        {
+          status: 403,
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(now / 1000) + 20),
+          },
+          body: { message: "API rate limit exceeded" },
+        },
+        { body: PULL_REQUEST },
+      ]);
+
+      expect(
+        await fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
+      ).toMatchObject({ headSha: HEAD });
+      expect(requests).toHaveLength(3);
+      expect(delays).toEqual([30_000, 20_000]);
+    } finally {
+      timeoutSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("does not retry a permission 403 or a 503 whose Retry-After exceeds the wait budget", async () => {
+    const perm = createStubOctokits([
+      {
+        status: 403,
+        headers: { "x-ratelimit-remaining": "4999" },
+        body: { message: "Resource not accessible by integration" },
+      },
+      { body: PULL_REQUEST },
+    ]);
+    await expect(
+      fetchPullRequestAutoapproveSummary({
+        octokits: perm.octokits,
+        ...TARGET,
+      }),
+    ).rejects.toMatchObject({
+      reason: "pr_metadata_unavailable",
+      message:
+        "GitHub did not return acme/app#12: Resource not accessible by integration",
+    });
+    expect(perm.requests).toHaveLength(1);
+
+    const overBudget503 = createStubOctokits([
+      {
+        status: 503,
+        headers: { "retry-after": "120" },
+        body: { message: "Service Unavailable" },
+      },
+      { body: PULL_REQUEST },
+    ]);
+    await expect(
+      fetchPullRequestAutoapproveSummary({
+        octokits: overBudget503.octokits,
+        ...TARGET,
+      }),
+    ).rejects.toMatchObject({
+      reason: "pr_metadata_unavailable",
+      message: "GitHub did not return acme/app#12: Service Unavailable",
+    });
+    expect(overBudget503.requests).toHaveLength(1);
+
+    const delays: number[] = [];
+    const timeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: Parameters<typeof setTimeout>[0],
+      ms?: number,
+    ) => {
+      delays.push(ms ?? 0);
+      if (typeof handler === "function") handler();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout);
+    try {
+      const inBudget503 = createStubOctokits([
+        {
+          status: 503,
+          headers: { "retry-after": "5" },
+          body: { message: "Service Unavailable" },
+        },
+        { body: PULL_REQUEST },
+      ]);
+      expect(
+        await fetchPullRequestAutoapproveSummary({
+          octokits: inBudget503.octokits,
+          ...TARGET,
+        }),
+      ).toMatchObject({ headSha: HEAD });
+      expect(inBudget503.requests).toHaveLength(2);
+      expect(delays).toEqual([5000]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it("does not ask again for an answer that will not change, and labels the failure", async () => {
     const { octokits, requests } = createStubOctokits([
       { status: 404, body: { message: "Not Found" } },

@@ -271,7 +271,9 @@ export function buildUnifiedDiffIndex(
       continue;
     }
     if (!current.state.inHunk && raw.startsWith("copy from ")) {
-      current.oldPath = decodePatchPath(raw.slice("copy from ".length));
+      // Unlike a rename, a copy leaves its source intact; never overwrite the
+      // source file's diff index entry with a header-only copy section.
+      current.oldPath = null;
       continue;
     }
     if (!current.state.inHunk && raw.startsWith("copy to ")) {

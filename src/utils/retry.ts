@@ -1,5 +1,26 @@
 import { redactCredentials } from "./redact-credentials";
 
+/**
+ * Parses an HTTP `Retry-After` header value (non-negative delay-seconds or an
+ * HTTP-date) into a non-negative delay in milliseconds, or `undefined` when
+ * absent or unparseable.
+ */
+export function parseRetryAfterMs(
+  raw: string | number | null | undefined,
+  now: number = Date.now(),
+): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const text = String(raw).trim();
+  if (!text) return undefined;
+  const seconds = Number(text);
+  if (Number.isFinite(seconds)) {
+    return seconds >= 0 ? seconds * 1000 : undefined;
+  }
+  const dateMs = Date.parse(text);
+  if (Number.isNaN(dateMs)) return undefined;
+  return Math.max(0, dateMs - now);
+}
+
 export type RetryOptions = {
   maxAttempts?: number;
   initialDelayMs?: number;

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { readlinkSync, realpathSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -14,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
+import { parse as parseShell } from "shell-quote";
 import { pickEnv } from "../../utils/env";
 import { git } from "./evidence/git";
 import { REMOVE_WORKSPACE_OPTIONS } from "./evidence/workspace";
@@ -42,6 +44,65 @@ type RerunCitedChecksOptions = {
 // directory it names is only known when the command runs.
 const EXPANDED_PATH = /\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\//u;
 
+function splitUnquotedLines(command: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = undefined;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "\n") {
+      lines.push(command.slice(start, i));
+      start = i + 1;
+    }
+  }
+  lines.push(command.slice(start));
+  return lines;
+}
+
+function resolvePhysicalPath(base: string, raw: string): string {
+  let current = raw.startsWith("/") ? "/" : base;
+  for (const segment of raw.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      current = posix.dirname(current);
+      continue;
+    }
+    current = posix.join(current, segment);
+    try {
+      current = realpathSync(current);
+    } catch {
+      try {
+        const target = readlinkSync(current);
+        current = target.startsWith("/")
+          ? posix.normalize(target)
+          : posix.resolve(posix.dirname(current), target);
+      } catch {
+        // Missing path segment; keep lexical resolution from the last real ancestor.
+      }
+    }
+  }
+  return current;
+}
+
 /**
  * Why a cited command is not run: it names a file outside the clean
  * workspace that the judge could have left behind, such as a scratch script
@@ -63,75 +124,147 @@ export function rejectCheckCommand(
     workspaceDir === undefined
       ? undefined
       : posix.normalize(workspaceDir).replace(/\/+$/u, "");
+  let physicalWorkspace: string | undefined;
+  if (workspace !== undefined) {
+    try {
+      physicalWorkspace = realpathSync(workspace).replace(/\/+$/u, "");
+    } catch {
+      // Lexical-only checks still work when workspaceDir does not exist on disk.
+    }
+  }
   const isUnder = (path: string, root: string) =>
     path === root || path.startsWith(`${root}/`);
   if (EXPANDED_PATH.test(command)) return "expanded_path";
 
+  const baseWorkspace = physicalWorkspace ?? workspace;
   const resolveRelative = (base: string, raw: string) =>
-    workspace
-      ? posix.resolve(base, raw)
-      : posix.normalize(posix.join(base, raw));
+    physicalWorkspace
+      ? resolvePhysicalPath(base, raw)
+      : workspace
+        ? posix.resolve(base, raw)
+        : posix.normalize(posix.join(base, raw));
   const escapesWorkspace = (resolved: string) =>
-    workspace
-      ? !isUnder(resolved, workspace)
+    baseWorkspace
+      ? !isUnder(resolved, baseWorkspace)
       : resolved === ".." || resolved.startsWith("../");
 
-  // Split into `&&` chains separated by `;`, `||`, or newlines. Only `&&`
-  // guarantees a preceding `cd <dir>` succeeded; across `;`, `||`, or `\n`,
-  // a failing `cd` leaves the shell in its prior directory, so reset cwd to
-  // the workspace root before checking relative `..` traversals.
-  for (const group of command.split(/(?:\|\||[;\n])/u)) {
-    let cwd = workspace ?? ".";
-    for (const chain of group.split("&&")) {
-      const trimmedChain = chain.trim();
-      const isPipeline = trimmedChain.includes("|");
-      for (const part of chain.split("|")) {
-        for (const raw of part.split(/[\s"'`=()<>]+/u)) {
-          if (!raw) continue;
-          if (raw.startsWith("~")) return "home_path";
-          if (raw.startsWith("/")) {
-            // `/tmp/ws/../x` is `/tmp/x`.
-            const token = posix.normalize(raw);
-            if (workspace && isUnder(token, workspace)) continue;
-            if (roots.some((root) => isUnder(token, root))) {
-              return "outside_path";
-            }
-            continue;
+  const checkWord = (word: string, cwd: string): string | undefined => {
+    for (const raw of word.split(/[\s"'`=()<>]+/u)) {
+      if (!raw) continue;
+      if (raw.startsWith("~")) return "home_path";
+      if (raw.startsWith("/")) {
+        // `/tmp/ws/../x` is `/tmp/x`.
+        const token = posix.normalize(raw);
+        if (workspace && isUnder(token, workspace)) {
+          if (physicalWorkspace) {
+            const physical = resolvePhysicalPath("/", raw);
+            if (!isUnder(physical, physicalWorkspace)) return "outside_path";
           }
-          const normalized = posix.normalize(raw);
-          if (normalized === ".." || normalized.startsWith("../")) {
-            const resolved = resolveRelative(cwd, raw);
-            if (escapesWorkspace(resolved)) return "outside_path";
-          }
+          continue;
         }
-      }
-      // Track simple `cd <dir>` steps (outside subshells/pipelines) so valid
-      // commands like `cd evidence/head && bash ../checks/probe.sh` resolve
-      // relative to the directory they entered without permitting escapes.
-      if (
-        isPipeline ||
-        trimmedChain.startsWith("(") ||
-        trimmedChain.includes(")")
-      ) {
+        if (physicalWorkspace && isUnder(token, physicalWorkspace)) {
+          const physical = resolvePhysicalPath("/", raw);
+          if (!isUnder(physical, physicalWorkspace)) return "outside_path";
+          continue;
+        }
+        if (roots.some((root) => isUnder(token, root))) {
+          return "outside_path";
+        }
         continue;
       }
-      const cdMatch =
-        /^cd(?:\s+--)?(?:\s+([^\s"'`=()<>]+|"(?:[^"\\]|\\.)*"|'[^']*'))?$/u.exec(
-          trimmedChain,
-        );
-      if (!cdMatch) continue;
-      const rawTarget = cdMatch[1]?.replace(/^["']|["']$/gu, "");
-      if (!rawTarget) return "home_path";
-      if (rawTarget === "-") {
-        cwd = workspace ?? ".";
-        continue;
+      const normalized = posix.normalize(raw);
+      if (normalized === ".." || normalized.startsWith("../")) {
+        const resolved = resolveRelative(cwd, raw);
+        if (escapesWorkspace(resolved)) return "outside_path";
+      } else if (physicalWorkspace) {
+        const resolved = resolvePhysicalPath(cwd, raw);
+        if (!isUnder(resolved, physicalWorkspace)) return "outside_path";
       }
-      const nextCwd = rawTarget.startsWith("/")
-        ? posix.normalize(rawTarget)
-        : resolveRelative(cwd, rawTarget);
-      if (escapesWorkspace(nextCwd)) return "outside_path";
-      cwd = nextCwd;
     }
+    return undefined;
+  };
+
+  for (const line of splitUnquotedLines(command)) {
+    const tokens = parseShell(line, {});
+    let cwd = baseWorkspace ?? ".";
+    let segment: Array<string | { op: string; pattern?: string }> = [];
+    let hasControlOp = false;
+
+    const flushSegment = (followedByAnd: boolean): string | undefined => {
+      for (const token of segment) {
+        const word =
+          typeof token === "string"
+            ? token
+            : token.op === "glob" && typeof token.pattern === "string"
+              ? token.pattern
+              : undefined;
+        if (!word) continue;
+        const rejected = checkWord(word, cwd);
+        if (rejected) return rejected;
+      }
+
+      // Only advance cwd across `&&` when the segment is a plain `cd <dir>`
+      // (no pipes, subshells, or redirections).
+      const words = segment.every((token) => typeof token === "string")
+        ? (segment as string[])
+        : undefined;
+      if (
+        !hasControlOp &&
+        words &&
+        words[0] === "cd" &&
+        (words.length === 1 ||
+          words.length === 2 ||
+          (words.length === 3 && words[1] === "--"))
+      ) {
+        const rawTarget =
+          words.length === 1
+            ? undefined
+            : words[1] === "--"
+              ? words[2]
+              : words[1];
+        if (!rawTarget) return "home_path";
+        if (rawTarget === "-") {
+          cwd = baseWorkspace ?? ".";
+        } else {
+          const nextCwd = rawTarget.startsWith("/")
+            ? physicalWorkspace
+              ? resolvePhysicalPath("/", rawTarget)
+              : posix.normalize(rawTarget)
+            : resolveRelative(cwd, rawTarget);
+          if (escapesWorkspace(nextCwd)) return "outside_path";
+          cwd = followedByAnd ? nextCwd : (baseWorkspace ?? ".");
+        }
+      } else if (!followedByAnd) {
+        cwd = baseWorkspace ?? ".";
+      }
+
+      segment = [];
+      hasControlOp = false;
+      return undefined;
+    };
+
+    for (const token of tokens) {
+      if (typeof token === "object" && token !== null && "comment" in token) {
+        break;
+      }
+      if (typeof token === "string") {
+        segment.push(token);
+        continue;
+      }
+      if (token.op === "glob") {
+        segment.push(token);
+        continue;
+      }
+      if (token.op === "&&" || token.op === "||" || token.op === ";") {
+        const rejected = flushSegment(token.op === "&&");
+        if (rejected) return rejected;
+        continue;
+      }
+      hasControlOp = true;
+      segment.push(token);
+    }
+    const rejected = flushSegment(false);
+    if (rejected) return rejected;
   }
   return undefined;
 }

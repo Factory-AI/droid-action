@@ -4,6 +4,7 @@ import {
   type AzureDevopsAuth,
 } from "../token";
 import { redactDeep, redactSecrets } from "../../utils/redact-credentials";
+import { parseRetryAfterMs } from "../../utils/retry";
 import {
   AZURE_DEVOPS_DEFAULT_API_VERSION,
   normalizeCollectionUri,
@@ -112,12 +113,7 @@ function isRetryable(method: string, status: number): boolean {
 
 /** Retry-After is either delay-seconds or an HTTP date. */
 function retryAfterMs(headers: Headers): number | null {
-  const value = headers.get("Retry-After");
-  if (!value) return null;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const date = Date.parse(value);
-  return Number.isNaN(date) ? null : Math.max(0, date - Date.now());
+  return parseRetryAfterMs(headers.get("Retry-After")) ?? null;
 }
 
 export class AzureDevopsClient {

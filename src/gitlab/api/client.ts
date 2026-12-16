@@ -17,7 +17,7 @@ import {
   redactSecrets,
   secretValuesFromEnv,
 } from "../../utils/redact-credentials";
-import { retryWithBackoff } from "../../utils/retry";
+import { parseRetryAfterMs, retryWithBackoff } from "../../utils/retry";
 
 /**
  * The interesting part of a GitLab error is the response body (e.g.
@@ -165,14 +165,9 @@ export class GitlabClient {
         parsed,
         secrets,
       );
-      const hint = response.headers.get("Retry-After");
-      if (response.status === 429 && hint?.trim()) {
-        const seconds = Number(hint);
-        const delay = Number.isFinite(seconds)
-          ? seconds * 1000
-          : Date.parse(hint) - Date.now();
-        if (Number.isFinite(delay))
-          error.retryAfterMs = Math.min(30000, Math.max(0, delay));
+      if (response.status === 429) {
+        const delay = parseRetryAfterMs(response.headers.get("Retry-After"));
+        if (delay !== undefined) error.retryAfterMs = Math.min(30000, delay);
       }
       throw error;
     }
