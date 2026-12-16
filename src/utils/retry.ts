@@ -7,7 +7,6 @@ import { redactCredentials } from "./redact-credentials";
  */
 export function parseRetryAfterMs(
   raw: string | number | null | undefined,
-  now: number = Date.now(),
 ): number | undefined {
   if (raw === null || raw === undefined) return undefined;
   const text = String(raw).trim();
@@ -18,7 +17,7 @@ export function parseRetryAfterMs(
   }
   const dateMs = Date.parse(text);
   if (Number.isNaN(dateMs)) return undefined;
-  return Math.max(0, dateMs - now);
+  return Math.max(0, dateMs - Date.now());
 }
 
 export type RetryOptions = {

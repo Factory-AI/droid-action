@@ -243,6 +243,68 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     }
   });
 
+  it("applies the 60s fallback for secondary rate limits without headers and honors the later exhausted-quota reset over a short Retry-After", async () => {
+    const now = 1_700_000_000_000;
+    const delays: number[] = [];
+    const nowSpy = spyOn(Date, "now").mockReturnValue(now);
+    const timeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: Parameters<typeof setTimeout>[0],
+      ms?: number,
+    ) => {
+      delays.push(ms ?? 0);
+      if (typeof handler === "function") handler();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout);
+    try {
+      const secondary = createStubOctokits([
+        {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "4999" },
+          body: { message: "You have exceeded a secondary rate limit." },
+        },
+        {
+          status: 429,
+          headers: { "x-ratelimit-remaining": "4999" },
+          body: { message: "You have exceeded a secondary rate limit." },
+        },
+        { body: PULL_REQUEST },
+      ]);
+      expect(
+        await fetchPullRequestAutoapproveSummary({
+          octokits: secondary.octokits,
+          ...TARGET,
+        }),
+      ).toMatchObject({ headSha: HEAD });
+      expect(secondary.requests).toHaveLength(3);
+      expect(delays).toEqual([60_000, 60_000]);
+
+      delays.length = 0;
+      const shortHintWithLaterReset = createStubOctokits([
+        {
+          status: 429,
+          headers: {
+            "retry-after": "3",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(now / 1000) + 30),
+          },
+          body: { message: "API rate limit exceeded" },
+        },
+        { body: PULL_REQUEST },
+      ]);
+      expect(
+        await fetchPullRequestAutoapproveSummary({
+          octokits: shortHintWithLaterReset.octokits,
+          ...TARGET,
+        }),
+      ).toMatchObject({ headSha: HEAD });
+      expect(shortHintWithLaterReset.requests).toHaveLength(2);
+      expect(delays).toEqual([30_000]);
+    } finally {
+      timeoutSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
   it("does not ask again for an answer that will not change, and labels the failure", async () => {
     const { octokits, requests } = createStubOctokits([
       { status: 404, body: { message: "Not Found" } },

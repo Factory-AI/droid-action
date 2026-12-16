@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AutoapproveError } from "../../core/autoapprove/types";
 import { parseRetryAfterMs, retryWithBackoff } from "../../utils/retry";
 import type { Octokits } from "../api/client";
+import { isRateLimitError } from "../operations/review-checks";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_RETRY_AFTER_MS = 60_000;
@@ -26,34 +27,34 @@ function responseHeaders(error: Error): Record<string, unknown> | undefined {
 function retryWaitHintMs(error: Error): number | undefined {
   const headers = responseHeaders(error);
   if (!headers) return undefined;
+  let retryAfterMs: number | undefined;
   const retryAfter = headers["retry-after"];
   if (typeof retryAfter === "string" || typeof retryAfter === "number") {
-    const ms = parseRetryAfterMs(retryAfter);
-    if (ms !== undefined) return ms;
+    retryAfterMs = parseRetryAfterMs(retryAfter);
   }
+  let resetMs: number | undefined;
   if (String(headers["x-ratelimit-remaining"] ?? "").trim() === "0") {
     const reset = headers["x-ratelimit-reset"];
     if (typeof reset === "string" || typeof reset === "number") {
       const text = String(reset).trim();
       if (/^\d+$/u.test(text)) {
-        return Math.max(0, Number(text) * 1000 - Date.now());
+        resetMs = Math.max(0, Number(text) * 1000 - Date.now());
       }
     }
   }
-  return undefined;
+  if (retryAfterMs !== undefined && resetMs !== undefined) {
+    return Math.max(retryAfterMs, resetMs);
+  }
+  return retryAfterMs ?? resetMs;
 }
 
-function isRateLimited403(error: Error): boolean {
-  const headers = responseHeaders(error);
-  if (!headers) return false;
-  const retryAfter = headers["retry-after"];
-  if (
-    (typeof retryAfter === "string" || typeof retryAfter === "number") &&
-    parseRetryAfterMs(retryAfter) !== undefined
-  ) {
-    return true;
-  }
-  return String(headers["x-ratelimit-remaining"] ?? "").trim() === "0";
+function isSecondaryRateLimitWithoutHint(error: Error): boolean {
+  if (!("status" in error)) return false;
+  const status = Number(error.status);
+  return (
+    (status === 403 || status === 429) &&
+    /secondary rate limit/i.test(error.message)
+  );
 }
 
 /**
@@ -92,13 +93,17 @@ export async function fetchPullRequestAutoapproveSummary({
           const retryable =
             status === 429 ||
             status >= 500 ||
-            (status === 403 && isRateLimited403(error));
+            (status === 403 && isRateLimitError(error));
           if (!retryable) return false;
           const waitMs = retryWaitHintMs(error);
           return waitMs === undefined || waitMs <= MAX_RETRY_AFTER_MS;
         },
         retryDelayMs: (error, defaultDelayMs) => {
-          const waitMs = retryWaitHintMs(error);
+          const waitMs =
+            retryWaitHintMs(error) ??
+            (isSecondaryRateLimitWithoutHint(error)
+              ? MAX_RETRY_AFTER_MS
+              : undefined);
           return waitMs === undefined
             ? defaultDelayMs
             : Math.min(Math.max(waitMs, defaultDelayMs), MAX_RETRY_AFTER_MS);

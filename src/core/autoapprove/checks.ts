@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readlinkSync, realpathSync } from "node:fs";
+import { existsSync, readlinkSync, realpathSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -43,6 +43,8 @@ type RerunCitedChecksOptions = {
 // A variable expanded into a path, such as `$HOME/x` or `${TMPDIR}/x`: the
 // directory it names is only known when the command runs.
 const EXPANDED_PATH = /\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\//u;
+
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
 
 function splitUnquotedLines(command: string): string[] {
   const lines: string[] = [];
@@ -103,6 +105,10 @@ function resolvePhysicalPath(base: string, raw: string): string {
   return current;
 }
 
+function hasGlobMeta(segment: string): boolean {
+  return /[*?[]/u.test(segment);
+}
+
 /**
  * Why a cited command is not run: it names a file outside the clean
  * workspace that the judge could have left behind, such as a scratch script
@@ -148,7 +154,19 @@ export function rejectCheckCommand(
       ? !isUnder(resolved, baseWorkspace)
       : resolved === ".." || resolved.startsWith("../");
 
-  const checkWord = (word: string, cwd: string): string | undefined => {
+  const checkWord = (
+    word: string,
+    cwd: string,
+    commandPosition = false,
+  ): string | undefined => {
+    if (
+      commandPosition &&
+      !word.includes("/") &&
+      !word.startsWith("~") &&
+      !ENV_ASSIGNMENT.test(word)
+    ) {
+      return undefined;
+    }
     for (const raw of word.split(/[\s"'`=()<>]+/u)) {
       if (!raw) continue;
       if (raw.startsWith("~")) return "home_path";
@@ -184,72 +202,188 @@ export function rejectCheckCommand(
     return undefined;
   };
 
+  const checkGlobPattern = (
+    pattern: string,
+    cwd: string,
+  ): string | undefined => {
+    const lexicalRejected = checkWord(pattern, cwd);
+    if (lexicalRejected) return lexicalRejected;
+    if (!physicalWorkspace) return undefined;
+
+    const isAbsolute = pattern.startsWith("/");
+    const segments = pattern.split("/").filter((s) => s.length > 0);
+    let firstGlob = segments.findIndex(hasGlobMeta);
+    if (firstGlob === -1) return undefined;
+    const prefix = segments.slice(0, firstGlob).join("/");
+    const globSegments = segments.slice(firstGlob);
+    if (globSegments.includes("..")) return "outside_path";
+    const scanDir = isAbsolute
+      ? resolvePhysicalPath("/", `/${prefix}`)
+      : prefix
+        ? resolvePhysicalPath(cwd, prefix)
+        : cwd;
+    if (!isUnder(scanDir, physicalWorkspace)) {
+      return isAbsolute && !roots.some((root) => isUnder(scanDir, root))
+        ? undefined
+        : "outside_path";
+    }
+    if (!existsSync(scanDir)) return undefined;
+
+    // Validate each glob prefix level so directory symlinks matched by an
+    // intermediate wildcard (e.g. `evidence/head/*/probe.sh`) are caught
+    // without following symlinks into cycles.
+    try {
+      for (let i = 0; i < globSegments.length; i += 1) {
+        const levelPattern = globSegments.slice(0, i + 1).join("/");
+        const glob = new Bun.Glob(levelPattern);
+        for (const match of glob.scanSync({
+          cwd: scanDir,
+          dot: true,
+          onlyFiles: false,
+          followSymlinks: false,
+        })) {
+          if (
+            !isUnder(resolvePhysicalPath(scanDir, match), physicalWorkspace)
+          ) {
+            return "outside_path";
+          }
+        }
+      }
+    } catch {
+      return "outside_path";
+    }
+    return undefined;
+  };
+
+  const parseCdTarget = (
+    words: string[],
+  ): { physical: boolean; target: string | undefined } | undefined => {
+    if (words[0] !== "cd") return undefined;
+    let physical = false;
+    let idx = 1;
+    while (idx < words.length) {
+      const arg = words[idx]!;
+      if (arg === "--") {
+        idx += 1;
+        break;
+      }
+      if (arg === "-P") {
+        physical = true;
+        idx += 1;
+        continue;
+      }
+      if (arg === "-L") {
+        physical = false;
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    if (idx === words.length) return { physical, target: undefined };
+    if (idx === words.length - 1) return { physical, target: words[idx] };
+    return undefined;
+  };
+
   for (const line of splitUnquotedLines(command)) {
-    const tokens = parseShell(line, {});
-    let cwd = baseWorkspace ?? ".";
+    let tokens: ReturnType<typeof parseShell>;
+    try {
+      tokens = parseShell(line, {});
+    } catch {
+      return "unsupported_syntax";
+    }
+    let logicalCwd = baseWorkspace ?? ".";
+    let physicalCwd = baseWorkspace ?? ".";
     let segment: Array<string | { op: string; pattern?: string }> = [];
-    let hasControlOp = false;
+
+    const resetCwd = () => {
+      logicalCwd = baseWorkspace ?? ".";
+      physicalCwd = baseWorkspace ?? ".";
+    };
 
     const flushSegment = (followedByAnd: boolean): string | undefined => {
-      for (const token of segment) {
-        const word =
-          typeof token === "string"
-            ? token
-            : token.op === "glob" && typeof token.pattern === "string"
-              ? token.pattern
-              : undefined;
-        if (!word) continue;
-        const rejected = checkWord(word, cwd);
-        if (rejected) return rejected;
-      }
-
-      // Only advance cwd across `&&` when the segment is a plain `cd <dir>`
-      // (no pipes, subshells, or redirections).
-      const words = segment.every((token) => typeof token === "string")
-        ? (segment as string[])
+      const words = segment.every(
+        (token): token is string => typeof token === "string",
+      )
+        ? segment
         : undefined;
-      if (
-        !hasControlOp &&
-        words &&
-        words[0] === "cd" &&
-        (words.length === 1 ||
-          words.length === 2 ||
-          (words.length === 3 && words[1] === "--"))
-      ) {
-        const rawTarget =
-          words.length === 1
-            ? undefined
-            : words[1] === "--"
-              ? words[2]
-              : words[1];
+      const cdSpec = words ? parseCdTarget(words) : undefined;
+      if (cdSpec) {
+        const rawTarget = cdSpec.target;
         if (!rawTarget) return "home_path";
+        if (rawTarget.startsWith("~")) return "home_path";
         if (rawTarget === "-") {
-          cwd = baseWorkspace ?? ".";
-        } else {
-          const nextCwd = rawTarget.startsWith("/")
+          resetCwd();
+        } else if (cdSpec.physical) {
+          const nextPhysical = rawTarget.startsWith("/")
             ? physicalWorkspace
               ? resolvePhysicalPath("/", rawTarget)
               : posix.normalize(rawTarget)
-            : resolveRelative(cwd, rawTarget);
-          if (escapesWorkspace(nextCwd)) return "outside_path";
-          cwd = followedByAnd ? nextCwd : (baseWorkspace ?? ".");
+            : resolveRelative(physicalCwd, rawTarget);
+          if (escapesWorkspace(nextPhysical)) return "outside_path";
+          if (followedByAnd) {
+            logicalCwd = nextPhysical;
+            physicalCwd = nextPhysical;
+          } else {
+            resetCwd();
+          }
+        } else {
+          // Bash's default logical `cd` normalizes `..` against logical `$PWD`
+          // before resolving symlinks on the target directory.
+          const nextLogical = rawTarget.startsWith("/")
+            ? posix.normalize(rawTarget)
+            : baseWorkspace
+              ? posix.resolve(logicalCwd, rawTarget)
+              : posix.normalize(posix.join(logicalCwd, rawTarget));
+          if (escapesWorkspace(nextLogical)) return "outside_path";
+          const nextPhysical = physicalWorkspace
+            ? resolvePhysicalPath("/", nextLogical)
+            : nextLogical;
+          if (escapesWorkspace(nextPhysical)) return "outside_path";
+          if (followedByAnd) {
+            logicalCwd = nextLogical;
+            physicalCwd = nextPhysical;
+          } else {
+            resetCwd();
+          }
         }
-      } else if (!followedByAnd) {
-        cwd = baseWorkspace ?? ".";
+        segment = [];
+        return undefined;
       }
 
+      let expectCommand = true;
+      for (const token of segment) {
+        if (typeof token !== "string") {
+          if (token.op === "glob" && typeof token.pattern === "string") {
+            const rejected = checkGlobPattern(token.pattern, physicalCwd);
+            if (rejected) return rejected;
+            expectCommand = false;
+          } else if (token.op === "|" || token.op === "(" || token.op === "&") {
+            expectCommand = true;
+          }
+          continue;
+        }
+        const isEnvAssignment = expectCommand && ENV_ASSIGNMENT.test(token);
+        const rejected = checkWord(
+          token,
+          physicalCwd,
+          expectCommand && !isEnvAssignment,
+        );
+        if (rejected) return rejected;
+        if (!isEnvAssignment) expectCommand = false;
+      }
+
+      if (!followedByAnd) resetCwd();
       segment = [];
-      hasControlOp = false;
       return undefined;
     };
 
     for (const token of tokens) {
-      if (typeof token === "object" && token !== null && "comment" in token) {
-        break;
-      }
       if (typeof token === "string") {
         segment.push(token);
         continue;
+      }
+      if (!("op" in token)) {
+        break;
       }
       if (token.op === "glob") {
         segment.push(token);
@@ -260,7 +394,6 @@ export function rejectCheckCommand(
         if (rejected) return rejected;
         continue;
       }
-      hasControlOp = true;
       segment.push(token);
     }
     const rejected = flushSegment(false);
@@ -443,16 +576,6 @@ export async function rerunCitedChecks(
         (value, root) => value.split(root).join(workspace),
         check.command,
       );
-      const rejected = rejectCheckCommand(
-        command,
-        env.HOME,
-        tmpdir(),
-        workspace,
-      );
-      if (rejected) {
-        runs.push({ index, outcome: "rejected", reason: rejected });
-        continue;
-      }
       if (deadline - Date.now() <= 0) {
         runs.push({ index, outcome: "skipped", reason: "time_budget" });
         continue;
@@ -464,6 +587,17 @@ export async function rerunCitedChecks(
         await git(["reset", "--quiet", "--hard", options.headSha], headTree);
         await git(["clean", "--quiet", "--force", "-d"], headTree);
         await stageEvidence();
+        dirty = false;
+      }
+      const rejected = rejectCheckCommand(
+        command,
+        env.HOME,
+        tmpdir(),
+        workspace,
+      );
+      if (rejected) {
+        runs.push({ index, outcome: "rejected", reason: rejected });
+        continue;
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {

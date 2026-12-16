@@ -336,6 +336,95 @@ describe("rerunCitedChecks", () => {
     }
   });
 
+  it("rejects glob-matched outside symlinks, isolates unsupported shell syntax, restages before physical checks, and respects logical cd and builtins", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "autoapprove-checks-edge-"));
+    const edgeRepoDir = await mkdtemp(join(tmpdir(), "autoapprove-edge-repo-"));
+    try {
+      await writeFile(join(scratch, "probe.sh"), "#!/bin/sh\nexit 0\n");
+      const edgeCheckout = await createOriginAndCheckout(edgeRepoDir);
+      await writeFile(join(edgeCheckout, "app.ts"), "export const x = 1;\n");
+      await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "probe.sh"));
+      await symlink("/usr/bin/test", join(edgeCheckout, "test"));
+      await mkdir(join(edgeCheckout, "nested"), { recursive: true });
+      await symlink("..", join(edgeCheckout, "nested", "link"));
+      const edgeHead = await commit(edgeCheckout, "add edge fixtures");
+
+      const runs = await rerunCitedChecks({
+        repoDir: edgeCheckout,
+        headSha: edgeHead,
+        evidence: incrementalEvidence(["app.ts"]),
+        checks: [
+          // Glob matching a tracked symlink to an outside script must be rejected.
+          {
+            command: "bash evidence/head/probe*.sh",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Unsupported shell-quote syntax rejects only this check, not later ones.
+          {
+            command: ": ${MISSING:-a b}",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Explicit ./test invokes the checkout symlink pointing outside -> rejected.
+          {
+            command: "cd evidence/head && ./test -f app.ts",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Failed check turns a tracked file into an outside symlink, then fails.
+          {
+            command:
+              "rm evidence/head/app.ts && ln -s /usr/bin/env evidence/head/app.ts && false",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Next check must validate against the restored head tree, not the dirty symlink,
+          // and must still allow the Bash `test` builtin despite the checkout's `test` symlink.
+          {
+            command: "cd evidence/head && test -f app.ts && false",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Logical Bash cd through an in-workspace symlink stays inside workspace.
+          {
+            command:
+              "cd evidence/head/nested/link && cd ../../.. && test -d head",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+        ],
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      });
+      expect(runs).toEqual([
+        { index: 0, outcome: "rejected", reason: "outside_path" },
+        { index: 1, outcome: "rejected", reason: "unsupported_syntax" },
+        { index: 2, outcome: "rejected", reason: "outside_path" },
+        {
+          index: 3,
+          outcome: "ran",
+          exitCode: 1,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 4,
+          outcome: "ran",
+          exitCode: 1,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 5,
+          outcome: "ran",
+          exitCode: 0,
+          durationMs: expect.any(Number),
+        },
+      ]);
+    } finally {
+      await rm(edgeRepoDir, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("leaves every check unrun when the head cannot be checked out", async () => {
     const runs = await rerunCitedChecks({
       repoDir: checkoutDir,

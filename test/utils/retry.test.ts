@@ -94,16 +94,20 @@ describe("retryWithBackoff", () => {
 
 describe("parseRetryAfterMs", () => {
   it("parses non-negative delay-seconds and HTTP-date values", () => {
-    const now = Date.parse("Tue, 14 Nov 2023 22:13:20 GMT");
-    expect(parseRetryAfterMs("30", now)).toBe(30_000);
-    expect(parseRetryAfterMs(0, now)).toBe(0);
-    expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:50 GMT", now)).toBe(
-      30_000,
+    const nowSpy = spyOn(Date, "now").mockReturnValue(
+      Date.parse("Tue, 14 Nov 2023 22:13:20 GMT"),
     );
-    expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:00 GMT", now)).toBe(0);
-    expect(parseRetryAfterMs("-5", now)).toBeUndefined();
-    expect(parseRetryAfterMs("   ", now)).toBeUndefined();
-    expect(parseRetryAfterMs("not-a-date", now)).toBeUndefined();
-    expect(parseRetryAfterMs(null, now)).toBeUndefined();
+    try {
+      expect(parseRetryAfterMs("30")).toBe(30_000);
+      expect(parseRetryAfterMs(0)).toBe(0);
+      expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:50 GMT")).toBe(30_000);
+      expect(parseRetryAfterMs("Tue, 14 Nov 2023 22:13:00 GMT")).toBe(0);
+      expect(parseRetryAfterMs("-5")).toBeUndefined();
+      expect(parseRetryAfterMs("   ")).toBeUndefined();
+      expect(parseRetryAfterMs("not-a-date")).toBeUndefined();
+      expect(parseRetryAfterMs(null)).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
