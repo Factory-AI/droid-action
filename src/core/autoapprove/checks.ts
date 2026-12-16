@@ -60,6 +60,7 @@ const SHELL_OPS = [
   "<<",
   "&&",
   "||",
+  "|&",
   ";",
   "|",
   "&",
@@ -805,9 +806,7 @@ export function rejectCheckCommand(
       return;
     }
     if (cmd === "shopt") {
-      if (
-        cmdTokens.some((token) => token.hasExpansion || token.hasUnquotedGlob)
-      ) {
+      if (cmdTokens.some((token) => token.hasUnquotedGlob)) {
         globUnsupported = true;
         return;
       }
@@ -996,12 +995,16 @@ export function rejectCheckCommand(
       let cmdTokens: ShellWordToken[] = [];
       let cmdAssignments: string[] = [];
       let cmdHereStrings: ShellWordToken[] = [];
-      const flushSimpleCmd = (): string | undefined => {
-        if (
+      let pipelineHasExpandedStdin = false;
+      const flushSimpleCmd = (pipesToNext: boolean): string | undefined => {
+        const hasStage =
           cmdTokens.length > 0 ||
           cmdAssignments.length > 0 ||
-          cmdHereStrings.length > 0
-        ) {
+          cmdHereStrings.length > 0;
+        if (hasStage) {
+          if (pipelineHasExpandedStdin && !isDataOnlyStdinCommand(cmdTokens)) {
+            return "expanded_path";
+          }
           if (cmdHereStrings.length > 0 && !isDataOnlyStdinCommand(cmdTokens)) {
             for (const body of cmdHereStrings) {
               const rejected = checkWord(body.value, physicalCwd, false);
@@ -1010,16 +1013,23 @@ export function rejectCheckCommand(
             }
             return "unsupported_syntax";
           }
-          if (
-            cmdTokens.some((token) => token.hasExpansion) &&
-            !hasOnlyAllowedExpansions(cmdTokens)
-          ) {
+          const stageHasExpansion = cmdTokens.some(
+            (token) => token.hasExpansion,
+          );
+          if (stageHasExpansion && !hasOnlyAllowedExpansions(cmdTokens)) {
             return "expanded_path";
           }
           updateGlobOptions(cmdTokens, cmdAssignments);
+          pipelineHasExpandedStdin =
+            pipesToNext &&
+            (pipelineHasExpandedStdin ||
+              stageHasExpansion ||
+              cmdHereStrings.length > 0);
           cmdTokens = [];
           cmdAssignments = [];
           cmdHereStrings = [];
+        } else if (!pipesToNext) {
+          pipelineHasExpandedStdin = false;
         }
         return undefined;
       };
@@ -1027,13 +1037,15 @@ export function rejectCheckCommand(
         if (token.kind === "op") {
           if (REDIR_OPS.has(token.op) || token.op === "<<<") {
             redirOp = token.op;
-          } else if (
-            token.op === "|" ||
-            token.op === "(" ||
-            token.op === ")" ||
-            token.op === "&"
-          ) {
-            const rejected = flushSimpleCmd();
+          } else if (token.op === "|" || token.op === "|&") {
+            const rejected = flushSimpleCmd(true);
+            if (rejected) return rejected;
+            redirOp = undefined;
+          } else if (token.op === "(" || token.op === ")" || token.op === "&") {
+            if (token.op === "(" && pipelineHasExpandedStdin) {
+              return "expanded_path";
+            }
+            const rejected = flushSimpleCmd(false);
             if (rejected) return rejected;
             redirOp = undefined;
           } else {
@@ -1084,7 +1096,7 @@ export function rejectCheckCommand(
         if (rejected) return rejected;
         cmdTokens.push(token);
       }
-      const simpleCmdRejected = flushSimpleCmd();
+      const simpleCmdRejected = flushSimpleCmd(false);
       if (simpleCmdRejected) return simpleCmdRejected;
 
       if (!followedByAnd) resetCwd();
