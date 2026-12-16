@@ -334,7 +334,11 @@ export function rejectCheckCommand(
       if (shellSetOption || mode !== "set") return;
       for (const opt of args.slice(idx)) {
         if (opt === "dotglob") globDotEnabled = true;
-        else if (opt === "nocaseglob" || opt === "extglob") {
+        else if (
+          opt === "nocaseglob" ||
+          opt === "extglob" ||
+          opt === "nullglob"
+        ) {
           globUnsupported = true;
         }
       }
@@ -494,7 +498,6 @@ export function rejectCheckCommand(
         return undefined;
       }
 
-      let expectCommand = true;
       let redirOp: string | undefined;
       let cmdWords: string[] = [];
       let cmdAssignments: string[] = [];
@@ -514,10 +517,14 @@ export function rejectCheckCommand(
             if (rejected) return rejected;
             if (redirOp) {
               redirOp = undefined;
+            } else if (
+              cmdWords.length === 0 &&
+              ENV_ASSIGNMENT.test(token.pattern)
+            ) {
+              cmdAssignments.push(token.pattern);
             } else {
               cmdWords.push(token.pattern);
               cmdHasGlobArg = true;
-              expectCommand = false;
             }
           } else if (REDIR_OPS.has(token.op)) {
             redirOp = token.op;
@@ -529,7 +536,6 @@ export function rejectCheckCommand(
           ) {
             flushSimpleCmd();
             redirOp = undefined;
-            expectCommand = true;
           } else {
             redirOp = undefined;
           }
@@ -546,18 +552,18 @@ export function rejectCheckCommand(
           }
           continue;
         }
-        const isEnvAssignment = expectCommand && ENV_ASSIGNMENT.test(token);
+        const atCommandPosition = cmdWords.length === 0;
+        const isEnvAssignment = atCommandPosition && ENV_ASSIGNMENT.test(token);
         const rejected = checkWord(
           token,
           physicalCwd,
-          expectCommand && !isEnvAssignment,
+          atCommandPosition && !isEnvAssignment,
         );
         if (rejected) return rejected;
         if (isEnvAssignment) {
           cmdAssignments.push(token);
         } else {
           cmdWords.push(token);
-          expectCommand = false;
         }
       }
       flushSimpleCmd();

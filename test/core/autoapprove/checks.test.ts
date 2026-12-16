@@ -507,6 +507,19 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["visible.sh"],
           },
+          // Wildcard prefix assignments do not mask shopt, and nullglob fails closed.
+          {
+            command:
+              "FLAG=* shopt -s dotglob && bash evidence/head/*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          {
+            command:
+              "shopt -s nullglob && /nonexistent-* shopt -s dotglob && bash evidence/head/*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
           // Leading and trailing adjacent fd prefixes work even with a symlink named "2",
           // while shopt -u dotglob and option names in comments do not over-reject.
           {
@@ -557,26 +570,28 @@ describe("rerunCitedChecks", () => {
         { index: 9, outcome: "rejected", reason: "outside_path" },
         { index: 10, outcome: "rejected", reason: "outside_path" },
         { index: 11, outcome: "rejected", reason: "outside_path" },
+        { index: 12, outcome: "rejected", reason: "outside_path" },
+        { index: 13, outcome: "rejected", reason: "unsupported_syntax" },
         {
-          index: 12,
+          index: 14,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 13,
+          index: 15,
           outcome: "ran",
           exitCode: 5,
           durationMs: expect.any(Number),
         },
         {
-          index: 14,
+          index: 16,
           outcome: "ran",
           exitCode: 6,
           durationMs: expect.any(Number),
         },
         {
-          index: 15,
+          index: 17,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
