@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,19 @@ describe("rejectCheckCommand", () => {
       "outside_path",
     );
     expect(check("node evidence/head/../checks/probe.sh")).toBeUndefined();
+    expect(
+      check("cd evidence/head && bash ../checks/probe.sh"),
+    ).toBeUndefined();
+    expect(check("cd evidence/head && bash ../../../probe.sh")).toBe(
+      "outside_path",
+    );
+    expect(check("cd evidence/head && cd ../.. && bash ../probe.sh")).toBe(
+      "outside_path",
+    );
+    expect(check("cd nonexistent/a/b; bash ../../probe.sh")).toBe(
+      "outside_path",
+    );
+    expect(check("cd evidence/head || bash ../probe.sh")).toBe("outside_path");
     expect(rejectCheckCommand("node ../probe.js", "/home/runner", "/tmp")).toBe(
       "outside_path",
     );
@@ -120,7 +133,6 @@ describe("rerunCitedChecks", () => {
     checks: { command: string; exitCode: number; covers: string[] }[],
     overrides: {
       checkTimeoutMs?: number;
-      totalTimeoutMs?: number;
       env?: NodeJS.ProcessEnv;
     } = {},
   ) =>
@@ -241,20 +253,32 @@ describe("rerunCitedChecks", () => {
   });
 
   it("skips a later check when restaging exhausts the remaining total budget", async () => {
-    const runs = await run(
-      [
-        { command: "sleep 0.05; exit 1", exitCode: 0, covers: ["app.ts"] },
-        { command: "true", exitCode: 0, covers: ["app.ts"] },
-      ],
-      { checkTimeoutMs: 500, totalTimeoutMs: 40 },
-    );
-    expect(runs).toHaveLength(2);
-    expect(runs[0]?.outcome).toBe("timed_out");
-    expect(runs[1]).toEqual({
-      index: 1,
-      outcome: "skipped",
-      reason: "time_budget",
+    const start = 1_000_000;
+    const realNow = Date.now;
+    let calls = 0;
+    // Call 1 sets deadline (+10m). Calls 2-5 run check 0 (pre-stage, post-stage,
+    // start, end). Call 6 passes check 1's pre-restaging guard; call 7 fires
+    // after restaging and finds the budget exhausted.
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => {
+      calls += 1;
+      return calls >= 7 ? start + 10 * 60 * 1000 + 1 : start;
     });
+    try {
+      const runs = await run(
+        [
+          { command: "exit 1", exitCode: 0, covers: ["app.ts"] },
+          { command: "true", exitCode: 0, covers: ["app.ts"] },
+        ],
+        { checkTimeoutMs: 500 },
+      );
+      expect(runs).toEqual([
+        { index: 0, outcome: "ran", exitCode: 1, durationMs: 0 },
+        { index: 1, outcome: "skipped", reason: "time_budget" },
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+      Date.now = realNow;
+    }
   });
 
   it("leaves every check unrun when the head cannot be checked out", async () => {

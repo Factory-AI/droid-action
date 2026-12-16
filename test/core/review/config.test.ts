@@ -204,6 +204,19 @@ describe("trusted base review configuration", () => {
       hasRules: true,
     });
 
+    const referencedByReview = parseReviewConfigFile(
+      [
+        "rules:",
+        "  - include_paths: &shared ['docs/**']",
+        ...repeatedRules,
+        "review_ignore_paths: *shared",
+      ].join("\n"),
+    );
+    expect(referencedByReview).toEqual({
+      config: { review_ignore_paths: ["docs/**"] },
+      hasRules: true,
+    });
+
     const tooManyAliases = [
       "review_ignore_paths:",
       "  - &p 'docs/**'",

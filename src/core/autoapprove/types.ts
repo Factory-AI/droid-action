@@ -135,9 +135,6 @@ export type AutoapproveVerdictField = NonNullable<
 
 const AutoapprovePullRequestSchema = z.object({
   title: z.string(),
-  additions: z.number().int().nonnegative().optional(),
-  deletions: z.number().int().nonnegative().optional(),
-  changedFiles: z.number().int().nonnegative().optional(),
 });
 
 const AutoapprovePriorDeclineSchema = z.object({

@@ -92,9 +92,6 @@ export function planFor(
     baseSha: "b".repeat(40),
     pullRequest: {
       title: "Rotate sessions safely",
-      additions: 2,
-      deletions: 1,
-      changedFiles: 1,
     },
     priorDeclines: [],
     judge,

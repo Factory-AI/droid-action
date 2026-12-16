@@ -36,7 +36,6 @@ type RerunCitedChecksOptions = {
   checks: NonNullable<AutoapproveVerdict["checks"]>;
   env?: NodeJS.ProcessEnv;
   checkTimeoutMs?: number;
-  totalTimeoutMs?: number;
 };
 
 // A variable expanded into a path, such as `$HOME/x` or `${TMPDIR}/x`: the
@@ -64,30 +63,74 @@ export function rejectCheckCommand(
     workspaceDir === undefined
       ? undefined
       : posix.normalize(workspaceDir).replace(/\/+$/u, "");
+  const isUnder = (path: string, root: string) =>
+    path === root || path.startsWith(`${root}/`);
   if (EXPANDED_PATH.test(command)) return "expanded_path";
-  for (const raw of command.split(/[\s"'`=;&|()<>]+/u)) {
-    if (!raw) continue;
-    if (raw.startsWith("~")) return "home_path";
-    if (raw.startsWith("/")) {
-      // `/tmp/ws/../x` is `/tmp/x`.
-      const token = posix.normalize(raw);
-      const under = (root: string) =>
-        token === root || token.startsWith(`${root}/`);
-      if (workspace && under(workspace)) continue;
-      if (roots.some(under)) {
-        return "outside_path";
+
+  const resolveRelative = (base: string, raw: string) =>
+    workspace
+      ? posix.resolve(base, raw)
+      : posix.normalize(posix.join(base, raw));
+  const escapesWorkspace = (resolved: string) =>
+    workspace
+      ? !isUnder(resolved, workspace)
+      : resolved === ".." || resolved.startsWith("../");
+
+  // Split into `&&` chains separated by `;`, `||`, or newlines. Only `&&`
+  // guarantees a preceding `cd <dir>` succeeded; across `;`, `||`, or `\n`,
+  // a failing `cd` leaves the shell in its prior directory, so reset cwd to
+  // the workspace root before checking relative `..` traversals.
+  for (const group of command.split(/(?:\|\||[;\n])/u)) {
+    let cwd = workspace ?? ".";
+    for (const chain of group.split("&&")) {
+      const trimmedChain = chain.trim();
+      const isPipeline = trimmedChain.includes("|");
+      for (const part of chain.split("|")) {
+        for (const raw of part.split(/[\s"'`=()<>]+/u)) {
+          if (!raw) continue;
+          if (raw.startsWith("~")) return "home_path";
+          if (raw.startsWith("/")) {
+            // `/tmp/ws/../x` is `/tmp/x`.
+            const token = posix.normalize(raw);
+            if (workspace && isUnder(token, workspace)) continue;
+            if (roots.some((root) => isUnder(token, root))) {
+              return "outside_path";
+            }
+            continue;
+          }
+          const normalized = posix.normalize(raw);
+          if (normalized === ".." || normalized.startsWith("../")) {
+            const resolved = resolveRelative(cwd, raw);
+            if (escapesWorkspace(resolved)) return "outside_path";
+          }
+        }
       }
-      continue;
-    }
-    // Relative parent traversal such as `../probe.js` or `a/../../probe.js`
-    // escapes the clean workspace into sibling directories (often tmpdir).
-    const normalized = posix.normalize(raw);
-    if (normalized === ".." || normalized.startsWith("../")) {
-      if (!workspace) return "outside_path";
-      const resolved = posix.resolve(workspace, raw);
-      const under = (root: string) =>
-        resolved === root || resolved.startsWith(`${root}/`);
-      if (!under(workspace)) return "outside_path";
+      // Track simple `cd <dir>` steps (outside subshells/pipelines) so valid
+      // commands like `cd evidence/head && bash ../checks/probe.sh` resolve
+      // relative to the directory they entered without permitting escapes.
+      if (
+        isPipeline ||
+        trimmedChain.startsWith("(") ||
+        trimmedChain.includes(")")
+      ) {
+        continue;
+      }
+      const cdMatch =
+        /^cd(?:\s+--)?(?:\s+([^\s"'`=()<>]+|"(?:[^"\\]|\\.)*"|'[^']*'))?$/u.exec(
+          trimmedChain,
+        );
+      if (!cdMatch) continue;
+      const rawTarget = cdMatch[1]?.replace(/^["']|["']$/gu, "");
+      if (!rawTarget) return "home_path";
+      if (rawTarget === "-") {
+        cwd = workspace ?? ".";
+        continue;
+      }
+      const nextCwd = rawTarget.startsWith("/")
+        ? posix.normalize(rawTarget)
+        : resolveRelative(cwd, rawTarget);
+      if (escapesWorkspace(nextCwd)) return "outside_path";
+      cwd = nextCwd;
     }
   }
   return undefined;
@@ -203,8 +246,7 @@ export async function rerunCitedChecks(
 ): Promise<AutoapproveCheckRun[]> {
   const env = options.env ?? process.env;
   const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
-  const deadline =
-    Date.now() + (options.totalTimeoutMs ?? ALL_CHECKS_TIMEOUT_MS);
+  const deadline = Date.now() + ALL_CHECKS_TIMEOUT_MS;
   const changed = new Set(
     options.evidence.incremental?.focus.paths.map(({ path }) => path) ?? [],
   );

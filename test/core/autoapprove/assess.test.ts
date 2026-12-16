@@ -154,16 +154,11 @@ describe("assessPullRequest", () => {
     const seen: { inventory?: unknown; skill?: string } = {};
 
     const { result } = await assessPullRequest({
-      // Counts GitHub gave for another comparison, as it does once a pull
-      // request is pointed at a different base branch.
       plan: planFor({
         baseSha,
         headSha,
         pullRequest: {
           title: "Rotate sessions safely",
-          additions: 900,
-          deletions: 400,
-          changedFiles: 40,
         },
       }),
       repoDir: checkoutDir,

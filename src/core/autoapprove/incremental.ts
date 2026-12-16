@@ -125,13 +125,11 @@ export function changedOwnPaths(
   upstreamPaths: ReadonlySet<string> = new Set(),
 ): Array<{
   path: string;
-  previousPath?: string;
   previousPaths?: string[];
   change: AutoapproveFocusPath["change"];
 }> {
   const changed: Array<{
     path: string;
-    previousPath?: string;
     previousPaths?: string[];
     change: AutoapproveFocusPath["change"];
   }> = [];
@@ -144,12 +142,7 @@ export function changedOwnPaths(
         ),
       ),
     ];
-    const sourceFields =
-      sources.length === 0
-        ? {}
-        : sources.length === 1
-          ? { previousPath: sources[0] }
-          : { previousPath: sources[0], previousPaths: sources };
+    const sourceFields = sources.length > 0 ? { previousPaths: sources } : {};
     const baseChanged =
       upstreamPaths.has(path) ||
       sources.some((source) => upstreamPaths.has(source));
@@ -173,7 +166,7 @@ export function changedOwnPaths(
     // An undone rename restores its source, which the inter-diff must show.
     changed.push({
       path,
-      ...(file.previousPath ? { previousPath: file.previousPath } : {}),
+      ...(file.previousPath ? { previousPaths: [file.previousPath] } : {}),
       change: "removed_from_pr",
     });
   }
@@ -251,7 +244,7 @@ export function importsModule(
     // A directory and its index name one module, the root's included: a
     // root `index.ts` has stem `index`, and `./index` or `.` import it.
     const directory = (path: string) =>
-      path.replace(/(?:^|\/)index$/, "") || ".";
+      path.replace(/\/+$/, "").replace(/(?:^|\/)index$/, "") || ".";
     const resolved = posix.normalize(
       posix.join(posix.dirname(importer), withoutExtension),
     );
@@ -294,8 +287,6 @@ export function buildFocus(input: {
       change: entry.change,
       upstreamTouched:
         input.upstreamPaths.has(entry.path) ||
-        (entry.previousPath !== undefined &&
-          input.upstreamPaths.has(entry.previousPath)) ||
         (entry.previousPaths?.some((source) =>
           input.upstreamPaths.has(source),
         ) ??

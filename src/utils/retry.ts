@@ -13,6 +13,8 @@ export type RetryOptions = {
    * attempts. Defaults to retrying every error.
    */
   shouldRetry?: (error: Error) => boolean;
+  /** Optional override for the sleep before the next attempt (e.g. Retry-After). */
+  retryDelayMs?: (error: Error, defaultDelayMs: number) => number;
 };
 
 export async function retryWithBackoff<T>(
@@ -26,6 +28,7 @@ export async function retryWithBackoff<T>(
     backoffFactor = 2,
     quiet = false,
     shouldRetry,
+    retryDelayMs,
   } = options;
 
   let delayMs = initialDelayMs;
@@ -49,8 +52,11 @@ export async function retryWithBackoff<T>(
       }
 
       if (attempt < maxAttempts) {
-        if (!quiet) console.log(`Retrying in ${delayMs / 1000} seconds...`);
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const waitMs = retryDelayMs
+          ? retryDelayMs(lastError, delayMs)
+          : delayMs;
+        if (!quiet) console.log(`Retrying in ${waitMs / 1000} seconds...`);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
         delayMs = Math.min(delayMs * backoffFactor, maxDelayMs);
       }
     }

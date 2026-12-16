@@ -262,6 +262,22 @@ export function buildUnifiedDiffIndex(
       current.newPath = normalizePatchPath(raw.slice(4));
       continue;
     }
+    if (!current.state.inHunk && raw.startsWith("rename from ")) {
+      current.oldPath = decodePatchPath(raw.slice("rename from ".length));
+      continue;
+    }
+    if (!current.state.inHunk && raw.startsWith("rename to ")) {
+      current.newPath = decodePatchPath(raw.slice("rename to ".length));
+      continue;
+    }
+    if (!current.state.inHunk && raw.startsWith("copy from ")) {
+      current.oldPath = decodePatchPath(raw.slice("copy from ".length));
+      continue;
+    }
+    if (!current.state.inHunk && raw.startsWith("copy to ")) {
+      current.newPath = decodePatchPath(raw.slice("copy to ".length));
+      continue;
+    }
 
     indexDiffLine(current.state, raw);
   }

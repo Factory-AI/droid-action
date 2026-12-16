@@ -611,7 +611,7 @@ describe("autoapprove inside the full action", () => {
 
   it("tells Factory how the review ended, or that there was none", () => {
     expect(begin.env?.AUTOAPPROVE_REVIEW_OUTCOME).toBe(
-      "${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}",
+      "${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true' || steps.prepare.outputs.command_mode != '' || (steps.prepare.outputs.run_code_review != 'true' && steps.prepare.outputs.run_security_review != 'true')) && github.action_status == 'success' && 'skipped' || github.action_status }}",
     );
   });
 

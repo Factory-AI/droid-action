@@ -4,7 +4,11 @@ import { Octokit } from "@octokit/rest";
 import type { Octokits } from "../../../src/github/api/client";
 import { fetchPullRequestAutoapproveSummary } from "../../../src/github/data/autoapprove";
 
-type StubResponse = { status?: number; body: unknown };
+type StubResponse = {
+  status?: number;
+  body: unknown;
+  headers?: Record<string, string>;
+};
 
 /**
  * Builds an Octokits whose REST client talks to a stubbed fetch, so the real
@@ -21,7 +25,10 @@ function createStubOctokits(responses: StubResponse[]) {
     });
     return new Response(JSON.stringify(response.body), {
       status: response.status ?? 200,
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...response.headers,
+      },
     });
   };
   const octokits: Octokits = {
@@ -87,7 +94,11 @@ describe("fetchPullRequestAutoapproveSummary", () => {
 
   it("asks again when GitHub answers with a server error or 429 rate limit", async () => {
     const { octokits, requests } = createStubOctokits([
-      { status: 429, body: { message: "Too Many Requests" } },
+      {
+        status: 429,
+        headers: { "retry-after": "1" },
+        body: { message: "Too Many Requests" },
+      },
       { status: 502, body: { message: "Bad Gateway" } },
       { body: PULL_REQUEST },
     ]);
@@ -97,6 +108,25 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     ).toMatchObject({ headSha: HEAD });
     expect(requests).toHaveLength(3);
   }, 15000);
+
+  it("does not retry a 429 whose Retry-After exceeds the retry wait budget", async () => {
+    const { octokits, requests } = createStubOctokits([
+      {
+        status: 429,
+        headers: { "retry-after": "120" },
+        body: { message: "Secondary rate limit" },
+      },
+      { body: PULL_REQUEST },
+    ]);
+
+    await expect(
+      fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
+    ).rejects.toMatchObject({
+      reason: "pr_metadata_unavailable",
+      message: "GitHub did not return acme/app#12: Secondary rate limit",
+    });
+    expect(requests).toHaveLength(1);
+  });
 
   it("does not ask again for an answer that will not change, and labels the failure", async () => {
     const { octokits, requests } = createStubOctokits([

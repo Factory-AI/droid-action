@@ -131,11 +131,7 @@ export async function writeIncrementalEvidence(input: {
   }
   const pathspecs = [
     ...new Set(
-      changed.flatMap((entry) => [
-        entry.path,
-        ...(entry.previousPaths ??
-          (entry.previousPath ? [entry.previousPath] : [])),
-      ]),
+      changed.flatMap((entry) => [entry.path, ...(entry.previousPaths ?? [])]),
     ),
   ].map((path) => `:(literal)${path}`);
   if (pathspecs.length === 0) {

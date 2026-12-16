@@ -97,4 +97,25 @@ diff --git "a/docs/\\303\\251.txt" "b/docs/\\303\\251.txt"
       newPath: "pkg b/icon.png",
     });
   });
+
+  it("uses rename headers so ambiguous whitespace in diff --git does not overwrite another file's anchors", () => {
+    const patch = [
+      "diff --git a/x b/y b/x b/y",
+      "index 1111111..2222222 100644",
+      "--- a/x b/y",
+      "+++ b/x b/y",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "diff --git a/x b/y b/x b/y",
+      "similarity index 100%",
+      "rename from x b/y b/x",
+      "rename to y",
+      "",
+    ].join("\n");
+    const index = buildUnifiedDiffIndex(patch);
+    expect(index.get("x b/y")?.newLines.get(1)).toBe("added");
+    expect(index.has("y")).toBe(true);
+    expect(index.has("x b/y b/x")).toBe(true);
+  });
 });

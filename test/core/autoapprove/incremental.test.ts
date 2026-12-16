@@ -72,7 +72,7 @@ describe("parseDiffFootprints", () => {
       "",
     ].join("\n");
     expect(changedOwnPaths(new Map(), parseDiffFootprints(renamed))).toEqual([
-      { path: "a/new.ts", previousPath: "a/old.ts", change: "added_to_pr" },
+      { path: "a/new.ts", previousPaths: ["a/old.ts"], change: "added_to_pr" },
     ]);
   });
 
@@ -85,7 +85,7 @@ describe("parseDiffFootprints", () => {
       "",
     ].join("\n");
     expect(changedOwnPaths(parseDiffFootprints(renamed), new Map())).toEqual([
-      { path: "new.ts", previousPath: "old.ts", change: "removed_from_pr" },
+      { path: "new.ts", previousPaths: ["old.ts"], change: "removed_from_pr" },
     ]);
   });
 
@@ -136,7 +136,6 @@ describe("parseDiffFootprints", () => {
     ).toEqual([
       {
         path: "new.ts",
-        previousPath: "alt.ts",
         previousPaths: ["alt.ts", "old.ts"],
         change: "changed",
       },
@@ -183,7 +182,7 @@ describe("parseDiffFootprints", () => {
       ),
     ).toEqual([
       { path: "logo.png", change: "changed" },
-      { path: "new.ts", previousPath: "old.ts", change: "added_to_pr" },
+      { path: "new.ts", previousPaths: ["old.ts"], change: "added_to_pr" },
       { path: "src/a.ts", change: "removed_from_pr" },
     ]);
   });
@@ -214,6 +213,9 @@ describe("importsModule", () => {
     if (!root) throw new Error("no stem");
     expect(importsModule("main.ts", "./index", root)).toBe(true);
     expect(importsModule("main.ts", ".", root)).toBe(true);
+    expect(importsModule("main.ts", "./", root)).toBe(true);
+    expect(importsModule("src/main.ts", "../", root)).toBe(true);
+    expect(importsModule("src/sub/main.ts", "../", "src")).toBe(true);
     expect(importsModule("src/main.ts", "./index", root)).toBe(false);
   });
 });

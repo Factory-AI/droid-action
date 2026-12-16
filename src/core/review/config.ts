@@ -1,4 +1,11 @@
-import { isMap, parseDocument } from "yaml";
+import {
+  isMap,
+  isNode,
+  parseDocument,
+  visit,
+  YAMLSeq,
+  type ParsedNode,
+} from "yaml";
 import { z } from "zod";
 import { normalizeReviewDepth } from "../../utils/review-depth";
 import type { ReviewPlatform } from "../../utils/review-session-tag";
@@ -180,6 +187,80 @@ function invalidConfig(error: z.ZodError): ReviewConfigError {
  * Factory reads. The caller supplies content fetched from the base commit,
  * never the checkout.
  */
+function pruneRulesSubtree(
+  document: ReturnType<typeof parseDocument>,
+): boolean {
+  if (!isMap(document.contents)) return false;
+  const rulesIndex = document.contents.items.findIndex(
+    (pair) => isNode(pair.key) && pair.key.toJSON() === RULES_KEY,
+  );
+  if (rulesIndex === -1) return false;
+  const rulesPair = document.contents.items[rulesIndex]!;
+
+  // Collect anchors referenced by review settings outside `rules`, then expand
+  // transitively through any anchored subtrees declared inside `rules`.
+  const needed = new Set<string>();
+  for (const [index, pair] of document.contents.items.entries()) {
+    if (index === rulesIndex || !isNode(pair.value)) continue;
+    visit(pair.value, {
+      Alias(_, node) {
+        needed.add(node.source);
+      },
+    });
+  }
+  if (needed.size === 0 || !isNode(rulesPair.value)) {
+    document.delete(RULES_KEY);
+    return true;
+  }
+
+  const anchors = new Map<string, ParsedNode>();
+  const anchorOrder: string[] = [];
+  visit(rulesPair.value, {
+    Node(_, node) {
+      if ("anchor" in node && typeof node.anchor === "string" && node.anchor) {
+        if (!anchors.has(node.anchor)) anchorOrder.push(node.anchor);
+        anchors.set(node.anchor, node as ParsedNode);
+      }
+    },
+  });
+  const queue = [...needed];
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    const target = anchors.get(name);
+    if (!target) continue;
+    visit(target, {
+      Alias(_, node) {
+        if (!needed.has(node.source)) {
+          needed.add(node.source);
+          queue.push(node.source);
+        }
+      },
+    });
+  }
+  const nestedInKept = new Set<ParsedNode>();
+  for (const name of anchorOrder) {
+    if (!needed.has(name)) continue;
+    const target = anchors.get(name)!;
+    visit(target, {
+      Node(_, node) {
+        if (node !== target) nestedInKept.add(node as ParsedNode);
+      },
+    });
+  }
+  const kept = anchorOrder
+    .filter((name) => needed.has(name))
+    .map((name) => anchors.get(name)!)
+    .filter((node) => !nestedInKept.has(node));
+  if (kept.length === 0) {
+    document.delete(RULES_KEY);
+  } else {
+    const seq = new YAMLSeq();
+    seq.items = kept;
+    rulesPair.value = seq;
+  }
+  return true;
+}
+
 export function parseReviewConfigFile(raw: string): {
   config: Record<string, unknown>;
   hasRules: boolean;
@@ -190,10 +271,9 @@ export function parseReviewConfigFile(raw: string): {
     const document = parseDocument(raw, { uniqueKeys: true });
     if (document.errors.length)
       throw new ReviewConfigError("configuration is not valid YAML");
-    // Drop the Factory-owned `rules` subtree before alias-limited JS
-    // conversion so valid rulesets reusing anchors never break review config.
-    const hasRules = isMap(document.contents) && document.has(RULES_KEY);
-    if (hasRules) document.delete(RULES_KEY);
+    // Prune the Factory-owned `rules` subtree before alias-limited JS
+    // conversion while keeping any anchors referenced by review settings.
+    const hasRules = pruneRulesSubtree(document);
     const value: unknown = document.toJS({ maxAliasCount: 20 });
     const config = normalizeFileConfig(value ?? {});
     const parsed = configSchema.partial().safeParse(config);
