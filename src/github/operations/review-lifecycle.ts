@@ -106,6 +106,7 @@ export type ReviewLifecycleRun = {
   steps: NonNullable<CheckRunInput["steps"]>;
   renderInput?: ReviewRenderInput;
   completed?: boolean;
+  stepSummaryWritten?: boolean;
   superseded?: boolean;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
@@ -219,6 +220,7 @@ export async function loadBoundReviewLifecycle(
     reaction: undefined,
     state: { head: "", findings: [] },
     completed: false,
+    stepSummaryWritten: Boolean(cached?.stepSummaryWritten),
     base: process.env.REVIEW_BASE_SHA,
     startedAt: process.env.REVIEW_STARTED_AT || new Date().toISOString(),
     incrementalBaseSha: process.env.REVIEW_INCREMENTAL_BASE_SHA || undefined,
@@ -1304,10 +1306,14 @@ export async function finishReviewLifecycle(options: {
         "Droid could not render a failed review summary; the summary comment was left unchanged.",
       );
   }
-  // Written before the comment, which links to it only when it lists every
-  // finding without an inline comment.
+  // Written before the comment when the comment links to it; otherwise
+  // deferred until after summary ownership revalidation so a late takeover
+  // renders the skipped summary instead of stale review output.
   let stepListed = false;
-  if (process.env.GITHUB_STEP_SUMMARY) {
+  let stepSummaryAttempted = false;
+  const writeStepSummary = async (): Promise<void> => {
+    stepSummaryAttempted = true;
+    if (!process.env.GITHUB_STEP_SUMMARY || run.stepSummaryWritten) return;
     let complete: string | undefined;
     if (stepInput.state === "failed")
       try {
@@ -1319,6 +1325,7 @@ export async function finishReviewLifecycle(options: {
         `${redactCredentials(complete ?? renderStepSummary(input))}\n`,
       );
       stepListed = true;
+      run.stepSummaryWritten = true;
     } catch {
       core.warning("Droid could not write the job step summary.");
     }
@@ -1341,13 +1348,15 @@ export async function finishReviewLifecycle(options: {
           );
         }
     }
-  }
+  };
+  if (input.jobSummaryUrl) await writeStepSummary();
   let terminalWriteAttempted = false;
   // Summary-only findings count as listed only once a write carrying them
   // succeeds, the job step summary included; a newer run that took over the
   // summary owns them instead.
   let listed = false;
-  if (body !== undefined)
+  const commentBody = body;
+  if (commentBody !== undefined)
     listed = !!(await optionalGitHubOperation(async () => {
       if (
         !(await ownsReviewSummary(options.octokit, run, terminalWriteAttempted))
@@ -1358,11 +1367,22 @@ export async function finishReviewLifecycle(options: {
         owner: run.owner,
         repo: run.repo,
         comment_id: run.commentId,
-        body,
+        body: commentBody,
       });
     }, warn));
   if (summarized && !run.superseded && config.review_summary === "description")
     listed = await publishDescriptionSummary(options.octokit, run, input);
+  if (run.superseded && input.state !== "skipped") {
+    run.state = run.previousState || { head: "", findings: [] };
+    input = {
+      ...input,
+      state: "skipped",
+      skipReason: "Superseded by a newer review or PR head.",
+      reviewState: run.state,
+    };
+    stepInput = input;
+  }
+  if (!stepSummaryAttempted) await writeStepSummary();
   const last = run.steps.at(-1);
   if (last?.status === "running") {
     last.status = failed ? "failed" : "completed";
@@ -1424,6 +1444,7 @@ export async function finishReviewLifecycle(options: {
   }
   if (
     config.review_summary === "off" &&
+    !run.superseded &&
     input.findings?.some((finding) => finding.outside_diff)
   )
     try {

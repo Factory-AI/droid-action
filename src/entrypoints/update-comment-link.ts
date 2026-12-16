@@ -58,23 +58,36 @@ export async function run() {
     const octokit = createOctokit(githubToken);
     const lifecycle = await loadBoundReviewLifecycle(octokit);
     if (lifecycle) {
-      // A superseded post already finished this run's lifecycle as neutral/skipped.
-      if (!lifecycle.completed && process.env.REVIEW_POSTED !== "superseded") {
-        const failed =
-          process.env.DROID_SUCCESS === "false" ||
-          process.env.PREPARE_SUCCESS === "false";
-        const stepError = selectStepError(process.env);
-        await finishReviewLifecycle({
-          octokit,
-          run: lifecycle,
-          error: failed
-            ? stepError.message ||
-              "The review failed. Check the job log and retry with @droid review."
-            : lifecycle.renderInput
-              ? undefined
-              : "The review stopped before validated results were posted.",
-          errorCode: failed ? stepError.code : undefined,
-        });
+      if (!lifecycle.completed) {
+        if (process.env.REVIEW_POSTED === "superseded") {
+          if (lifecycle.checkId) {
+            lifecycle.superseded = true;
+            await finishReviewLifecycle({
+              octokit,
+              run: lifecycle,
+              input: {
+                state: "skipped",
+                skipReason: "Superseded by a newer PR head or review.",
+              },
+            });
+          }
+        } else {
+          const failed =
+            process.env.DROID_SUCCESS === "false" ||
+            process.env.PREPARE_SUCCESS === "false";
+          const stepError = selectStepError(process.env);
+          await finishReviewLifecycle({
+            octokit,
+            run: lifecycle,
+            error: failed
+              ? stepError.message ||
+                "The review failed. Check the job log and retry with @droid review."
+              : lifecycle.renderInput
+                ? undefined
+                : "The review stopped before validated results were posted.",
+            errorCode: failed ? stepError.code : undefined,
+          });
+        }
       }
       return;
     }

@@ -16,8 +16,8 @@ export async function run(
   options: { octokit?: Octokits; reviewSession?: ReviewSessionIdentity } = {},
 ): Promise<void> {
   if (!process.env.GITHUB_TOKEN && !options.octokit) return;
-  // A superseded post already finished this run's lifecycle as neutral/skipped.
-  if (process.env.REVIEW_POSTED === "superseded") return;
+  const supersededPost = process.env.REVIEW_POSTED === "superseded";
+  if (supersededPost && !process.env.REVIEW_CHECK_ID) return;
   if (
     (process.env.REVIEW_POSTED === "true" ||
       process.env.REVIEW_SKIPPED === "true") &&
@@ -31,6 +31,19 @@ export async function run(
   );
   if (!lifecycle || lifecycle.completed) return;
   const phase = process.env.REVIEW_PHASE || "finalize";
+  if (supersededPost) {
+    if (phase !== "finalize" || !lifecycle.checkId) return;
+    lifecycle.superseded = true;
+    await finishReviewLifecycle({
+      octokit,
+      run: lifecycle,
+      input: {
+        state: "skipped",
+        skipReason: "Superseded by a newer PR head or review.",
+      },
+    });
+    return;
+  }
   if (phase === "finalize") {
     const stepError = selectStepError(process.env);
     await finishReviewLifecycle({

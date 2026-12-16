@@ -972,6 +972,9 @@ describe("review lifecycle production boundaries", () => {
     "rechecks ownership after awaited publication (head changed=%s)",
     async (changedHead) => {
       const f = fixture([]);
+      const stepSummary = join(directory, "late-superseded-summary.md");
+      process.env.GITHUB_STEP_SUMMARY = stepSummary;
+      process.env.FAIL_ON_SEVERITY = "P1";
       await f.prepare();
       const newerHead = changedHead ? OLD : HEAD;
       const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: newerHead, findings: [] })}\n<!-- droid-review-active:v1 head=${newerHead} run=456 -->`;
@@ -991,7 +994,9 @@ describe("review lifecycle production boundaries", () => {
         }) as any,
       );
       f.calls.length = 0;
-      const posting = f.post([{ status: "approved", comment: finding() }]);
+      const posting = f.post([
+        { status: "approved", comment: finding({ severity: "P1" }) },
+      ]);
       await waiting;
       f.setSummary(newer, newerHead);
       release();
@@ -1002,8 +1007,97 @@ describe("review lifecycle production boundaries", () => {
       expect(f.calls.some((call) => call.method === "updateComment")).toBe(
         false,
       );
+      const finalCheck = f.calls
+        .filter((call) => call.method === "checkUpdate")
+        .at(-1);
+      expect(finalCheck?.input).toMatchObject({
+        status: "completed",
+        conclusion: "neutral",
+      });
+      expect(await readFile(stepSummary, "utf8")).toContain(
+        "Superseded by a newer review or PR head.",
+      );
     },
   );
+  it("completes the check neutrally on late supersession during a clean review", async () => {
+    const stepSummary = join(directory, "late-superseded-clean.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    const f = fixture([]);
+    await f.prepare();
+    const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-active:v1 head=${HEAD} run=456 -->`;
+    // Simulate takeover right before terminal summary comment ownership revalidation.
+    const originalGetComment = f.octokit.rest.issues.getComment;
+    let getCommentCalls = 0;
+    spyOn(f.octokit.rest.issues, "getComment").mockImplementation((async (
+      args: any,
+    ) => {
+      getCommentCalls += 1;
+      if (getCommentCalls === 2) f.setSummary(newer);
+      return originalGetComment(args);
+    }) as any);
+    f.calls.length = 0;
+    await f.post([]);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
+    expect(f.body()).toBe(newer);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(finalCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+    expect(await readFile(stepSummary, "utf8")).toContain(
+      "Superseded by a newer review or PR head.",
+    );
+  });
+  it("retries remote check completion on finalization when superseded check update failed transiently", async () => {
+    const stepSummary = join(directory, "superseded-retry-summary.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    const f = fixture([]);
+    await f.prepare();
+    const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-completed:v1 head=${HEAD} run=456 attempt=1 -->`;
+    f.setSummary(newer);
+    const originalUpdate = f.octokit.rest.checks.update;
+    let failedAttempts = 0;
+    spyOn(f.octokit.rest.checks, "update").mockImplementation((async (
+      args: any,
+    ) => {
+      if (failedAttempts < 3) {
+        failedAttempts += 1;
+        throw Object.assign(new Error("GitHub 503"), { status: 503 });
+      }
+      return originalUpdate(args);
+    }) as any);
+    f.calls.length = 0;
+    await f.post([{ status: "approved", comment: finding() }]);
+    expect(failedAttempts).toBe(3);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
+    const summaryAfterPost = await readFile(stepSummary, "utf8");
+    expect(summaryAfterPost).toContain(
+      "Superseded by a newer review or PR head.",
+    );
+    expect(f.calls.some((call) => call.method === "checkUpdate")).toBe(false);
+    // GitHub recovers before finalization: the finalizer completes the check
+    // under the skipped-run policy without rewriting the summary or duplicating the job summary.
+    f.calls.length = 0;
+    process.env.REVIEW_PHASE = "finalize";
+    process.env.REVIEW_POSTED = outputs.review_posted;
+    process.env.DROID_SUCCESS = "false";
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(finalCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+    expect(await readFile(stepSummary, "utf8")).toBe(summaryAfterPost);
+    expect(f.body()).toBe(newer);
+  });
   it("exits cleanly with neutral conclusion when superseded by a newer review without modifying summary or threads", async () => {
     const stepSummary = join(directory, "step-summary.md");
     process.env.GITHUB_STEP_SUMMARY = stepSummary;
@@ -1064,7 +1158,17 @@ describe("review lifecycle production boundaries", () => {
     process.env.REVIEW_POSTED = outputs.review_posted;
     process.env.DROID_SUCCESS = "false";
     await lifecyclePhase({ octokit: f.octokit });
-    expect(f.calls).toHaveLength(0);
+    expect(
+      f.calls.some((call) =>
+        [
+          "updateComment",
+          "checkUpdate",
+          "createReview",
+          "reply",
+          "graphql",
+        ].includes(call.method),
+      ),
+    ).toBe(false);
     expect(await readFile(stepSummary, "utf8")).toBe(summaryAfterPost);
     expect(f.body()).toBe(newer);
   });

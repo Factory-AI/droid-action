@@ -162,7 +162,7 @@ inputs:
 
 outputs:
   conclusion:
-    description: "Review conclusion (success/failure)"
+    description: "Review conclusion (success, failure, or neutral when superseded)"
     value: ${{ steps.post_review.outputs.conclusion || steps.validator.outputs.conclusion || steps.review.outputs.conclusion }}
 
 runs:
