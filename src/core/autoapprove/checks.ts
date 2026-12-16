@@ -67,16 +67,31 @@ const SHELL_OPS = [
   ")",
 ].sort((a, b) => b.length - a.length);
 
-type ShellToken =
-  | { kind: "op"; op: string }
-  | {
-      kind: "word";
-      value: string;
-      hasUnquotedGlob: boolean;
-      unquotedAssignmentPrefix: boolean;
-      hasExpansion: boolean;
-      hasNonExpansionChars: boolean;
-    };
+type ShellWordToken = {
+  kind: "word";
+  value: string;
+  hasUnquotedGlob: boolean;
+  unquotedAssignmentPrefix: boolean;
+  hasExpansion: boolean;
+  hasUnquotedExpansion: boolean;
+};
+
+type ShellToken = { kind: "op"; op: string } | ShellWordToken;
+
+const SCALAR_TEST_UNARY_OPS = new Set(["-z", "-n"]);
+const SCALAR_TEST_BINARY_OPS = new Set([
+  "=",
+  "==",
+  "!=",
+  "<",
+  ">",
+  "-eq",
+  "-ne",
+  "-lt",
+  "-le",
+  "-gt",
+  "-ge",
+]);
 
 function isRedirOrHeredocToken(token: ShellToken | undefined): boolean {
   return (
@@ -89,10 +104,102 @@ function hasGlobMeta(value: string): boolean {
   return /[*?]/u.test(value) || /\[[^\]]+\]/u.test(value);
 }
 
+function isScalarTestCommand(tokens: readonly ShellWordToken[]): boolean {
+  let idx = 0;
+  if (
+    tokens[idx] &&
+    !tokens[idx]!.hasExpansion &&
+    tokens[idx]!.value === "builtin"
+  ) {
+    idx += 1;
+  }
+  const head = tokens[idx];
+  if (
+    !head ||
+    head.hasExpansion ||
+    (head.value !== "test" && head.value !== "[")
+  ) {
+    return false;
+  }
+  let end = tokens.length;
+  if (head.value === "[") {
+    const close = tokens[end - 1];
+    if (!close || close.hasExpansion || close.value !== "]") return false;
+    end -= 1;
+  }
+  const args = tokens.slice(idx + 1, end);
+  if (args.length === 0) return false;
+
+  const isSafeScalarOperand = (token: ShellWordToken) =>
+    !token.hasExpansion || !token.hasUnquotedExpansion;
+  const isLogicalCombinator = (token: ShellWordToken | undefined) =>
+    token !== undefined &&
+    !token.hasExpansion &&
+    (token.value === "-a" || token.value === "-o");
+
+  let pos = 0;
+  while (pos < args.length) {
+    const isBinaryAt = (start: number) =>
+      start + 2 < args.length &&
+      !args[start + 1]!.hasExpansion &&
+      SCALAR_TEST_BINARY_OPS.has(args[start + 1]!.value);
+
+    while (
+      pos < args.length &&
+      !args[pos]!.hasExpansion &&
+      args[pos]!.value === "!" &&
+      !isBinaryAt(pos)
+    ) {
+      pos += 1;
+    }
+    if (pos >= args.length) return false;
+
+    if (isBinaryAt(pos)) {
+      if (
+        !isSafeScalarOperand(args[pos]!) ||
+        !isSafeScalarOperand(args[pos + 2]!)
+      ) {
+        return false;
+      }
+      pos += 3;
+    } else if (
+      pos + 1 < args.length &&
+      !args[pos]!.hasExpansion &&
+      SCALAR_TEST_UNARY_OPS.has(args[pos]!.value)
+    ) {
+      if (!isSafeScalarOperand(args[pos + 1]!)) return false;
+      pos += 2;
+    } else if (
+      pos + 1 < args.length &&
+      !args[pos]!.hasExpansion &&
+      /^-[A-Za-z]$/u.test(args[pos]!.value)
+    ) {
+      // Non-scalar unary primaries (e.g. -d, -f, -a) expect literal paths/fds.
+      if (args[pos + 1]!.hasExpansion) return false;
+      pos += 2;
+    } else if (pos + 1 === args.length || isLogicalCombinator(args[pos + 1])) {
+      if (!isSafeScalarOperand(args[pos]!)) return false;
+      pos += 1;
+    } else {
+      return false;
+    }
+
+    if (pos < args.length) {
+      if (!isLogicalCombinator(args[pos]) || pos + 1 >= args.length) {
+        return false;
+      }
+      pos += 1;
+    }
+  }
+  return true;
+}
+
 function consumeShellExpansion(
   line: string,
   index: number,
-): { end: number; text: string; isExpansion: boolean } | undefined {
+):
+  | { end: number; kind: "literal" | "numeric_special" | "expansion" }
+  | undefined {
   if (line[index] === "`") return undefined;
   const next = line[index + 1];
   if (next === "(") return undefined;
@@ -101,15 +208,19 @@ function consumeShellExpansion(
     if (!match) return undefined;
     return {
       end: index + match[0].length,
-      text: match[0],
-      isExpansion: true,
+      kind: "expansion",
     };
   }
-  if (next !== undefined && /^[?*#$!@0-9-]$/u.test(next)) {
+  if (next !== undefined && /^[?$#!]$/u.test(next)) {
     return {
       end: index + 2,
-      text: line.slice(index, index + 2),
-      isExpansion: true,
+      kind: "numeric_special",
+    };
+  }
+  if (next !== undefined && /^[*@0-9-]$/u.test(next)) {
+    return {
+      end: index + 2,
+      kind: "expansion",
     };
   }
   if (next !== undefined && /^[A-Za-z_]$/u.test(next)) {
@@ -119,11 +230,10 @@ function consumeShellExpansion(
     }
     return {
       end,
-      text: line.slice(index, end),
-      isExpansion: true,
+      kind: "expansion",
     };
   }
-  return { end: index + 1, text: "$", isExpansion: false };
+  return { end: index + 1, kind: "literal" };
 }
 
 function decodeAnsiCQuote(
@@ -230,8 +340,19 @@ function splitUnquotedLines(command: string): string[] {
   let start = 0;
   let quote: "'" | '"' | "$'" | undefined;
   let escaped = false;
+  let inComment = false;
+  let atWordStart = true;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
+    if (inComment) {
+      if (ch === "\n") {
+        lines.push(command.slice(start, i));
+        start = i + 1;
+        inComment = false;
+        atWordStart = true;
+      }
+      continue;
+    }
     if (escaped) {
       escaped = false;
       continue;
@@ -241,7 +362,12 @@ function splitUnquotedLines(command: string): string[] {
       continue;
     }
     if (ch === "\\") {
+      if (!quote && command[i + 1] === "\n") {
+        i += 1;
+        continue;
+      }
       escaped = true;
+      if (!quote) atWordStart = false;
       continue;
     }
     if (quote === "$'") {
@@ -252,14 +378,23 @@ function splitUnquotedLines(command: string): string[] {
       if (ch === '"') quote = undefined;
       continue;
     }
+    if (ch === "#" && atWordStart) {
+      inComment = true;
+      continue;
+    }
     if (ch === "$" && command[i + 1] === "'") {
       quote = "$'";
+      atWordStart = false;
       i += 1;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
+      atWordStart = false;
     } else if (ch === "\n") {
       lines.push(command.slice(start, i));
       start = i + 1;
+      atWordStart = true;
+    } else {
+      atWordStart = /[\s;|&()<>]/u.test(ch);
     }
   }
   lines.push(command.slice(start));
@@ -304,7 +439,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
     let sawEquals = false;
     let unquotedAssignmentPrefix = false;
     let hasExpansion = false;
-    let hasNonExpansionChars = false;
+    let hasUnquotedExpansion = false;
 
     while (i < line.length) {
       const ch = line[i]!;
@@ -315,7 +450,6 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
         const decoded = decodeAnsiCQuote(line, i + 2);
         if (!decoded) return undefined;
         value += decoded.text;
-        if (decoded.text.length > 0) hasNonExpansionChars = true;
         i = decoded.end;
         continue;
       }
@@ -325,9 +459,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
         i += 1;
         const close = line.indexOf("'", i);
         if (close === -1) return undefined;
-        const literal = line.slice(i, close);
-        value += literal;
-        if (literal.length > 0) hasNonExpansionChars = true;
+        value += line.slice(i, close);
         i = close + 1;
         continue;
       }
@@ -352,26 +484,22 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
             }
             if (next === '"' || next === "\\" || next === "$" || next === "`") {
               value += next;
-              hasNonExpansionChars = true;
               i += 2;
               continue;
             }
             value += dch;
-            hasNonExpansionChars = true;
             i += 1;
             continue;
           }
           if (dch === "$" || dch === "`") {
             const expanded = consumeShellExpansion(line, i);
             if (!expanded) return undefined;
-            value += expanded.text;
-            if (expanded.isExpansion) hasExpansion = true;
-            else hasNonExpansionChars = true;
+            value += line.slice(i, expanded.end);
+            if (expanded.kind !== "literal") hasExpansion = true;
             i = expanded.end;
             continue;
           }
           value += dch;
-          hasNonExpansionChars = true;
           i += 1;
         }
         if (!closed) return undefined;
@@ -386,7 +514,6 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
         }
         sawQuotedOrEscaped = true;
         value += line[i + 1]!;
-        hasNonExpansionChars = true;
         i += 2;
         continue;
       }
@@ -394,9 +521,11 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
       if (ch === "$" || ch === "`") {
         const expanded = consumeShellExpansion(line, i);
         if (!expanded) return undefined;
-        value += expanded.text;
-        if (expanded.isExpansion) hasExpansion = true;
-        else hasNonExpansionChars = true;
+        value += line.slice(i, expanded.end);
+        if (expanded.kind !== "literal") {
+          hasExpansion = true;
+          if (expanded.kind === "expansion") hasUnquotedExpansion = true;
+        }
         i = expanded.end;
         continue;
       }
@@ -408,7 +537,6 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
           !hasExpansion &&
           /^[A-Za-z_][A-Za-z0-9_]*\+?$/u.test(value);
         value += "=";
-        hasNonExpansionChars = true;
         i += 1;
         continue;
       }
@@ -427,7 +555,6 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
         unquotedBracketAt = -1;
       }
       value += ch;
-      hasNonExpansionChars = true;
       i += 1;
     }
 
@@ -446,7 +573,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
       hasUnquotedGlob,
       unquotedAssignmentPrefix,
       hasExpansion,
-      hasNonExpansionChars,
+      hasUnquotedExpansion,
     });
   }
 
@@ -792,20 +919,31 @@ export function rejectCheckCommand(
       }
 
       let redirOp: string | undefined;
-      let cmdWords: string[] = [];
+      let cmdTokens: ShellWordToken[] = [];
       let cmdAssignments: string[] = [];
       let cmdHasDynamicArg = false;
-      const flushSimpleCmd = () => {
-        if (cmdWords.length > 0 || cmdAssignments.length > 0) {
-          updateGlobOptions(cmdWords, cmdAssignments, cmdHasDynamicArg);
-          cmdWords = [];
+      const flushSimpleCmd = (): string | undefined => {
+        if (cmdTokens.length > 0 || cmdAssignments.length > 0) {
+          if (
+            cmdTokens.some((token) => token.hasExpansion) &&
+            !isScalarTestCommand(cmdTokens)
+          ) {
+            return "expanded_path";
+          }
+          updateGlobOptions(
+            cmdTokens.map((token) => token.value),
+            cmdAssignments,
+            cmdHasDynamicArg,
+          );
+          cmdTokens = [];
           cmdAssignments = [];
         }
         cmdHasDynamicArg = false;
+        return undefined;
       };
       for (const token of segment) {
         if (token.kind === "op") {
-          if (REDIR_OPS.has(token.op)) {
+          if (REDIR_OPS.has(token.op) || token.op === "<<<") {
             redirOp = token.op;
           } else if (
             token.op === "|" ||
@@ -813,7 +951,8 @@ export function rejectCheckCommand(
             token.op === ")" ||
             token.op === "&"
           ) {
-            flushSimpleCmd();
+            const rejected = flushSimpleCmd();
+            if (rejected) return rejected;
             redirOp = undefined;
           } else {
             redirOp = undefined;
@@ -823,6 +962,9 @@ export function rejectCheckCommand(
         if (redirOp) {
           const op = redirOp;
           redirOp = undefined;
+          // Here-strings feed text to stdin without opening a filesystem path;
+          // unsupported substitutions were already rejected during tokenization.
+          if (op === "<<<") continue;
           if (token.hasExpansion) return "expanded_path";
           if (token.hasUnquotedGlob) {
             const rejected = checkGlobPattern(token.value, physicalCwd);
@@ -837,7 +979,7 @@ export function rejectCheckCommand(
           }
           continue;
         }
-        const atCommandPosition = cmdWords.length === 0;
+        const atCommandPosition = cmdTokens.length === 0;
         if (atCommandPosition && token.unquotedAssignmentPrefix) {
           // Bash does not perform pathname expansion on genuine prefix-assignment values.
           const rejected = checkWord(token.value, physicalCwd, false);
@@ -846,30 +988,23 @@ export function rejectCheckCommand(
           continue;
         }
         if (token.hasExpansion) {
-          if (
-            token.hasNonExpansionChars ||
-            cmdWords[0] === "cd" ||
-            (cmdWords[0] === "builtin" && cmdWords[1] === "cd")
-          ) {
-            return "expanded_path";
-          }
-          if (atCommandPosition) globUnsupported = true;
-          else cmdHasDynamicArg = true;
-          cmdWords.push(token.value);
+          cmdTokens.push(token);
+          cmdHasDynamicArg = true;
           continue;
         }
         if (token.hasUnquotedGlob) {
           const rejected = checkGlobPattern(token.value, physicalCwd);
           if (rejected) return rejected;
-          cmdWords.push(token.value);
+          cmdTokens.push(token);
           cmdHasDynamicArg = true;
           continue;
         }
         const rejected = checkWord(token.value, physicalCwd, atCommandPosition);
         if (rejected) return rejected;
-        cmdWords.push(token.value);
+        cmdTokens.push(token);
       }
-      flushSimpleCmd();
+      const simpleCmdRejected = flushSimpleCmd();
+      if (simpleCmdRejected) return simpleCmdRejected;
 
       if (!followedByAnd) resetCwd();
       segment = [];

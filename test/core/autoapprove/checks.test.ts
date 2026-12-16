@@ -537,9 +537,20 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Active variable suffixes on path operands fail closed.
+          // Active variable suffixes, expanded file-test operands, and ANSI-C
+          // quote markers inside comments fail closed.
           {
             command: "bash evidence/head/probe.sh$UNSET_SUFFIX",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: 'test -d "${HOME}"',
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "echo ok # $'keep\\'\nbash evidence/head/probe.sh",
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -573,11 +584,11 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Standalone [ builtin, simple scalar/special parameters, ANSI-C quoting,
-          // and line continuations before comments remain supported.
+          // Standalone [ builtin, scalar test comparisons, here-strings, ANSI-C
+          // quoting, and line continuations before comments remain supported.
           {
             command:
-              'cd evidence/head && shopt -s nullglob && [ -f app.ts ] && test $? -eq 0 && mode=ci && test "${mode}" = ci && exit 8',
+              'cd evidence/head && shopt -s nullglob && [ -f app.ts ] && test $? -eq 0 && mode=ci && test "${mode}" = ci && test "x$CI" = xtrue && cat <<< "CI=$CI" | grep -qx "CI=true" && exit 8',
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -594,7 +605,7 @@ describe("rerunCitedChecks", () => {
             covers: ["visible.sh"],
           },
         ],
-        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: "true" },
       });
       expect(redirAndDotRuns).toEqual([
         { index: 0, outcome: "rejected", reason: "outside_path" },
@@ -619,44 +630,46 @@ describe("rerunCitedChecks", () => {
         { index: 14, outcome: "rejected", reason: "outside_path" },
         { index: 15, outcome: "rejected", reason: "outside_path" },
         { index: 16, outcome: "rejected", reason: "expanded_path" },
+        { index: 17, outcome: "rejected", reason: "expanded_path" },
+        { index: 18, outcome: "rejected", reason: "outside_path" },
         {
-          index: 17,
+          index: 19,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 18,
+          index: 20,
           outcome: "ran",
           exitCode: 5,
           durationMs: expect.any(Number),
         },
         {
-          index: 19,
+          index: 21,
           outcome: "ran",
           exitCode: 6,
           durationMs: expect.any(Number),
         },
         {
-          index: 20,
+          index: 22,
           outcome: "ran",
           exitCode: 7,
           durationMs: expect.any(Number),
         },
         {
-          index: 21,
+          index: 23,
           outcome: "ran",
           exitCode: 8,
           durationMs: expect.any(Number),
         },
         {
-          index: 22,
+          index: 24,
           outcome: "ran",
           exitCode: 9,
           durationMs: expect.any(Number),
         },
         {
-          index: 23,
+          index: 25,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
