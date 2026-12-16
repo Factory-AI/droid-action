@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   assertDroidInstalled,
   droidRiskCall,
+  runDroidRiskStep,
   trustedDroidBinary,
 } from "../../../src/github/autoapprove/droid-risk";
 
@@ -126,11 +127,66 @@ while :; do sleep 0.05; done
     await chmod(path, 0o755);
 
     await expect(
-      droidRiskCall({ droidBinary: path, apiKey: "k", timeoutMs: 200 })(
-        "begin",
-        { request: {} },
-      ),
+      runDroidRiskStep({
+        droidBinary: path,
+        env: {},
+        step: "begin",
+        input: { request: {} },
+        timeoutMs: 200,
+        killGraceMs: 5_000,
+      }),
     ).resolves.toEqual({ error: "request_failed" });
+  });
+
+  it("kills a CLI that ignores the stop at the deadline, and reads it as a request that got no answer", async () => {
+    const path = join(dir, "droid");
+    await writeFile(
+      path,
+      `#!/bin/sh
+trap '' TERM
+cat > /dev/null
+while :; do sleep 0.05; done
+`,
+    );
+    await chmod(path, 0o755);
+    const started = Date.now();
+
+    await expect(
+      runDroidRiskStep({
+        droidBinary: path,
+        env: {},
+        step: "settle",
+        input: { request: {} },
+        timeoutMs: 200,
+        killGraceMs: 200,
+      }),
+    ).resolves.toEqual({ error: "request_failed" });
+    expect(Date.now() - started).toBeLessThan(3_000);
+  });
+
+  it("kills a CLI that ignores the stop past the output bound, and reports the bound", async () => {
+    const path = join(dir, "droid");
+    await writeFile(
+      path,
+      `#!/bin/sh
+trap '' TERM
+cat > /dev/null
+head -c 17000000 /dev/zero
+while :; do sleep 0.05; done
+`,
+    );
+    await chmod(path, 0o755);
+
+    await expect(
+      runDroidRiskStep({
+        droidBinary: path,
+        env: {},
+        step: "begin",
+        input: { request: {} },
+        timeoutMs: 30_000,
+        killGraceMs: 200,
+      }),
+    ).rejects.toMatchObject({ reason: "droid_risk_output_too_large" });
   });
 
   it("returns a begin answer larger than 1 MiB whole", async () => {

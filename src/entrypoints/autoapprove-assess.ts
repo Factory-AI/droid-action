@@ -53,7 +53,10 @@ import {
 } from "../core/autoapprove/types";
 import { createOctokit } from "../github/api/client";
 import { assertFactoryApiBaseUrl } from "../github/autoapprove/client";
-import { assertDroidInstalled } from "../github/autoapprove/droid-risk";
+import {
+  assertDroidInstalled,
+  droidInstallOutcome,
+} from "../github/autoapprove/droid-risk";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
@@ -94,8 +97,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
     "AUTOAPPROVE_JUDGE_API_BASE_URL",
     "RISK_JUDGE_API_BASE_URL",
   );
-  const install =
-    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME;
+  const install = droidInstallOutcome(env);
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (
     (install === "success" && !droidBinary) ||

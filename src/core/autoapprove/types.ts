@@ -8,7 +8,6 @@ export const AUTOAPPROVE_GUIDELINES_REPO_PATH =
   ".factory/pr-risk/guidelines.md";
 
 export const AUTOAPPROVE_RUNNER = "droid-action";
-export const AUTOAPPROVE_DEFAULT_API_BASE_URL = "https://app.factory.ai";
 export const AUTOAPPROVE_WORKFLOW_NOT_TRUSTED = "workflow_not_trusted";
 export const AUTOAPPROVE_UNKNOWN_ACTION = "unknown_action";
 export const AUTOAPPROVE_SNAPSHOT_PLACEHOLDER = "{{PR_SNAPSHOT_JSON}}";

@@ -46,13 +46,24 @@ const PASSED_HOST_VARIABLES = [
 ] as const;
 
 /**
+ * How this run's install of the Droid CLI ended, or undefined where the
+ * caller runs no install.
+ */
+export function droidInstallOutcome(
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return (
+    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME
+  );
+}
+
+/**
  * Throws unless this run's own install of the Droid CLI succeeded. Without
  * it, the `droid` on PATH may be one an earlier session of the job could
  * have replaced. Callers that do not run the install leave the outcome unset.
  */
 export function assertDroidInstalled(env: NodeJS.ProcessEnv): void {
-  const install =
-    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME;
+  const install = droidInstallOutcome(env);
   if (install !== undefined && install !== "success") {
     throw new AutoapproveError(
       "droid_cli_unavailable",
@@ -79,9 +90,7 @@ export async function trustedDroidBinary(
     );
   }
   const expected = env.AUTOAPPROVE_DROID_BIN_SHA256?.trim();
-  const installed =
-    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME;
-  if (installed === undefined && !expected) return path;
+  if (droidInstallOutcome(env) === undefined && !expected) return path;
   if (!expected || !/^[a-f0-9]{64}$/.test(expected)) {
     throw new AutoapproveError(
       "droid_cli_unavailable",
@@ -107,6 +116,122 @@ export async function trustedDroidBinary(
   }
   return path;
 }
+/** How long a CLI that was told to stop has before it is killed. */
+const KILL_GRACE_MS = 5_000;
+
+/** Where `droid risk` runs and how long each run may take. */
+export type RiskStepRun = {
+  droidBinary: string;
+  env: NodeJS.ProcessEnv;
+  step: RiskStep;
+  input: RiskCallInput;
+  timeoutMs: number;
+  killGraceMs: number;
+};
+
+/**
+ * Runs one `droid risk <step>` and reads its answer. A CLI past its deadline
+ * or output bound is told to stop and, if it has not exited within the
+ * grace period, killed; the call settles then whether or not the child has
+ * closed, so a CLI that ignores SIGTERM cannot hold the step until the job
+ * times out.
+ */
+export function runDroidRiskStep(run: RiskStepRun): Promise<RiskCallOutput> {
+  const { step } = run;
+  return new Promise((resolve, reject) => {
+    const child = spawn(run.droidBinary, ["risk", step], {
+      cwd: tmpdir(),
+      env: run.env,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      clearTimeout(killTimer);
+      settle();
+    };
+    const tooLarge = () =>
+      reject(
+        new AutoapproveError(
+          "droid_risk_output_too_large",
+          `The answer to \`droid risk ${step}\` was larger than ${MAX_STDOUT_BYTES} bytes`,
+        ),
+      );
+    const noAnswer = () => resolve({ error: "request_failed" });
+    const stop = (settle: () => void) => {
+      child.kill("SIGTERM");
+      killTimer ??= setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout.destroy();
+        finish(settle);
+      }, run.killGraceMs);
+    };
+    // Tracked here rather than read from the exit signal: the CLI handles
+    // SIGTERM itself and can exit 143 with no signal reported.
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      stop(noAnswer);
+    }, run.timeoutMs);
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let overflowed = false;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (overflowed) return;
+      bytes += chunk.byteLength;
+      if (bytes > MAX_STDOUT_BYTES) {
+        overflowed = true;
+        stop(tooLarge);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      finish(() =>
+        reject(
+          new AutoapproveError(
+            "droid_unavailable",
+            `The Droid CLI could not be started (${error.code ?? error.name})`,
+          ),
+        ),
+      );
+    });
+    child.on("close", (_code, signal) => {
+      if (overflowed) return finish(tooLarge);
+      if (timedOut || signal) return finish(noAnswer);
+      const line = Buffer.concat(chunks)
+        .toString("utf8")
+        .trim()
+        .split("\n")
+        .at(-1);
+      let parsed: z.SafeParseReturnType<unknown, RiskCallOutput> | undefined;
+      try {
+        parsed = RiskCallOutputSchema.safeParse(JSON.parse(line ?? ""));
+      } catch {
+        // Not JSON: the CLI does not know the command.
+      }
+      const answer = parsed?.success ? parsed.data : undefined;
+      finish(() =>
+        answer
+          ? resolve(answer)
+          : reject(
+              new AutoapproveError(
+                "droid_risk_unavailable",
+                `The Droid CLI gave no answer to \`droid risk ${step}\`; it may predate the command. Update the Droid CLI.`,
+              ),
+            ),
+      );
+    });
+    child.stdin.on("error", () => {
+      // The child exited before reading; its exit reports the failure.
+    });
+    child.stdin.end(JSON.stringify(run.input));
+  });
+}
+
 /**
  * Runs `droid risk <step>`, which sends the request with the API key to the
  * Factory host the CLI resolves and only there. The child gets the key, a
@@ -117,7 +242,6 @@ export function droidRiskCall(options: {
   droidBinary: string;
   apiKey: string;
   env?: NodeJS.ProcessEnv;
-  timeoutMs?: number;
 }): RiskCall {
   const source = options.env ?? process.env;
   const env: NodeJS.ProcessEnv = {
@@ -130,81 +254,12 @@ export function droidRiskCall(options: {
   }
 
   return (step, input) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(options.droidBinary, ["risk", step], {
-        cwd: tmpdir(),
-        env,
-        stdio: ["pipe", "pipe", "ignore"],
-      });
-      // Tracked here rather than read from the exit signal: the CLI handles
-      // SIGTERM itself and can exit 143 with no signal reported.
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill("SIGTERM");
-      }, options.timeoutMs ?? STEP_TIMEOUT_MS[step]);
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      let overflowed = false;
-      child.stdout.on("data", (chunk: Buffer) => {
-        if (overflowed) return;
-        bytes += chunk.byteLength;
-        if (bytes > MAX_STDOUT_BYTES) {
-          overflowed = true;
-          child.kill("SIGTERM");
-          return;
-        }
-        chunks.push(chunk);
-      });
-      child.on("error", (error: NodeJS.ErrnoException) => {
-        clearTimeout(timer);
-        reject(
-          new AutoapproveError(
-            "droid_unavailable",
-            `The Droid CLI could not be started (${error.code ?? error.name})`,
-          ),
-        );
-      });
-      child.on("close", (_code, signal) => {
-        clearTimeout(timer);
-        if (overflowed) {
-          reject(
-            new AutoapproveError(
-              "droid_risk_output_too_large",
-              `The answer to \`droid risk ${step}\` was larger than ${MAX_STDOUT_BYTES} bytes`,
-            ),
-          );
-          return;
-        }
-        if (timedOut || signal) {
-          resolve({ error: "request_failed" });
-          return;
-        }
-        const line = Buffer.concat(chunks)
-          .toString("utf8")
-          .trim()
-          .split("\n")
-          .at(-1);
-        let parsed: z.SafeParseReturnType<unknown, RiskCallOutput> | undefined;
-        try {
-          parsed = RiskCallOutputSchema.safeParse(JSON.parse(line ?? ""));
-        } catch {
-          // Not JSON: the CLI does not know the command.
-        }
-        if (parsed?.success) {
-          resolve(parsed.data);
-          return;
-        }
-        reject(
-          new AutoapproveError(
-            "droid_risk_unavailable",
-            `The Droid CLI gave no answer to \`droid risk ${step}\`; it may predate the command. Update the Droid CLI.`,
-          ),
-        );
-      });
-      child.stdin.on("error", () => {
-        // The child exited before reading; its exit reports the failure.
-      });
-      child.stdin.end(JSON.stringify(input));
+    runDroidRiskStep({
+      droidBinary: options.droidBinary,
+      env,
+      step,
+      input,
+      timeoutMs: STEP_TIMEOUT_MS[step],
+      killGraceMs: KILL_GRACE_MS,
     });
 }
