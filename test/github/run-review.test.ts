@@ -692,14 +692,17 @@ describe("github/run-review.sh after", () => {
     expect(run.calls).not.toContain("phase=finalize");
   });
   it.each(["superseded", "superseded_blocking", "true"])(
-    "forwards non-empty review_posted=%s to lifecycle finalization without failing after",
+    "forwards non-empty review_posted=%s to lifecycle finalization with DROID_SUCCESS=true without failing after",
     (reviewPosted) => {
       const m = machine();
       expect(m.run("before").status).toBe(0);
-      const run = m.run("after", { STUB_REVIEW_POSTED: reviewPosted });
+      const run = m.run("after", {
+        STUB_REVIEW_POSTED: reviewPosted,
+        DROID_SUCCESS: "false",
+      });
       expect(run.status).toBe(0);
       expect(run.calls).toContain(
-        `lifecycle-posted [${reviewPosted}]\nlifecycle phase=finalize check=11 head=${HEAD}`,
+        `lifecycle-posted [${reviewPosted}]\nlifecycle phase=finalize check=11 head=${HEAD} success=true`,
       );
     },
   );

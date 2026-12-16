@@ -422,7 +422,7 @@ after() {
   review_posted="$(value "$WORK_DIR/post" review_posted)"
   if [ -n "$review_posted" ]; then
     run_entrypoint finalize src/entrypoints/github-review-lifecycle.ts \
-      REVIEW_PHASE=finalize REVIEW_POSTED="$review_posted" ||
+      REVIEW_PHASE=finalize REVIEW_POSTED="$review_posted" DROID_SUCCESS=true ||
       echo "warning: could not close the Droid Review check" >&2
   fi
 }
