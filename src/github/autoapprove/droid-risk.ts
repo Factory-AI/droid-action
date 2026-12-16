@@ -161,12 +161,14 @@ export function runDroidRiskStep(run: RiskStepRun): Promise<RiskCallOutput> {
         ),
       );
     const noAnswer = () => resolve({ error: "request_failed" });
-    const stop = (settle: () => void) => {
+    // Decided when the kill fires: output past the bound after the deadline
+    // is still reported as too large, as it is when the CLI exits in time.
+    const stop = () => {
       child.kill("SIGTERM");
       killTimer ??= setTimeout(() => {
         child.kill("SIGKILL");
         child.stdout.destroy();
-        finish(settle);
+        finish(overflowed ? tooLarge : noAnswer);
       }, run.killGraceMs);
     };
     // Tracked here rather than read from the exit signal: the CLI handles
@@ -174,7 +176,7 @@ export function runDroidRiskStep(run: RiskStepRun): Promise<RiskCallOutput> {
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
-      stop(noAnswer);
+      stop();
     }, run.timeoutMs);
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -184,7 +186,7 @@ export function runDroidRiskStep(run: RiskStepRun): Promise<RiskCallOutput> {
       bytes += chunk.byteLength;
       if (bytes > MAX_STDOUT_BYTES) {
         overflowed = true;
-        stop(tooLarge);
+        stop();
         return;
       }
       chunks.push(chunk);

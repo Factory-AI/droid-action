@@ -189,6 +189,32 @@ while :; do sleep 0.05; done
     ).rejects.toMatchObject({ reason: "droid_risk_output_too_large" });
   });
 
+  it("reports the output bound, not a retryable timeout, when a CLI that ignores the stop passes it after the deadline", async () => {
+    const path = join(dir, "droid");
+    await writeFile(
+      path,
+      `#!/bin/sh
+trap '' TERM
+cat > /dev/null
+sleep 0.3
+head -c 17000000 /dev/zero
+while :; do sleep 0.05; done
+`,
+    );
+    await chmod(path, 0o755);
+
+    await expect(
+      runDroidRiskStep({
+        droidBinary: path,
+        env: {},
+        step: "begin",
+        input: { request: {} },
+        timeoutMs: 100,
+        killGraceMs: 1_500,
+      }),
+    ).rejects.toMatchObject({ reason: "droid_risk_output_too_large" });
+  });
+
   it("returns a begin answer larger than 1 MiB whole", async () => {
     const instructions = "x".repeat(1536 * 1024);
     const answerPath = join(dir, "answer.json");
