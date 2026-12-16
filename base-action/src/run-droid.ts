@@ -2,8 +2,8 @@ import * as core from "@actions/core";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { rm, stat } from "fs/promises";
-import { parse as parseShellArgs } from "shell-quote";
 import { retryWithBackoff } from "./utils/retry";
+import { stripOutputFormatTokens, tokenizeShellArgs } from "./utils/shell-args";
 import {
   condenseInvalidModelError,
   describeModelFallback,
@@ -278,48 +278,12 @@ export function prepareRunConfig(
 
   // Parse and add user's custom Droid arguments
   if (options.droidArgs?.trim()) {
-    const parsed = parseShellArgs(options.droidArgs);
-    let customArgs: string[] = [];
-    for (const entry of parsed) {
-      if (typeof entry === "string") {
-        customArgs.push(entry);
-      } else if (
-        entry &&
-        typeof entry === "object" &&
-        "op" in entry &&
-        entry.op === "glob" &&
-        typeof entry.pattern === "string"
-      ) {
-        customArgs.push(entry.pattern);
-      }
-    }
+    let customArgs = tokenizeShellArgs(options.droidArgs);
     if (options.singlePassOutput) {
       // Single-pass relies on stream-json result events to surface exit-0
       // errors, so strip caller output-format overrides here as defense in
       // depth alongside argument preparation.
-      const filtered: string[] = [];
-      for (let i = 0; i < customArgs.length; i++) {
-        const token = customArgs[i]!;
-        if (token === "-o" || token === "--output-format") {
-          if (
-            i + 1 < customArgs.length &&
-            !customArgs[i + 1]!.startsWith("-")
-          ) {
-            i += 1;
-          }
-          continue;
-        }
-        if (
-          token.startsWith("--output-format=") ||
-          (token.startsWith("-o") &&
-            token.length > 2 &&
-            !token.startsWith("--"))
-        ) {
-          continue;
-        }
-        filtered.push(token);
-      }
-      customArgs = filtered;
+      customArgs = stripOutputFormatTokens(customArgs);
     }
     droidArgs.push(...customArgs);
   }

@@ -354,11 +354,32 @@ describe("review lifecycle production boundaries", () => {
         join(directory, "droid-prompts/pr.diff"),
         "model can rewrite this artifact",
       );
+      const normalizedResults = results.map((entry) => {
+        if (
+          entry &&
+          typeof entry === "object" &&
+          (entry as { status?: unknown }).status === "approved"
+        ) {
+          const rec = entry as { comment?: Record<string, unknown> };
+          if (rec.comment && typeof rec.comment === "object") {
+            return {
+              ...entry,
+              comment: {
+                verification: "Verified in code",
+                commit_id: targetHead,
+                ...rec.comment,
+              },
+            };
+          }
+        }
+        return entry;
+      });
       await writeFile(
         join(directory, "droid-prompts/review_validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: targetHead },
-          results,
+          results: normalizedResults,
           findingResolutions: resolutions,
           reviewSummary: { body: "Review complete." },
         }),
@@ -968,7 +989,7 @@ describe("review lifecycle production boundaries", () => {
             },
           },
         ]),
-      ).rejects.toThrow("conflicting");
+      ).rejects.toThrow(/mismatched `commit_id`|conflicting/);
       expect(f.calls.some((call) => call.method === "createReview")).toBe(
         false,
       );

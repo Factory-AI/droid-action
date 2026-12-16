@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 export async function readDroidCliVersion(
   droidBinary = "droid",
   env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 15_000,
 ): Promise<string | undefined> {
   const restrictedEnv: NodeJS.ProcessEnv = {};
   if (env.PATH) restrictedEnv.PATH = env.PATH;
@@ -17,7 +18,8 @@ export async function readDroidCliVersion(
   if (!restrictedEnv.PATH) restrictedEnv.PATH = "/usr/bin:/bin";
   try {
     const { stdout } = await execFileAsync(droidBinary, ["--version"], {
-      timeout: 15_000,
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
       env: restrictedEnv,
     });
     return stdout.trim().split("\n")[0]?.trim() || undefined;

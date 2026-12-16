@@ -47,6 +47,50 @@ droid_verify_cli() {
   droid_verify_file "$DROID_FROZEN_CLI" "$DROID_FROZEN_CLI_SHA"
 }
 
+droid_verify_stream_result() {
+  local log_path="$1"
+  droid_verify_file "$DROID_FROZEN_BUN" "$DROID_FROZEN_BUN_SHA" || return 1
+  env -u BUN_OPTIONS -u NODE_OPTIONS DROID_STREAM_LOG_PATH="$log_path" "$DROID_FROZEN_BUN" --config=/dev/null --env-file=/dev/null -e '
+    const fs = require("fs");
+    const logPath = process.env.DROID_STREAM_LOG_PATH;
+    if (!logPath || !fs.existsSync(logPath)) process.exit(0);
+    const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
+    let sawTerminal = false;
+    let lastError = null;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]?.trim();
+      if (!line || !line.startsWith("{")) continue;
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      if (ev.type === "error" && lastError === null) {
+        lastError =
+          (typeof ev.message === "string" && ev.message.trim()) ||
+          (typeof ev.error === "string" && ev.error.trim()) ||
+          (typeof ev.error_code === "string" && ev.error_code.trim()) ||
+          "droid exec emitted an error event";
+        continue;
+      }
+      if (ev.type === "result" || ev.type === "completion") {
+        sawTerminal = true;
+        if (ev.type === "result" && ev.is_error === true) {
+          const detail =
+            (typeof ev.result === "string" && ev.result.trim()) ||
+            lastError ||
+            (typeof ev.error_code === "string" && ev.error_code.trim()) ||
+            "droid exec reported is_error=true";
+          process.stderr.write(detail + "\n");
+          process.exit(1);
+        }
+        process.exit(0);
+      }
+    }
+    if (!sawTerminal && lastError !== null) {
+      process.stderr.write(lastError + "\n");
+      process.exit(1);
+    }
+  '
+}
+
 droid_run_trusted() {
   local entry="$1" allowed matched=false
   for allowed in "${DROID_FROZEN_ENTRIES[@]}"; do

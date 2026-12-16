@@ -85,4 +85,14 @@ describe("readDroidCliVersion", () => {
       await readDroidCliVersion(join(dir, "does-not-exist")),
     ).toBeUndefined();
   });
+
+  it("terminates hung binaries that ignore SIGTERM via SIGKILL on timeout", async () => {
+    const hung = await writeFakeCli(
+      "droid-hung",
+      'trap "" TERM\nwhile true; do sleep 1; done',
+    );
+    const start = Date.now();
+    expect(await readDroidCliVersion(hung, process.env, 150)).toBeUndefined();
+    expect(Date.now() - start).toBeLessThan(3_000);
+  });
 });

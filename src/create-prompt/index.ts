@@ -309,10 +309,6 @@ export type PromptCreationOptions = {
   reviewGuidelines?: RepoReviewGuidelines;
   outputFilePath?: string;
   includeSuggestions?: boolean;
-  additionalPrompts?: Array<{
-    fileName: string;
-    generatePrompt: PromptGenerator;
-  }>;
 };
 
 export async function createPrompt({
@@ -329,7 +325,6 @@ export async function createPrompt({
   reviewGuidelines,
   outputFilePath,
   includeSuggestions,
-  additionalPrompts = [],
 }: PromptCreationOptions) {
   try {
     const droidCommentId = commentId?.toString();
@@ -366,13 +361,6 @@ export async function createPrompt({
 
     const promptsDir = `${process.env.RUNNER_TEMP || "/tmp"}/droid-prompts`;
     await writeFile(`${promptsDir}/droid-prompt.txt`, promptContent);
-
-    for (const extra of additionalPrompts) {
-      await writeFile(
-        `${promptsDir}/${extra.fileName}`,
-        extra.generatePrompt(preparedContext),
-      );
-    }
 
     const allowedToolsString = buildAllowedToolsString(
       allowedTools,

@@ -430,9 +430,10 @@ async function postReview(
     );
   }
 
+  const singlePass = process.env.REVIEW_SECURITY_ONLY !== "true";
   const parsed = parseValidatedReview(
     validatedRaw,
-    process.env.REVIEW_SINGLE_PASS === "true"
+    singlePass
       ? { headSha: target?.head || process.env.REVIEW_HEAD_SHA || "" }
       : undefined,
   );

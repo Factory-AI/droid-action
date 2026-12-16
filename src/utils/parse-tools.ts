@@ -3,7 +3,11 @@
  * These functions are used by tag mode commands and review flows.
  */
 
-import { parse as parseShellArgs } from "shell-quote";
+import {
+  formatShellArgs,
+  stripOutputFormatTokens,
+  tokenizeShellArgs,
+} from "../../base-action/src/utils/shell-args";
 
 const ALLOWED_FLAG_PATTERN =
   /--(?:(?:allowedTools|allowed-tools|enabled-tools|enabledTools))\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/;
@@ -14,50 +18,14 @@ const TOOL_SELECTION_FLAGS = new Set([
   "--only-tools",
   "--add-tools",
   "--remove-tools",
+  "--additional-tools",
+  "--restrict-tools",
   "--allowed-tools",
   "--allowedTools",
   "--enabledTools",
   "--disallowed-tools",
   "--disallowedTools",
 ]);
-
-const SAFE_UNQUOTED_TOKEN = /^[A-Za-z0-9_./:=,@+-]+$/;
-
-// Single-quoting keeps wildcards (*, ?), $, backticks, and whitespace literal
-// across subsequent shell-quote.parse calls; shell-quote.quote emits unquoted
-// backslash escapes (e.g. \*) that shell-quote.parse re-parses as glob objects.
-function quoteLiteralArg(token: string): string {
-  return `'${token.replace(/'/g, "'\\''")}'`;
-}
-
-function formatArgTokens(tokens: readonly string[]): string {
-  return tokens
-    .map((token) =>
-      SAFE_UNQUOTED_TOKEN.test(token) ? token : quoteLiteralArg(token),
-    )
-    .join(" ");
-}
-
-function tokenizeArgs(args: string): string[] {
-  if (!args.trim()) {
-    return [];
-  }
-  const tokens: string[] = [];
-  for (const entry of parseShellArgs(args)) {
-    if (typeof entry === "string") {
-      tokens.push(entry);
-    } else if (
-      entry &&
-      typeof entry === "object" &&
-      "op" in entry &&
-      entry.op === "glob" &&
-      typeof entry.pattern === "string"
-    ) {
-      tokens.push(entry.pattern);
-    }
-  }
-  return tokens;
-}
 
 export function parseAllowedTools(args: string): string[] {
   if (!args) {
@@ -110,7 +78,7 @@ export function normalizeDroidArgs(args: string): string {
  * mutation tools or drop required review tools such as `Task` or `Skill`.
  */
 export function stripToolSelectionArgs(args: string): string {
-  const tokens = tokenizeArgs(args);
+  const tokens = tokenizeShellArgs(args);
   if (tokens.length === 0) {
     return "";
   }
@@ -133,7 +101,7 @@ export function stripToolSelectionArgs(args: string): string {
     kept.push(token);
   }
 
-  return formatArgTokens(kept);
+  return formatShellArgs(kept);
 }
 
 /**
@@ -143,30 +111,11 @@ export function stripToolSelectionArgs(args: string): string {
  * events for `is_error`.
  */
 export function stripOutputFormatArgs(args: string): string {
-  const tokens = tokenizeArgs(args);
+  const tokens = tokenizeShellArgs(args);
   if (tokens.length === 0) {
     return "";
   }
-
-  const kept: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]!;
-    if (token === "-o" || token === "--output-format") {
-      if (i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-")) {
-        i += 1;
-      }
-      continue;
-    }
-    if (
-      token.startsWith("--output-format=") ||
-      (token.startsWith("-o") && token.length > 2 && !token.startsWith("--"))
-    ) {
-      continue;
-    }
-    kept.push(token);
-  }
-
-  return formatArgTokens(kept);
+  return formatShellArgs(stripOutputFormatTokens(tokens));
 }
 
 /**

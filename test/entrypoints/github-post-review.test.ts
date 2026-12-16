@@ -258,7 +258,7 @@ describe("github-post-review entrypoint", () => {
     "REVIEW_VALIDATED_PATH",
     "REVIEW_DIFF_PATH",
     "REVIEW_POST_RESULTS_PATH",
-    "REVIEW_SINGLE_PASS",
+    "REVIEW_SECURITY_ONLY",
     "REVIEW_HEAD_SHA",
     "GITHUB_TOKEN",
   ] as const;
@@ -286,6 +286,7 @@ describe("github-post-review entrypoint", () => {
 
   it("reads validated output and diff, posts once, and writes result counts", async () => {
     const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
     const prompts = path.join(tmpDir, "droid-prompts");
     await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
     await fs.writeFile(
@@ -296,11 +297,19 @@ describe("github-post-review entrypoint", () => {
         results: [
           {
             status: "approved",
-            comment: { ...comment(), commit_id: HEAD_SHA },
+            comment: {
+              ...comment(),
+              id: "f-1",
+              title: "Off-by-one bug",
+              severity: "P1",
+              verification: "Verified on line 2",
+              commit_id: HEAD_SHA,
+            },
           },
           {
             status: "rejected",
             comment: comment({ body: "[P2] Rejected" }),
+            reason: "Not reproducible in current code",
           },
         ],
         reviewSummary: { body: "One issue should be fixed." },
@@ -346,15 +355,19 @@ describe("github-post-review entrypoint", () => {
   });
 
   it("does not require a diff, token, or client when nothing is approved", async () => {
+    const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
     const prompts = path.join(tmpDir, "droid-prompts");
     await fs.writeFile(
       path.join(prompts, "review_validated.json"),
       JSON.stringify({
         version: 1,
+        meta: { headSha: HEAD_SHA },
         results: [
           {
             status: "rejected",
             comment: comment({ body: "[P2] Rejected" }),
+            reason: "False positive",
           },
         ],
         reviewSummary: { body: "LGTM — no issues found." },
@@ -370,9 +383,8 @@ describe("github-post-review entrypoint", () => {
     expect(results.summaryBody).toBe("LGTM — no issues found.");
   });
 
-  it("enforces strict single-pass schema validation when REVIEW_SINGLE_PASS=true", async () => {
+  it("enforces strict single-pass schema validation for standard code reviews", async () => {
     const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
-    process.env.REVIEW_SINGLE_PASS = "true";
     process.env.REVIEW_HEAD_SHA = HEAD_SHA;
     const prompts = path.join(tmpDir, "droid-prompts");
     await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
@@ -426,9 +438,8 @@ describe("github-post-review entrypoint", () => {
     expect(createReview).not.toHaveBeenCalled();
   });
 
-  it("posts valid single-pass review output when REVIEW_SINGLE_PASS=true", async () => {
+  it("posts valid single-pass review output for standard code reviews", async () => {
     const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
-    process.env.REVIEW_SINGLE_PASS = "true";
     process.env.REVIEW_HEAD_SHA = HEAD_SHA;
     const prompts = path.join(tmpDir, "droid-prompts");
     await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);

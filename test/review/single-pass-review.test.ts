@@ -127,6 +127,10 @@ describe("single-pass argument sanitization (P2 fixes)", () => {
       "--enabledTools Read",
       "--disallowed-tools Execute",
       "--disallowedTools=Task",
+      "--additional-tools Execute",
+      "--additional-tools=WebSearch",
+      "--restrict-tools Read",
+      "--restrict-tools=Grep",
       '--model "gpt-5.4"',
       "--verbose",
     ].join(" ");
@@ -499,7 +503,7 @@ describe("single-pass prompt and guidelines", () => {
   });
 });
 
-describe("freezeReviewCli version gating", () => {
+describe("freezeReviewCli fail-fast version enforcement", () => {
   let dir: string;
   let outputs: Record<string, string>;
 
@@ -516,74 +520,96 @@ describe("freezeReviewCli version gating", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("enables single-pass when CLI meets minimum version and run is ready", async () => {
+  it("succeeds and freezes the CLI when version >= 1.36.0 and requireSinglePassCli is true", async () => {
     const cli = join(dir, "droid");
     await writeFile(cli, '#!/bin/sh\necho "1.36.0"\n');
     await chmod(cli, 0o755);
 
     const res = await freezeReviewCli(cli, {
-      singlePassReady: true,
+      requireSinglePassCli: true,
     });
-    expect(res.review_single_pass).toBe("true");
-    expect(res.review_single_pass_supported).toBe("true");
     expect(res.review_cli_version).toBe("1.36.0");
     expect(res.review_cli_sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(outputs.review_single_pass).toBe("true");
+    expect(outputs.review_cli_path).toBeTruthy();
+    expect(outputs.conclusion).toBeUndefined();
+    expect(outputs.error_code).toBeUndefined();
   });
 
-  it("falls back to two-pass when CLI is 1.35.0 (below default minimum 1.36.0)", async () => {
+  it("fails fast with actionable error outputs when CLI is 1.35.0 (< 1.36.0)", async () => {
     const cli = join(dir, "droid");
     await writeFile(cli, '#!/bin/sh\necho "1.35.0"\n');
     await chmod(cli, 0o755);
 
-    const res = await freezeReviewCli(cli, {
-      singlePassReady: true,
-    });
-    expect(res.review_single_pass).toBe("false");
-    expect(res.review_single_pass_supported).toBe("false");
-    expect(res.review_cli_version).toBe("1.35.0");
+    await expect(
+      freezeReviewCli(cli, { requireSinglePassCli: true }),
+    ).rejects.toThrow(
+      /Unsupported Droid CLI version 1\.35\.0: code review requires Droid CLI >= 1\.36\.0\..*path_to_droid_executable/,
+    );
+    expect(outputs.conclusion).toBe("failure");
+    expect(outputs.error_code).toBe("cli_version_unsupported");
+    expect(outputs.review_cli_version).toBe("1.35.0");
+    expect(outputs.error_message).toContain("1.35.0");
+    expect(outputs.error_message).toContain(">= 1.36.0");
+    expect(outputs.error_message).toContain("path_to_droid_executable");
   });
 
-  it("keeps two-pass when singlePassReady is false while still recording review_cli_version once", async () => {
+  it("does not enforce minimum version when requireSinglePassCli is false while still recording review_cli_version once", async () => {
     const invocationsPath = join(dir, "invocations.log");
     const cli = join(dir, "droid");
     await writeFile(
       cli,
-      `#!/bin/sh\necho run >> ${JSON.stringify(invocationsPath)}\necho "1.99.0"\n`,
+      `#!/bin/sh\necho run >> ${JSON.stringify(invocationsPath)}\necho "1.35.0"\n`,
     );
     await chmod(cli, 0o755);
 
     const res = await freezeReviewCli(cli, {
-      singlePassReady: false,
+      requireSinglePassCli: false,
     });
-    expect(res.review_single_pass).toBe("false");
-    expect(res.review_single_pass_supported).toBe("false");
-    expect(res.review_cli_version).toBe("1.99.0");
+    expect(res.review_cli_version).toBe("1.35.0");
+    expect(outputs.conclusion).toBeUndefined();
     expect(
       (await readFile(invocationsPath, "utf8")).trim().split("\n"),
     ).toHaveLength(1);
   });
 
-  it("falls back to two-pass when the version probe fails or returns an unparseable/prerelease version", async () => {
+  it("fails fast when the version probe fails, returns unparseable/prerelease output, or binary is missing", async () => {
     const failCli = join(dir, "droid-fail");
     await writeFile(failCli, "#!/bin/sh\nexit 2\n");
     await chmod(failCli, 0o755);
 
-    const failRes = await freezeReviewCli(failCli, {
-      singlePassReady: true,
-    });
-    expect(failRes.review_single_pass).toBe("false");
-    expect(failRes.review_cli_version).toBe("");
+    await expect(
+      freezeReviewCli(failCli, { requireSinglePassCli: true }),
+    ).rejects.toThrow(
+      /Could not verify Droid CLI version.*code review requires Droid CLI >= 1\.36\.0/,
+    );
+    expect(outputs.conclusion).toBe("failure");
+    expect(outputs.error_code).toBe("cli_version_unsupported");
+    expect(outputs.review_cli_version).toBe("");
 
+    outputs = {};
     const rcCli = join(dir, "droid-rc");
     await writeFile(rcCli, '#!/bin/sh\necho "1.36.0-rc.1"\n');
     await chmod(rcCli, 0o755);
 
-    const rcRes = await freezeReviewCli(rcCli, {
-      singlePassReady: true,
-    });
-    expect(rcRes.review_single_pass).toBe("false");
-    expect(rcRes.review_cli_version).toBe("1.36.0-rc.1");
+    await expect(
+      freezeReviewCli(rcCli, { requireSinglePassCli: true }),
+    ).rejects.toThrow(
+      /Unsupported Droid CLI version 1\.36\.0-rc\.1: code review requires Droid CLI >= 1\.36\.0/,
+    );
+    expect(outputs.conclusion).toBe("failure");
+    expect(outputs.error_code).toBe("cli_version_unsupported");
+    expect(outputs.review_cli_version).toBe("1.36.0-rc.1");
+
+    outputs = {};
+    await expect(
+      freezeReviewCli(join(dir, "nonexistent-droid"), {
+        requireSinglePassCli: true,
+      }),
+    ).rejects.toThrow(
+      /Could not verify Droid CLI version.*code review requires Droid CLI >= 1\.36\.0/,
+    );
+    expect(outputs.conclusion).toBe("failure");
+    expect(outputs.error_code).toBe("cli_version_unsupported");
   });
 });
 
@@ -628,79 +654,133 @@ describe("workflow single-pass wiring invariants", () => {
   const stepByName = (doc: any, name: string): any =>
     doc.runs.steps.find((s: any) => s.name === name);
 
-  for (const rel of ["action.yml", "review/action.yml"]) {
-    it(`wires version-gated single-pass and credential isolation in ${rel}`, () => {
-      const doc = loadYaml(rel);
-      const cliStep = stepById(doc, "review_cli");
-      const execStep = stepById(doc, rel === "action.yml" ? "droid" : "review");
-      const prepVal = stepById(doc, "prepare_validator");
-      const valStep = stepById(
-        doc,
-        rel === "action.yml" ? "droid_validator" : "validator",
-      );
-      const postStep = stepById(doc, "post_review");
-      const lcStart = stepByName(doc, "Review lifecycle candidates");
-      const lcVal = stepByName(doc, "Review lifecycle validated");
-      const lcPost = stepByName(doc, "Review lifecycle posted");
-      const lcFin = stepByName(doc, "Review lifecycle finalize");
+  it("wires unconditional single-pass code review, fail-fast CLI check, and security-only two-pass in action.yml", () => {
+    const raw = readFileSync(join(ROOT, "action.yml"), "utf8");
+    expect(raw).not.toContain("review_single_pass");
+    expect(raw).not.toContain("REVIEW_SINGLE_PASS");
+    expect(raw).not.toContain("droid-prompt-single.txt");
+    expect(raw).not.toContain("droid_args_single");
 
-      expect(cliStep.env.REVIEW_SINGLE_PASS_READY).toContain(
-        "review_single_pass_ready == 'true'",
-      );
-      expect(lcStart.env.REVIEW_PHASE).toContain("'reviewing'");
-      expect(lcStart.env.REVIEW_PHASE).toContain("'candidates'");
+    const doc = loadYaml("action.yml");
+    const cliStep = stepById(doc, "review_cli");
+    const execStep = stepById(doc, "droid");
+    const prepVal = stepById(doc, "prepare_validator");
+    const valStep = stepById(doc, "droid_validator");
+    const postStep = stepById(doc, "post_review");
+    const lcStart = stepByName(doc, "Review lifecycle candidates");
+    const lcVal = stepByName(doc, "Review lifecycle validated");
+    const lcPost = stepByName(doc, "Review lifecycle posted");
+    const lcFin = stepByName(doc, "Review lifecycle finalize");
+    const trackStep = stepByName(doc, "Update comment with job link");
 
-      expect(execStep.env.INPUT_PROMPT_FILE).toContain(
-        "droid-prompt-single.txt",
-      );
-      expect(execStep.env.INPUT_DROID_ARGS).toContain("droid_args_single");
-      expect(execStep.env.INPUT_MCP_TOOLS).toContain('{"mcpServers":{}}');
-      expect(execStep.env.INPUT_PATH_TO_DROID_EXECUTABLE).toContain(
-        "steps.review_cli.outputs.review_cli_path",
-      );
-      expect(execStep.env.INPUT_SINGLE_PASS_OUTPUT).toContain(
-        "inputs.review_validated_path",
-      );
-      expect(execStep.env.GITHUB_TOKEN).toContain(
-        "steps.review_cli.outputs.review_single_pass != 'true'",
-      );
+    expect(cliStep.env.REQUIRE_SINGLE_PASS_CLI).toContain(
+      "review_security_only != 'true'",
+    );
+    expect(lcStart.env.REVIEW_PHASE).toContain("'reviewing'");
+    expect(lcStart.env.REVIEW_PHASE).toContain(
+      "review_security_only == 'true'",
+    );
 
-      expect(lcVal.if).toContain(
-        "steps.review_cli.outputs.review_single_pass != 'true'",
-      );
-      expect(prepVal.if).toContain(
-        "steps.review_cli.outputs.review_single_pass != 'true'",
-      );
-      expect(valStep.if).toContain(
-        "steps.review_cli.outputs.review_single_pass != 'true'",
-      );
+    expect(execStep.env.INPUT_PROMPT_FILE).toContain("droid-prompt.txt");
+    expect(execStep.env.INPUT_DROID_ARGS).toBe(
+      "${{ steps.prepare.outputs.droid_args }}",
+    );
+    expect(execStep.env.INPUT_PATH_TO_DROID_EXECUTABLE).toContain(
+      "steps.review_cli.outputs.review_cli_path",
+    );
+    expect(execStep.env.INPUT_SINGLE_PASS_OUTPUT).toContain(
+      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    );
+    expect(execStep.env.GITHUB_TOKEN).toContain(
+      "steps.prepare.outputs.review_security_only == 'true'",
+    );
 
-      expect(lcPost.if).toContain(
-        "steps.review_cli.outputs.review_single_pass == 'true'",
-      );
-      expect(lcPost.env.REVIEW_PHASE).toContain("'posting'");
-      expect(postStep.if).toContain(
-        "steps.review_cli.outputs.review_single_pass == 'true'",
-      );
-      expect(postStep.run).toContain(
-        'REVIEW_SINGLE_PASS="${REVIEW_SINGLE_PASS:-}"',
-      );
-      expect(postStep.env.REVIEW_SINGLE_PASS).toBe(
-        "${{ steps.review_cli.outputs.review_single_pass }}",
-      );
-      expect(lcFin.env.DROID_SUCCESS).toContain(
-        "steps.review_cli.outputs.review_single_pass == 'true' && steps.post_review.outputs.conclusion == 'success'",
-      );
-    });
-  }
+    expect(lcVal.if).toContain(
+      "steps.prepare.outputs.review_security_only == 'true'",
+    );
+    expect(prepVal.if).toContain(
+      "steps.prepare.outputs.review_security_only == 'true'",
+    );
+    expect(valStep.if).toContain(
+      "steps.prepare.outputs.review_security_only == 'true'",
+    );
+
+    expect(lcPost.env.REVIEW_PHASE).toContain("'posting'");
+    expect(postStep.env.REVIEW_VALIDATED_PATH).toContain(
+      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    );
+    expect(lcFin.env.PREPARE_ERROR_CODE).toContain(
+      "steps.review_cli.outputs.error_code",
+    );
+    expect(lcFin.env.PREPARE_ERROR).toContain(
+      "steps.review_cli.outputs.error_message",
+    );
+    expect(trackStep.env.PREPARE_ERROR_CODE).toContain(
+      "steps.review_cli.outputs.error_code",
+    );
+    expect(trackStep.env.PREPARE_ERROR).toContain(
+      "steps.review_cli.outputs.error_message",
+    );
+  });
+
+  it("removes two-pass validator steps and enforces fail-fast single-pass in review/action.yml", () => {
+    const raw = readFileSync(join(ROOT, "review/action.yml"), "utf8");
+    expect(raw).not.toContain("review_single_pass");
+    expect(raw).not.toContain("REVIEW_SINGLE_PASS");
+    expect(raw).not.toContain("droid-prompt-single.txt");
+    expect(raw).not.toContain("droid_args_single");
+
+    const doc = loadYaml("review/action.yml");
+    const cliStep = stepById(doc, "review_cli");
+    const execStep = stepById(doc, "review");
+    const postStep = stepById(doc, "post_review");
+    const lcStart = stepByName(doc, "Review lifecycle candidates");
+    const lcPost = stepByName(doc, "Review lifecycle posted");
+    const lcFin = stepByName(doc, "Review lifecycle finalize");
+    const trackStep = stepByName(doc, "Update tracking comment");
+
+    expect(stepById(doc, "prepare_validator")).toBeUndefined();
+    expect(stepById(doc, "validator")).toBeUndefined();
+    expect(stepByName(doc, "Review lifecycle validated")).toBeUndefined();
+
+    expect(cliStep.env.REQUIRE_SINGLE_PASS_CLI).toContain(
+      "steps.prompt.outputs.review_skipped != 'true'",
+    );
+    expect(lcStart.env.REVIEW_PHASE).toBe("reviewing");
+    expect(execStep.env.INPUT_PROMPT_FILE).toContain("droid-prompt.txt");
+    expect(execStep.env.GITHUB_TOKEN).toBe("");
+    expect(execStep.env.INPUT_SINGLE_PASS_OUTPUT).toContain(
+      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    );
+    expect(lcPost.env.REVIEW_PHASE).toBe("posting");
+    expect(postStep.env.REVIEW_VALIDATED_PATH).toContain(
+      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    );
+    expect(doc.outputs.conclusion.value).toContain(
+      "steps.review_cli.outputs.conclusion",
+    );
+    expect(lcFin.env.PREPARE_ERROR_CODE).toContain(
+      "steps.review_cli.outputs.error_code",
+    );
+    expect(lcFin.env.PREPARE_ERROR).toContain(
+      "steps.review_cli.outputs.error_message",
+    );
+    expect(trackStep.env.PREPARE_ERROR_CODE).toContain(
+      "steps.review_cli.outputs.error_code",
+    );
+    expect(trackStep.env.PREPARE_ERROR).toContain(
+      "steps.review_cli.outputs.error_message",
+    );
+  });
 
   it("keeps security/action.yml strictly two-pass", () => {
     const raw = readFileSync(join(ROOT, "security/action.yml"), "utf8");
     expect(raw).not.toContain("review_single_pass");
     expect(raw).not.toContain("droid-prompt-single.txt");
+    expect(raw).not.toContain("REQUIRE_SINGLE_PASS_CLI");
   });
 
-  it("wires single-pass branching, template opt-in, and stale-output cleanup in templates/droid-review.yml", () => {
+  it("wires single-pass code review, zero-exit stream-json error verification, and security two-pass in templates/droid-review.yml", () => {
     const [, jobs] = parseAllDocuments(
       readFileSync(join(ROOT, "templates/droid-review.yml"), "utf8"),
     ).map((doc) => doc.toJS());
@@ -711,5 +791,6 @@ describe("workflow single-pass wiring invariants", () => {
     expect(script).toContain("DROID_SINGLE_PASS:-");
     expect(script).toContain("DROID_SESSION_TAG_FULL:-code-review");
     expect(script).toContain('rm -f "$VALIDATED_PATH"');
+    expect(script).toContain("droid_verify_stream_result");
   });
 });

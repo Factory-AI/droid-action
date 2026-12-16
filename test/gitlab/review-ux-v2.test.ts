@@ -57,17 +57,20 @@ const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const START = "5".repeat(40);
 const FIX = "c".repeat(40);
-const finding = normalizeFinding({
-  id: "f-retry",
-  title: "Requests stop retrying",
-  severity: "P1",
-  path: "src/x.ts",
-  line: 10,
-  body: "A dropped connection remains unusable.",
-  why: "No reconnect path remains",
-  verification: "Traced the caller",
-  agent_prompt: "Restore bounded retries",
-});
+const finding = {
+  ...normalizeFinding({
+    id: "f-retry",
+    title: "Requests stop retrying",
+    severity: "P1",
+    path: "src/x.ts",
+    line: 10,
+    body: "A dropped connection remains unusable.",
+    why: "No reconnect path remains",
+    verification: "Traced the caller",
+    agent_prompt: "Restore bounded retries",
+  }),
+  commit_id: HEAD,
+};
 const mr: GitlabMr = {
   id: 70,
   iid: 7,
@@ -1014,9 +1017,16 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       REVIEW_UX_V2: "true",
       REVIEW_MODEL: "gpt-5.4",
       HOME: directory,
+      DROID_SINGLE_PASS_TEMPLATE: "true",
+      DROID_FROZEN_CLI: path.join(directory, "droid-cli"),
       DROID_PASS1_LOG: path.join(directory, "missing1.jsonl"),
       DROID_PASS2_LOG: path.join(directory, "missing2.jsonl"),
     });
+    await fs.writeFile(
+      path.join(directory, "droid-cli"),
+      '#!/bin/sh\necho "1.36.0"\n',
+      { mode: 0o755 },
+    );
     const settings = spyOn(
       droidSettings,
       "setupDroidSettings",
@@ -1150,15 +1160,69 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
-  it("keeps older GitLab templates (without DROID_SINGLE_PASS_TEMPLATE) on two-pass even with a supported CLI and publishes the result", async () => {
+  it("fails fast when an older GitLab template omits DROID_SINGLE_PASS_TEMPLATE and updates the MR tracking note", async () => {
     const t = setup({ noState: true });
     await environment(async (directory) => {
-      const fakeCli = path.join(directory, "droid");
-      await fs.writeFile(fakeCli, '#!/bin/sh\necho "1.36.0"\n', {
+      delete process.env.DROID_SINGLE_PASS_TEMPLATE;
+
+      await expect(prepareRun()).rejects.toThrow(
+        /outdated GitLab CI template/i,
+      );
+
+      const stateAfter = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(stateAfter.shouldRunReview).toBe(false);
+
+      const updates = t.requests.filter(
+        (r) => r.method === "PUT" && r.path.endsWith("/notes/1"),
+      );
+      expect(updates.length).toBeGreaterThanOrEqual(2);
+      const failureNote = updates[updates.length - 1]!.body.body as string;
+      expect(failureNote).toContain("GitLab CI template");
+      expect(failureNote).toContain("DROID_SINGLE_PASS_TEMPLATE");
+    });
+  });
+
+  it("fails fast when Droid CLI is below 1.36.0 and posts an actionable upgrade error on the MR", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const oldCli = path.join(directory, "old-droid");
+      await fs.writeFile(oldCli, '#!/bin/sh\necho "1.35.0"\n', {
         mode: 0o755,
       });
-      process.env.DROID_FROZEN_CLI = fakeCli;
-      delete process.env.DROID_SINGLE_PASS_TEMPLATE;
+      process.env.DROID_FROZEN_CLI = oldCli;
+      process.env.DROID_SINGLE_PASS_TEMPLATE = "true";
+
+      await expect(prepareRun()).rejects.toThrow(
+        /Unsupported Droid CLI version 1\.35\.0.*>= 1\.36\.0/,
+      );
+
+      const stateAfter = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(stateAfter.shouldRunReview).toBe(false);
+
+      const updates = t.requests.filter(
+        (r) => r.method === "PUT" && r.path.endsWith("/notes/1"),
+      );
+      expect(updates.length).toBeGreaterThanOrEqual(2);
+      const failureNote = updates[updates.length - 1]!.body.body as string;
+      expect(failureNote).toContain("1.35.0");
+      expect(failureNote).toContain("1.36.0");
+      expect(failureNote).toContain("pinned or cached");
+    });
+  });
+
+  it("keeps security-only GitLab reviews on two-pass even when CLI is below 1.36.0", async () => {
+    const t = setup({ noState: true, command: "@droid security" });
+    await environment(async (directory) => {
+      process.env.DROID_TRIGGER_NOTE_ID = "20";
+      const oldCli = path.join(directory, "old-droid");
+      await fs.writeFile(oldCli, '#!/bin/sh\necho "1.35.0"\n', {
+        mode: 0o755,
+      });
+      process.env.DROID_FROZEN_CLI = oldCli;
 
       await prepareRun();
 
@@ -1167,56 +1231,18 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       );
       expect(prepared.shouldRunReview).toBe(true);
       expect(prepared.singlePass).toBe(false);
-
       const shim = await fs.readFile(
         path.join(directory, "resolved-env.sh"),
         "utf8",
       );
       expect(shim).toContain("export DROID_SINGLE_PASS='false'");
-
-      const pass1Prompt = await fs.readFile(
+      expect(shim).toContain("export DROID_SECURITY_ONLY='true'");
+      const prompt = await fs.readFile(
         path.join(directory, "prompt.txt"),
         "utf8",
       );
-      expect(pass1Prompt).toContain(prepared.candidatesPath);
-
-      // Simulate Pass 1 writing candidates and the old template running validator prep.
-      await fs.writeFile(
-        prepared.candidatesPath,
-        JSON.stringify({ comments: [finding] }),
-      );
-      await validatorPrepareRun();
-
-      const afterValidatorPrep = JSON.parse(
-        await fs.readFile(path.join(directory, "state.json"), "utf8"),
-      );
-      expect(afterValidatorPrep.validatorSkippedReason).toBeUndefined();
-      const pass2Prompt = await fs.readFile(
-        path.join(directory, "prompt.txt"),
-        "utf8",
-      );
-      expect(pass2Prompt).toContain(prepared.validatedPath);
-      expect(pass2Prompt).not.toBe(pass1Prompt);
-
-      // Simulate Pass 2 writing review_validated.json, then publish via gitlab-post-review.
-      await fs.writeFile(
-        prepared.validatedPath,
-        JSON.stringify({
-          meta: { headSha: HEAD },
-          results: [{ status: "approved", comment: finding }],
-          reviewSummary: { whatChanged: "Restores retry handling" },
-        }),
-      );
-      await postRun();
-
-      const discussions = t.requests.filter(
-        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
-      );
-      expect(discussions).toHaveLength(1);
-      const posted = JSON.parse(
-        await fs.readFile(path.join(directory, "results.json"), "utf8"),
-      );
-      expect(posted.posted).toBe(1);
+      expect(prompt).toContain(prepared.candidatesPath);
+      expect(t.requests.length).toBeGreaterThan(0);
     });
   });
 
@@ -2436,6 +2462,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: HEAD },
             results: [],
             findingResolutions: [
@@ -2445,8 +2472,21 @@ describe("GitLab v2 production entrypoints, local API only", () => {
                 evidence: testCase.evidence,
               },
             ],
+            reviewSummary: { body: "Review complete." },
           }),
         );
+        if (testCase.name === "missing evidence") {
+          await expect(postRun()).rejects.toThrow(
+            'requires id, status ("fixed" | "open"), and evidence',
+          );
+          const resolutions = t.requests.filter(
+            (r) =>
+              r.method === "PUT" &&
+              r.path.endsWith("/discussions/discussion-1"),
+          );
+          expect(resolutions).toHaveLength(0);
+          return;
+        }
         await postRun();
         const result = JSON.parse(
           await fs.readFile(path.join(directory, "results.json"), "utf8"),
@@ -2505,6 +2545,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           projectId: "42",
           mrIid: 7,
           trackingNoteId: 1,
+          headSha: HEAD,
           validatedPath: path.join(directory, "validated.json"),
           reviewConfig: config(),
           securityReviewEnabled: true,
@@ -2514,9 +2555,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: [{ status: "approved", comment: finding }],
-          reviewSummary: { whatChanged: "Restores retry handling" },
+          reviewSummary: {
+            body: "Review complete.",
+            whatChanged: "Restores retry handling",
+          },
         }),
       );
       await postRun();
@@ -2613,6 +2658,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             projectId: "42",
             mrIid: 7,
             trackingNoteId: 1,
+            headSha: HEAD,
             validatedPath: path.join(directory, "validated.json"),
             reviewConfig: config(),
           }),
@@ -2620,9 +2666,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: HEAD },
             results: [],
-            reviewSummary: { whatChanged: "Reviewed the original commit" },
+            reviewSummary: {
+              body: "Review complete.",
+              whatChanged: "Reviewed the original commit",
+            },
           }),
         );
         if (testCase.missingResults) {
@@ -2755,15 +2805,21 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           shouldRunReview: true,
           projectId: "42",
           mrIid: 7,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
       );
       await fs.writeFile(
         path.join(directory, "validated.json"),
-        JSON.stringify({ meta: { headSha: BASE }, results: [] }),
+        JSON.stringify({
+          version: 1,
+          meta: { headSha: BASE },
+          results: [],
+          reviewSummary: { body: "Review complete." },
+        }),
       );
-      await expect(postRun()).rejects.toThrow("head changed");
+      await expect(postRun()).rejects.toThrow(/headSha|head changed/);
       expect(t.requests.filter((r) => r.method === "POST")).toHaveLength(0);
     });
   });
@@ -2791,6 +2847,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
           }),
@@ -2807,6 +2864,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: scenario === "fixed-meta" ? FIX : HEAD },
             results: [
               { status: "approved", comment: scanFinding },
@@ -2815,6 +2873,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
                 comment: { ...scanFinding, id: "scan-manual" },
               },
             ],
+            reviewSummary: { body: "Review complete." },
             ...(scenario === "legacy"
               ? {}
               : {
@@ -2894,6 +2953,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           projectId: "42",
           mrIid: 7,
           trackingNoteId: 1,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
@@ -2912,11 +2972,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: candidates.map((comment) => ({
             status: "approved",
             comment,
           })),
+          reviewSummary: { body: "Review complete." },
         }),
       );
       await postRun();
@@ -3011,6 +3073,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           shouldRunReview: true,
           projectId: "42",
           mrIid: 7,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
@@ -3018,6 +3081,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: [
             {
@@ -3025,6 +3089,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               comment: { ...finding, side: "LEFT", oldPath: "src/before.ts" },
             },
           ],
+          reviewSummary: { body: "Review complete." },
         }),
       );
       await postRun();
@@ -3074,6 +3139,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
           }),
@@ -3081,8 +3147,10 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: HEAD },
             results: [],
+            reviewSummary: { body: "Review complete." },
           }),
         );
         await postRun();
@@ -3134,6 +3202,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
           }),
@@ -3141,10 +3210,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: HEAD },
             results: revalidated
               ? [{ status: "approved", comment: finding }]
               : [],
+            reviewSummary: { body: "Review complete." },
           }),
         );
         await postRun();
@@ -3192,13 +3263,19 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
           }),
         );
         await fs.writeFile(
           path.join(directory, "validated.json"),
-          JSON.stringify({ meta: { headSha: HEAD }, results: [] }),
+          JSON.stringify({
+            version: 1,
+            meta: { headSha: HEAD },
+            results: [],
+            reviewSummary: { body: "Review complete." },
+          }),
         );
         await postRun();
         const result = JSON.parse(
@@ -3225,6 +3302,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
           }),
@@ -3232,6 +3310,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.writeFile(
           path.join(directory, "validated.json"),
           JSON.stringify({
+            version: 1,
             meta: { headSha: HEAD },
             results: [
               {
@@ -3244,6 +3323,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
                 },
               },
             ],
+            reviewSummary: { body: "Review complete." },
           }),
         );
         await postRun();
@@ -3271,6 +3351,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
             shouldRunReview: true,
             projectId: "42",
             mrIid: 7,
+            headSha: HEAD,
             fullReview,
             reviewConfig: config(),
             validatedPath: path.join(directory, "validated.json"),
@@ -3301,7 +3382,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         try {
           await fs.writeFile(
             path.join(directory, "validated.json"),
-            JSON.stringify({ meta: { headSha: HEAD }, results: [] }),
+            JSON.stringify({
+              version: 1,
+              meta: { headSha: HEAD },
+              results: [],
+              reviewSummary: { body: "Review complete." },
+            }),
           );
           await postRun();
           const result = JSON.parse(
@@ -3323,6 +3409,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           shouldRunReview: true,
           projectId: "42",
           mrIid: 7,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
@@ -3330,6 +3417,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: [
             {
@@ -3342,6 +3430,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               },
             },
           ],
+          reviewSummary: { body: "Review complete." },
         }),
       );
       await postRun();
@@ -3375,6 +3464,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           shouldRunReview: true,
           projectId: "42",
           mrIid: 7,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
@@ -3382,8 +3472,10 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: [{ status: "approved", comment: finding }],
+          reviewSummary: { body: "Review complete." },
         }),
       );
       await postRun();
@@ -3411,6 +3503,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           projectId: "42",
           mrIid: 7,
           trackingNoteId: 1,
+          headSha: HEAD,
           reviewConfig: config(),
           validatedPath: path.join(directory, "validated.json"),
         }),
@@ -3418,6 +3511,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       await fs.writeFile(
         path.join(directory, "validated.json"),
         JSON.stringify({
+          version: 1,
           meta: { headSha: HEAD },
           results: [
             {
@@ -3428,6 +3522,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               },
             },
           ],
+          reviewSummary: { body: "Review complete." },
         }),
       );
       await postRun();

@@ -1,25 +1,25 @@
 /**
- * Pure SemVer parsing and single-pass code review version gate.
+ * Pure SemVer parsing and single-pass code review minimum CLI version gate.
  *
  * Subprocess execution lives in `src/utils/droid-cli.ts` (`readDroidCliVersion`)
- * so every entrypoint shares one canonical `droid --version` probe. This module
- * keeps all single-pass version gating in one place so the two-pass fallback
- * can be removed cleanly once older Droid CLIs are no longer in use.
+ * so every entrypoint shares one canonical `droid --version` probe.
  *
  * Prerelease precedence follows SemVer 2.0.0 section 11:
  * - Build metadata (`+...`) is ignored.
  * - A prerelease has lower precedence than the normal release with the same
  *   major.minor.patch (e.g. `1.36.0-rc.1 < 1.36.0`), so prereleases of the
- *   minimum version fall back to two-pass unless `minVersion` itself names a
+ *   minimum version fail the gate unless `minVersion` itself names a
  *   prerelease.
  * - Prereleases of a newer release satisfy the minimum (e.g.
  *   `1.36.1-rc.1 > 1.36.0`).
  */
 
-// TODO: Confirm against the exact Droid CLI release version that ships the
-// single-pass `review` skill and `code-review` (`pass: "full"`) tag routing
-// (1.35.0 does not support `pass: "full"` and must remain on two-pass).
 export const MIN_SINGLE_PASS_CLI_VERSION = "1.36.0";
+
+export const OUTDATED_GITLAB_TEMPLATE_ERROR =
+  "Outdated GitLab CI template: standard code review requires the single-pass " +
+  "GitLab CI template (DROID_SINGLE_PASS_TEMPLATE=true). Update your " +
+  ".gitlab-ci.yml to the latest Factory Droid review template/component.";
 
 export type ParsedSemver = {
   major: number;
@@ -120,8 +120,8 @@ export function isCliVersionAtLeast(
 
 /**
  * Evaluates a probed CLI version string (from `readDroidCliVersion`) against
- * the minimum version required for single-pass code review. Fails closed to
- * two-pass on missing, unparseable, older, or prerelease-of-minimum versions.
+ * the minimum version required for single-pass code review. Fails closed on
+ * missing, unparseable, older, or prerelease-of-minimum versions.
  */
 export function evaluateSinglePassCliVersion(
   rawVersion: string | undefined,
@@ -162,4 +162,26 @@ export function evaluateSinglePassCliVersion(
         version: parsed.raw,
         reason: `Droid CLI ${parsed.raw} is below minimum ${minimum.raw} for single-pass review`,
       };
+}
+
+/**
+ * Formats an actionable fail-fast error message naming the detected CLI
+ * version (or why detection failed), the minimum required version, and how to
+ * remediate.
+ */
+export function formatUnsupportedCliVersionError(
+  evaluation: SinglePassCliVersionResult,
+  options: { platform?: "github" | "gitlab"; minVersion?: string } = {},
+): string {
+  const minVersion = options.minVersion ?? MIN_SINGLE_PASS_CLI_VERSION;
+  const fix =
+    options.platform === "gitlab"
+      ? `Upgrade Droid CLI to >= ${minVersion}, or update or remove any pinned or cached Droid CLI binary.`
+      : `Upgrade Droid CLI to >= ${minVersion}, or update or remove your \`path_to_droid_executable\` pin or cached Droid CLI binary.`;
+
+  if (evaluation.version) {
+    return `Unsupported Droid CLI version ${evaluation.version}: code review requires Droid CLI >= ${minVersion}. ${fix}`;
+  }
+  const detail = evaluation.reason?.trim() || "version detection failed";
+  return `Could not verify Droid CLI version (${detail}): code review requires Droid CLI >= ${minVersion}. ${fix}`;
 }
