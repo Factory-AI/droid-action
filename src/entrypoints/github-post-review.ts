@@ -78,9 +78,9 @@ import {
   reopenDroidThread,
   saveReviewLifecycle,
   stateFindings,
-  viewerLogin,
   type ReviewSessionIdentity,
 } from "../github/operations/review-lifecycle";
+import { viewerLogin } from "../github/bot-identity";
 import {
   classifyActionErrorCode,
   isPermissionError,
@@ -461,9 +461,24 @@ async function postReview(
         skipReason: "Superseded by a newer PR head or review.",
       },
     });
-    throw new Error(
+    // The newer run owns the pull request now. Ending as a skip keeps this
+    // run's job, and the review outcome Factory reads from it, from
+    // reporting a failure that did not happen.
+    console.log(
       "Review was superseded by a newer PR head or review; no findings were posted.",
     );
+    core.setOutput("conclusion", "skipped");
+    core.setOutput("review_posted", "false");
+    return {
+      posted: 0,
+      fallbackPosted: 0,
+      approved: parsed.approvedCount,
+      rejected: parsed.rejectedCount,
+      failed: 0,
+      skipped: parsed.skipped.length,
+      summaryBody: parsed.summaryBody,
+      failures: [],
+    };
   }
   const expectedHead = target?.head || lifecycle?.head;
   if (expectedHead && parsed.commitId && parsed.commitId !== expectedHead)

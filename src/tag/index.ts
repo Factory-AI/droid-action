@@ -20,7 +20,11 @@ import type { Octokits } from "../github/api/client";
 import { isAutomationContext } from "../github/context";
 import { prepareStewardMode } from "../steward";
 import { DroidRunType, resolveTagRunType, setDroidRunType } from "../run-type";
-import { DROID_APP_BOT_ID } from "../github/bot-identity";
+import {
+  DROID_APP_BOT_ID,
+  isOwnBotAuthor,
+  viewerLogin,
+} from "../github/bot-identity";
 import {
   prepareConversationCommand,
   prepareCommandResult,
@@ -63,16 +67,7 @@ async function hasExistingSecurityReview(
       repository: context.repository,
       prNumber: context.entityNumber,
     });
-    let viewer: string | undefined;
-    try {
-      viewer = (
-        await octokit.graphql<{ viewer: { login: string } }>(
-          "query DroidSecurityViewer { viewer { login } }",
-        )
-      ).viewer.login;
-    } catch {
-      /* The known Droid App id remains a safe identity fallback. */
-    }
+    const viewer = await viewerLogin(octokit);
     for await (const comments of iterateCommentPages((pagination) =>
       octokit.rest.issues.listComments({
         owner,
@@ -83,10 +78,9 @@ async function hasExistingSecurityReview(
     )) {
       const hasSecurityReview = comments.some((comment) => {
         const isOurBot =
-          comment.user?.id === DROID_APP_BOT_ID ||
-          (!!viewer &&
-            comment.user?.type === "Bot" &&
-            comment.user.login === viewer);
+          isOwnBotAuthor(comment.user, viewer) &&
+          (comment.user?.id === DROID_APP_BOT_ID ||
+            comment.user?.type === "Bot");
         const body = comment.body ?? "";
         if (!isOurBot || !hasSummaryMarker(body)) return false;
         const state = decodeReviewState(body);

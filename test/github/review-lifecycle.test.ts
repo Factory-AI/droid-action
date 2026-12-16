@@ -123,7 +123,10 @@ describe("review lifecycle production boundaries", () => {
     Object.assign(process.env, savedEnv);
     await rm(directory, { recursive: true, force: true });
   });
-  function fixture(prior = [finding()]) {
+  function fixture(
+    prior = [finding()],
+    summaryAuthor?: { id?: number; login?: string; type?: string },
+  ) {
     let checkExternalId = "123:1";
     let checkStatus = "queued";
     let targetHead = HEAD;
@@ -157,7 +160,10 @@ describe("review lifecycle production boundaries", () => {
                 {
                   id: 40,
                   body,
-                  user: { id: 138933559, login: "factory-droid[bot]" },
+                  user: summaryAuthor ?? {
+                    id: 138933559,
+                    login: "factory-droid[bot]",
+                  },
                 },
               ],
             };
@@ -169,7 +175,7 @@ describe("review lifecycle production boundaries", () => {
                 id: 40,
                 body,
                 issue_url: "https://api.github.com/repos/o/r/issues/7",
-                user: { id: 138933559 },
+                user: summaryAuthor ?? { id: 138933559 },
               },
             };
           },
@@ -805,7 +811,11 @@ describe("review lifecycle production boundaries", () => {
     expect(f.body()).not.toContain("hostile-effort");
   });
   it("QA75 4564 discovers custom-app stale reviews across pages without changing foreign or unmarked reviews", async () => {
-    const f = fixture([]);
+    const f = fixture([], {
+      id: 7,
+      login: "custom-reviewer[bot]",
+      type: "Bot",
+    });
     spyOn(f.octokit, "graphql").mockImplementation((async (query: string) => {
       if (query.includes("DroidViewer"))
         return { viewer: { login: "custom-reviewer[bot]" } };
@@ -903,7 +913,8 @@ describe("review lifecycle production boundaries", () => {
     expect(prepared.run.runAttempt).toBeUndefined();
     const exactFirst = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 attempt=1 -->`;
     f.setSummary(exactFirst);
-    await expect(f.post([])).rejects.toThrow("superseded");
+    await f.post([]);
+    expect(outputs.conclusion).toBe("skipped");
     expect(f.body()).toBe(exactFirst);
   });
   it("does not downgrade known attempt 2 when an optional identity omits its attempt", async () => {
@@ -912,9 +923,8 @@ describe("review lifecycle production boundaries", () => {
     await f.prepare();
     const legacy = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 -->`;
     f.setSummary(legacy);
-    await expect(f.post([], undefined, { runId: "123" })).rejects.toThrow(
-      "superseded",
-    );
+    await f.post([], undefined, { runId: "123" });
+    expect(outputs.conclusion).toBe("skipped");
     expect(f.body()).toBe(legacy);
   });
   it("captures the attempt before preparation awaits and retains legacy attempt 1 compatibility", async () => {
@@ -998,6 +1008,116 @@ describe("review lifecycle production boundaries", () => {
       );
     },
   );
+  it("ends a run superseded by a newer head as a skip, not a failure", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    f.setSummary(f.body(), "d".repeat(40));
+    const results = await f.post([{ status: "approved", comment: finding() }]);
+    expect(results.posted).toBe(0);
+    expect(results.failures).toEqual([]);
+    expect(outputs.conclusion).toBe("skipped");
+    expect(outputs.review_posted).toBe("false");
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    const check = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(check?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+  });
+  it("still fails a run whose posting genuinely fails", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    await writeFile(
+      join(directory, "droid-prompts/review_validated.json"),
+      JSON.stringify({ meta: { headSha: OLD }, results: [] }),
+    );
+    await expect(
+      postReview({ context: f.context, octokit: f.octokit }),
+    ).rejects.toThrow("does not match the prepared immutable PR head");
+    expect(outputs.conclusion).toBeUndefined();
+  });
+  describe("when hosted and CI reviews post as different Droid Apps", () => {
+    const DEV_LOGIN = "factory-droid-dev[bot]";
+    const viewerAs = (f: ReturnType<typeof fixture>, login: string) => {
+      const graphql = f.octokit.graphql;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) =>
+        query.includes("DroidViewer")
+          ? { viewer: { login } }
+          : graphql(query, input)) as typeof graphql);
+    };
+    const find = (f: ReturnType<typeof fixture>) =>
+      findReviewSummary({
+        octokit: f.octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+    it("does not find the prod App's summary for a run configured as another App", async () => {
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      expect(await find(fixture([]))).toBeUndefined();
+    });
+    it("does not find the prod App's summary for a run whose token is another App", async () => {
+      const f = fixture([]);
+      viewerAs(f, DEV_LOGIN);
+      expect(await find(f)).toBeUndefined();
+    });
+    it("still finds the prod App's summary for the prod App, and when the viewer is unknown", async () => {
+      const f = fixture([]);
+      expect((await find(f))?.id).toBe(40);
+      spyOn(f.octokit, "graphql").mockRejectedValue(
+        new Error("Viewer unavailable"),
+      );
+      expect((await find(f))?.id).toBe(40);
+    });
+    it("finds its own summary when another App's comes first", async () => {
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      const f = fixture([]);
+      spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
+        (async () => ({
+          data: [
+            {
+              id: 40,
+              body: SUMMARY_MARKER,
+              user: { id: 138933559, login: "factory-droid[bot]", type: "Bot" },
+            },
+            {
+              id: 41,
+              body: SUMMARY_MARKER,
+              user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
+            },
+          ],
+        })) as typeof f.octokit.rest.issues.listComments,
+      );
+      expect((await find(f))?.id).toBe(41);
+    });
+    it("refuses a prepared summary comment the prod App wrote", async () => {
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      const f = fixture([]);
+      process.env.REVIEW_COMMENT_ID = "40";
+      await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
+        "not by Droid",
+      );
+    });
+    it("does not take the prod App's review threads as its own", async () => {
+      const f = fixture([]);
+      f.setThreads(false);
+      const list = () =>
+        listDroidThreads({
+          octokit: f.octokit,
+          owner: "o",
+          repo: "r",
+          prNumber: 7,
+        });
+      expect(await list()).toHaveLength(1);
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      expect(await list()).toHaveLength(0);
+    });
+  });
   it("does not infer this run completed from a competing active marker at the same head", async () => {
     const f = fixture([]);
     await f.prepare();
