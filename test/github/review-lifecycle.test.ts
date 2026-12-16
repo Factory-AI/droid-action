@@ -2755,6 +2755,68 @@ describe("review lifecycle production boundaries", () => {
       );
       expect(f.body()).not.toContain("job summary");
     });
+    it("measures completeness from the check render when review_summary is off and accumulated state compacts the preview", async () => {
+      delete process.env.GITHUB_STEP_SUMMARY;
+      process.env.REVIEW_SUMMARY = "off";
+      process.env.REVIEW_INCLUDE_AGENT_PROMPTS = "false";
+      const oldThreaded = Array.from({ length: 55 }, (_, i) => {
+        const oldFinding = finding({
+          id: `f-old-threaded-${i}`,
+          title: `Older open finding ${i} with context`.padEnd(80, "x"),
+          path: `src/legacy/module-${i}.ts`,
+          line: i + 1,
+          body: `Legacy inline finding explanation ${i}. `.repeat(6),
+          why: `Legacy why ${i}. `.repeat(6),
+          verification: `Legacy verification ${i}. `.repeat(6),
+        });
+        return {
+          id: oldFinding.id,
+          sev: oldFinding.severity,
+          state: "open" as const,
+          threadId: `PRRT_old_${i}`,
+          thread: `PRRT_old_${i}`,
+          url: `https://github.com/o/r/pull/1#discussion_r${1000 + i}`,
+          finding: oldFinding,
+        };
+      });
+      const f = fixture([]);
+      f.setSummary(
+        `${SUMMARY_MARKER}\n${encodeReviewState({
+          head: OLD,
+          findings: oldThreaded,
+        })}`,
+      );
+      await f.prepare();
+      // 30 current outside-diff findings fit comfortably in the state-free check run
+      // even though the state-bearing summary preview compacts outside-diff limits.
+      const current = Array.from({ length: 30 }, (_, i) => ({
+        status: "approved" as const,
+        comment: finding({
+          id: `f-off-cur-${i}`,
+          title: `Current outside finding ${i}`,
+          path: `src/current-${i}.ts`,
+          line: 99,
+          outside_diff: true,
+          body: `Current explanation ${i}. ${"Detail ".repeat(20)}`,
+        }),
+      }));
+      await f.post(current);
+      let previewCap = 0;
+      render.renderReviewSummary((await readReviewLifecycle())!.renderInput!, {
+        onOutsideDiffLimits: (limits) => {
+          previewCap = limits.expanded + limits.collapsed;
+        },
+      });
+      expect(previewCap).toBeLessThan(30);
+      const finalCheck = f.calls
+        .filter((call) => call.method === "checkUpdate")
+        .at(-1);
+      const checkText = String(finalCheck?.input?.output?.text ?? "");
+      for (let i = 0; i < 30; i++) {
+        expect(checkText).toContain(`Current outside finding ${i}`);
+        expect(checkText).toContain(`Current explanation ${i}.`);
+      }
+    });
     it("does not report unlisted findings when a newer run took over the summary", async () => {
       const f = fixture([]);
       await f.prepare();

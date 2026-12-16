@@ -572,4 +572,56 @@ describe("automatic renderer output budgets", () => {
       },
     });
   });
+
+  it("keeps compact open records compact across decode and re-encode during pause/resume", () => {
+    const head = "a".repeat(40);
+    const findings = Array.from({ length: 100 }, (_, i) =>
+      normalizeFinding({
+        id: `f-pause-${i}`,
+        title: `Pause finding ${i}`,
+        path: `src/pause-${i}.ts`,
+        line: i + 1,
+        severity: "P1",
+        body: `Detailed explanation for pause finding ${i}. `.repeat(4),
+        why: `Why ${i}. `.repeat(4),
+        verification: `Verified ${i}. `.repeat(4),
+        agent_prompt: `Prompt ${i}. `.repeat(4),
+        threadId: `PRRT_${i}`,
+        threadUrl: `https://github.com/o/r/pull/1#discussion_r${i}`,
+      }),
+    );
+    const summary = renderReviewSummary({
+      state: "findings",
+      head,
+      findings,
+      reviewState: {
+        head,
+        findings: findings.map((f) => ({
+          id: f.id,
+          sev: f.severity,
+          state: "open" as const,
+          threadId: String(f.threadId),
+          thread: String(f.threadId),
+          url: f.threadUrl,
+          finding: f,
+        })),
+      },
+    });
+    expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    const decoded = decodeReviewState(summary)!;
+    expect(decoded.findings).toHaveLength(100);
+    const reencoded = encodeReviewState({ ...decoded, paused: true });
+    const pausedSummary = summary.replace(
+      /<!-- droid-review-state:v1 [\s\S]*? -->/,
+      reencoded,
+    );
+    expect(outputBytes(pausedSummary)).toBeLessThanOrEqual(
+      MAX_REVIEW_OUTPUT_BYTES + 32,
+    );
+    const decodedPaused = decodeReviewState(pausedSummary)!;
+    expect(decodedPaused.paused).toBe(true);
+    expect(decodedPaused.findings.map((item) => item.id)).toEqual(
+      findings.map((f) => f.id),
+    );
+  });
 });

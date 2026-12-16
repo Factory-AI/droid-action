@@ -1387,7 +1387,12 @@ export async function finishReviewLifecycle(options: {
       });
     }, warn));
   if (summarized && !run.superseded && config.review_summary === "description")
-    listed = await publishDescriptionSummary(options.octokit, run, input);
+    listed = await publishDescriptionSummary(
+      options.octokit,
+      run,
+      input,
+      recordOutsideCap,
+    );
   const last = run.steps.at(-1);
   if (last?.status === "running") {
     last.status = failed ? "failed" : "completed";
@@ -1447,6 +1452,7 @@ export async function finishReviewLifecycle(options: {
       text: "",
     };
   }
+  let checkOutsideCap: number | undefined;
   if (
     config.review_summary === "off" &&
     input.findings?.some((finding) => finding.outside_diff)
@@ -1455,7 +1461,11 @@ export async function finishReviewLifecycle(options: {
       output.text = fitReviewOutput(
         { ...input, reviewState: undefined, previousBody: undefined },
         (candidate) =>
-          `${renderReviewSummary(candidate)}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
+          `${renderReviewSummary(candidate, {
+            onOutsideDiffLimits: (limits) => {
+              checkOutsideCap = limits.expanded + limits.collapsed;
+            },
+          })}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
       );
       listed = true;
     } catch {
@@ -1474,7 +1484,11 @@ export async function finishReviewLifecycle(options: {
     jobUrl: reviewJobUrl(run),
     warn,
   });
-  if (config.review_summary === "off") listed &&= checkWritten;
+  if (config.review_summary === "off") {
+    listed &&= checkWritten;
+    if (listed && checkOutsideCap !== undefined)
+      publishedOutsideCap = checkOutsideCap;
+  }
   if (config.review_reactions && run.reaction && !run.superseded) {
     const { id, targetId, kind } = run.reaction;
     await optionalGitHubOperation(async () => {
@@ -1592,12 +1606,13 @@ async function publishDescriptionSummary(
   octokit: Octokits,
   run: ReviewLifecycleRun,
   input: ReviewRenderInput,
+  onOutsideDiffLimits?: (limits: OutsideDiffLimits) => void,
 ): Promise<boolean> {
   return !!(await optionalGitHubOperation(async () => {
     if (!(await ownsReviewSummary(octokit, run, true))) return;
     const body = replaceReviewDescription(
       run.pullRequest!.body,
-      renderReviewSummary(input),
+      renderReviewSummary(input, { onOutsideDiffLimits }),
     );
     return octokit.rest.pulls.update({
       owner: run.owner,

@@ -444,6 +444,9 @@ function persistedFinding(value: unknown): ReviewFinding | undefined {
   const finding = normalizeFinding(data);
   return {
     ...finding,
+    // Keep omitted prompts empty on compact persisted records so decode/encode
+    // round-trips (such as pause/resume) do not re-expand past the size cap.
+    ...(data.agent_prompt === undefined ? { agent_prompt: "" } : {}),
     also_at: Array.isArray(data.also_at)
       ? data.also_at.flatMap((raw) => {
           const location = normalizeFinding({ also_at: [raw] }).also_at[0];
@@ -520,10 +523,12 @@ export function decodeReviewState(body: string): ReviewState | null {
     const outerThreadId =
       typeof f.threadId === "string" ? f.threadId : undefined;
     const outerUrl = typeof f.url === "string" ? f.url : undefined;
+    const state = f.state as ReviewStateFinding["state"];
     const hydratedFinding =
-      finding && (f.state === "open" || Boolean(finding.pendingThreadAction))
+      finding && (state === "open" || Boolean(finding.pendingThreadAction))
         ? {
             ...finding,
+            ...(finding.state === undefined ? { state } : {}),
             ...(finding.threadId === undefined &&
             (outerThread !== undefined || outerThreadId !== undefined)
               ? { threadId: outerThread ?? outerThreadId }
@@ -535,7 +540,7 @@ export function decodeReviewState(body: string): ReviewState | null {
       {
         id: hydratedFinding?.id ?? String(f.id),
         sev: hydratedFinding?.severity ?? (f.sev as ReviewSeverity),
-        state: f.state as ReviewStateFinding["state"],
+        state,
         ...(outerThread !== undefined ? { thread: outerThread } : {}),
         ...(hydratedFinding
           ? {
@@ -557,13 +562,13 @@ export function decodeReviewState(body: string): ReviewState | null {
               ...(typeof f.title === "string" ? { title: f.title } : {}),
               ...(typeof f.body === "string" ? { body: f.body } : {}),
             }),
-        ...(typeof f.threadId === "string" ? { threadId: f.threadId } : {}),
+        ...(outerThreadId !== undefined ? { threadId: outerThreadId } : {}),
         ...(typeof f.commentId === "number" &&
         Number.isSafeInteger(f.commentId) &&
         f.commentId > 0
           ? { commentId: f.commentId }
           : {}),
-        ...(typeof f.url === "string" ? { url: f.url } : {}),
+        ...(outerUrl !== undefined ? { url: outerUrl } : {}),
       },
     ];
   });

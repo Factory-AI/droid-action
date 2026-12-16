@@ -559,8 +559,10 @@ function outsideDiffSection(
 ): string {
   if (!outside.length) return "";
   const header = `### Outside the diff (${outside.length})\n\nThese findings cannot be anchored to a changed line.`;
+  const formatItem = (f: ReviewFinding) =>
+    `${findingRow(f, input)}\n\n  ${prose(f.body)}`;
   if (outside.length <= limits.expanded)
-    return `${header}\n\n${outside.map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`).join("\n\n")}`;
+    return `${header}\n\n${outside.map(formatItem).join("\n\n")}`;
   const ordered = prioritizeOutsideDiff(outside);
   const expanded = ordered.slice(0, limits.expanded);
   const collapsed = ordered.slice(
@@ -574,15 +576,11 @@ function outsideDiffSection(
       : pluralize(omitted, "outside-diff finding");
   return [
     header,
-    expanded
-      .map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`)
-      .join("\n\n"),
+    expanded.map(formatItem).join("\n\n"),
     collapsed.length
       ? details(
           `<strong>${pluralize(collapsed.length, expanded.length > 0 ? "more outside-diff finding" : "outside-diff finding")}</strong>`,
-          collapsed
-            .map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`)
-            .join("\n\n"),
+          collapsed.map(formatItem).join("\n\n"),
         )
       : "",
     omitted > 0
