@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || (inputs.pr_number && format('risk-{0}', inputs.pr_number)) || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   droid-review:
@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Droid Auto Review and Risk Assessment
-        uses: Factory-AI/droid-action@dev-internal
+        uses: ./
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           automatic_review: true
