@@ -58,7 +58,8 @@ export async function run() {
     const octokit = createOctokit(githubToken);
     const lifecycle = await loadBoundReviewLifecycle(octokit);
     if (lifecycle) {
-      if (!lifecycle.completed) {
+      // A superseded post already finished this run's lifecycle as neutral/skipped.
+      if (!lifecycle.completed && process.env.REVIEW_POSTED !== "superseded") {
         const failed =
           process.env.DROID_SUCCESS === "false" ||
           process.env.PREPARE_SUCCESS === "false";

@@ -461,9 +461,31 @@ async function postReview(
         skipReason: "Superseded by a newer PR head or review.",
       },
     });
-    throw new Error(
-      "Review was superseded by a newer PR head or review; no findings were posted.",
+    const message =
+      parsed.approvedCount > 0
+        ? `Review was superseded by a newer PR head or review; no findings were posted (${parsed.approvedCount} validated ${parsed.approvedCount === 1 ? "finding" : "findings"} skipped).`
+        : "Review was superseded by a newer PR head or review; no findings were posted.";
+    console.log(message);
+    core.notice(message);
+    const results: ReviewPostResults = {
+      posted: 0,
+      fallbackPosted: 0,
+      approved: parsed.approvedCount,
+      rejected: parsed.rejectedCount,
+      failed: 0,
+      skipped: parsed.skipped.length,
+      summaryBody: parsed.summaryBody,
+      failures: [],
+    };
+    const resultsPath = githubPostResultsFilePath();
+    await fs.mkdir(path.dirname(resultsPath), { recursive: true });
+    await fs.writeFile(
+      resultsPath,
+      redactCredentials(JSON.stringify(results, null, 2)),
     );
+    core.setOutput("conclusion", "neutral");
+    core.setOutput("review_posted", "superseded");
+    return results;
   }
   const expectedHead = target?.head || lifecycle?.head;
   if (expectedHead && parsed.commitId && parsed.commitId !== expectedHead)
@@ -986,6 +1008,16 @@ async function postReview(
     throw posted.errorCode
       ? Object.assign(allFailedError, { errorCode: posted.errorCode })
       : allFailedError;
+  }
+
+  if (lifecycle?.superseded) {
+    const message =
+      "Review was superseded by a newer PR head or review; the summary comment was left unchanged.";
+    console.log(message);
+    core.notice(message);
+    core.setOutput("conclusion", "neutral");
+    core.setOutput("review_posted", "superseded");
+    return results;
   }
 
   core.setOutput("conclusion", "success");

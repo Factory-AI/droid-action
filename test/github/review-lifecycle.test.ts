@@ -903,7 +903,10 @@ describe("review lifecycle production boundaries", () => {
     expect(prepared.run.runAttempt).toBeUndefined();
     const exactFirst = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 attempt=1 -->`;
     f.setSummary(exactFirst);
-    await expect(f.post([])).rejects.toThrow("superseded");
+    const results = await f.post([]);
+    expect(results.posted).toBe(0);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
     expect(f.body()).toBe(exactFirst);
   });
   it("does not downgrade known attempt 2 when an optional identity omits its attempt", async () => {
@@ -912,9 +915,10 @@ describe("review lifecycle production boundaries", () => {
     await f.prepare();
     const legacy = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 -->`;
     f.setSummary(legacy);
-    await expect(f.post([], undefined, { runId: "123" })).rejects.toThrow(
-      "superseded",
-    );
+    const results = await f.post([], undefined, { runId: "123" });
+    expect(results.posted).toBe(0);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
     expect(f.body()).toBe(legacy);
   });
   it("captures the attempt before preparation awaits and retains legacy attempt 1 compatibility", async () => {
@@ -992,12 +996,112 @@ describe("review lifecycle production boundaries", () => {
       f.setSummary(newer, newerHead);
       release();
       await posting;
+      expect(outputs.conclusion).toBe("neutral");
+      expect(outputs.review_posted).toBe("superseded");
       expect(f.body()).toBe(newer);
       expect(f.calls.some((call) => call.method === "updateComment")).toBe(
         false,
       );
     },
   );
+  it("exits cleanly with neutral conclusion when superseded by a newer review without modifying summary or threads", async () => {
+    const stepSummary = join(directory, "step-summary.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    const prior = finding();
+    const f = fixture([prior]);
+    f.setThreads(false);
+    await f.prepare();
+    const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-completed:v1 head=${HEAD} run=456 attempt=1 -->`;
+    f.setSummary(newer);
+    const notices: string[] = [];
+    spyOn(core, "notice").mockImplementation((message) => {
+      notices.push(String(message));
+    });
+    const logs: string[] = [];
+    spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    f.calls.length = 0;
+    const results = await f.post(
+      [{ status: "approved", comment: finding({ id: "f-new" }) }],
+      [{ id: prior.id, status: "fixed" }],
+    );
+    expect(results).toMatchObject({
+      posted: 0,
+      fallbackPosted: 0,
+      approved: 1,
+      failed: 0,
+      failures: [],
+    });
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
+    expect(notices.join("\n")).toContain(
+      "Review was superseded by a newer PR head or review; no findings were posted (1 validated finding skipped).",
+    );
+    expect(logs.join("\n")).toContain(
+      "Review was superseded by a newer PR head or review; no findings were posted",
+    );
+    expect(f.body()).toBe(newer);
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    expect(f.calls.some((call) => call.method === "updateReview")).toBe(false);
+    expect(f.calls.some((call) => call.method === "reply")).toBe(false);
+    expect(f.calls.some((call) => call.method === "graphql")).toBe(false);
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(finalCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+    const summaryAfterPost = await readFile(stepSummary, "utf8");
+    expect(summaryAfterPost).toContain(
+      "Superseded by a newer review or PR head.",
+    );
+    // Finalizer must not re-finalize or treat DROID_SUCCESS=false as an error.
+    f.calls.length = 0;
+    process.env.REVIEW_PHASE = "finalize";
+    process.env.REVIEW_POSTED = outputs.review_posted;
+    process.env.DROID_SUCCESS = "false";
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.calls).toHaveLength(0);
+    expect(await readFile(stepSummary, "utf8")).toBe(summaryAfterPost);
+    expect(f.body()).toBe(newer);
+  });
+  it("exits cleanly with neutral conclusion when superseded by a newer PR head", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    const current = f.body();
+    f.setSummary(current, OLD);
+    const notices: string[] = [];
+    spyOn(core, "notice").mockImplementation((message) => {
+      notices.push(String(message));
+    });
+    f.calls.length = 0;
+    const results = await f.post([{ status: "approved", comment: finding() }]);
+    expect(results.posted).toBe(0);
+    expect(results.failed).toBe(0);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
+    expect(notices.join("\n")).toContain(
+      "Review was superseded by a newer PR head or review; no findings were posted",
+    );
+    expect(f.body()).toBe(current);
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+  });
+  it("still throws on genuine posting errors when the review is not superseded", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    spyOn(f.octokit.rest.pulls, "createReview").mockRejectedValue(
+      new Error("GitHub API 500"),
+    );
+    await expect(
+      f.post([{ status: "approved", comment: finding() }]),
+    ).rejects.toThrow("all 1 approved comments failed to post");
+    expect(outputs.conclusion).not.toBe("neutral");
+    expect(outputs.review_posted).not.toBe("superseded");
+  });
   it("does not infer this run completed from a competing active marker at the same head", async () => {
     const f = fixture([]);
     await f.prepare();

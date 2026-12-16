@@ -16,6 +16,8 @@ export async function run(
   options: { octokit?: Octokits; reviewSession?: ReviewSessionIdentity } = {},
 ): Promise<void> {
   if (!process.env.GITHUB_TOKEN && !options.octokit) return;
+  // A superseded post already finished this run's lifecycle as neutral/skipped.
+  if (process.env.REVIEW_POSTED === "superseded") return;
   if (
     (process.env.REVIEW_POSTED === "true" ||
       process.env.REVIEW_SKIPPED === "true") &&
