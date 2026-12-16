@@ -478,17 +478,37 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["visible.sh"],
           },
-          // Leading fd prefix preserves command-position builtin handling, while
-          // explicit shopt -u dotglob and option names in comments do not over-reject.
+          // Subshell/pipeline disables, short-circuited disables, and clearing
+          // GLOBIGNORE cannot bypass dotglob containment once enabled.
           {
             command:
-              "cd evidence/head && 2> local.log test -f app.ts && exit 3",
+              "shopt -s dotglob; (shopt -u dotglob); bash evidence/head/*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          {
+            command:
+              "shopt -s dotglob; true || shopt -u dotglob && bash evidence/head/*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          {
+            command:
+              "GLOBIGNORE=x; GLOBIGNORE=; bash evidence/head/*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          // Leading and trailing adjacent fd prefixes work even with a symlink named "2",
+          // while shopt -u dotglob and option names in comments do not over-reject.
+          {
+            command:
+              "cd evidence/head && 2> local.log test -f app.ts 2>&1 && exit 3",
             exitCode: 0,
             covers: ["app.ts"],
           },
           {
             command:
-              "cd evidence/head && shopt -s dotglob && shopt -u dotglob && bash *visible.sh # extglob dotglob",
+              "cd evidence/head && shopt -u dotglob && bash *visible.sh # extglob dotglob",
             exitCode: 0,
             covers: ["visible.sh"],
           },
@@ -509,14 +529,17 @@ describe("rerunCitedChecks", () => {
         { index: 5, outcome: "rejected", reason: "outside_path" },
         { index: 6, outcome: "rejected", reason: "outside_path" },
         { index: 7, outcome: "rejected", reason: "unsupported_syntax" },
+        { index: 8, outcome: "rejected", reason: "outside_path" },
+        { index: 9, outcome: "rejected", reason: "outside_path" },
+        { index: 10, outcome: "rejected", reason: "outside_path" },
         {
-          index: 8,
+          index: 11,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 9,
+          index: 12,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),

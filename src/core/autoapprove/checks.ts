@@ -91,6 +91,62 @@ function splitUnquotedLines(command: string): string[] {
   return lines;
 }
 
+function stripUnquotedFdPrefixes(line: string): string {
+  let out = "";
+  let quote: "'" | '"' | undefined;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (quote === "'") {
+      out += ch;
+      if (ch === "'") quote = undefined;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      out += line.slice(i, i + 2);
+      i += Math.min(2, line.length - i);
+      continue;
+    }
+    if (quote === '"') {
+      out += ch;
+      if (ch === '"') quote = undefined;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    const prev = i > 0 ? line[i - 1]! : "";
+    const prevPrev = i > 1 ? line[i - 2]! : "";
+    const atBoundary =
+      prev === "" ||
+      /[\s;|()]/u.test(prev) ||
+      (prev === "&" && prevPrev !== "<" && prevPrev !== ">");
+    if (ch === "#" && atBoundary) {
+      out += line.slice(i);
+      break;
+    }
+    if (atBoundary && ch >= "0" && ch <= "9") {
+      let end = i + 1;
+      while (end < line.length && line[end]! >= "0" && line[end]! <= "9") {
+        end += 1;
+      }
+      const next = line[end];
+      if (next === "<" || next === ">") {
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 function resolvePhysicalPath(base: string, raw: string): string {
   let current = raw.startsWith("/") ? "/" : base;
   for (const segment of raw.split("/")) {
@@ -208,48 +264,22 @@ export function rejectCheckCommand(
     return undefined;
   };
 
-  type GlobOptionState = {
-    dotglob: boolean;
-    nocaseglob: boolean;
-    extglob: boolean;
-    globIgnore: boolean;
-    unknown: boolean;
-  };
-  const globState: GlobOptionState = {
-    dotglob: false,
-    nocaseglob: false,
-    extglob: false,
-    globIgnore: false,
-    unknown: false,
-  };
-  const persistedGlobState: GlobOptionState = { ...globState };
-  const enableGlobOpt = (key: keyof GlobOptionState) => {
-    globState[key] = true;
-    persistedGlobState[key] = true;
-  };
-  const disableGlobOpt = (key: keyof GlobOptionState, persist: boolean) => {
-    globState[key] = false;
-    if (persist) persistedGlobState[key] = false;
-  };
-  const mergePersistedGlobState = () => {
-    globState.dotglob ||= persistedGlobState.dotglob;
-    globState.nocaseglob ||= persistedGlobState.nocaseglob;
-    globState.extglob ||= persistedGlobState.extglob;
-    globState.globIgnore ||= persistedGlobState.globIgnore;
-    globState.unknown ||= persistedGlobState.unknown;
-  };
-  const updateGlobOptions = (
-    cmdWords: string[],
-    assignments: string[],
-    persistUnset: boolean,
-  ) => {
-    if (cmdWords.length === 0) {
-      for (const assignment of assignments) {
-        const match = /^GLOBIGNORE=(.*)$/u.exec(assignment);
-        if (!match) continue;
-        if (match[1]!.length > 0) enableGlobOpt("globIgnore");
-        else disableGlobOpt("globIgnore", persistUnset);
+  // Track glob-widening options monotonically across the command so child
+  // scopes, short-circuited branches, or clearing GLOBIGNORE cannot narrow
+  // containment scanning after dotfiles or extended globbing may be enabled.
+  let globDotEnabled = false;
+  let globUnsupported = false;
+  const applyGlobIgnoreAssignments = (words: string[]) => {
+    for (const word of words) {
+      const match = /^GLOBIGNORE=(.*)$/u.exec(word);
+      if (match && match[1]!.length > 0) {
+        globDotEnabled = true;
       }
+    }
+  };
+  const updateGlobOptions = (cmdWords: string[], assignments: string[]) => {
+    if (cmdWords.length === 0) {
+      applyGlobIgnoreAssignments(assignments);
       return;
     }
     const effective = cmdWords[0] === "builtin" ? cmdWords.slice(1) : cmdWords;
@@ -257,13 +287,7 @@ export function rejectCheckCommand(
     if (!cmd) return;
     const args = effective.slice(1);
     if (cmd === "source" || cmd === "." || cmd === "eval") {
-      enableGlobOpt("unknown");
-      return;
-    }
-    if (cmd === "unset") {
-      if (args.includes("GLOBIGNORE")) {
-        disableGlobOpt("globIgnore", persistUnset);
-      }
+      globUnsupported = true;
       return;
     }
     if (
@@ -272,12 +296,7 @@ export function rejectCheckCommand(
       cmd === "typeset" ||
       cmd === "local"
     ) {
-      for (const arg of args) {
-        const match = /^GLOBIGNORE=(.*)$/u.exec(arg);
-        if (!match) continue;
-        if (match[1]!.length > 0) enableGlobOpt("globIgnore");
-        else disableGlobOpt("globIgnore", persistUnset);
-      }
+      applyGlobIgnoreAssignments(args);
       return;
     }
     if (cmd === "shopt") {
@@ -296,11 +315,11 @@ export function rejectCheckCommand(
         if (arg.includes("u")) mode = "unset";
         idx += 1;
       }
-      if (shellSetOption || !mode) return;
+      if (shellSetOption || mode !== "set") return;
       for (const opt of args.slice(idx)) {
-        if (opt === "dotglob" || opt === "nocaseglob" || opt === "extglob") {
-          if (mode === "set") enableGlobOpt(opt);
-          else disableGlobOpt(opt, persistUnset);
+        if (opt === "dotglob") globDotEnabled = true;
+        else if (opt === "nocaseglob" || opt === "extglob") {
+          globUnsupported = true;
         }
       }
     }
@@ -333,10 +352,10 @@ export function rejectCheckCommand(
     }
     if (!existsSync(scanDir)) return undefined;
 
-    if (globState.nocaseglob || globState.extglob || globState.unknown) {
+    if (globUnsupported) {
       return "unsupported_syntax";
     }
-    const matchDotfiles = globState.dotglob || globState.globIgnore;
+    const matchDotfiles = globDotEnabled;
 
     // Validate each glob prefix level so directory symlinks matched by an
     // intermediate wildcard (e.g. `evidence/head/*/probe.sh`) are caught
@@ -396,12 +415,10 @@ export function rejectCheckCommand(
   for (const line of splitUnquotedLines(command)) {
     let tokens: ReturnType<typeof parseShell>;
     try {
-      tokens = parseShell(line, {});
+      tokens = parseShell(stripUnquotedFdPrefixes(line), {});
     } catch {
       return "unsupported_syntax";
     }
-    mergePersistedGlobState();
-    let unconditional = true;
     let logicalCwd = baseWorkspace ?? ".";
     let physicalCwd = baseWorkspace ?? ".";
     let segment: Array<string | { op: string; pattern?: string }> = [];
@@ -411,10 +428,7 @@ export function rejectCheckCommand(
       physicalCwd = baseWorkspace ?? ".";
     };
 
-    const flushSegment = (
-      nextOp: "&&" | "||" | ";" | undefined,
-    ): string | undefined => {
-      const followedByAnd = nextOp === "&&";
+    const flushSegment = (followedByAnd: boolean): string | undefined => {
       const words = segment.every(
         (token): token is string => typeof token === "string",
       )
@@ -470,17 +484,22 @@ export function rejectCheckCommand(
       let cmdAssignments: string[] = [];
       const flushSimpleCmd = () => {
         if (cmdWords.length > 0 || cmdAssignments.length > 0) {
-          updateGlobOptions(cmdWords, cmdAssignments, unconditional);
+          updateGlobOptions(cmdWords, cmdAssignments);
           cmdWords = [];
           cmdAssignments = [];
         }
       };
-      for (let i = 0; i < segment.length; i += 1) {
-        const token = segment[i]!;
+      for (const token of segment) {
         if (typeof token !== "string") {
           if (token.op === "glob" && typeof token.pattern === "string") {
             const rejected = checkGlobPattern(token.pattern, physicalCwd);
             if (rejected) return rejected;
+            if (
+              cmdWords[0] === "shopt" ||
+              (cmdWords[0] === "builtin" && cmdWords[1] === "shopt")
+            ) {
+              globUnsupported = true;
+            }
             if (redirOp) {
               redirOp = undefined;
             } else {
@@ -513,16 +532,6 @@ export function rejectCheckCommand(
           }
           continue;
         }
-        const nextToken = segment[i + 1];
-        if (
-          expectCommand &&
-          /^\d+$/u.test(token) &&
-          typeof nextToken === "object" &&
-          nextToken !== null &&
-          REDIR_OPS.has(nextToken.op)
-        ) {
-          continue;
-        }
         const isEnvAssignment = expectCommand && ENV_ASSIGNMENT.test(token);
         const rejected = checkWord(
           token,
@@ -540,15 +549,6 @@ export function rejectCheckCommand(
       flushSimpleCmd();
 
       if (!followedByAnd) resetCwd();
-      if (nextOp === ";") {
-        unconditional = true;
-        mergePersistedGlobState();
-      } else if (nextOp === "||") {
-        unconditional = false;
-        mergePersistedGlobState();
-      } else if (nextOp === "&&") {
-        unconditional = false;
-      }
       segment = [];
       return undefined;
     };
@@ -566,13 +566,13 @@ export function rejectCheckCommand(
         continue;
       }
       if (token.op === "&&" || token.op === "||" || token.op === ";") {
-        const rejected = flushSegment(token.op);
+        const rejected = flushSegment(token.op === "&&");
         if (rejected) return rejected;
         continue;
       }
       segment.push(token);
     }
-    const rejected = flushSegment(undefined);
+    const rejected = flushSegment(false);
     if (rejected) return rejected;
   }
   return undefined;
