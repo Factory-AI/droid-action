@@ -416,6 +416,16 @@ describe("collectDebugArtifacts with the GitHub layout", () => {
     expect(listEntries(outputDir)).toEqual([]);
   });
 
+  it.each(["", "relative-home"])(
+    "selects only prompt diagnostics without an absolute CLI home (%j)",
+    (home) => {
+      const runnerTemp = path.join(sandbox, "runner-temp");
+      expect(githubDebugArtifactSources(home, runnerTemp)).toEqual([
+        { from: path.join(runnerTemp, "droid-prompts"), to: "droid-prompts" },
+      ]);
+    },
+  );
+
   // Root can read a mode-000 file, so the failure cannot be provoked there.
   it.skipIf(process.getuid?.() === 0)(
     "removes the output directory when a file cannot be read",

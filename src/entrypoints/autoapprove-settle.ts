@@ -14,6 +14,7 @@ import {
 } from "../github/autoapprove/client";
 import {
   assertDroidInstalled,
+  trustedDroidBinary,
   droidRiskCall,
 } from "../github/autoapprove/droid-risk";
 import {
@@ -53,7 +54,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   );
   const response = await settleAutoapprove(request, {
     call: droidRiskCall({
-      droidBinary: requiredEnv("AUTOAPPROVE_DROID_BIN", env),
+      droidBinary: await trustedDroidBinary(env),
       apiKey: requiredEnv("FACTORY_API_KEY", env),
       env,
     }),

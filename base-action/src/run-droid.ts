@@ -1,7 +1,7 @@
 import * as core from "@actions/core";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
-import { stat } from "fs/promises";
+import { rm, stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
 import { retryWithBackoff } from "./utils/retry";
 import {
@@ -164,6 +164,7 @@ export type DroidOptions = {
    * of its own. Empty disables the cap.
    */
   maxTurns?: string;
+  singlePassOutput?: string;
   mcpTools?: string;
   systemPrompt?: string;
   appendSystemPrompt?: string;
@@ -472,7 +473,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getLastCliError = (): string | null => lastCliError;
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
 
-  const runDroidOnce = (): Promise<number> => {
+  const runDroidOnce = async (): Promise<number> => {
+    // A failed attempt can leave a valid-looking file for the same head.
+    if (options.singlePassOutput)
+      await rm(options.singlePassOutput, { force: true });
     lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
@@ -656,6 +660,13 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       droidProcess.on("close", (code) => {
         if (turnLimitHit) {
           reject(new MaxTurnsExceededError(maxTurns!));
+          return;
+        }
+        if (
+          options.singlePassOutput &&
+          (code === null || getLastResultEvent()?.is_error)
+        ) {
+          resolve(code || 1);
           return;
         }
         resolve(code || 0);

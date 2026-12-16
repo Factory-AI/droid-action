@@ -230,41 +230,32 @@ async function storeTrustedCommentContext(
   await mkdir(promptsDir, { recursive: true });
 
   const [issueComments, reviewComments, reviews] = await Promise.all([
-    collectCommentPages(
-      (page) =>
-        octokit.rest.issues.listComments({
-          owner,
-          repo,
-          issue_number: prNumber,
-          per_page: 100,
-          page,
-        }),
-      100,
+    collectCommentPages((pagination) =>
+      octokit.rest.issues.listComments({
+        owner,
+        repo,
+        issue_number: prNumber,
+        ...pagination,
+      }),
     ),
     forFill
       ? []
-      : collectCommentPages(
-          (page) =>
-            octokit.rest.pulls.listReviewComments({
-              owner,
-              repo,
-              pull_number: prNumber,
-              per_page: 100,
-              page,
-            }),
-          100,
+      : collectCommentPages((pagination) =>
+          octokit.rest.pulls.listReviewComments({
+            owner,
+            repo,
+            pull_number: prNumber,
+            ...pagination,
+          }),
         ),
     forFill
-      ? collectCommentPages(
-          (page) =>
-            octokit.rest.pulls.listReviews({
-              owner,
-              repo,
-              pull_number: prNumber,
-              per_page: 100,
-              page,
-            }),
-          100,
+      ? collectCommentPages((pagination) =>
+          octokit.rest.pulls.listReviews({
+            owner,
+            repo,
+            pull_number: prNumber,
+            ...pagination,
+          }),
         )
       : [],
   ]);

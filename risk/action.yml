@@ -63,10 +63,21 @@ runs:
         bun-version: 1.4.5
 
     - name: Install Dependencies
-      shell: bash
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        cd ${{ github.action_path }}/..
+        set -euo pipefail
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
+        cd "${{ github.action_path }}/.."
         bun install
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
 
     # Begin and settle are sent by `droid risk`, which sends the API key only
     # to a Factory host, so the CLI is installed before either; the judge
@@ -78,14 +89,38 @@ runs:
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        # The caller's job could have put its own curl or sh ahead on PATH,
-        # so the installer runs with system tools only.
-        /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" /bin/sh -c \
-          '/usr/bin/curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | /bin/sh'
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" "$HOME/.local/bin/droid" --version
-        echo "path=$HOME/.local/bin/droid" >> "$GITHUB_OUTPUT"
-
+        set -euo pipefail
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else echo "::error::Autoapprove Droid install: no trusted SHA-256 verifier is available"; exit 1; fi
+        tmp_base="${RUNNER_TEMP:-/tmp}"
+        tmp_base="${tmp_base%/}"
+        install_home=$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin mktemp -d "${tmp_base:-/tmp}/autoapprove-droid-XXXXXX")
+        /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" \
+          /usr/bin/curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli \
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" /bin/sh
+        droid_path="$install_home/.local/bin/droid"
+        [ -f "$droid_path" ] && [ ! -L "$droid_path" ] && [ -x "$droid_path" ] || { echo "::error::Autoapprove Droid install: installed binary is missing or a symlink"; exit 1; }
+        /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" "$droid_path" --version
+        droid_hash=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$droid_path")
+        droid_sha256=${droid_hash%% *}
+        [[ "$droid_sha256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Autoapprove Droid install: could not hash Droid executable"; exit 1; }
+        {
+          printf 'droid_path=%s\n' "$droid_path"
+          printf 'droid_sha256=%s\n' "$droid_sha256"
+        } >> "$GITHUB_OUTPUT"
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_TEMP: ${{ runner.temp }}
     - name: Ask Factory what to do
       id: begin
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
@@ -103,7 +138,8 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         AUTOAPPROVE_API_BASE_URL: ${{ inputs.api_base_url }}
         RISK_API_BASE_URL: ""
-        AUTOAPPROVE_DROID_BIN: ${{ steps.droid.outputs.path }}
+        AUTOAPPROVE_DROID_BIN: ${{ steps.droid.outputs.droid_path }}
+        AUTOAPPROVE_DROID_BIN_SHA256: ${{ steps.droid.outputs.droid_sha256 }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
         RISK_DROID_INSTALL_OUTCOME: ""
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.pr_number }}
@@ -125,23 +161,49 @@ runs:
 
     - name: Install judge tools
       if: steps.begin.outputs.action == 'judge'
-      shell: bash
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
+        set -euo pipefail
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        check_path="$PATH"
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          check_path="$PATH:/opt/homebrew/bin:/usr/local/bin"
+        fi
         missing=()
-        command -v gh > /dev/null 2>&1 || missing+=(gh)
-        command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
+        PATH="$check_path" command -v gh > /dev/null 2>&1 || missing+=(gh)
+        PATH="$check_path" command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
         if [ "${#missing[@]}" -eq 0 ]; then
           exit 0
         fi
-        if [ "$RUNNER_OS" != "Linux" ] || ! command -v apt-get > /dev/null 2>&1; then
+        if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
           echo "::warning::Not installed on this runner: ${missing[*]}. The judge runs without them."
           exit 0
         fi
-        sudo=""
-        if [ "$(id -u)" != "0" ]; then sudo="sudo"; fi
-        if ! { $sudo apt-get update -qq && $sudo apt-get install -y -qq "${missing[@]}"; }; then
+        apt_prefix=()
+        if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
+          if [ ! -x /usr/bin/sudo ]; then
+            echo "::warning::Could not install ${missing[*]}. The judge runs without them."
+            exit 0
+          fi
+          apt_prefix=(/usr/bin/sudo)
+        fi
+        if ! {
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq "${missing[@]}"
+        }; then
           echo "::warning::Could not install ${missing[*]}. The judge runs without them."
         fi
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
 
     - name: Mint judge read token
       id: token
@@ -168,10 +230,46 @@ runs:
       if: ${{ !cancelled() && steps.begin.outputs.action == 'judge' }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
+        set -euo pipefail
+        droid_unavailable() {
+          echo "::warning::Assess: $1"
+          export AUTOAPPROVE_DROID_INSTALL_OUTCOME="integrity_failed"
+          export DROID_BIN=""
+        }
+        if [ "${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" = "success" ]; then
+          if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+          elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+          else droid_unavailable "no trusted SHA-256 verifier is available; refusing to execute"; fi
+        fi
+        if [ "${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" = "success" ]; then
+          case "${DROID_BIN:-}" in
+            /*)
+              if [ ! -f "$DROID_BIN" ] || [ -L "$DROID_BIN" ]; then
+                droid_unavailable "the installed Droid CLI is missing or a symlink; refusing to execute"
+              elif [[ ! "${DROID_BIN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+                droid_unavailable "the installed Droid CLI has no digest; refusing to execute"
+              elif ! actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$DROID_BIN" 2>/dev/null) || [ "${actual%% *}" != "$DROID_BIN_SHA256" ]; then
+                droid_unavailable "the installed Droid CLI changed; refusing to execute"
+              fi
+              ;;
+            *)
+              droid_unavailable "the installed Droid CLI path is missing or non-absolute; refusing to execute"
+              ;;
+          esac
+        fi
+        bun_bin=$(command -v bun)
+        trusted_path="/usr/sbin:/usr/bin:/sbin:/bin"
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          trusted_path="$trusted_path:/opt/homebrew/bin:/usr/local/bin"
+        elif [ -d /usr/local/bin ]; then
+          trusted_path="$trusted_path:/usr/local/bin"
+        fi
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
+          -u DROID_BIN_SHA256 \
           -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
           -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
-          bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
+          PATH="$trusted_path" \
+          "$bun_bin" --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -181,12 +279,14 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
+        DROID_BIN: ${{ steps.droid.outputs.droid_path }}
+        DROID_BIN_SHA256: ${{ steps.droid.outputs.droid_sha256 }}
         AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.judge_api_base_url }}
         RISK_JUDGE_API_BASE_URL: ""
-        DROID_BIN: ${{ steps.droid.outputs.path }}
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
@@ -250,7 +350,7 @@ runs:
         done
         /usr/bin/env -i \
           PATH=/usr/bin:/bin \
-          HOME="${HOME:-}" FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_DROID_BIN="${AUTOAPPROVE_DROID_BIN:-}" \
+          HOME="${HOME:-}" FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_DROID_BIN="${AUTOAPPROVE_DROID_BIN:-}" AUTOAPPROVE_DROID_BIN_SHA256="${AUTOAPPROVE_DROID_BIN_SHA256:-}" \
           AUTOAPPROVE_DROID_INSTALL_OUTCOME="${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" \
           FACTORY_API_BASE_URL="${FACTORY_API_BASE_URL:-}" FACTORY_API_BASE_URL_EU="${FACTORY_API_BASE_URL_EU:-}" \
           AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
@@ -272,7 +372,8 @@ runs:
         ENV: ""
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
-        AUTOAPPROVE_DROID_BIN: ${{ steps.droid.outputs.path }}
+        AUTOAPPROVE_DROID_BIN: ${{ steps.droid.outputs.droid_path }}
+        AUTOAPPROVE_DROID_BIN_SHA256: ${{ steps.droid.outputs.droid_sha256 }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

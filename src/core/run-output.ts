@@ -188,6 +188,11 @@ export function buildDroidRunOutput({
 
   const autoapproveRan =
     beginAction !== null || autoapproveOutcome !== null || result !== null;
+  const summaryManualRaw = envWithFallback(
+    env,
+    "SUMMARY_AUTOAPPROVE_MANUAL",
+    "SUMMARY_RISK_MANUAL",
+  );
 
   const output: DroidRunOutputV2 = {
     schemaVersion: 2,
@@ -207,13 +212,18 @@ export function buildDroidRunOutput({
     plan: {
       runInput: nonEmpty(env.SUMMARY_RUN_INPUT) ?? "auto",
       capabilities: parseCapabilities(env.SUMMARY_RUN_CAPABILITIES),
-      automaticApprove:
-        parseFlag(env.SUMMARY_AUTOMATIC_APPROVE) ||
-        parseFlag(env.SUMMARY_AUTOMATIC_RISK) ||
-        parseFlag(env.SUMMARY_RISK_ASSESSMENT),
+      automaticApprove: parseFlag(
+        envWithFallback(
+          env,
+          "SUMMARY_AUTOMATIC_APPROVE",
+          "SUMMARY_AUTOMATIC_RISK",
+          "SUMMARY_RISK_ASSESSMENT",
+        ),
+      ),
       autoapproveManual:
-        parseFlag(env.SUMMARY_AUTOAPPROVE_MANUAL) ||
-        parseFlag(env.SUMMARY_RISK_MANUAL),
+        summaryManualRaw !== undefined
+          ? parseFlag(summaryManualRaw)
+          : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch",
       reason: nonEmpty(env.SUMMARY_RUN_REASON),
     },
     review: {
@@ -238,9 +248,13 @@ export function buildDroidRunOutput({
       headSha: autoapproveHeadSha,
       baseSha: autoapproveBaseSha,
       cliVersion: nonEmpty(autoapproveResult?.droidCliVersion),
-      dryRun:
-        parseFlag(env.SUMMARY_AUTOAPPROVE_DRY_RUN) ||
-        parseFlag(env.SUMMARY_RISK_DRY_RUN),
+      dryRun: parseFlag(
+        envWithFallback(
+          env,
+          "SUMMARY_AUTOAPPROVE_DRY_RUN",
+          "SUMMARY_RISK_DRY_RUN",
+        ),
+      ),
       status: result?.status ?? null,
       failureReason: failed?.reason ?? null,
       attemptCount: result?.attempts ? result.attempts.length : null,

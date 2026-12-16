@@ -107,6 +107,7 @@ describe.each(variants)(
               HOME: home,
               GITHUB_OUTPUT: output,
               GITHUB_PATH: join(dir, "path"),
+              RUNNER_TEMP: dir,
             },
             stdout: "pipe",
             stderr: "pipe",
@@ -115,8 +116,10 @@ describe.each(variants)(
         expect(await child.exited).toBe(0);
         expect(existsSync(join(dir, "hijacked-curl"))).toBe(false);
         expect(existsSync(join(dir, "hijacked-sh"))).toBe(false);
-        expect(readFileSync(output, "utf8")).toBe(
-          `path=${home}/.local/bin/droid\n`,
+        expect(readFileSync(output, "utf8")).toMatch(
+          new RegExp(
+            `^droid_path=${dir}/autoapprove-droid-\\w+/\\.local/bin/droid\ndroid_sha256=[a-f0-9]{64}\n$`,
+          ),
         );
       } finally {
         await rm(dir, { recursive: true, force: true });
@@ -126,8 +129,17 @@ describe.each(variants)(
     it("runs the judge with the CLI installed for begin and settle", () => {
       const assess = steps.find((candidate) => candidate.id === `${p}assess`);
       expect(assess?.env?.DROID_BIN).toBe(
-        `\${{ steps.${p}droid.outputs.path }}`,
+        `\${{ steps.${p}droid.outputs.droid_path }}`,
       );
+      for (const id of ["begin", "settle"]) {
+        const found = steps.find((candidate) => candidate.id === p + id);
+        expect(found?.env?.AUTOAPPROVE_DROID_BIN).toBe(
+          `\${{ steps.${p}droid.outputs.droid_path }}`,
+        );
+        expect(found?.env?.AUTOAPPROVE_DROID_BIN_SHA256).toBe(
+          `\${{ steps.${p}droid.outputs.droid_sha256 }}`,
+        );
+      }
     });
     function step(id: string): Step {
       const found = steps.find((candidate) => candidate.id === p + id);
@@ -345,14 +357,72 @@ describe.each(variants)(
       }
     });
 
-    it("tells the assess step whether this run's own Droid CLI was installed", () => {
+    it("tells the assess step whether this run's own Droid CLI was installed and verifies its isolated binary", () => {
       const install = steps.find((candidate) =>
         candidate.name?.startsWith("Install Droid CLI"),
       );
       expect(install?.id).toBe(`${p}droid`);
-      expect(step("assess").env?.AUTOAPPROVE_DROID_INSTALL_OUTCOME).toBe(
+      const assess = step("assess");
+      expect(assess.env?.AUTOAPPROVE_DROID_INSTALL_OUTCOME).toBe(
         `\${{ steps.${p}droid.outcome }}`,
       );
+      expect(assess.env?.DROID_BIN).toBe(
+        `\${{ steps.${p}droid.outputs.droid_path }}`,
+      );
+      expect(assess.env?.DROID_BIN_SHA256).toBe(
+        `\${{ steps.${p}droid.outputs.droid_sha256 }}`,
+      );
+      expect(assess.run).toContain('"$DROID_BIN_SHA256"');
+      expect(assess.run).toContain("-u DROID_BIN_SHA256");
+      expect(assess.run).toContain('PATH="$trusted_path"');
+      expect(assess.run).toContain("droid_unavailable");
+      expect(assess.env?.RUNNER_OS).toBe("${{ runner.os }}");
+    });
+
+    it("hardens the Droid CLI and judge tools install steps against poisoned PATH and OIDC credentials", () => {
+      const install = steps.find((candidate) =>
+        candidate.name?.startsWith("Install Droid CLI"),
+      );
+      const tools = named("Install judge tools");
+      const clearedEnvVars = [
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "NODE_PATH",
+        "BUN_OPTIONS",
+        "NODE_OPTIONS",
+        "ENV",
+        "BASH_ENV",
+      ];
+      for (const candidate of [install, tools]) {
+        expect(candidate?.shell).toBe(HARDENED_SHELL);
+        expect(candidate?.run).toContain(
+          "export PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        );
+        for (const credential of [
+          ...OIDC_AND_RUNTIME_CREDENTIALS,
+          "GITHUB_ENV",
+          "GITHUB_PATH",
+        ]) {
+          expect(candidate?.run).toContain(credential);
+        }
+        expect(candidate?.run).toMatch(/^(\s*)unset\b/m);
+        for (const name of clearedEnvVars) {
+          expect(candidate?.env?.[name]).toBe("");
+        }
+      }
+      expect(install?.env?.RUNNER_TEMP).toBe("${{ runner.temp }}");
+      expect(install?.run).toContain("/usr/bin/env -i");
+      expect(install?.run).toContain("/usr/bin/curl");
+      expect(install?.run).toContain("/bin/sh");
+      expect(install?.run).toContain("droid_path=");
+      expect(install?.run).toContain("droid_sha256=");
+      expect(install?.run).not.toContain('>> "$GITHUB_PATH"');
+
+      expect(tools.env?.RUNNER_OS).toBe("${{ runner.os }}");
+      expect(tools.run).toContain("/usr/bin/id -u");
+      expect(tools.run).toContain("/usr/bin/sudo");
+      expect(tools.run).toContain("/usr/bin/apt-get");
     });
 
     it("installs and runs nothing of the judge unless Factory asked for one", () => {
@@ -678,16 +748,14 @@ describe("autoapprove inside the full action", () => {
     const install = autoapprove[0];
     expect(install?.id).toBe("autoapprove_droid");
     expect(install?.run).toContain("https://app.factory.ai/cli");
-    expect(install?.run).toContain(
-      'echo "path=$HOME/.local/bin/droid" >> "$GITHUB_OUTPUT"',
-    );
+    expect(install?.run).toContain("printf 'droid_path=%s\\n'");
     expect(JSON.stringify(autoapprove)).not.toContain(
       "path_to_droid_executable",
     );
     for (const id of ["autoapprove_begin", "autoapprove_settle"]) {
       const found = autoapprove.find((candidate) => candidate.id === id);
       expect(found?.env?.AUTOAPPROVE_DROID_BIN).toBe(
-        "${{ steps.autoapprove_droid.outputs.path }}",
+        "${{ steps.autoapprove_droid.outputs.droid_path }}",
       );
       expect(found?.env?.AUTOAPPROVE_DROID_INSTALL_OUTCOME).toBe(
         "${{ steps.autoapprove_droid.outcome }}",
@@ -700,6 +768,8 @@ describe("autoapprove inside the full action", () => {
   it("runs the same scripts after the judge as the standalone autoapprove action", () => {
     const standalone = load("autoapprove/action.yml");
     const pairs: Array<[string, string]> = [
+      ["Install Droid CLI for autoapprove", "Install Droid CLI"],
+      ["Install judge tools", "Install judge tools"],
       ["Revoke judge read token", "Revoke judge read token"],
       ["Report autoapprove result to Factory", "Report to Factory"],
     ];
@@ -796,10 +866,18 @@ describe("inputs and outputs that choose what runs", () => {
   } = parse(readFileSync(join(import.meta.dir, "..", "action.yml"), "utf8"));
   const { inputs, outputs } = rootManifest;
 
-  it("declares automatic_approve and run with review-only defaults", () => {
+  it("declares automatic_approve, autoapprove_dry_run, autoapprove_manual, and run with defaults that let canonical inputs override deprecated aliases", () => {
     expect(inputs.automatic_approve).toMatchObject({
       required: false,
-      default: "false",
+      default: "",
+    });
+    expect(inputs.autoapprove_dry_run).toMatchObject({
+      required: false,
+      default: "",
+    });
+    expect(inputs.autoapprove_manual).toMatchObject({
+      required: false,
+      default: "",
     });
     expect(inputs.automatic_autoapprove).toBeUndefined();
     expect(inputs.run).toMatchObject({ required: false, default: "auto" });

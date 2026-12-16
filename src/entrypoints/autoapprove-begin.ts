@@ -16,6 +16,7 @@ import {
 } from "../github/autoapprove/client";
 import {
   assertDroidInstalled,
+  trustedDroidBinary,
   droidRiskCall,
 } from "../github/autoapprove/droid-risk";
 import {
@@ -52,10 +53,14 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
   assertDroidInstalled(env);
-  const dryRun =
-    parseFlag(env.AUTOAPPROVE_DRY_RUN) || parseFlag(env.RISK_DRY_RUN);
+  const dryRun = parseFlag(
+    envWithFallback(env, "AUTOAPPROVE_DRY_RUN", "RISK_DRY_RUN"),
+  );
+  const manualRaw = envWithFallback(env, "AUTOAPPROVE_MANUAL", "RISK_MANUAL");
   const manual =
-    parseFlag(env.AUTOAPPROVE_MANUAL) || parseFlag(env.RISK_MANUAL);
+    manualRaw !== undefined
+      ? parseFlag(manualRaw)
+      : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch";
   if (envWithFallback(env, "AUTOAPPROVE_API_BASE_URL", "RISK_API_BASE_URL")) {
     core.warning(
       "The autoapprove API URL input is ignored: the Droid CLI sends the autoapprove requests to the Factory host it uses for everything else. Remove it from the workflow.",
@@ -114,7 +119,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     },
     {
       call: droidRiskCall({
-        droidBinary: requiredEnv("AUTOAPPROVE_DROID_BIN", env),
+        droidBinary: await trustedDroidBinary(env),
         apiKey,
         env,
       }),

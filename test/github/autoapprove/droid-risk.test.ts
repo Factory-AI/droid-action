@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   assertDroidInstalled,
   droidRiskCall,
+  trustedDroidBinary,
 } from "../../../src/github/autoapprove/droid-risk";
 
 let dir = "";
@@ -186,5 +195,83 @@ describe("assertDroidInstalled", () => {
       assertDroidInstalled({ RISK_DROID_INSTALL_OUTCOME: "success" }),
     ).not.toThrow();
     expect(() => assertDroidInstalled({})).not.toThrow();
+  });
+});
+
+describe("trustedDroidBinary", () => {
+  async function installed() {
+    const dir = await mkdtemp(join(tmpdir(), "droid-trust-"));
+    const path = join(dir, "droid");
+    await writeFile(path, "#!/bin/sh\necho 0.0.0\n");
+    await chmod(path, 0o755);
+    const sha = createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex");
+    return { dir, path, sha };
+  }
+
+  it("returns the path when the file still has the installed digest", async () => {
+    const { dir, path, sha } = await installed();
+    try {
+      expect(
+        await trustedDroidBinary({
+          AUTOAPPROVE_DROID_BIN: path,
+          AUTOAPPROVE_DROID_BIN_SHA256: sha,
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        }),
+      ).toBe(path);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a file replaced after the install hashed it", async () => {
+    const { dir, path, sha } = await installed();
+    try {
+      await writeFile(path, "#!/bin/sh\necho replaced\n");
+      await expect(
+        trustedDroidBinary({
+          AUTOAPPROVE_DROID_BIN: path,
+          AUTOAPPROVE_DROID_BIN_SHA256: sha,
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        }),
+      ).rejects.toMatchObject({ reason: "droid_cli_unavailable" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a symlink, even to a file with the installed digest", async () => {
+    const { dir, path, sha } = await installed();
+    try {
+      const link = join(dir, "link");
+      await symlink(path, link);
+      await expect(
+        trustedDroidBinary({
+          AUTOAPPROVE_DROID_BIN: link,
+          AUTOAPPROVE_DROID_BIN_SHA256: sha,
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        }),
+      ).rejects.toMatchObject({ reason: "droid_cli_unavailable" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an install that left no digest, or a relative path", async () => {
+    const { dir, path } = await installed();
+    try {
+      await expect(
+        trustedDroidBinary({
+          AUTOAPPROVE_DROID_BIN: path,
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        }),
+      ).rejects.toMatchObject({ reason: "droid_cli_unavailable" });
+      await expect(
+        trustedDroidBinary({ AUTOAPPROVE_DROID_BIN: "droid" }),
+      ).rejects.toMatchObject({ reason: "droid_cli_unavailable" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

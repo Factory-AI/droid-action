@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstat, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { AutoapproveError } from "../../core/autoapprove/types";
 
@@ -58,6 +61,52 @@ export function assertDroidInstalled(env: NodeJS.ProcessEnv): void {
   }
 }
 
+/**
+ * The path of this run's Droid CLI, after checking it is still the file the
+ * install step hashed. The judge runs pull request code between begin and
+ * settle and could replace the executable that settle hands the API key and
+ * OIDC credentials to. Callers that do not run the install leave the outcome
+ * unset and pass no digest.
+ */
+export async function trustedDroidBinary(
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  const path = env.AUTOAPPROVE_DROID_BIN?.trim();
+  if (!path || !isAbsolute(path)) {
+    throw new AutoapproveError(
+      "droid_cli_unavailable",
+      "The installed Droid CLI path is missing or not absolute",
+    );
+  }
+  const expected = env.AUTOAPPROVE_DROID_BIN_SHA256?.trim();
+  const installed =
+    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME;
+  if (installed === undefined && !expected) return path;
+  if (!expected || !/^[a-f0-9]{64}$/.test(expected)) {
+    throw new AutoapproveError(
+      "droid_cli_unavailable",
+      "The installed Droid CLI has no digest",
+    );
+  }
+  let contents: Buffer;
+  try {
+    const stats = await lstat(path);
+    if (!stats.isFile()) throw new Error("not a regular file");
+    contents = await readFile(path);
+  } catch {
+    throw new AutoapproveError(
+      "droid_cli_unavailable",
+      "The installed Droid CLI is missing or a symlink",
+    );
+  }
+  if (createHash("sha256").update(contents).digest("hex") !== expected) {
+    throw new AutoapproveError(
+      "droid_cli_unavailable",
+      "The installed Droid CLI changed after it was installed",
+    );
+  }
+  return path;
+}
 /**
  * Runs `droid risk <step>`, which sends the request with the API key to the
  * Factory host the CLI resolves and only there. The child gets the key, a
