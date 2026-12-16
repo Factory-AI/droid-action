@@ -148,14 +148,23 @@ export async function hasOtherReviewCheck(options: {
   onError?: boolean;
 }): Promise<boolean> {
   try {
-    const { data } = await options.octokit.rest.checks.listForRef({
-      owner: options.owner,
-      repo: options.repo,
-      ref: options.head,
-      check_name: reviewCheckName(options.securityOnly),
-      filter: "all",
-      per_page: 100,
-    });
+    const { data } = await retryWithBackoff(
+      () =>
+        options.octokit.rest.checks.listForRef({
+          owner: options.owner,
+          repo: options.repo,
+          ref: options.head,
+          check_name: reviewCheckName(options.securityOnly),
+          filter: "all",
+          per_page: 100,
+        }),
+      {
+        maxAttempts: 3,
+        initialDelayMs: 250,
+        maxDelayMs: 1000,
+        shouldRetry: (error) => !isPermissionError(error),
+      },
+    );
     return data.check_runs.some((check) => check.id !== options.exceptId);
   } catch {
     options.warn(

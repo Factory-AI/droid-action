@@ -20,6 +20,7 @@ import { parsePrValidationRunType } from "../run-type";
 import {
   finishReviewLifecycle,
   finishSupersededReviewLifecycle,
+  isSupersededReviewPostOutput,
   loadBoundReviewLifecycle,
   selectStepError,
 } from "../github/operations/review-lifecycle";
@@ -60,9 +61,14 @@ export async function run() {
     const lifecycle = await loadBoundReviewLifecycle(octokit);
     if (lifecycle) {
       if (!lifecycle.completed) {
-        if (process.env.REVIEW_POSTED === "superseded") {
+        if (isSupersededReviewPostOutput(process.env.REVIEW_POSTED)) {
           if (lifecycle.checkId)
-            await finishSupersededReviewLifecycle({ octokit, run: lifecycle });
+            await finishSupersededReviewLifecycle({
+              octokit,
+              run: lifecycle,
+              preserveBlocking:
+                process.env.REVIEW_POSTED === "superseded_blocking",
+            });
         } else {
           const failed =
             process.env.DROID_SUCCESS === "false" ||

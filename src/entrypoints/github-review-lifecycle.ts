@@ -4,6 +4,7 @@ import {
   advanceReviewLifecycle,
   finishReviewLifecycle,
   finishSupersededReviewLifecycle,
+  isSupersededReviewPostOutput,
   loadBoundReviewLifecycle,
   selectStepError,
   type ReviewSessionIdentity,
@@ -17,7 +18,9 @@ export async function run(
   options: { octokit?: Octokits; reviewSession?: ReviewSessionIdentity } = {},
 ): Promise<void> {
   if (!process.env.GITHUB_TOKEN && !options.octokit) return;
-  const supersededPost = process.env.REVIEW_POSTED === "superseded";
+  const supersededPost = isSupersededReviewPostOutput(
+    process.env.REVIEW_POSTED,
+  );
   if (supersededPost && !process.env.REVIEW_CHECK_ID) return;
   if (
     (process.env.REVIEW_POSTED === "true" ||
@@ -34,7 +37,11 @@ export async function run(
   const phase = process.env.REVIEW_PHASE || "finalize";
   if (supersededPost) {
     if (phase !== "finalize" || !lifecycle.checkId) return;
-    await finishSupersededReviewLifecycle({ octokit, run: lifecycle });
+    await finishSupersededReviewLifecycle({
+      octokit,
+      run: lifecycle,
+      preserveBlocking: process.env.REVIEW_POSTED === "superseded_blocking",
+    });
     return;
   }
   if (phase === "finalize") {

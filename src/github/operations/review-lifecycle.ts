@@ -108,14 +108,29 @@ export type ReviewLifecycleRun = {
   completed?: boolean;
   stepSummaryWritten?: boolean;
   superseded?: boolean;
-  supersededSameHead?: boolean;
-  currentSummaryState?: ReviewState;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
 };
 
 const SUPERSEDED_SKIP_REASON = "Superseded by a newer review or PR head.";
+
+type TakeoverState = {
+  sameHead: boolean;
+  currentSummaryState?: ReviewState;
+  preservedBlocking?: boolean;
+};
+const takeoverState = new WeakMap<ReviewLifecycleRun, TakeoverState>();
+
+export function preservedBlockingVerdict(run: ReviewLifecycleRun): boolean {
+  return takeoverState.get(run)?.preservedBlocking === true;
+}
+
+export function isSupersededReviewPostOutput(
+  value: string | undefined,
+): boolean {
+  return value === "superseded" || value === "superseded_blocking";
+}
 
 export type ReviewSessionIdentity = Readonly<{
   runId: string;
@@ -234,8 +249,6 @@ export async function loadBoundReviewLifecycle(
     eligibleFixedIds: undefined,
     skipReason: undefined,
     superseded: false,
-    supersededSameHead: undefined,
-    currentSummaryState: undefined,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -569,12 +582,19 @@ async function ownsReviewSummary(
       (allowCompleted && hasSession(body, run, "completed")));
   if (!owned) {
     run.superseded = true;
-    run.supersededSameHead = pr.data.head.sha === run.head;
-    if (trustedSummary)
-      run.currentSummaryState = decodeReviewState(body) ?? {
-        head: "",
-        findings: [],
-      };
+    const prev = takeoverState.get(run);
+    takeoverState.set(run, {
+      ...prev,
+      sameHead: pr.data.head.sha === run.head,
+      ...(trustedSummary
+        ? {
+            currentSummaryState: decodeReviewState(body) ?? {
+              head: "",
+              findings: [],
+            },
+          }
+        : {}),
+    });
   }
   return owned;
 }
@@ -1206,11 +1226,13 @@ export function selectStepError(
 export async function finishSupersededReviewLifecycle(options: {
   octokit: Octokits;
   run: ReviewLifecycleRun;
-}): Promise<boolean> {
+  preserveBlocking?: boolean;
+}): Promise<void> {
   options.run.superseded = true;
-  return finishReviewLifecycle({
+  await finishReviewLifecycle({
     octokit: options.octokit,
     run: options.run,
+    preserveBlocking: options.preserveBlocking,
   });
 }
 export async function finishReviewLifecycle(options: {
@@ -1219,6 +1241,7 @@ export async function finishReviewLifecycle(options: {
   input?: ReviewRenderInput;
   error?: string;
   errorCode?: ReviewErrorCode;
+  preserveBlocking?: boolean;
 }): Promise<boolean> {
   const run = options.run ?? (await loadBoundReviewLifecycle(options.octokit));
   if (!run || run.completed) return true;
@@ -1421,16 +1444,27 @@ export async function finishReviewLifecycle(options: {
     return otherReviewCheck;
   };
   if (run.superseded && input.state !== "skipped") {
+    const takeover = takeoverState.get(run);
     // A same-head run that skips review can claim the sticky summary without
     // creating a replacement check. Preserve validated blocking findings when
     // this check is still the sole review check on the head.
     const preserveBlockingOnSoleCheck =
       Boolean(run.checkId) &&
-      Boolean(run.supersededSameHead) &&
+      Boolean(takeover?.sameHead) &&
       reviewCheckConclusion(prior.findings || [], policy) === "failure" &&
       !(await checkOtherReview(false));
-    if (!preserveBlockingOnSoleCheck) {
-      run.state = run.currentSummaryState ||
+    if (preserveBlockingOnSoleCheck) {
+      takeoverState.set(run, {
+        ...takeover,
+        sameHead: true,
+        preservedBlocking: true,
+      });
+    } else {
+      const matchingCurrentState =
+        takeover?.sameHead && takeover.currentSummaryState?.head === run.head
+          ? takeover.currentSummaryState
+          : undefined;
+      run.state = matchingCurrentState ||
         run.previousState || { head: "", findings: [] };
       input = {
         ...input,
@@ -1467,10 +1501,12 @@ export async function finishReviewLifecycle(options: {
   if (input.state === "skipped")
     // A check made before the run knew it would skip must not pass the head
     // over another Droid Review check while the findings it skipped to block.
-    conclusion =
-      run.checkId &&
-      reviewCheckConclusion(stateFindings(run.state), policy) === "failure" &&
-      (await checkOtherReview(true))
+    conclusion = options.preserveBlocking
+      ? "failure"
+      : run.checkId &&
+          reviewCheckConclusion(stateFindings(run.state), policy) ===
+            "failure" &&
+          (await checkOtherReview(true))
         ? "failure"
         : "neutral";
   let output: ReturnType<typeof renderCheckRun>;

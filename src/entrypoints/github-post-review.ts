@@ -72,6 +72,7 @@ import {
   finishReviewLifecycle,
   finishSupersededReviewLifecycle,
   lifecycleWarning,
+  preservedBlockingVerdict,
   listDroidThreads,
   loadBoundReviewLifecycle,
   readPreparedPriorDiff,
@@ -1008,12 +1009,16 @@ async function postReview(
   }
 
   if (lifecycle?.superseded) {
+    const blockingPreserved = preservedBlockingVerdict(lifecycle);
     const message =
       "Review was superseded by a newer PR head or review; the summary comment was left unchanged.";
     console.log(message);
     core.notice(message);
     core.setOutput("conclusion", "neutral");
-    core.setOutput("review_posted", "superseded");
+    core.setOutput(
+      "review_posted",
+      blockingPreserved ? "superseded_blocking" : "superseded",
+    );
     return results;
   }
 
