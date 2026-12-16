@@ -72,6 +72,57 @@ describe("single-pass runDroid hardening", () => {
     expect(single.droidArgs).toContain("gpt-5.4");
   });
 
+  it("preserves literal wildcard options in equals-form and separate-value forms during argv parsing", () => {
+    const quoted = prepareRunConfig(promptPath, {
+      droidArgs:
+        '--model="gpt-*-sol" --append-system-prompt "*.ts" -o json --output-format=text',
+      singlePassOutput: outputPath,
+    });
+    expect(quoted.droidArgs).toEqual([
+      "exec",
+      "--output-format",
+      "stream-json",
+      "--skip-permissions-unsafe",
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "-f",
+      promptPath,
+    ]);
+
+    const singleQuoted = prepareRunConfig(promptPath, {
+      droidArgs: `'--model=gpt-*-sol' --append-system-prompt '*.ts'`,
+      singlePassOutput: outputPath,
+    });
+    expect(singleQuoted.droidArgs).toEqual([
+      "exec",
+      "--output-format",
+      "stream-json",
+      "--skip-permissions-unsafe",
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "-f",
+      promptPath,
+    ]);
+
+    const escapedAndBare = prepareRunConfig(promptPath, {
+      droidArgs: `--model=gpt-\\*-sol --append-system-prompt *.ts ; | &&`,
+      singlePassOutput: outputPath,
+    });
+    expect(escapedAndBare.droidArgs).toEqual([
+      "exec",
+      "--output-format",
+      "stream-json",
+      "--skip-permissions-unsafe",
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "-f",
+      promptPath,
+    ]);
+  });
+
   it("deletes stale single-pass output before each attempt", async () => {
     await writeFile(outputPath, '{"stale":true}');
     const existedLog = join(dir, "existed.log");

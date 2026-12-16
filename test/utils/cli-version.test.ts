@@ -8,9 +8,9 @@ import {
 } from "../../src/utils/cli-version";
 
 describe("cli-version semver helpers", () => {
-  it("pins a valid placeholder minimum version", () => {
+  it("pins a valid placeholder minimum version above 1.35.0", () => {
     expect(parseCliVersion(MIN_SINGLE_PASS_CLI_VERSION)).not.toBeNull();
-    expect(MIN_SINGLE_PASS_CLI_VERSION).toBe("1.35.0");
+    expect(MIN_SINGLE_PASS_CLI_VERSION).toBe("1.36.0");
   });
 
   it("parses standard, prefixed, prerelease, and build-metadata version strings", () => {
@@ -91,30 +91,50 @@ describe("cli-version semver helpers", () => {
 });
 
 describe("evaluateSinglePassCliVersion", () => {
-  it("reports supported when the version meets or exceeds the minimum", () => {
-    expect(evaluateSinglePassCliVersion("1.35.0", "1.35.0")).toEqual({
-      supported: true,
-      version: "1.35.0",
+  it("keeps CLI 1.35.0 on two-pass under the default minimum version", () => {
+    const res135 = evaluateSinglePassCliVersion("1.35.0");
+    expect(res135.supported).toBe(false);
+    expect(res135.version).toBe("1.35.0");
+    expect(res135.reason).toContain("below minimum 1.36.0");
+
+    expect(evaluateSinglePassCliVersion("1.35.9")).toMatchObject({
+      supported: false,
+      version: "1.35.9",
     });
-    expect(evaluateSinglePassCliVersion("droid v1.36.0", "1.35.0")).toEqual({
+    expect(evaluateSinglePassCliVersion("1.36.0-rc.1")).toMatchObject({
+      supported: false,
+      version: "1.36.0-rc.1",
+    });
+    expect(evaluateSinglePassCliVersion("1.36.0")).toEqual({
       supported: true,
       version: "1.36.0",
     });
-    expect(evaluateSinglePassCliVersion("1.35.1-rc.1", "1.35.0")).toEqual({
+  });
+
+  it("reports supported when the version meets or exceeds the minimum", () => {
+    expect(evaluateSinglePassCliVersion("1.36.0", "1.36.0")).toEqual({
       supported: true,
-      version: "1.35.1-rc.1",
+      version: "1.36.0",
+    });
+    expect(evaluateSinglePassCliVersion("droid v1.37.0", "1.36.0")).toEqual({
+      supported: true,
+      version: "1.37.0",
+    });
+    expect(evaluateSinglePassCliVersion("1.36.1-rc.1", "1.36.0")).toEqual({
+      supported: true,
+      version: "1.36.1-rc.1",
     });
   });
 
   it("falls back when the version is below minimum or a prerelease of minimum", () => {
-    const older = evaluateSinglePassCliVersion("1.34.0", "1.35.0");
+    const older = evaluateSinglePassCliVersion("1.35.0", "1.36.0");
     expect(older.supported).toBe(false);
-    expect(older.version).toBe("1.34.0");
-    expect(older.reason).toContain("below minimum 1.35.0");
+    expect(older.version).toBe("1.35.0");
+    expect(older.reason).toContain("below minimum 1.36.0");
 
-    const rc = evaluateSinglePassCliVersion("1.35.0-rc.1", "1.35.0");
+    const rc = evaluateSinglePassCliVersion("1.36.0-rc.1", "1.36.0");
     expect(rc.supported).toBe(false);
-    expect(rc.version).toBe("1.35.0-rc.1");
+    expect(rc.version).toBe("1.36.0-rc.1");
   });
 
   it("falls back on undefined, blank, unparseable output, or invalid minimum", () => {

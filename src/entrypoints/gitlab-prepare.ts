@@ -694,6 +694,8 @@ async function run(): Promise<void> {
 
     const isSecurityOnlyOrFull =
       Boolean(command?.security) || Boolean(command?.securityFull);
+    const templateSupportsSinglePass =
+      process.env.DROID_SINGLE_PASS_TEMPLATE === "true";
     const cliProbe = isSecurityOnlyOrFull
       ? {
           supported: false,
@@ -701,12 +703,19 @@ async function run(): Promise<void> {
           reason:
             "Security-only and full security scans use the two-pass pipeline",
         }
-      : evaluateSinglePassCliVersion(
-          await readDroidCliVersion(
-            process.env.DROID_FROZEN_CLI || "droid",
-            process.env,
-          ),
-        );
+      : !templateSupportsSinglePass
+        ? {
+            supported: false,
+            version: null,
+            reason:
+              "GitLab CI template did not opt in to single-pass review (DROID_SINGLE_PASS_TEMPLATE != true)",
+          }
+        : evaluateSinglePassCliVersion(
+            await readDroidCliVersion(
+              process.env.DROID_FROZEN_CLI || "droid",
+              process.env,
+            ),
+          );
     const singlePass = cliProbe.supported;
     if (!isSecurityOnlyOrFull) {
       if (singlePass) {

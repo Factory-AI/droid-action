@@ -232,6 +232,7 @@ droid-review:
     ORG_GUIDELINES_REF: "$[[ inputs.org_guidelines_ref ]]"
     ORG_GUIDELINES_PATH: "$[[ inputs.org_guidelines_path ]]"
     REVIEW_UX_V2: "true"
+    DROID_SINGLE_PASS_TEMPLATE: "true"
     REVIEW_SUMMARY: "$[[ inputs.review_summary ]]"
     REVIEW_SUMMARY_SECTIONS: "$[[ inputs.review_summary_sections ]]"
     REVIEW_BADGES: "$[[ inputs.review_badges ]]"

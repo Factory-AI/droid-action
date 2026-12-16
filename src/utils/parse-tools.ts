@@ -3,7 +3,7 @@
  * These functions are used by tag mode commands and review flows.
  */
 
-import { parse as parseShellArgs, quote as quoteShellArgs } from "shell-quote";
+import { parse as parseShellArgs } from "shell-quote";
 
 const ALLOWED_FLAG_PATTERN =
   /--(?:(?:allowedTools|allowed-tools|enabled-tools|enabledTools))\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/;
@@ -23,10 +23,17 @@ const TOOL_SELECTION_FLAGS = new Set([
 
 const SAFE_UNQUOTED_TOKEN = /^[A-Za-z0-9_./:=,@+-]+$/;
 
+// Single-quoting keeps wildcards (*, ?), $, backticks, and whitespace literal
+// across subsequent shell-quote.parse calls; shell-quote.quote emits unquoted
+// backslash escapes (e.g. \*) that shell-quote.parse re-parses as glob objects.
+function quoteLiteralArg(token: string): string {
+  return `'${token.replace(/'/g, "'\\''")}'`;
+}
+
 function formatArgTokens(tokens: readonly string[]): string {
   return tokens
     .map((token) =>
-      SAFE_UNQUOTED_TOKEN.test(token) ? token : quoteShellArgs([token]),
+      SAFE_UNQUOTED_TOKEN.test(token) ? token : quoteLiteralArg(token),
     )
     .join(" ");
 }
@@ -35,9 +42,21 @@ function tokenizeArgs(args: string): string[] {
   if (!args.trim()) {
     return [];
   }
-  return parseShellArgs(args).filter(
-    (token): token is string => typeof token === "string",
-  );
+  const tokens: string[] = [];
+  for (const entry of parseShellArgs(args)) {
+    if (typeof entry === "string") {
+      tokens.push(entry);
+    } else if (
+      entry &&
+      typeof entry === "object" &&
+      "op" in entry &&
+      entry.op === "glob" &&
+      typeof entry.pattern === "string"
+    ) {
+      tokens.push(entry.pattern);
+    }
+  }
+  return tokens;
 }
 
 export function parseAllowedTools(args: string): string[] {

@@ -12,7 +12,9 @@ import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse as parseShellArgs } from "shell-quote";
 import { parse, parseAllDocuments } from "yaml";
+import { prepareRunConfig } from "../../base-action/src/run-droid";
 import {
   buildReviewSessionTag,
   githubReviewSessionTagArg,
@@ -151,6 +153,65 @@ describe("single-pass argument sanitization (P2 fixes)", () => {
       '--allowedTools "Read,github_pr___x" --mcp-config=/tmp/mcp.json --disabled-tools Skill -o json --output-format=text --reasoning-effort high',
     );
     expect(cleaned).toBe("--reasoning-effort high");
+  });
+
+  it("preserves literal wildcard arguments across sanitizeSinglePassDroidArgs and runner argv parsing", () => {
+    const dirty = [
+      '--model="gpt-*-sol"',
+      '--append-system-prompt "*.ts"',
+      `--append-system-prompt "it's *.ts? yes"`,
+      "--enabled-tools Read,Execute",
+      "-o json",
+      "--output-format=text",
+    ].join(" ");
+
+    const cleaned = sanitizeSinglePassDroidArgs(dirty);
+    expect(parseShellArgs(cleaned)).toEqual([
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "--append-system-prompt",
+      "it's *.ts? yes",
+    ]);
+
+    const prepared = prepareRunConfig("/tmp/prompt.txt", {
+      droidArgs: cleaned,
+      singlePassOutput: "/tmp/review_validated.json",
+    });
+    expect(prepared.droidArgs).toEqual([
+      "exec",
+      "--output-format",
+      "stream-json",
+      "--skip-permissions-unsafe",
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "--append-system-prompt",
+      "it's *.ts? yes",
+      "-f",
+      "/tmp/prompt.txt",
+    ]);
+  });
+
+  it("preserves unquoted and backslash-escaped wildcards while still dropping shell control operators", () => {
+    const cleaned = sanitizeSinglePassDroidArgs(
+      '--model=gpt-*-sol --append-system-prompt \\*.ts --enabled-tools "*.ts" ; | && -o json',
+    );
+    const prepared = prepareRunConfig("/tmp/prompt.txt", {
+      droidArgs: cleaned,
+      singlePassOutput: "/tmp/review_validated.json",
+    });
+    expect(prepared.droidArgs).toEqual([
+      "exec",
+      "--output-format",
+      "stream-json",
+      "--skip-permissions-unsafe",
+      "--model=gpt-*-sol",
+      "--append-system-prompt",
+      "*.ts",
+      "-f",
+      "/tmp/prompt.txt",
+    ]);
   });
 });
 
@@ -457,32 +518,30 @@ describe("freezeReviewCli version gating", () => {
 
   it("enables single-pass when CLI meets minimum version and run is ready", async () => {
     const cli = join(dir, "droid");
+    await writeFile(cli, '#!/bin/sh\necho "1.36.0"\n');
+    await chmod(cli, 0o755);
+
+    const res = await freezeReviewCli(cli, {
+      singlePassReady: true,
+    });
+    expect(res.review_single_pass).toBe("true");
+    expect(res.review_single_pass_supported).toBe("true");
+    expect(res.review_cli_version).toBe("1.36.0");
+    expect(res.review_cli_sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(outputs.review_single_pass).toBe("true");
+  });
+
+  it("falls back to two-pass when CLI is 1.35.0 (below default minimum 1.36.0)", async () => {
+    const cli = join(dir, "droid");
     await writeFile(cli, '#!/bin/sh\necho "1.35.0"\n');
     await chmod(cli, 0o755);
 
     const res = await freezeReviewCli(cli, {
       singlePassReady: true,
-      minVersion: "1.35.0",
-    });
-    expect(res.review_single_pass).toBe("true");
-    expect(res.review_single_pass_supported).toBe("true");
-    expect(res.review_cli_version).toBe("1.35.0");
-    expect(res.review_cli_sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(outputs.review_single_pass).toBe("true");
-  });
-
-  it("falls back to two-pass when CLI is below minimum version", async () => {
-    const cli = join(dir, "droid");
-    await writeFile(cli, '#!/bin/sh\necho "1.34.0"\n');
-    await chmod(cli, 0o755);
-
-    const res = await freezeReviewCli(cli, {
-      singlePassReady: true,
-      minVersion: "1.35.0",
     });
     expect(res.review_single_pass).toBe("false");
     expect(res.review_single_pass_supported).toBe("false");
-    expect(res.review_cli_version).toBe("1.34.0");
+    expect(res.review_cli_version).toBe("1.35.0");
   });
 
   it("keeps two-pass when singlePassReady is false while still recording review_cli_version once", async () => {
@@ -496,7 +555,6 @@ describe("freezeReviewCli version gating", () => {
 
     const res = await freezeReviewCli(cli, {
       singlePassReady: false,
-      minVersion: "1.35.0",
     });
     expect(res.review_single_pass).toBe("false");
     expect(res.review_single_pass_supported).toBe("false");
@@ -513,21 +571,19 @@ describe("freezeReviewCli version gating", () => {
 
     const failRes = await freezeReviewCli(failCli, {
       singlePassReady: true,
-      minVersion: "1.35.0",
     });
     expect(failRes.review_single_pass).toBe("false");
     expect(failRes.review_cli_version).toBe("");
 
     const rcCli = join(dir, "droid-rc");
-    await writeFile(rcCli, '#!/bin/sh\necho "1.35.0-rc.1"\n');
+    await writeFile(rcCli, '#!/bin/sh\necho "1.36.0-rc.1"\n');
     await chmod(rcCli, 0o755);
 
     const rcRes = await freezeReviewCli(rcCli, {
       singlePassReady: true,
-      minVersion: "1.35.0",
     });
     expect(rcRes.review_single_pass).toBe("false");
-    expect(rcRes.review_cli_version).toBe("1.35.0-rc.1");
+    expect(rcRes.review_cli_version).toBe("1.36.0-rc.1");
   });
 });
 
@@ -644,10 +700,13 @@ describe("workflow single-pass wiring invariants", () => {
     expect(raw).not.toContain("droid-prompt-single.txt");
   });
 
-  it("wires single-pass branching and stale-output cleanup in templates/droid-review.yml", () => {
+  it("wires single-pass branching, template opt-in, and stale-output cleanup in templates/droid-review.yml", () => {
     const [, jobs] = parseAllDocuments(
       readFileSync(join(ROOT, "templates/droid-review.yml"), "utf8"),
     ).map((doc) => doc.toJS());
+    expect(jobs["droid-review"].variables.DROID_SINGLE_PASS_TEMPLATE).toBe(
+      "true",
+    );
     const script = jobs["droid-review"].script.join("\n");
     expect(script).toContain("DROID_SINGLE_PASS:-");
     expect(script).toContain("DROID_SESSION_TAG_FULL:-code-review");

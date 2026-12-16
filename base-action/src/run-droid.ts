@@ -279,9 +279,20 @@ export function prepareRunConfig(
   // Parse and add user's custom Droid arguments
   if (options.droidArgs?.trim()) {
     const parsed = parseShellArgs(options.droidArgs);
-    let customArgs = parsed.filter(
-      (arg): arg is string => typeof arg === "string",
-    );
+    let customArgs: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string") {
+        customArgs.push(entry);
+      } else if (
+        entry &&
+        typeof entry === "object" &&
+        "op" in entry &&
+        entry.op === "glob" &&
+        typeof entry.pattern === "string"
+      ) {
+        customArgs.push(entry.pattern);
+      }
+    }
     if (options.singlePassOutput) {
       // Single-pass relies on stream-json result events to surface exit-0
       // errors, so strip caller output-format overrides here as defense in

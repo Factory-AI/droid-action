@@ -9,16 +9,17 @@
  * Prerelease precedence follows SemVer 2.0.0 section 11:
  * - Build metadata (`+...`) is ignored.
  * - A prerelease has lower precedence than the normal release with the same
- *   major.minor.patch (e.g. `1.35.0-rc.1 < 1.35.0`), so prereleases of the
+ *   major.minor.patch (e.g. `1.36.0-rc.1 < 1.36.0`), so prereleases of the
  *   minimum version fall back to two-pass unless `minVersion` itself names a
  *   prerelease.
  * - Prereleases of a newer release satisfy the minimum (e.g.
- *   `1.35.1-rc.1 > 1.35.0`).
+ *   `1.36.1-rc.1 > 1.36.0`).
  */
 
-// TODO: Update to the exact Droid CLI release version that ships the
-// single-pass `review` skill and `code-review` (`pass: "full"`) tag routing.
-export const MIN_SINGLE_PASS_CLI_VERSION = "1.35.0";
+// TODO: Confirm against the exact Droid CLI release version that ships the
+// single-pass `review` skill and `code-review` (`pass: "full"`) tag routing
+// (1.35.0 does not support `pass: "full"` and must remain on two-pass).
+export const MIN_SINGLE_PASS_CLI_VERSION = "1.36.0";
 
 export type ParsedSemver = {
   major: number;
