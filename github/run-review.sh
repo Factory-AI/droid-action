@@ -16,8 +16,12 @@
 # REVIEW.md from the PR under review. When the line is empty, use 40 zeros,
 # a commit that never resolves, so the CLI skips REVIEW.md. Standard code
 # reviews run single-pass (the session writes review_validated.json directly
-# and validate is a no-op that preserves it); security-only reviews remain
-# two-pass (validate runs the validator pass). after posts the review and
+# and validate is a no-op that preserves it) and require the caller's session
+# to run Droid CLI >= 1.36.0. Because the caller owns session execution,
+# github/run-review.sh does not probe or launch the session CLI; the caller is
+# responsible for ensuring its session runtime satisfies Droid CLI >= 1.36.0
+# before starting the session. Security-only reviews remain two-pass (validate
+# runs the validator pass). after posts the review and
 # closes the Droid Review check. For `@droid fix`, a question in a Droid finding's thread,
 # `@droid fill` and `@droid security --full`, the session writes its result
 # where the prompt says, and after publishes it.

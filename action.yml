@@ -110,19 +110,19 @@ inputs:
     required: false
     default: "true"
   review_candidates_path:
-    description: "Path to write review candidates JSON (pass 1 of the two-pass review)."
+    description: "Path to write review candidates JSON (pass 1 for two-pass security-only reviews; unused in single-pass standard code review)."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_candidates.json"
   review_validated_path:
-    description: "Path to write review validated JSON (pass 2 of the two-pass review)."
+    description: "Path to write review validated JSON (written directly in single-pass standard code review, or by pass 2 in two-pass security-only reviews)."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_validated.json"
   review_candidates_max_turns:
-    description: "Maximum agent turns for review candidate generation (pass 1). Empty disables the cap."
+    description: "Maximum agent turns for single-pass standard code review (or pass 1 candidate generation in two-pass security-only reviews). Empty disables the cap."
     required: false
     default: "100"
   review_validator_max_turns:
-    description: "Maximum agent turns for review validation (pass 2). Empty disables the cap."
+    description: "Maximum agent turns for review validation (pass 2 in two-pass security-only reviews). Empty disables the cap."
     required: false
     default: "40"
   fill_model:

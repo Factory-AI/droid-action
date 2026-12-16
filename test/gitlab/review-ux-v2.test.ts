@@ -1231,6 +1231,61 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
+  it("reports structured compatibility error when installed Droid CLI exits nonzero on --version", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const brokenCli = path.join(directory, "broken-droid");
+      await fs.writeFile(
+        brokenCli,
+        '#!/bin/sh\necho "fatal: missing lib" >&2\nexit 127\n',
+        { mode: 0o755 },
+      );
+      process.env.DROID_FROZEN_CLI = brokenCli;
+      process.env.DROID_SINGLE_PASS_TEMPLATE = "true";
+
+      await expect(prepareRun()).rejects.toThrow(
+        /Could not verify Droid CLI version.*>= 1\.36\.0/,
+      );
+
+      const stateAfter = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(stateAfter.shouldRunReview).toBe(false);
+
+      const updates = t.requests.filter(
+        (r) => r.method === "PUT" && r.path.endsWith("/notes/1"),
+      );
+      expect(updates.length).toBeGreaterThanOrEqual(2);
+      const failureNote = updates[updates.length - 1]!.body.body as string;
+      expect(failureNote).toContain("Could not verify Droid CLI version");
+      expect(failureNote).toContain("1.36.0");
+      expect(failureNote).toContain("pinned or cached");
+    });
+  });
+
+  it("keeps security-only GitLab reviews on two-pass even when installed Droid CLI fails --version", async () => {
+    const t = setup({ noState: true, command: "@droid security" });
+    await environment(async (directory) => {
+      process.env.DROID_TRIGGER_NOTE_ID = "20";
+      const brokenCli = path.join(directory, "broken-droid");
+      await fs.writeFile(
+        brokenCli,
+        '#!/bin/sh\necho "fatal: missing lib" >&2\nexit 127\n',
+        { mode: 0o755 },
+      );
+      process.env.DROID_FROZEN_CLI = brokenCli;
+
+      await prepareRun();
+
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(true);
+      expect(prepared.singlePass).toBe(false);
+      expect(t.requests.length).toBeGreaterThan(0);
+    });
+  });
+
   it("keeps security-only GitLab reviews on two-pass even when CLI is below 1.36.0", async () => {
     const t = setup({ noState: true, command: "@droid security" });
     await environment(async (directory) => {

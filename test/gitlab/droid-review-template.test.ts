@@ -13,7 +13,11 @@ import { privateStartupEnvironment } from "../helpers/controlled-runtime";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 
-type Job = { script: string[]; after_script: string[] };
+type Job = {
+  before_script: string[];
+  script: string[];
+  after_script: string[];
+};
 
 async function loadJob(): Promise<Job> {
   const raw = await fs.readFile(
@@ -139,4 +143,20 @@ describe("templates/droid-review.yml", () => {
 
     expect(await exists(path.join(tmp, "pwned"))).toBe(false);
   }, 60_000);
+
+  it("keeps the informational before_script droid --version probe non-fatal under set -e", async () => {
+    const job = await loadJob();
+    const versionStep = job.before_script.find((s) =>
+      s.includes("droid --version"),
+    );
+    expect(versionStep).toBeDefined();
+    await fs.writeFile(
+      path.join(tmp, "bin", "droid"),
+      '#!/bin/sh\necho "broken binary" >&2\nexit 127\n',
+      { mode: 0o755 },
+    );
+    const result = await runStep(`set -euo pipefail\n${versionStep}`);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("gitlab-prepare");
+  }, 30_000);
 });
