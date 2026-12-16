@@ -70,6 +70,7 @@ const SHELL_OPS = [
 type ShellWordToken = {
   kind: "word";
   value: string;
+  quotedOrEscaped: boolean;
   hasUnquotedGlob: boolean;
   unquotedAssignmentPrefix: boolean;
   hasExpansion: boolean;
@@ -92,6 +93,28 @@ const SCALAR_TEST_BINARY_OPS = new Set([
   "-gt",
   "-ge",
 ]);
+const DATA_ONLY_STDIN_COMMANDS = new Set([
+  "cat",
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "tr",
+  "cut",
+  "wc",
+  "sort",
+  "uniq",
+  "head",
+  "tail",
+  "jq",
+  "base64",
+  "sha256sum",
+  "shasum",
+  "md5sum",
+  "cksum",
+  "rev",
+  "nl",
+]);
 
 function isRedirOrHeredocToken(token: ShellToken | undefined): boolean {
   return (
@@ -104,8 +127,15 @@ function hasGlobMeta(value: string): boolean {
   return /[*?]/u.test(value) || /\[[^\]]+\]/u.test(value);
 }
 
-function isScalarTestCommand(tokens: readonly ShellWordToken[]): boolean {
+function isUnquotedNegation(token: ShellWordToken): boolean {
+  return !token.quotedOrEscaped && !token.hasExpansion && token.value === "!";
+}
+
+function effectiveCommandStart(tokens: readonly ShellWordToken[]): number {
   let idx = 0;
+  while (tokens[idx] && isUnquotedNegation(tokens[idx]!)) {
+    idx += 1;
+  }
   if (
     tokens[idx] &&
     !tokens[idx]!.hasExpansion &&
@@ -113,6 +143,50 @@ function isScalarTestCommand(tokens: readonly ShellWordToken[]): boolean {
   ) {
     idx += 1;
   }
+  return idx;
+}
+
+function isDataOnlyStdinCommand(tokens: readonly ShellWordToken[]): boolean {
+  const head = tokens[effectiveCommandStart(tokens)];
+  return (
+    head !== undefined &&
+    !head.hasExpansion &&
+    DATA_ONLY_STDIN_COMMANDS.has(head.value)
+  );
+}
+
+function isSafeScalarOperand(token: ShellWordToken): boolean {
+  return !token.hasExpansion || !token.hasUnquotedExpansion;
+}
+
+function isScalarOutputCommand(
+  tokens: readonly ShellWordToken[],
+  headIdx: number,
+): boolean {
+  const head = tokens[headIdx];
+  if (!head || head.hasExpansion) return false;
+  if (head.value === "echo") {
+    return tokens.slice(headIdx + 1).every(isSafeScalarOperand);
+  }
+  if (head.value === "printf") {
+    let argIdx = headIdx + 1;
+    const afterDoubleDash =
+      tokens[argIdx] !== undefined &&
+      !tokens[argIdx]!.hasExpansion &&
+      tokens[argIdx]!.value === "--";
+    if (afterDoubleDash) argIdx += 1;
+    const format = tokens[argIdx];
+    if (!format || format.hasExpansion) return false;
+    // Reject printf options such as `-v VAR` before `--`.
+    if (!afterDoubleDash && format.value.startsWith("-")) return false;
+    return tokens.slice(argIdx + 1).every(isSafeScalarOperand);
+  }
+  return false;
+}
+
+function hasOnlyAllowedExpansions(tokens: readonly ShellWordToken[]): boolean {
+  const idx = effectiveCommandStart(tokens);
+  if (isScalarOutputCommand(tokens, idx)) return true;
   const head = tokens[idx];
   if (
     !head ||
@@ -130,8 +204,6 @@ function isScalarTestCommand(tokens: readonly ShellWordToken[]): boolean {
   const args = tokens.slice(idx + 1, end);
   if (args.length === 0) return false;
 
-  const isSafeScalarOperand = (token: ShellWordToken) =>
-    !token.hasExpansion || !token.hasUnquotedExpansion;
   const isLogicalCombinator = (token: ShellWordToken | undefined) =>
     token !== undefined &&
     !token.hasExpansion &&
@@ -394,7 +466,7 @@ function splitUnquotedLines(command: string): string[] {
       start = i + 1;
       atWordStart = true;
     } else {
-      atWordStart = /[\s;|&()<>]/u.test(ch);
+      atWordStart = /[ \t;|&()<>]/u.test(ch);
     }
   }
   lines.push(command.slice(start));
@@ -407,7 +479,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
 
   while (i < line.length) {
     while (i < line.length) {
-      if (/\s/u.test(line[i]!)) {
+      if (/[ \t\n]/u.test(line[i]!)) {
         i += 1;
         continue;
       }
@@ -443,7 +515,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
 
     while (i < line.length) {
       const ch = line[i]!;
-      if (/[\s;|&()<>]/u.test(ch)) break;
+      if (/[ \t\n;|&()<>]/u.test(ch)) break;
 
       if (ch === "$" && line[i + 1] === "'") {
         sawQuotedOrEscaped = true;
@@ -570,6 +642,7 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
     tokens.push({
       kind: "word",
       value,
+      quotedOrEscaped: sawQuotedOrEscaped,
       hasUnquotedGlob,
       unquotedAssignmentPrefix,
       hasExpansion,
@@ -707,18 +780,17 @@ export function rejectCheckCommand(
     }
   };
   const updateGlobOptions = (
-    cmdWords: string[],
+    cmdTokens: readonly ShellWordToken[],
     assignments: string[],
-    hasGlobArg: boolean,
   ) => {
-    if (cmdWords.length === 0) {
+    const start = effectiveCommandStart(cmdTokens);
+    const effective = cmdTokens.slice(start);
+    if (effective.length === 0) {
       applyGlobIgnoreAssignments(assignments);
       return;
     }
-    const effective = cmdWords[0] === "builtin" ? cmdWords.slice(1) : cmdWords;
-    const cmd = effective[0];
-    if (!cmd) return;
-    const args = effective.slice(1);
+    const cmd = effective[0]!.value;
+    const args = effective.slice(1).map((token) => token.value);
     if (cmd === "source" || cmd === "." || cmd === "eval") {
       globUnsupported = true;
       return;
@@ -733,7 +805,9 @@ export function rejectCheckCommand(
       return;
     }
     if (cmd === "shopt") {
-      if (hasGlobArg) {
+      if (
+        cmdTokens.some((token) => token.hasExpansion || token.hasUnquotedGlob)
+      ) {
         globUnsupported = true;
         return;
       }
@@ -921,24 +995,32 @@ export function rejectCheckCommand(
       let redirOp: string | undefined;
       let cmdTokens: ShellWordToken[] = [];
       let cmdAssignments: string[] = [];
-      let cmdHasDynamicArg = false;
+      let cmdHereStrings: ShellWordToken[] = [];
       const flushSimpleCmd = (): string | undefined => {
-        if (cmdTokens.length > 0 || cmdAssignments.length > 0) {
+        if (
+          cmdTokens.length > 0 ||
+          cmdAssignments.length > 0 ||
+          cmdHereStrings.length > 0
+        ) {
+          if (cmdHereStrings.length > 0 && !isDataOnlyStdinCommand(cmdTokens)) {
+            for (const body of cmdHereStrings) {
+              const rejected = checkWord(body.value, physicalCwd, false);
+              if (rejected) return rejected;
+              if (body.hasExpansion) return "expanded_path";
+            }
+            return "unsupported_syntax";
+          }
           if (
             cmdTokens.some((token) => token.hasExpansion) &&
-            !isScalarTestCommand(cmdTokens)
+            !hasOnlyAllowedExpansions(cmdTokens)
           ) {
             return "expanded_path";
           }
-          updateGlobOptions(
-            cmdTokens.map((token) => token.value),
-            cmdAssignments,
-            cmdHasDynamicArg,
-          );
+          updateGlobOptions(cmdTokens, cmdAssignments);
           cmdTokens = [];
           cmdAssignments = [];
+          cmdHereStrings = [];
         }
-        cmdHasDynamicArg = false;
         return undefined;
       };
       for (const token of segment) {
@@ -962,9 +1044,10 @@ export function rejectCheckCommand(
         if (redirOp) {
           const op = redirOp;
           redirOp = undefined;
-          // Here-strings feed text to stdin without opening a filesystem path;
-          // unsupported substitutions were already rejected during tokenization.
-          if (op === "<<<") continue;
+          if (op === "<<<") {
+            cmdHereStrings.push(token);
+            continue;
+          }
           if (token.hasExpansion) return "expanded_path";
           if (token.hasUnquotedGlob) {
             const rejected = checkGlobPattern(token.value, physicalCwd);
@@ -979,7 +1062,7 @@ export function rejectCheckCommand(
           }
           continue;
         }
-        const atCommandPosition = cmdTokens.length === 0;
+        const atCommandPosition = cmdTokens.every(isUnquotedNegation);
         if (atCommandPosition && token.unquotedAssignmentPrefix) {
           // Bash does not perform pathname expansion on genuine prefix-assignment values.
           const rejected = checkWord(token.value, physicalCwd, false);
@@ -989,14 +1072,12 @@ export function rejectCheckCommand(
         }
         if (token.hasExpansion) {
           cmdTokens.push(token);
-          cmdHasDynamicArg = true;
           continue;
         }
         if (token.hasUnquotedGlob) {
           const rejected = checkGlobPattern(token.value, physicalCwd);
           if (rejected) return rejected;
           cmdTokens.push(token);
-          cmdHasDynamicArg = true;
           continue;
         }
         const rejected = checkWord(token.value, physicalCwd, atCommandPosition);

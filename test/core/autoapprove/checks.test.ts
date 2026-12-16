@@ -554,6 +554,16 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
+          {
+            command: "bash <<< 'test -d /tmp'",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "bash <<< 'test -d \"$HOME\"'",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
           // Leading and trailing adjacent fd prefixes work even with a symlink named "2",
           // while shopt -u dotglob and option names in comments do not over-reject.
           {
@@ -584,11 +594,12 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Standalone [ builtin, scalar test comparisons, here-strings, ANSI-C
-          // quoting, and line continuations before comments remain supported.
+          // Standalone [ builtin, scalar/negated test comparisons, printf output,
+          // data-only here-strings, nonbreaking space before #, ANSI-C quoting,
+          // and line continuations before comments remain supported.
           {
             command:
-              'cd evidence/head && shopt -s nullglob && [ -f app.ts ] && test $? -eq 0 && mode=ci && test "${mode}" = ci && test "x$CI" = xtrue && cat <<< "CI=$CI" | grep -qx "CI=true" && exit 8',
+              'cd evidence/head && shopt -s nullglob && [ -f app.ts ] && test $? -eq 0 && mode=ci && test "${mode}" = ci && test "x$CI" = xtrue && ! test "$CI" = false && printf \'%s\\n\' "$CI" | grep -qx true && cat <<< "CI=$CI" | grep -qx "CI=true" && printf \'%s\' \u00a0# \'a\nb\' >/dev/null && exit 8',
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -632,44 +643,46 @@ describe("rerunCitedChecks", () => {
         { index: 16, outcome: "rejected", reason: "expanded_path" },
         { index: 17, outcome: "rejected", reason: "expanded_path" },
         { index: 18, outcome: "rejected", reason: "outside_path" },
+        { index: 19, outcome: "rejected", reason: "outside_path" },
+        { index: 20, outcome: "rejected", reason: "unsupported_syntax" },
         {
-          index: 19,
+          index: 21,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 20,
+          index: 22,
           outcome: "ran",
           exitCode: 5,
           durationMs: expect.any(Number),
         },
         {
-          index: 21,
+          index: 23,
           outcome: "ran",
           exitCode: 6,
           durationMs: expect.any(Number),
         },
         {
-          index: 22,
+          index: 24,
           outcome: "ran",
           exitCode: 7,
           durationMs: expect.any(Number),
         },
         {
-          index: 23,
+          index: 25,
           outcome: "ran",
           exitCode: 8,
           durationMs: expect.any(Number),
         },
         {
-          index: 24,
+          index: 26,
           outcome: "ran",
           exitCode: 9,
           durationMs: expect.any(Number),
         },
         {
-          index: 25,
+          index: 27,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
