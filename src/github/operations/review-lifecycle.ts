@@ -16,6 +16,7 @@ import {
   reviewSummaryDelimiters,
   summaryMarker,
   stripReviewSessionMarkers,
+  summaryMarkerIn,
   type ReviewState,
 } from "../../core/review/markers";
 import { planIncrementalReview } from "../../core/review/incremental";
@@ -109,6 +110,8 @@ export type ReviewLifecycleRun = {
   superseded?: boolean;
   /** The pull request's head moved past this run's head. */
   headMoved?: boolean;
+  /** The summary carries this run's own completed session. */
+  completedSession?: boolean;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
@@ -231,6 +234,7 @@ export async function loadBoundReviewLifecycle(
     skipReason: undefined,
     superseded: false,
     headMoved: false,
+    completedSession: false,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -286,7 +290,11 @@ export async function loadBoundReviewLifecycle(
         reviewConfigFromEnvironment().review_summary !== "off" &&
         !hasSession(comment.data.body || "", run, "active")
       ) {
-        run.completed = hasSession(comment.data.body || "", run, "completed");
+        run.completed = run.completedSession = hasSession(
+          comment.data.body || "",
+          run,
+          "completed",
+        );
         run.superseded = !run.completed;
       }
     }
@@ -879,7 +887,10 @@ async function createEyes(
   if (response?.status === 201)
     run.reaction = { id: response.data.id, kind, targetId: target };
 }
-/** A supplied tracking comment is reused only when this run's bot wrote it on this pull request. */
+/**
+ * A supplied tracking comment is reused only when this run's bot wrote it on
+ * this pull request and it is not another check's summary.
+ */
 async function ownedTrackingCommentId(
   octokit: Octokits,
   target: { owner: string; repo: string; prNumber: number },
@@ -888,15 +899,25 @@ async function ownedTrackingCommentId(
   if (!commentId) return 0;
   try {
     const [comment, viewer] = await Promise.all([
-      octokit.rest.issues.getComment({
-        owner: target.owner,
-        repo: target.repo,
-        comment_id: commentId,
-      }),
+      retryWithBackoff(
+        () =>
+          octokit.rest.issues.getComment({
+            owner: target.owner,
+            repo: target.repo,
+            comment_id: commentId,
+          }),
+        {
+          initialDelayMs: 250,
+          maxDelayMs: 1000,
+          shouldRetry: (error) => !isPermissionError(error),
+        },
+      ),
       viewerLogin(octokit),
     ]);
+    const body = comment.data.body || "";
     return isOwnBotAuthor(comment.data.user, viewer) &&
-      comment.data.issue_url.endsWith(`/issues/${target.prNumber}`)
+      comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
+      (!summaryMarkerIn(body) || hasSummaryMarker(body))
       ? commentId
       : 0;
   } catch {

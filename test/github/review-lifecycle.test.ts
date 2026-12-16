@@ -21,6 +21,7 @@ import {
   encodeFindingMarker,
   encodeReviewState,
   SUMMARY_MARKER,
+  summaryMarker,
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
@@ -1028,6 +1029,18 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  it("ends a replay of its own completed review as a skip", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([]);
+    expect(outputs.conclusion).toBe("success");
+    const reviews = f.calls.filter((call) => call.method === "createReview");
+    await f.post([]);
+    expect(outputs.conclusion).toBe("skipped");
+    expect(f.calls.filter((call) => call.method === "createReview")).toEqual(
+      reviews,
+    );
+  });
   it("still fails a run whose session was lost on the same head", async () => {
     const f = fixture([]);
     await f.prepare();
@@ -1056,6 +1069,37 @@ describe("review lifecycle production boundaries", () => {
       const f = fixture([]);
       await prepareWithTracking(f);
       expect(firstWrite(f)?.method).toBe("createComment");
+    });
+    it("creates its own summary instead of editing another check's summary", async () => {
+      process.env.REVIEW_CHECK_NAME = "Droid Review (a)";
+      const f = fixture([]);
+      f.setSummary(summaryMarker("Droid Review (b)"));
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
+    it("retries a failed read of its own tracking comment before reusing it", async () => {
+      const f = fixture([]);
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      const read = f.octokit.rest.issues.getComment;
+      let attempts = 0;
+      spyOn(f.octokit.rest.issues, "getComment").mockImplementation((async (
+        input: any,
+      ) => {
+        if (++attempts === 1)
+          throw Object.assign(new Error("Server Error"), { status: 502 });
+        return read(input);
+      }) as any);
+      await prepareWithTracking(f);
+      expect(attempts).toBeGreaterThan(1);
+      expect(firstWrite(f)).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
     });
     it("reuses a tracking comment its own bot wrote", async () => {
       const f = fixture([]);
