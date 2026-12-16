@@ -55,25 +55,17 @@ const REDIR_OPS = new Set([
   ">&",
 ]);
 const SHELL_OPS = [
-  "&>>",
+  ...REDIR_OPS,
   "<<<",
+  "<<",
   "&&",
   "||",
-  ">>",
-  ">|",
-  "<>",
-  "&>",
-  ">&",
-  "<&",
-  "<<",
   ";",
   "|",
   "&",
   "(",
   ")",
-  "<",
-  ">",
-] as const;
+].sort((a, b) => b.length - a.length);
 
 type ShellToken =
   | { kind: "op"; op: string }
@@ -82,12 +74,161 @@ type ShellToken =
       value: string;
       hasUnquotedGlob: boolean;
       unquotedAssignmentPrefix: boolean;
+      hasExpansion: boolean;
+      hasNonExpansionChars: boolean;
     };
+
+function isRedirOrHeredocToken(token: ShellToken | undefined): boolean {
+  return (
+    token?.kind === "op" &&
+    (REDIR_OPS.has(token.op) || token.op === "<<" || token.op === "<<<")
+  );
+}
+
+function hasGlobMeta(value: string): boolean {
+  return /[*?]/u.test(value) || /\[[^\]]+\]/u.test(value);
+}
+
+function consumeShellExpansion(
+  line: string,
+  index: number,
+): { end: number; text: string; isExpansion: boolean } | undefined {
+  if (line[index] === "`") return undefined;
+  const next = line[index + 1];
+  if (next === "(") return undefined;
+  if (next === "{") {
+    const match = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/u.exec(line.slice(index));
+    if (!match) return undefined;
+    return {
+      end: index + match[0].length,
+      text: match[0],
+      isExpansion: true,
+    };
+  }
+  if (next !== undefined && /^[?*#$!@0-9-]$/u.test(next)) {
+    return {
+      end: index + 2,
+      text: line.slice(index, index + 2),
+      isExpansion: true,
+    };
+  }
+  if (next !== undefined && /^[A-Za-z_]$/u.test(next)) {
+    let end = index + 2;
+    while (end < line.length && /[A-Za-z0-9_]/u.test(line[end]!)) {
+      end += 1;
+    }
+    return {
+      end,
+      text: line.slice(index, end),
+      isExpansion: true,
+    };
+  }
+  return { end: index + 1, text: "$", isExpansion: false };
+}
+
+function decodeAnsiCQuote(
+  line: string,
+  startAfterOpen: number,
+): { end: number; text: string } | undefined {
+  let out = "";
+  let i = startAfterOpen;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "'") {
+      return { end: i + 1, text: out };
+    }
+    if (ch !== "\\") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= line.length) return undefined;
+    const esc = line[i + 1]!;
+    i += 2;
+    switch (esc) {
+      case "a":
+        out += "\x07";
+        break;
+      case "b":
+        out += "\b";
+        break;
+      case "e":
+      case "E":
+        out += "\x1b";
+        break;
+      case "f":
+        out += "\f";
+        break;
+      case "n":
+        out += "\n";
+        break;
+      case "r":
+        out += "\r";
+        break;
+      case "t":
+        out += "\t";
+        break;
+      case "v":
+        out += "\v";
+        break;
+      case "\\":
+      case "'":
+      case '"':
+      case "?":
+        out += esc;
+        break;
+      case "x": {
+        const hex = /^[0-9A-Fa-f]{1,2}/u.exec(line.slice(i));
+        if (hex) {
+          out += String.fromCharCode(Number.parseInt(hex[0], 16));
+          i += hex[0].length;
+        } else {
+          out += "\\x";
+        }
+        break;
+      }
+      case "u":
+      case "U": {
+        const limit = esc === "u" ? 4 : 8;
+        const hex = new RegExp(`^[0-9A-Fa-f]{1,${limit}}`, "u").exec(
+          line.slice(i),
+        );
+        if (hex) {
+          const codePoint = Number.parseInt(hex[0], 16);
+          if (codePoint > 0x10ffff) return undefined;
+          out += String.fromCodePoint(codePoint);
+          i += hex[0].length;
+        } else {
+          out += `\\${esc}`;
+        }
+        break;
+      }
+      case "c": {
+        if (i >= line.length) return undefined;
+        out += String.fromCharCode(line[i]!.toUpperCase().charCodeAt(0) ^ 0x40);
+        i += 1;
+        break;
+      }
+      default: {
+        if (esc >= "0" && esc <= "7") {
+          const rest = /^[0-7]{0,2}/u.exec(line.slice(i));
+          const oct = esc + (rest ? rest[0] : "");
+          out += String.fromCharCode(Number.parseInt(oct, 8) & 0xff);
+          i += rest ? rest[0].length : 0;
+        } else {
+          out += `\\${esc}`;
+        }
+        break;
+      }
+    }
+  }
+  return undefined;
+}
 
 function splitUnquotedLines(command: string): string[] {
   const lines: string[] = [];
   let start = 0;
-  let quote: "'" | '"' | undefined;
+  let quote: "'" | '"' | "$'" | undefined;
   let escaped = false;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
@@ -103,11 +244,18 @@ function splitUnquotedLines(command: string): string[] {
       escaped = true;
       continue;
     }
+    if (quote === "$'") {
+      if (ch === "'") quote = undefined;
+      continue;
+    }
     if (quote === '"') {
       if (ch === '"') quote = undefined;
       continue;
     }
-    if (ch === "'" || ch === '"') {
+    if (ch === "$" && command[i + 1] === "'") {
+      quote = "$'";
+      i += 1;
+    } else if (ch === "'" || ch === '"') {
       quote = ch;
     } else if (ch === "\n") {
       lines.push(command.slice(start, i));
@@ -120,12 +268,19 @@ function splitUnquotedLines(command: string): string[] {
 
 function tokenizeShellLine(line: string): ShellToken[] | undefined {
   const tokens: ShellToken[] = [];
-  let prevWasRedir = false;
   let i = 0;
 
   while (i < line.length) {
-    while (i < line.length && /\s/u.test(line[i]!)) {
-      i += 1;
+    while (i < line.length) {
+      if (/\s/u.test(line[i]!)) {
+        i += 1;
+        continue;
+      }
+      if (line[i] === "\\" && line[i + 1] === "\n") {
+        i += 2;
+        continue;
+      }
+      break;
     }
     if (i >= line.length || line[i] === "#") break;
 
@@ -138,36 +293,46 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
     }
     if (matchedOp) {
       tokens.push({ kind: "op", op: matchedOp });
-      prevWasRedir =
-        REDIR_OPS.has(matchedOp) || matchedOp === "<<" || matchedOp === "<<<";
       i += matchedOp.length;
       continue;
     }
 
     let value = "";
-    let allUnquotedDigits = true;
     let hasUnquotedGlob = false;
+    let unquotedBracketAt = -1;
     let sawQuotedOrEscaped = false;
     let sawEquals = false;
     let unquotedAssignmentPrefix = false;
+    let hasExpansion = false;
+    let hasNonExpansionChars = false;
 
     while (i < line.length) {
       const ch = line[i]!;
       if (/[\s;|&()<>]/u.test(ch)) break;
 
+      if (ch === "$" && line[i + 1] === "'") {
+        sawQuotedOrEscaped = true;
+        const decoded = decodeAnsiCQuote(line, i + 2);
+        if (!decoded) return undefined;
+        value += decoded.text;
+        if (decoded.text.length > 0) hasNonExpansionChars = true;
+        i = decoded.end;
+        continue;
+      }
+
       if (ch === "'") {
-        allUnquotedDigits = false;
         sawQuotedOrEscaped = true;
         i += 1;
         const close = line.indexOf("'", i);
         if (close === -1) return undefined;
-        value += line.slice(i, close);
+        const literal = line.slice(i, close);
+        value += literal;
+        if (literal.length > 0) hasNonExpansionChars = true;
         i = close + 1;
         continue;
       }
 
       if (ch === '"') {
-        allUnquotedDigits = false;
         sawQuotedOrEscaped = true;
         i += 1;
         let closed = false;
@@ -187,20 +352,26 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
             }
             if (next === '"' || next === "\\" || next === "$" || next === "`") {
               value += next;
+              hasNonExpansionChars = true;
               i += 2;
               continue;
             }
             value += dch;
+            hasNonExpansionChars = true;
             i += 1;
             continue;
           }
-          if (
-            (dch === "$" && (line[i + 1] === "{" || line[i + 1] === "(")) ||
-            dch === "`"
-          ) {
-            return undefined;
+          if (dch === "$" || dch === "`") {
+            const expanded = consumeShellExpansion(line, i);
+            if (!expanded) return undefined;
+            value += expanded.text;
+            if (expanded.isExpansion) hasExpansion = true;
+            else hasNonExpansionChars = true;
+            i = expanded.end;
+            continue;
           }
           value += dch;
+          hasNonExpansionChars = true;
           i += 1;
         }
         if (!closed) return undefined;
@@ -213,40 +384,57 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
           i += 2;
           continue;
         }
-        allUnquotedDigits = false;
         sawQuotedOrEscaped = true;
         value += line[i + 1]!;
+        hasNonExpansionChars = true;
         i += 2;
         continue;
       }
 
-      if (
-        (ch === "$" && (line[i + 1] === "{" || line[i + 1] === "(")) ||
-        ch === "`"
-      ) {
-        return undefined;
+      if (ch === "$" || ch === "`") {
+        const expanded = consumeShellExpansion(line, i);
+        if (!expanded) return undefined;
+        value += expanded.text;
+        if (expanded.isExpansion) hasExpansion = true;
+        else hasNonExpansionChars = true;
+        i = expanded.end;
+        continue;
       }
 
       if (ch === "=" && !sawEquals) {
         sawEquals = true;
         unquotedAssignmentPrefix =
-          !sawQuotedOrEscaped && /^[A-Za-z_][A-Za-z0-9_]*\+?$/u.test(value);
-        allUnquotedDigits = false;
+          !sawQuotedOrEscaped &&
+          !hasExpansion &&
+          /^[A-Za-z_][A-Za-z0-9_]*\+?$/u.test(value);
         value += "=";
+        hasNonExpansionChars = true;
         i += 1;
         continue;
       }
 
-      if (ch < "0" || ch > "9") allUnquotedDigits = false;
-      if (ch === "*" || ch === "?" || ch === "[") hasUnquotedGlob = true;
+      if (hasGlobMeta(ch)) {
+        hasUnquotedGlob = true;
+      } else if (ch === "[" && unquotedBracketAt === -1) {
+        unquotedBracketAt = value.length;
+      } else if (
+        ch === "]" &&
+        unquotedBracketAt !== -1 &&
+        value.length > unquotedBracketAt + 1 &&
+        !/^\[[!^]$/u.test(value.slice(unquotedBracketAt))
+      ) {
+        hasUnquotedGlob = true;
+        unquotedBracketAt = -1;
+      }
       value += ch;
+      hasNonExpansionChars = true;
       i += 1;
     }
 
     if (
-      allUnquotedDigits &&
-      value.length > 0 &&
-      !prevWasRedir &&
+      !sawQuotedOrEscaped &&
+      /^\d+$/u.test(value) &&
+      !isRedirOrHeredocToken(tokens.at(-1)) &&
       (line[i] === "<" || line[i] === ">")
     ) {
       continue;
@@ -257,8 +445,9 @@ function tokenizeShellLine(line: string): ShellToken[] | undefined {
       value,
       hasUnquotedGlob,
       unquotedAssignmentPrefix,
+      hasExpansion,
+      hasNonExpansionChars,
     });
-    prevWasRedir = false;
   }
 
   return tokens;
@@ -287,10 +476,6 @@ function resolvePhysicalPath(base: string, raw: string): string {
     }
   }
   return current;
-}
-
-function hasGlobMeta(segment: string): boolean {
-  return /[*?[]/u.test(segment);
 }
 
 /**
@@ -556,7 +741,9 @@ export function rejectCheckCommand(
     const flushSegment = (followedByAnd: boolean): string | undefined => {
       const words = segment.every(
         (token): token is Extract<ShellToken, { kind: "word" }> =>
-          token.kind === "word" && !token.hasUnquotedGlob,
+          token.kind === "word" &&
+          !token.hasUnquotedGlob &&
+          !token.hasExpansion,
       )
         ? segment.map((token) => token.value)
         : undefined;
@@ -607,14 +794,14 @@ export function rejectCheckCommand(
       let redirOp: string | undefined;
       let cmdWords: string[] = [];
       let cmdAssignments: string[] = [];
-      let cmdHasGlobArg = false;
+      let cmdHasDynamicArg = false;
       const flushSimpleCmd = () => {
         if (cmdWords.length > 0 || cmdAssignments.length > 0) {
-          updateGlobOptions(cmdWords, cmdAssignments, cmdHasGlobArg);
+          updateGlobOptions(cmdWords, cmdAssignments, cmdHasDynamicArg);
           cmdWords = [];
           cmdAssignments = [];
         }
-        cmdHasGlobArg = false;
+        cmdHasDynamicArg = false;
       };
       for (const token of segment) {
         if (token.kind === "op") {
@@ -636,6 +823,7 @@ export function rejectCheckCommand(
         if (redirOp) {
           const op = redirOp;
           redirOp = undefined;
+          if (token.hasExpansion) return "expanded_path";
           if (token.hasUnquotedGlob) {
             const rejected = checkGlobPattern(token.value, physicalCwd);
             if (rejected) return rejected;
@@ -657,11 +845,24 @@ export function rejectCheckCommand(
           cmdAssignments.push(token.value);
           continue;
         }
+        if (token.hasExpansion) {
+          if (
+            token.hasNonExpansionChars ||
+            cmdWords[0] === "cd" ||
+            (cmdWords[0] === "builtin" && cmdWords[1] === "cd")
+          ) {
+            return "expanded_path";
+          }
+          if (atCommandPosition) globUnsupported = true;
+          else cmdHasDynamicArg = true;
+          cmdWords.push(token.value);
+          continue;
+        }
         if (token.hasUnquotedGlob) {
           const rejected = checkGlobPattern(token.value, physicalCwd);
           if (rejected) return rejected;
           cmdWords.push(token.value);
-          cmdHasGlobArg = true;
+          cmdHasDynamicArg = true;
           continue;
         }
         const rejected = checkWord(token.value, physicalCwd, atCommandPosition);

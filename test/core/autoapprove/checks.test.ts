@@ -537,6 +537,12 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
+          // Active variable suffixes on path operands fail closed.
+          {
+            command: "bash evidence/head/probe.sh$UNSET_SUFFIX",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
           // Leading and trailing adjacent fd prefixes work even with a symlink named "2",
           // while shopt -u dotglob and option names in comments do not over-reject.
           {
@@ -564,6 +570,20 @@ describe("rerunCitedChecks", () => {
           {
             command:
               "cd evidence/head && shopt -s nullglob && PATTERN=*.test.ts printenv PATTERN >/dev/null && exit 7",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Standalone [ builtin, simple scalar/special parameters, ANSI-C quoting,
+          // and line continuations before comments remain supported.
+          {
+            command:
+              'cd evidence/head && shopt -s nullglob && [ -f app.ts ] && test $? -eq 0 && mode=ci && test "${mode}" = ci && exit 8',
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command:
+              "cd $'evidence\\057head\\057nested' && cd ../../.. && test -d evidence && printf '%s' foo\\\n#bar >/dev/null \\\n# $(echo ignored)\nexit 9",
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -598,32 +618,45 @@ describe("rerunCitedChecks", () => {
         { index: 13, outcome: "rejected", reason: "unsupported_syntax" },
         { index: 14, outcome: "rejected", reason: "outside_path" },
         { index: 15, outcome: "rejected", reason: "outside_path" },
+        { index: 16, outcome: "rejected", reason: "expanded_path" },
         {
-          index: 16,
+          index: 17,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 17,
+          index: 18,
           outcome: "ran",
           exitCode: 5,
           durationMs: expect.any(Number),
         },
         {
-          index: 18,
+          index: 19,
           outcome: "ran",
           exitCode: 6,
           durationMs: expect.any(Number),
         },
         {
-          index: 19,
+          index: 20,
           outcome: "ran",
           exitCode: 7,
           durationMs: expect.any(Number),
         },
         {
-          index: 20,
+          index: 21,
+          outcome: "ran",
+          exitCode: 8,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 22,
+          outcome: "ran",
+          exitCode: 9,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 23,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
