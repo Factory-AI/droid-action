@@ -504,8 +504,8 @@ export function rejectCheckCommand(
           updateGlobOptions(cmdWords, cmdAssignments, cmdHasGlobArg);
           cmdWords = [];
           cmdAssignments = [];
-          cmdHasGlobArg = false;
         }
+        cmdHasGlobArg = false;
       };
       for (const token of segment) {
         if (typeof token !== "string") {
@@ -515,6 +515,7 @@ export function rejectCheckCommand(
             if (redirOp) {
               redirOp = undefined;
             } else {
+              cmdWords.push(token.pattern);
               cmdHasGlobArg = true;
               expectCommand = false;
             }

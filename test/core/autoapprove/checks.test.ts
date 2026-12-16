@@ -523,9 +523,16 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
+          // Wildcard executables preserve command position and reset per-stage glob state.
           {
             command:
-              "cd evidence/head && shopt -u dotglob < app.t? && bash *visible.sh # extglob dotglob",
+              "cd evidence/head && /usr/bin/pr?ntf shopt >/dev/null && test -f app.t? && exit 6",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command:
+              "cd evidence/head && /usr/bin/tru? app.t? | shopt -u dotglob < app.t? && bash *visible.sh # extglob dotglob",
             exitCode: 0,
             covers: ["visible.sh"],
           },
@@ -564,6 +571,12 @@ describe("rerunCitedChecks", () => {
         },
         {
           index: 14,
+          outcome: "ran",
+          exitCode: 6,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 15,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
