@@ -2061,28 +2061,33 @@ describe("Bitbucket hosted review steps", () => {
     ]);
   });
 
-  it("still closes the review, with a warning, when the final build status cannot be posted", async () => {
-    let statusDown = false;
-    const f = useHosted({
-      override: (req) =>
-        statusDown && req.path.endsWith("/statuses/build")
-          ? json({ error: { message: "down" } }, 500)
-          : undefined,
-    });
-    await prepare(deps);
-    statusDown = true;
-    const commentWrites = reqs(f, "PUT", "/comments/").length;
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await updateComment({ retryDelayMs: 0 });
-      expect(warn.mock.calls.flat().join("\n")).toContain(
-        "build status: Bitbucket API 500",
+  it.each([500, 403])(
+    "still closes the review, with a warning, when the final build status is refused with %d",
+    async (status) => {
+      let statusDown = false;
+      const f = useHosted({
+        override: (req) =>
+          statusDown && req.path.endsWith("/statuses/build")
+            ? json({ error: { message: "refused" } }, status)
+            : undefined,
+      });
+      await prepare(deps);
+      statusDown = true;
+      const commentWrites = reqs(f, "PUT", "/comments/").length;
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await updateComment({ retryDelayMs: 0 });
+        expect(warn.mock.calls.flat().join("\n")).toContain(
+          `build status: Bitbucket API ${status}`,
+        );
+      } finally {
+        warn.mockRestore();
+      }
+      expect(reqs(f, "PUT", "/comments/").length).toBeGreaterThan(
+        commentWrites,
       );
-    } finally {
-      warn.mockRestore();
-    }
-    expect(reqs(f, "PUT", "/comments/").length).toBeGreaterThan(commentWrites);
-  });
+    },
+  );
 
   it("still prepares the review when its INPROGRESS status cannot be posted", async () => {
     const f = useHosted({
