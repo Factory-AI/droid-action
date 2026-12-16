@@ -73,6 +73,7 @@ case "$*" in
         out review_comment_id 22
         out droid_comment_id 22
         out droid_exec_run_type droid-review
+        out review_security_only "\${STUB_SECURITY_ONLY:-false}"
         out review_config_json '{"review_depth":"shallow"}'
         out review_model openai-latest-fast
         out review_reasoning_effort default
@@ -389,7 +390,7 @@ describe("github/run-review.sh before", () => {
       .filter((l) => l.startsWith("env ")))
       expect(call).not.toContain(WRITE_TOKEN);
     expect(run.calls).toContain(
-      `lifecycle phase=candidates check=11 head=${HEAD}`,
+      `lifecycle phase=reviewing check=11 head=${HEAD}`,
     );
 
     // The session can read these; the outputs holding the token are deleted.
@@ -436,13 +437,13 @@ describe("github/run-review.sh before", () => {
       const later = { GITHUB_EVENT_NAME: "push" };
       const validate = m.run("validate", later);
       expect(validate.status).toBe(0);
-      expect(validate.calls).toContain(` ${event}\n`);
+      expect(validate.entrypoints).toEqual([]);
       const after = m.run("after", later);
       expect(after.status).toBe(0);
       expect(after.calls).toContain(` ${event}\n`);
       // The PR number is prepare's, as no caller passes one.
       expect(after.calls).toContain(
-        `lifecycle phase=posted check=11 head=${HEAD} success=unset error= pr=7\n`,
+        `lifecycle phase=posting check=11 head=${HEAD} success=unset error= pr=7\n`,
       );
     },
   );
@@ -540,9 +541,25 @@ describe("github/run-review.sh before", () => {
 });
 
 describe("github/run-review.sh validate", () => {
-  it("leaves after only its own outcome", () => {
+  const securityOnly = { STUB_SECURITY_ONLY: "true" };
+
+  it("preserves session-written review_validated.json without running a validator for standard single-pass reviews", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
+    const validated = path.join(m.prompts, "review_validated.json");
+    fs.writeFileSync(validated, "session-approved");
+    fs.writeFileSync(m.errorFile, "stale error\n");
+    const run = m.run("validate", { FACTORY_API_KEY: "" });
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.stdout).toContain("Standard code review is single-pass");
+    expect(fs.readFileSync(validated, "utf8")).toBe("session-approved");
+    expect(fs.existsSync(m.errorFile)).toBe(false);
+  });
+
+  it("leaves after only its own outcome for security-only two-pass reviews", () => {
+    const m = machine();
+    expect(m.run("before", securityOnly).status).toBe(0);
     // Results the session wrote itself, and an earlier attempt's error.
     const validated = path.join(m.prompts, "review_validated.json");
     fs.writeFileSync(validated, "planted");
@@ -560,7 +577,7 @@ describe("github/run-review.sh validate", () => {
     "runs nothing without %s and leaves after the reason",
     (name) => {
       const m = machine();
-      expect(m.run("before").status).toBe(0);
+      expect(m.run("before", securityOnly).status).toBe(0);
       const run = m.run("validate", { [name]: "" });
       expect(run.status).toBe(1);
       expect(run.entrypoints).toEqual([]);
@@ -570,9 +587,9 @@ describe("github/run-review.sh validate", () => {
     },
   );
 
-  it("skips the validator after a failed review session", () => {
+  it("skips the validator after a failed security-only review session", () => {
     const m = machine();
-    expect(m.run("before").status).toBe(0);
+    expect(m.run("before", securityOnly).status).toBe(0);
     fs.writeFileSync(m.errorFile, "stale error\n");
     const run = m.run("validate", {
       SESSION_ERROR_MESSAGE:
@@ -586,9 +603,9 @@ describe("github/run-review.sh validate", () => {
     expect(fs.existsSync(m.errorFile)).toBe(false);
   });
 
-  it("clears an earlier attempt's error when it succeeds", () => {
+  it("clears an earlier attempt's error when security-only validator succeeds", () => {
     const m = machine();
-    expect(m.run("before").status).toBe(0);
+    expect(m.run("before", securityOnly).status).toBe(0);
     expect(
       m.run("validate", { STUB_VALIDATOR_ERROR: "turn cap reached" }).status,
     ).toBe(1);
@@ -596,9 +613,13 @@ describe("github/run-review.sh validate", () => {
     expect(fs.existsSync(m.errorFile)).toBe(false);
   });
 
-  it("runs the validator with no GitHub credential and leaves the check alone", () => {
+  it("runs the security-only validator with no GitHub credential and leaves the check alone", () => {
     const m = machine();
-    expect(m.run("before").status).toBe(0);
+    const before = m.run("before", securityOnly);
+    expect(before.status).toBe(0);
+    expect(before.calls).toContain(
+      `lifecycle phase=candidates check=11 head=${HEAD}`,
+    );
     const run = m.run("validate", {
       GH_TOKEN: "ghu_machine_token",
       OVERRIDE_GITHUB_TOKEN: WRITE_TOKEN,
@@ -637,9 +658,11 @@ describe("github/run-review.sh validate", () => {
     expect(fs.existsSync(m.errorFile)).toBe(false);
   });
 
-  it("runs the validator with a base that never resolves when the PR has none", () => {
+  it("runs the security-only validator with a base that never resolves when the PR has none", () => {
     const m = machine();
-    expect(m.run("before", { STUB_REVIEW_BASE: "" }).status).toBe(0);
+    expect(
+      m.run("before", { ...securityOnly, STUB_REVIEW_BASE: "" }).status,
+    ).toBe(0);
     const run = m.run("validate");
     expect(run.status).toBe(0);
     expect(run.validatorEnv?.FACTORY_REVIEW_BASE_REF).toBe(
@@ -655,7 +678,7 @@ describe("github/run-review.sh validate", () => {
     [{ STUB_VALIDATOR_ERROR: "turn cap reached" }, "turn cap reached"],
   ])("leaves its failure for after to report (%p)", (env, error) => {
     const m = machine();
-    expect(m.run("before").status).toBe(0);
+    expect(m.run("before", securityOnly).status).toBe(0);
     const run = m.run("validate", env);
     expect(run.status).toBe(1);
     expect(fs.readFileSync(m.errorFile, "utf8")).toContain(error);
@@ -664,9 +687,40 @@ describe("github/run-review.sh validate", () => {
 });
 
 describe("github/run-review.sh after", () => {
-  it("posts the review with the token and closes the check", () => {
+  const securityOnly = { STUB_SECURITY_ONLY: "true" };
+
+  it("posts the single-pass session's review_validated.json through validate and after", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(
+      path.join(m.prompts, "review_validated.json"),
+      "session-approved",
+    );
+    expect(m.run("validate").status).toBe(0);
+    const run = m.run("after");
+    expect(run.status).toBe(0);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/github-review-lifecycle.ts",
+      "src/entrypoints/github-post-review.ts",
+    ]);
+    expect(run.calls).toContain(
+      `lifecycle phase=posting check=11 head=${HEAD}`,
+    );
+    expect(run.calls).not.toContain("phase=validated");
+    expect(run.calls).toContain(
+      `post token=${WRITE_TOKEN} effort=[default] check=11 automation=true`,
+    );
+    expect(run.calls).toContain("validated=session-approved");
+    // The prior diff prepare kept, in before's own directory.
+    expect(run.calls).toContain(
+      `prior_diff=${path.join(m.stateDir, "review_prior_diff.json")}`,
+    );
+    expect(run.calls).not.toContain("phase=finalize");
+  });
+
+  it("posts the security-only two-pass review with the token and closes the check", () => {
+    const m = machine();
+    expect(m.run("before", securityOnly).status).toBe(0);
     expect(m.run("validate").status).toBe(0);
     const run = m.run("after");
     expect(run.status).toBe(0);
@@ -683,10 +737,6 @@ describe("github/run-review.sh after", () => {
       `post token=${WRITE_TOKEN} effort=[default] check=11 automation=true`,
     );
     expect(run.calls).toContain("validated=approved");
-    // The prior diff prepare kept, in before's own directory.
-    expect(run.calls).toContain(
-      `prior_diff=${path.join(m.stateDir, "review_prior_diff.json")}`,
-    );
     expect(run.calls).not.toContain("phase=finalize");
   });
 
@@ -760,7 +810,7 @@ describe("github/run-review.sh after", () => {
     "reports VALIDATE_ERROR_MESSAGE only without validate's own error (error file: %p)",
     (errorFile, error) => {
       const m = machine();
-      expect(m.run("before").status).toBe(0);
+      expect(m.run("before", securityOnly).status).toBe(0);
       if (errorFile)
         expect(
           m.run("validate", { STUB_VALIDATOR_ERROR: "turn cap reached" })
@@ -801,7 +851,7 @@ describe("github/run-review.sh after", () => {
     );
 
     const m2 = machine();
-    expect(m2.run("before").status).toBe(0);
+    expect(m2.run("before", securityOnly).status).toBe(0);
     expect(
       m2.run("validate", {
         STUB_VALIDATOR_ERROR: "Billing quota reached",
@@ -846,7 +896,7 @@ describe("github/run-review.sh after", () => {
 
     // Do not apply caller fallback VALIDATE_ERROR_CODE when validate wrote its own error without a code.
     const m5b = machine();
-    expect(m5b.run("before").status).toBe(0);
+    expect(m5b.run("before", securityOnly).status).toBe(0);
     expect(
       m5b.run("validate", { STUB_VALIDATOR_ERROR: "uncoded validator error" })
         .status,
@@ -890,7 +940,7 @@ describe("github/run-review.sh after", () => {
     "posts with validate's fallback note after prepare's (%p, %p)",
     (beforeEnv, validateEnv, note) => {
       const m = machine();
-      expect(m.run("before", beforeEnv).status).toBe(0);
+      expect(m.run("before", { ...securityOnly, ...beforeEnv }).status).toBe(0);
       expect(m.run("validate", validateEnv).status).toBe(0);
       expect(m.run("after").calls).toContain(`automation=true note=[${note}] `);
     },
@@ -898,7 +948,7 @@ describe("github/run-review.sh after", () => {
 
   it("finalizes with the note of a validator that failed", () => {
     const m = machine();
-    expect(m.run("before").status).toBe(0);
+    expect(m.run("before", securityOnly).status).toBe(0);
     const validate = m.run("validate", {
       STUB_VALIDATOR_NOTE: "validator note",
       STUB_VALIDATOR_ERROR: "turn cap reached",
@@ -1069,6 +1119,10 @@ describe.skipIf(process.platform !== "linux")(
       ).toBe(true);
       expect(fs.existsSync(path.join(m.home, ".factory"))).toBe(false);
 
+      fs.writeFileSync(
+        path.join(m.prompts, "review_validated.json"),
+        "approved",
+      );
       expect(m.run("validate", { HOME: m.sessionHome }).status).toBe(0);
       const after = m.run("after", asRoot);
       expect(after.status).toBe(0);
@@ -1104,7 +1158,9 @@ describe.skipIf(process.platform !== "linux")(
 
     it("reads validate's error as the session user", () => {
       const m = machine();
-      expect(m.run("before", asRoot).status).toBe(0);
+      expect(
+        m.run("before", { ...asRoot, STUB_SECURITY_ONLY: "true" }).status,
+      ).toBe(0);
       expect(
         m.run("validate", {
           HOME: m.sessionHome,

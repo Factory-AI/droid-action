@@ -179,5 +179,38 @@ describe("GitLab frozen privileged runtime", () => {
     );
     expect(errEv.exitCode).toBe(1);
     expect(errEv.stderr).toContain("Stream aborted");
+
+    // A trailing completion event must not hide an earlier failed result.
+    const maskedErrLog = path.join(directory, "masked-err.jsonl");
+    await fs.writeFile(
+      maskedErrLog,
+      [
+        JSON.stringify({
+          type: "result",
+          is_error: true,
+          result: "Model request failed",
+        }),
+        JSON.stringify({ type: "completion", finalText: "done" }),
+      ].join("\n") + "\n",
+    );
+    const maskedErr = await run(
+      `droid_verify_stream_result ${JSON.stringify(maskedErrLog)}`,
+    );
+    expect(maskedErr.exitCode).toBe(1);
+    expect(maskedErr.stderr).toContain("Model request failed");
+
+    // Completion alone (without an error result) succeeds.
+    const completionOnlyLog = path.join(directory, "completion-only.jsonl");
+    await fs.writeFile(
+      completionOnlyLog,
+      `${JSON.stringify({ type: "completion", finalText: "done" })}\n`,
+    );
+    expect(
+      (
+        await run(
+          `droid_verify_stream_result ${JSON.stringify(completionOnlyLog)}`,
+        )
+      ).exitCode,
+    ).toBe(0);
   });
 });

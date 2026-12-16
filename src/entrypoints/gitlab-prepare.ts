@@ -613,6 +613,33 @@ async function run(): Promise<void> {
       "in_progress",
     );
 
+    const isSecurityOnlyOrFull =
+      Boolean(command?.security) || Boolean(command?.securityFull);
+    const singlePass = !isSecurityOnlyOrFull;
+    if (singlePass) {
+      if (process.env.DROID_SINGLE_PASS_TEMPLATE !== "true") {
+        throw new PrepareFailureError(
+          OUTDATED_GITLAB_TEMPLATE_ERROR,
+          "gitlab_template_outdated",
+        );
+      }
+      const cliProbe = evaluateSinglePassCliVersion(
+        await readDroidCliVersion(
+          process.env.DROID_FROZEN_CLI || "droid",
+          process.env,
+        ),
+      );
+      if (!cliProbe.supported) {
+        throw new PrepareFailureError(
+          formatUnsupportedCliVersionError(cliProbe, { platform: "gitlab" }),
+          "cli_version_unsupported",
+        );
+      }
+      console.log(
+        `Droid CLI ${cliProbe.version} supports single-pass code review.`,
+      );
+    }
+
     console.log("Computing review artifacts (diff, notes, description)...");
     const artifacts = await computeReviewArtifacts({
       client,
@@ -706,33 +733,6 @@ async function run(): Promise<void> {
           actionSha,
         }),
       );
-
-    const isSecurityOnlyOrFull =
-      Boolean(command?.security) || Boolean(command?.securityFull);
-    const singlePass = !isSecurityOnlyOrFull;
-    if (singlePass) {
-      if (process.env.DROID_SINGLE_PASS_TEMPLATE !== "true") {
-        throw new PrepareFailureError(
-          OUTDATED_GITLAB_TEMPLATE_ERROR,
-          "gitlab_template_outdated",
-        );
-      }
-      const cliProbe = evaluateSinglePassCliVersion(
-        await readDroidCliVersion(
-          process.env.DROID_FROZEN_CLI || "droid",
-          process.env,
-        ),
-      );
-      if (!cliProbe.supported) {
-        throw new PrepareFailureError(
-          formatUnsupportedCliVersionError(cliProbe, { platform: "gitlab" }),
-          "cli_version_unsupported",
-        );
-      }
-      console.log(
-        `Droid CLI ${cliProbe.version} supports single-pass code review.`,
-      );
-    }
 
     await writeResolvedEnvShim(
       resolved.model ?? null,

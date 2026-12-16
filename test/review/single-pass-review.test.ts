@@ -547,7 +547,7 @@ describe("freezeReviewCli fail-fast version enforcement", () => {
     );
     expect(outputs.conclusion).toBe("failure");
     expect(outputs.error_code).toBe("cli_version_unsupported");
-    expect(outputs.review_cli_version).toBe("1.35.0");
+    expect(outputs.review_cli_version).toBeUndefined();
     expect(outputs.error_message).toContain("1.35.0");
     expect(outputs.error_message).toContain(">= 1.36.0");
     expect(outputs.error_message).toContain("path_to_droid_executable");
@@ -584,7 +584,7 @@ describe("freezeReviewCli fail-fast version enforcement", () => {
     );
     expect(outputs.conclusion).toBe("failure");
     expect(outputs.error_code).toBe("cli_version_unsupported");
-    expect(outputs.review_cli_version).toBe("");
+    expect(outputs.review_cli_version).toBeUndefined();
 
     outputs = {};
     const rcCli = join(dir, "droid-rc");
@@ -598,7 +598,7 @@ describe("freezeReviewCli fail-fast version enforcement", () => {
     );
     expect(outputs.conclusion).toBe("failure");
     expect(outputs.error_code).toBe("cli_version_unsupported");
-    expect(outputs.review_cli_version).toBe("1.36.0-rc.1");
+    expect(outputs.review_cli_version).toBeUndefined();
 
     outputs = {};
     await expect(
@@ -706,8 +706,8 @@ describe("workflow single-pass wiring invariants", () => {
     );
 
     expect(lcPost.env.REVIEW_PHASE).toContain("'posting'");
-    expect(postStep.env.REVIEW_VALIDATED_PATH).toContain(
-      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    expect(postStep.env.REVIEW_VALIDATED_PATH).toBe(
+      "${{ inputs.review_validated_path }}",
     );
     expect(lcFin.env.PREPARE_ERROR_CODE).toContain(
       "steps.review_cli.outputs.error_code",
@@ -753,8 +753,8 @@ describe("workflow single-pass wiring invariants", () => {
       "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
     );
     expect(lcPost.env.REVIEW_PHASE).toBe("posting");
-    expect(postStep.env.REVIEW_VALIDATED_PATH).toContain(
-      "inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)",
+    expect(postStep.env.REVIEW_VALIDATED_PATH).toBe(
+      "${{ inputs.review_validated_path }}",
     );
     expect(doc.outputs.conclusion.value).toContain(
       "steps.review_cli.outputs.conclusion",

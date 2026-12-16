@@ -14,9 +14,11 @@
 # with its REVIEW.md files: run the session's droid with that commit as
 # FACTORY_REVIEW_BASE_REF, as validate runs the validator's, so neither reads
 # REVIEW.md from the PR under review. When the line is empty, use 40 zeros,
-# a commit that never resolves, so the CLI skips REVIEW.md. validate runs
-# a review's validator pass, and after posts the review and closes the Droid
-# Review check. For `@droid fix`, a question in a Droid finding's thread,
+# a commit that never resolves, so the CLI skips REVIEW.md. Standard code
+# reviews run single-pass (the session writes review_validated.json directly
+# and validate is a no-op that preserves it); security-only reviews remain
+# two-pass (validate runs the validator pass). after posts the review and
+# closes the Droid Review check. For `@droid fix`, a question in a Droid finding's thread,
 # `@droid fill` and `@droid security --full`, the session writes its result
 # where the prompt says, and after publishes it.
 #
@@ -275,7 +277,9 @@ before() {
   if [ -n "$COMMAND_MODE" ]; then
     command_dir="$(dirname -- "$COMMAND_OUTPUT_PATH")"
   elif [ "$(value "$WORK_DIR/prepare" run_code_review)" = true ]; then
-    run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=candidates
+    local start_phase=reviewing
+    if [ "${REVIEW_SECURITY_ONLY:-}" = true ]; then start_phase=candidates; fi
+    run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE="$start_phase"
     copy_review_droids ||
       fail PREPARE_ERROR "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
     cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
@@ -301,15 +305,23 @@ before() {
 }
 
 validate() {
-  # after then finds this run's outcome only: no earlier error, and no
-  # results the validator did not write.
-  rm -f "$ERROR_FILE" "$ERROR_CODE_FILE" "$VALIDATE_NOTE_FILE" "$REVIEW_VALIDATED_PATH"
+  # Clear earlier validator status before inspecting the prepared run; only
+  # two-pass security reviews clear REVIEW_VALIDATED_PATH because standard
+  # single-pass sessions write it directly.
+  rm -f "$ERROR_FILE" "$ERROR_CODE_FILE" "$VALIDATE_NOTE_FILE"
   use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "$COMMAND_MODE" ]; then
     echo "@droid $COMMAND_MODE has no validator pass; nothing to do."
     exit 0
   fi
+  if [ "${REVIEW_SECURITY_ONLY:-}" != true ]; then
+    echo "Standard code review is single-pass; no validator pass to run."
+    exit 0
+  fi
+  # after then finds this validator run's outcome only: no results the
+  # validator did not write.
+  rm -f "$REVIEW_VALIDATED_PATH"
   # As action.yml skips its validator step after a failed session step.
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
@@ -412,8 +424,12 @@ after() {
     fi
     fail DROID_VALIDATOR_ERROR_MESSAGE "$error" "$error_code"
   fi
-  run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
-  run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted
+  if [ "${REVIEW_SECURITY_ONLY:-}" = true ]; then
+    run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=validated
+    run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posted
+  else
+    run_entrypoint lifecycle src/entrypoints/github-review-lifecycle.ts REVIEW_PHASE=posting
+  fi
   run_entrypoint post src/entrypoints/github-post-review.ts ||
     fail DROID_POST_ERROR_MESSAGE \
       "$(value "$WORK_DIR/post" error_message)" \

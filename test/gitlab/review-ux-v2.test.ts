@@ -1160,14 +1160,31 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
   });
 
-  it("fails fast when an older GitLab template omits DROID_SINGLE_PASS_TEMPLATE and updates the MR tracking note", async () => {
+  it("fails fast when an older GitLab template omits DROID_SINGLE_PASS_TEMPLATE before probing droid or models", async () => {
     const t = setup({ noState: true });
     await environment(async (directory) => {
       delete process.env.DROID_SINGLE_PASS_TEMPLATE;
+      delete process.env.REVIEW_MODEL;
 
-      await expect(prepareRun()).rejects.toThrow(
-        /outdated GitLab CI template/i,
+      const spyBin = path.join(directory, "spy-bin");
+      const probeLog = path.join(directory, "droid-invocations.log");
+      await fs.mkdir(spyBin, { recursive: true });
+      await fs.writeFile(
+        path.join(spyBin, "droid"),
+        `#!/bin/sh\necho "$*" >> ${JSON.stringify(probeLog)}\nexit 0\n`,
+        { mode: 0o755 },
       );
+      const prevPath = process.env.PATH;
+      process.env.PATH = `${spyBin}:${prevPath ?? "/usr/bin:/bin"}`;
+      try {
+        await expect(prepareRun()).rejects.toThrow(
+          /outdated GitLab CI template/i,
+        );
+      } finally {
+        process.env.PATH = prevPath;
+      }
+
+      expect(await fs.exists(probeLog)).toBe(false);
 
       const stateAfter = JSON.parse(
         await fs.readFile(path.join(directory, "state.json"), "utf8"),

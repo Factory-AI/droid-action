@@ -31,11 +31,11 @@ inputs:
     required: false
     default: ""
   review_candidates_path:
-    description: "Path to write review candidates JSON (pass 1)."
+    description: "Unsupported legacy input (ignored in single-pass code review). Use review_validated_path instead."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_candidates.json"
   review_validated_path:
-    description: "Path to write review validated JSON (pass 2)."
+    description: "Path to write the validated review JSON."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_validated.json"
   include_suggestions:
@@ -43,11 +43,11 @@ inputs:
     required: false
     default: "true"
   candidates_max_turns:
-    description: "Maximum agent turns for the candidate-finding pass (pass 1) before the run is stopped. Empty disables the cap."
+    description: "Maximum agent turns for the review run before it is stopped. Empty disables the cap."
     required: false
     default: "100"
   validator_max_turns:
-    description: "Maximum agent turns for the validation pass (pass 2) before the run is stopped. Empty disables the cap."
+    description: "Unsupported legacy input (ignored in single-pass code review). Use candidates_max_turns to configure the turn cap."
     required: false
     default: "40"
 
@@ -670,7 +670,7 @@ runs:
         REPO_OWNER: ${{ steps.prompt.outputs.repo_owner }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
-        REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp) }}
+        REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_DIFF_PATH: ${{ runner.temp }}/droid-prompts/pr.diff
         REVIEW_POST_RESULTS_PATH: ${{ runner.temp }}/droid-prompts/review_post_results.json
 

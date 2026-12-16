@@ -23,6 +23,7 @@ import {
   normalizeDroidArgs,
   parseAllowedTools,
   sanitizeSinglePassDroidArgs,
+  SINGLE_PASS_REVIEW_TOOLS,
 } from "../utils/parse-tools";
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
@@ -214,19 +215,6 @@ export async function run() {
     core.setOutput("review_reasoning_effort", reasoningEffort || "");
 
     const rawUserArgs = process.env.DROID_ARGS || "";
-    const fileOnlyTools = [
-      "Read",
-      "Grep",
-      "Glob",
-      "LS",
-      "Execute",
-      "Edit",
-      "Create",
-      "ApplyPatch",
-      "Task",
-      "FetchUrl",
-      "Skill",
-    ];
 
     if (isSecurity) {
       const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
@@ -241,7 +229,7 @@ export async function run() {
       );
       const allowedTools = Array.from(
         new Set([
-          ...fileOnlyTools,
+          ...SINGLE_PASS_REVIEW_TOOLS,
           "github_comment___update_droid_comment",
           ...safeUserAllowedMCPTools,
         ]),
@@ -271,7 +259,7 @@ export async function run() {
       core.setOutput("review_use_validator", "true");
     } else {
       const droidArgParts: string[] = [
-        `--enabled-tools "${fileOnlyTools.join(",")}"`,
+        `--enabled-tools "${SINGLE_PASS_REVIEW_TOOLS.join(",")}"`,
         githubReviewSessionTagArg({ pass: "full", runType, context }),
       ];
       if (model) droidArgParts.push(`--model "${model}"`);

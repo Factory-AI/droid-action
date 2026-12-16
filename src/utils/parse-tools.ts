@@ -9,6 +9,20 @@ import {
   tokenizeShellArgs,
 } from "../../base-action/src/utils/shell-args";
 
+export const SINGLE_PASS_REVIEW_TOOLS = [
+  "Read",
+  "Grep",
+  "Glob",
+  "LS",
+  "Execute",
+  "Edit",
+  "Create",
+  "ApplyPatch",
+  "Task",
+  "FetchUrl",
+  "Skill",
+] as const;
+
 const ALLOWED_FLAG_PATTERN =
   /--(?:(?:allowedTools|allowed-tools|enabled-tools|enabledTools))\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/;
 

@@ -1359,7 +1359,7 @@ runs:
         REPO_OWNER: ${{ steps.prepare.outputs.repo_owner }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
-        REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp) }}
+        REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_DIFF_PATH: ${{ runner.temp }}/droid-prompts/pr.diff
         REVIEW_POST_RESULTS_PATH: ${{ runner.temp }}/droid-prompts/review_post_results.json
 

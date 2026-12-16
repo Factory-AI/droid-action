@@ -56,6 +56,7 @@ droid_verify_stream_result() {
     if (!logPath || !fs.existsSync(logPath)) process.exit(0);
     const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
     let sawTerminal = false;
+    let sawCompletion = false;
     let lastError = null;
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i]?.trim();
@@ -70,9 +71,13 @@ droid_verify_stream_result() {
           "droid exec emitted an error event";
         continue;
       }
-      if (ev.type === "result" || ev.type === "completion") {
+      if (ev.type === "completion") {
+        sawCompletion = true;
+        continue;
+      }
+      if (ev.type === "result") {
         sawTerminal = true;
-        if (ev.type === "result" && ev.is_error === true) {
+        if (ev.is_error === true) {
           const detail =
             (typeof ev.result === "string" && ev.result.trim()) ||
             lastError ||
@@ -84,7 +89,7 @@ droid_verify_stream_result() {
         process.exit(0);
       }
     }
-    if (!sawTerminal && lastError !== null) {
+    if (!sawTerminal && !sawCompletion && lastError !== null) {
       process.stderr.write(lastError + "\n");
       process.exit(1);
     }

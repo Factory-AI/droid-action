@@ -6,7 +6,10 @@ import { computeReviewArtifacts } from "../../github/data/review-artifacts";
 import type { createCommentTrust } from "../../github/data/comment-trust";
 import { fetchAndStoreReviewGuidelines } from "../../github/data/review-guidelines";
 import { createPrompt } from "../../create-prompt";
-import { sanitizeSinglePassDroidArgs } from "../../utils/parse-tools";
+import {
+  sanitizeSinglePassDroidArgs,
+  SINGLE_PASS_REVIEW_TOOLS,
+} from "../../utils/parse-tools";
 import { isEntityContext } from "../../github/context";
 import { generateSinglePassReviewPrompt } from "../../create-prompt/templates/review-validator-prompt";
 import type { Octokits } from "../../github/api/client";
@@ -36,20 +39,6 @@ type ReviewCommandOptions = {
   focus?: string;
   commentTrust?: ReturnType<typeof createCommentTrust>;
 };
-
-const SINGLE_PASS_REVIEW_TOOLS = [
-  "Read",
-  "Grep",
-  "Glob",
-  "LS",
-  "Execute",
-  "Edit",
-  "Create",
-  "ApplyPatch",
-  "Task",
-  "FetchUrl",
-  "Skill",
-] as const;
 
 export async function prepareReviewMode({
   context,

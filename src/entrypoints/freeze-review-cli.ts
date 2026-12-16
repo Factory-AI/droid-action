@@ -18,14 +18,11 @@ export type FreezeReviewCliOptions = {
   minVersion?: string;
 };
 
-function failUnsupportedCli(message: string, reviewCliVersion = ""): never {
-  core.setOutput("review_cli_version", reviewCliVersion);
+function failUnsupportedCli(message: string): never {
   core.setOutput("conclusion", "failure");
   core.setOutput("error_code", "cli_version_unsupported");
   core.setOutput("error_message", message);
-  throw Object.assign(new Error(message), {
-    errorCode: "cli_version_unsupported" as const,
-  });
+  throw new Error(message);
 }
 
 /** Runs after CLI installation and before the first model starts. */
@@ -93,7 +90,6 @@ export async function freezeReviewCli(
           platform: "github",
           minVersion,
         }),
-        reviewCliVersion,
       );
     }
     console.log(
