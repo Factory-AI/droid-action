@@ -991,6 +991,10 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       "REVIEW_CONFIG_JSON",
       "DROID_SECURITY_FULL",
       "DROID_SECURITY_ONLY",
+      "DROID_SINGLE_PASS",
+      "DROID_SINGLE_PASS_TEMPLATE",
+      "DROID_FROZEN_CLI",
+      "DROID_RESOLVED_ENV_FILE",
       "DROID_REVIEW_HEAD_SHA",
       "DROID_LIFECYCLE_AWARD_CONTEXT",
       "DROID_TRIGGER_NOTE_ID",
@@ -1166,6 +1170,110 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(t.requests.find((r) => r.method === "PUT")?.body.body).toContain(
         "[!NOTE]",
       );
+    });
+  });
+
+  it("keeps older GitLab templates (without DROID_SINGLE_PASS_TEMPLATE) on two-pass even with a supported CLI and publishes the result", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const fakeCli = path.join(directory, "droid");
+      await fs.writeFile(fakeCli, '#!/bin/sh\necho "1.36.0"\n', {
+        mode: 0o755,
+      });
+      process.env.DROID_FROZEN_CLI = fakeCli;
+      delete process.env.DROID_SINGLE_PASS_TEMPLATE;
+
+      await prepareRun();
+
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(true);
+      expect(prepared.singlePass).toBe(false);
+
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain("export DROID_SINGLE_PASS='false'");
+
+      const pass1Prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(pass1Prompt).toContain(prepared.candidatesPath);
+
+      // Simulate Pass 1 writing candidates and the old template running validator prep.
+      await fs.writeFile(
+        prepared.candidatesPath,
+        JSON.stringify({ comments: [finding] }),
+      );
+      await validatorPrepareRun();
+
+      const afterValidatorPrep = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(afterValidatorPrep.validatorSkippedReason).toBeUndefined();
+      const pass2Prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(pass2Prompt).toContain(prepared.validatedPath);
+      expect(pass2Prompt).not.toBe(pass1Prompt);
+
+      // Simulate Pass 2 writing review_validated.json, then publish via gitlab-post-review.
+      await fs.writeFile(
+        prepared.validatedPath,
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [{ status: "approved", comment: finding }],
+          reviewSummary: { whatChanged: "Restores retry handling" },
+        }),
+      );
+      await postRun();
+
+      const discussions = t.requests.filter(
+        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+      );
+      expect(discussions).toHaveLength(1);
+      const posted = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(posted.posted).toBe(1);
+    });
+  });
+
+  it("enables single-pass in gitlab-prepare when both DROID_SINGLE_PASS_TEMPLATE and a supported CLI are present", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const fakeCli = path.join(directory, "droid");
+      await fs.writeFile(fakeCli, '#!/bin/sh\necho "1.36.0"\n', {
+        mode: 0o755,
+      });
+      process.env.DROID_FROZEN_CLI = fakeCli;
+      process.env.DROID_SINGLE_PASS_TEMPLATE = "true";
+
+      await prepareRun();
+
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(true);
+      expect(prepared.singlePass).toBe(true);
+
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain("export DROID_SINGLE_PASS='true'");
+
+      const prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(prompt).toContain(prepared.validatedPath);
+      expect(prompt).not.toContain(prepared.candidatesPath);
+      expect(t.requests.length).toBeGreaterThan(0);
     });
   });
 

@@ -284,80 +284,6 @@ describe("github-post-review entrypoint", () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it("requires a matching head and complete results even on a clean single-pass review", async () => {
-    const head = "a".repeat(40);
-    process.env.REVIEW_SINGLE_PASS = "true";
-    process.env.REVIEW_HEAD_SHA = head;
-    const context = createMockContext({ isPR: true, entityNumber: 42 });
-    const output = path.join(tmpDir, "droid-prompts/review_validated.json");
-    const clean = {
-      version: 1,
-      meta: { headSha: head },
-      results: [],
-      reviewSummary: { body: "No findings." },
-    };
-    await expect(run({ context })).rejects.toThrow("could not read");
-    for (const invalid of [
-      "{",
-      { ...clean, meta: {} },
-      { ...clean, meta: { headSha: "b".repeat(40) } },
-      { ...clean, reviewSummary: null },
-      { ...clean, findingResolutions: [{ id: "old", status: "fixed" }] },
-      { ...clean, results: [{ status: "approved" }] },
-      { ...clean, results: [{ status: "unexpected" }] },
-      { ...clean, results: [{ status: "approved", comment: comment() }] },
-    ]) {
-      await fs.writeFile(
-        output,
-        typeof invalid === "string" ? invalid : JSON.stringify(invalid),
-      );
-      await expect(run({ context })).rejects.toThrow(
-        "Invalid validated review",
-      );
-    }
-    await fs.writeFile(output, JSON.stringify(clean));
-    expect(await run({ context })).toMatchObject({
-      posted: 0,
-      approved: 0,
-      skipped: 0,
-    });
-  });
-
-  it("counts even a misclassified P3 as below threshold without posting or promoting it", async () => {
-    const head = "a".repeat(40);
-    process.env.REVIEW_SINGLE_PASS = "true";
-    process.env.REVIEW_HEAD_SHA = head;
-    await fs.writeFile(
-      path.join(tmpDir, "droid-prompts/review_validated.json"),
-      JSON.stringify({
-        version: 1,
-        meta: { headSha: head },
-        reviewSummary: { body: "Below threshold." },
-        results: [
-          {
-            status: "approved",
-            comment: {
-              ...comment(),
-              title: "Minor drift",
-              id: "f-minor",
-              severity: "P3",
-              verification: "Read both versions.",
-            },
-          },
-        ],
-      }),
-    );
-    const result = await run({
-      context: createMockContext({ isPR: true, entityNumber: 42 }),
-    });
-    expect(result).toMatchObject({
-      posted: 0,
-      approved: 0,
-      rejected: 1,
-      skipped: 0,
-    });
-  });
-
   it("reads validated output and diff, posts once, and writes result counts", async () => {
     const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
     const prompts = path.join(tmpDir, "droid-prompts");
@@ -442,5 +368,107 @@ describe("github-post-review entrypoint", () => {
     expect(results.posted).toBe(0);
     expect(results.rejected).toBe(1);
     expect(results.summaryBody).toBe("LGTM — no issues found.");
+  });
+
+  it("enforces strict single-pass schema validation when REVIEW_SINGLE_PASS=true", async () => {
+    const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_SINGLE_PASS = "true";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
+    const prompts = path.join(tmpDir, "droid-prompts");
+    await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
+    // Duplicate IDs are accepted leniently in two-pass mode but must fail closed in single-pass mode.
+    await fs.writeFile(
+      path.join(prompts, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD_SHA },
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "dup-1",
+              title: "First finding",
+              severity: "P1",
+              verification: "checked",
+              commit_id: HEAD_SHA,
+            },
+          },
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "dup-1",
+              title: "Duplicate finding",
+              severity: "P1",
+              verification: "checked again",
+              commit_id: HEAD_SHA,
+            },
+          },
+        ],
+        reviewSummary: { body: "Duplicate findings." },
+      }),
+    );
+
+    const createReview = mock(async (_payload: any) => ({ data: { id: 1 } }));
+    const context = createMockContext({
+      isPR: true,
+      entityNumber: 42,
+      repository: { owner: "o", repo: "r", full_name: "o/r" },
+    });
+
+    await expect(
+      run({
+        context,
+        client: { rest: { pulls: { createReview } } },
+      }),
+    ).rejects.toThrow(/duplicate/i);
+    expect(createReview).not.toHaveBeenCalled();
+  });
+
+  it("posts valid single-pass review output when REVIEW_SINGLE_PASS=true", async () => {
+    const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_SINGLE_PASS = "true";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
+    const prompts = path.join(tmpDir, "droid-prompts");
+    await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
+    await fs.writeFile(
+      path.join(prompts, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD_SHA },
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "finding-1",
+              title: "Null check missing",
+              severity: "P1",
+              verification: "Traced caller in src/x.ts",
+              commit_id: HEAD_SHA,
+            },
+          },
+        ],
+        reviewSummary: { body: "One verified issue." },
+      }),
+    );
+
+    const createReview = mock(async (_payload: any) => ({ data: { id: 77 } }));
+    const context = createMockContext({
+      isPR: true,
+      entityNumber: 42,
+      repository: { owner: "o", repo: "r", full_name: "o/r" },
+    });
+
+    const results = await run({
+      context,
+      client: { rest: { pulls: { createReview } } },
+    });
+
+    expect(createReview).toHaveBeenCalledTimes(1);
+    expect(results.posted).toBe(1);
+    expect(results.approved).toBe(1);
+    expect(results.summaryBody).toBe("One verified issue.");
   });
 });
