@@ -32,6 +32,7 @@ export async function run(
   const lifecycle = await loadBoundReviewLifecycle(
     octokit,
     options.reviewSession,
+    { checkOnly: supersededPost },
   );
   if (!lifecycle || lifecycle.completed) return;
   const phase = process.env.REVIEW_PHASE || "finalize";

@@ -691,8 +691,8 @@ describe("github/run-review.sh after", () => {
     );
     expect(run.calls).not.toContain("phase=finalize");
   });
-  it.each(["superseded", "superseded_blocking"])(
-    "runs check-only finalization when posting reports %s without failing after",
+  it.each(["superseded", "superseded_blocking", "true"])(
+    "forwards non-empty review_posted=%s to lifecycle finalization without failing after",
     (reviewPosted) => {
       const m = machine();
       expect(m.run("before").status).toBe(0);

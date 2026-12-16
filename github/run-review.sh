@@ -420,7 +420,7 @@ after() {
       "$(value "$WORK_DIR/post" error_code)"
   local review_posted
   review_posted="$(value "$WORK_DIR/post" review_posted)"
-  if [ "$review_posted" = superseded ] || [ "$review_posted" = superseded_blocking ]; then
+  if [ -n "$review_posted" ]; then
     run_entrypoint finalize src/entrypoints/github-review-lifecycle.ts \
       REVIEW_PHASE=finalize REVIEW_POSTED="$review_posted" ||
       echo "warning: could not close the Droid Review check" >&2

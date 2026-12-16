@@ -58,10 +58,15 @@ export async function run() {
     const { owner, repo } = context.repository;
 
     const octokit = createOctokit(githubToken);
-    const lifecycle = await loadBoundReviewLifecycle(octokit);
+    const supersededPost = isSupersededReviewPostOutput(
+      process.env.REVIEW_POSTED,
+    );
+    const lifecycle = await loadBoundReviewLifecycle(octokit, undefined, {
+      checkOnly: supersededPost,
+    });
     if (lifecycle) {
       if (!lifecycle.completed) {
-        if (isSupersededReviewPostOutput(process.env.REVIEW_POSTED)) {
+        if (supersededPost) {
           if (lifecycle.checkId)
             await finishSupersededReviewLifecycle({
               octokit,

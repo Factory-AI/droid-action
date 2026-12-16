@@ -1125,6 +1125,90 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "failure",
     });
   });
+  it("recovers an incomplete superseded check when the summary marker was removed during publication", async () => {
+    const f = fixture([]);
+    const stepSummary = join(directory, "marker-loss-recovery.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    process.env.FAIL_ON_SEVERITY = "P1";
+    await f.prepare();
+    const unmarkedBody = "Maintainer edited this comment and removed markers.";
+    let release!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const createReviewSpy = spyOn(
+      f.octokit.rest.pulls,
+      "createReview",
+    ).mockImplementation((async () => {
+      entered();
+      await blocked;
+      return { data: { id: 70 } };
+    }) as any);
+    const originalCheckUpdate = f.octokit.rest.checks.update;
+    let failedAttempts = 0;
+    const checkSpy = spyOn(f.octokit.rest.checks, "update").mockImplementation(
+      (async (args: any) => {
+        if (args.status === "completed" && failedAttempts < 3) {
+          failedAttempts += 1;
+          throw Object.assign(new Error("Service Unavailable"), {
+            status: 503,
+          });
+        }
+        return originalCheckUpdate(args);
+      }) as any,
+    );
+    f.calls.length = 0;
+    const posting = f.post([
+      { status: "approved", comment: finding({ severity: "P1" }) },
+    ]);
+    await waiting;
+    f.setSummary(unmarkedBody, HEAD);
+    release();
+    await posting;
+    expect(failedAttempts).toBe(3);
+    expect(outputs.review_posted).toBe("superseded_blocking");
+    checkSpy.mockRestore();
+    createReviewSpy.mockRestore();
+
+    // Check-only recovery completes the check without writing to the summary or posting threads.
+    f.calls.length = 0;
+    process.env.REVIEW_PHASE = "finalize";
+    process.env.REVIEW_POSTED = outputs.review_posted;
+    delete process.env.DROID_SUCCESS;
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.body()).toBe(unmarkedBody);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    const recoveredCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(recoveredCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "failure",
+    });
+
+    // Check-only recovery still rejects a check bound to a different commit SHA.
+    const originalGetCheck = f.octokit.rest.checks.get;
+    spyOn(f.octokit.rest.checks, "get").mockImplementation((async (
+      args: any,
+    ) => {
+      const response = await originalGetCheck(args);
+      return { data: { ...response.data, head_sha: "e".repeat(40) } };
+    }) as any);
+    await expect(
+      loadBoundReviewLifecycle(f.octokit, undefined, { checkOnly: true }),
+    ).rejects.toThrow(/not on the reviewed commit/);
+
+    // Normal review_posted=true remains a no-op with zero GitHub API calls.
+    f.calls.length = 0;
+    process.env.REVIEW_POSTED = "true";
+    await lifecyclePhase({ octokit: f.octokit });
+    expect(f.calls).toHaveLength(0);
+  });
   it("does not fail the superseded commit's check using blocking findings from a newer PR head", async () => {
     const stepSummary = join(directory, "late-cross-head-blocking.md");
     process.env.GITHUB_STEP_SUMMARY = stepSummary;

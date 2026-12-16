@@ -202,6 +202,7 @@ export function authoritativeReviewTarget(
 export async function loadBoundReviewLifecycle(
   octokit: Octokits,
   reviewSession?: ReviewSessionIdentity,
+  options: { checkOnly?: boolean } = {},
 ): Promise<ReviewLifecycleRun | null> {
   const runId = reviewSession?.runId ?? process.env.GITHUB_RUN_ID;
   const runAttempt = validatedRunAttempt(
@@ -279,33 +280,40 @@ export async function loadBoundReviewLifecycle(
     );
     const viewer = await viewerLogin(octokit);
     if (comment) {
-      if (!trustedAuthor(comment.data.user, viewer))
-        throw new Error(
-          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
-        );
-      if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
-        throw new Error(
-          `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
-        );
-      if (!hasSummaryMarker(comment.data.body || ""))
+      const trusted = trustedAuthor(comment.data.user, viewer);
+      const samePullRequest = comment.data.issue_url.endsWith(
+        `/issues/${target.prNumber}`,
+      );
+      const marked = hasSummaryMarker(comment.data.body || "");
+      if (trusted && samePullRequest && marked) {
+        if (!options.checkOnly) run.commentId = commentId;
+        run.state = decodeReviewState(comment.data.body || "") ?? {
+          head: "",
+          findings: [],
+        };
+        run.previousState = run.state;
+        run.previousBody = comment.data.body
+          ? stripReviewSessionMarkers(comment.data.body)
+          : undefined;
+        if (
+          reviewConfigFromEnvironment().review_summary !== "off" &&
+          !hasSession(comment.data.body || "", run, "active")
+        ) {
+          run.completed = hasSession(comment.data.body || "", run, "completed");
+          run.superseded = !run.completed;
+        }
+      } else if (!options.checkOnly) {
+        if (!trusted)
+          throw new Error(
+            `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+          );
+        if (!samePullRequest)
+          throw new Error(
+            `The prepared summary comment ${commentId} belongs to ${comment.data.issue_url}, not to PR #${target.prNumber}.`,
+          );
         throw new Error(
           `The prepared summary comment ${commentId} has no summary marker for the ${reviewCheckName(run.securityOnly)} check; set the same REVIEW_CHECK_NAME in before and after.`,
         );
-      run.commentId = commentId;
-      run.state = decodeReviewState(comment.data.body || "") ?? {
-        head: "",
-        findings: [],
-      };
-      run.previousState = run.state;
-      run.previousBody = comment.data.body
-        ? stripReviewSessionMarkers(comment.data.body)
-        : undefined;
-      if (
-        reviewConfigFromEnvironment().review_summary !== "off" &&
-        !hasSession(comment.data.body || "", run, "active")
-      ) {
-        run.completed = hasSession(comment.data.body || "", run, "completed");
-        run.superseded = !run.completed;
       }
     }
   }
