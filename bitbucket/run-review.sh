@@ -434,7 +434,7 @@ after() {
     : >"$POSTED_FILE"
   fi || echo "warning: could not record that the review was posted." >&2
   finalize true "$PREPARED_FILE" || {
-    echo "Could not update the review's tracking comment and build status." >&2
+    echo "Could not update the review's tracking comment." >&2
     exit 1
   }
   : >"$CLOSED_FILE" || exit 1

@@ -203,10 +203,7 @@ export async function botAccountId(
   return ctx.hosted?.botLogin ?? (await client.getCurrentUserId());
 }
 
-/**
- * Posts the run's build status. Never fails the step, except for a hosted
- * run's final status, which its caller retries.
- */
+/** Posts the run's build status. Never fails the step; a refused status is only logged. */
 export async function reportBuildStatus(
   client: BitbucketClient,
   identity: BuildStatusIdentity,
@@ -241,7 +238,6 @@ export async function reportBuildStatus(
       ...(hosted && sourceBranch ? { refname: sourceBranch } : {}),
     });
   } catch (error) {
-    if (hosted && state !== "INPROGRESS") throw error;
     console.warn(
       `Could not post the ${identity.key} build status: ${error instanceof Error ? error.message : String(error)}`,
     );
