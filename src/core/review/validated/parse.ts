@@ -91,7 +91,14 @@ export function validatedAnchorLine(
     : comment.line;
 }
 
-export function parseValidatedReview(raw: string): ParsedValidatedReview {
+export type SinglePassParseOptions = {
+  headSha: string;
+};
+
+export function parseValidatedReview(
+  raw: string,
+  singlePass?: SinglePassParseOptions,
+): ParsedValidatedReview {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -111,12 +118,27 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
     throw new InvalidValidatedReviewError("missing `results` array");
   }
 
+  const expectedHead = singlePass
+    ? asCommitSha(singlePass.headSha)?.toLowerCase()
+    : null;
+  if (singlePass) {
+    if (!expectedHead) {
+      throw new InvalidValidatedReviewError("missing expected review head");
+    }
+    if (root.version !== 1) {
+      throw new InvalidValidatedReviewError(
+        "missing or unsupported `version` (expected 1)",
+      );
+    }
+  }
+
   const approved: ValidatedReviewComment[] = [];
   const findings: ReviewFinding[] = [];
   const outsideDiff: ReviewFinding[] = [];
   const dropped: DroppedFinding[] = [];
   const fixedFindings: ParsedValidatedReview["fixedFindings"] = [];
   const skipped: ParsedValidatedReview["skipped"] = [];
+  const seenApprovedIds = new Set<string>();
   let approvedCount = 0;
   let rejectedCount = 0;
 
@@ -124,40 +146,83 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
   const shas = new Set<string>();
   const metaSha = meta ? asCommitSha(meta.headSha) : null;
   if (metaSha) shas.add(metaSha.toLowerCase());
+  if (singlePass && (!metaSha || metaSha.toLowerCase() !== expectedHead)) {
+    throw new InvalidValidatedReviewError(
+      "missing or mismatched `meta.headSha`",
+    );
+  }
+
+  const summary = asRecord(root.reviewSummary);
+  if (singlePass && (!summary || !asNonEmptyString(summary.body))) {
+    throw new InvalidValidatedReviewError("missing `reviewSummary.body`");
+  }
 
   results.forEach((entry, index) => {
     const skip = (reason: string, p: string | null = null): void => {
+      if (singlePass) {
+        throw new InvalidValidatedReviewError(`results[${index}]: ${reason}`);
+      }
       skipped.push({ index, path: p, reason });
     };
 
     const record = asRecord(entry);
     if (!record) return skip("entry is not an object");
 
-    if (record.status === "fixed") {
-      const candidate = asRecord(record.candidate) ?? asRecord(record.comment);
-      const id =
-        asNonEmptyString(record.id) ??
-        (candidate ? asNonEmptyString(candidate.id) : null);
-      const evidence =
-        asNonEmptyString(record.evidence) ?? asNonEmptyString(record.reason);
-      if (id && evidence) fixedFindings.push({ id, evidence });
-      else skip("fixed entry requires a finding id and verification evidence");
-      return;
-    }
-    if (record.status !== "approved") {
-      // Anything not explicitly approved never reaches the PR/MR; an unknown
-      // status counts the same as rejected.
-      rejectedCount += 1;
-      const candidate = asRecord(record.candidate) ?? asRecord(record.comment);
-      dropped.push({
-        index,
-        path: candidate ? asNonEmptyString(candidate.path) : null,
-        ...(candidate && asNonEmptyString(candidate.title)
-          ? { title: asNonEmptyString(candidate.title)! }
-          : {}),
-        reason: asNonEmptyString(record.reason) ?? "Not approved by validation",
-      });
-      return;
+    if (singlePass) {
+      if (record.status === "rejected") {
+        const reason = asNonEmptyString(record.reason);
+        if (!reason) {
+          return skip("rejected entry requires a non-empty `reason`");
+        }
+        rejectedCount += 1;
+        const candidate =
+          asRecord(record.candidate) ?? asRecord(record.comment);
+        dropped.push({
+          index,
+          path: candidate ? asNonEmptyString(candidate.path) : null,
+          ...(candidate && asNonEmptyString(candidate.title)
+            ? { title: asNonEmptyString(candidate.title)! }
+            : {}),
+          reason,
+        });
+        return;
+      }
+      if (record.status !== "approved") {
+        return skip(
+          `unexpected status ${JSON.stringify(record.status)} (expected "approved" or "rejected")`,
+        );
+      }
+    } else {
+      if (record.status === "fixed") {
+        const candidate =
+          asRecord(record.candidate) ?? asRecord(record.comment);
+        const id =
+          asNonEmptyString(record.id) ??
+          (candidate ? asNonEmptyString(candidate.id) : null);
+        const evidence =
+          asNonEmptyString(record.evidence) ?? asNonEmptyString(record.reason);
+        if (id && evidence) fixedFindings.push({ id, evidence });
+        else
+          skip("fixed entry requires a finding id and verification evidence");
+        return;
+      }
+      if (record.status !== "approved") {
+        // Anything not explicitly approved never reaches the PR/MR; an unknown
+        // status counts the same as rejected.
+        rejectedCount += 1;
+        const candidate =
+          asRecord(record.candidate) ?? asRecord(record.comment);
+        dropped.push({
+          index,
+          path: candidate ? asNonEmptyString(candidate.path) : null,
+          ...(candidate && asNonEmptyString(candidate.title)
+            ? { title: asNonEmptyString(candidate.title)! }
+            : {}),
+          reason:
+            asNonEmptyString(record.reason) ?? "Not approved by validation",
+        });
+        return;
+      }
     }
     approvedCount += 1;
 
@@ -178,28 +243,101 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
     ) {
       return skip("approved comment has an invalid `side`", filePath);
     }
+    const validSeverity =
+      typeof comment.severity === "string" &&
+      ["P0", "P1", "P2"].includes(comment.severity);
     if (
-      comment.severity !== undefined &&
-      !["P0", "P1", "P2"].includes(String(comment.severity))
+      singlePass
+        ? !validSeverity
+        : comment.severity !== undefined && !validSeverity
     ) {
       return skip("approved comment has an invalid `severity`", filePath);
     }
+
+    const commentSha = asCommitSha(comment.commit_id);
+    if (singlePass) {
+      if (!asNonEmptyString(comment.id)) {
+        return skip("approved comment is missing `id`", filePath);
+      }
+      if (!asNonEmptyString(comment.title)) {
+        return skip("approved comment is missing `title`", filePath);
+      }
+      if (!asNonEmptyString(comment.verification)) {
+        return skip("approved comment is missing `verification`", filePath);
+      }
+      if (!commentSha || commentSha.toLowerCase() !== expectedHead) {
+        return skip(
+          "approved comment is missing or mismatched `commit_id`",
+          filePath,
+        );
+      }
+    }
+
     const side = comment.side === "LEFT" ? "LEFT" : "RIGHT";
     const line = asPositiveInt(comment.line);
     const oldLine = asPositiveInt(comment.old_line);
+    if (singlePass) {
+      if (
+        comment.line !== undefined &&
+        comment.line !== null &&
+        line === null
+      ) {
+        return skip("approved comment has an invalid `line`", filePath);
+      }
+      if (
+        comment.old_line !== undefined &&
+        comment.old_line !== null &&
+        oldLine === null
+      ) {
+        return skip("approved comment has an invalid `old_line`", filePath);
+      }
+    }
     const anchor = side === "LEFT" ? (oldLine ?? line) : line;
     const rich =
       comment.title !== undefined ||
       comment.severity !== undefined ||
       comment.outside_diff === true;
-    if (anchor === null && !rich) {
+    if (singlePass) {
+      if (anchor === null && comment.outside_diff !== true) {
+        return skip(
+          `no usable line anchor (side=${side}); set outside_diff: true for unanchored findings`,
+          filePath,
+        );
+      }
+    } else if (anchor === null && !rich) {
       return skip(`no usable line anchor (side=${side})`, filePath);
     }
 
     const startLine = asPositiveInt(comment.startLine);
-    const commentSha = asCommitSha(comment.commit_id);
     if (commentSha) shas.add(commentSha.toLowerCase());
     const finding = normalizeFinding(comment);
+
+    if (singlePass) {
+      if (seenApprovedIds.has(finding.id)) {
+        return skip(`duplicate approved finding id "${finding.id}"`, filePath);
+      }
+      seenApprovedIds.add(finding.id);
+
+      const rawSecuritySeverity =
+        comment.securitySeverity ?? comment.security_severity;
+      if (finding.security && !finding.securitySeverity) {
+        return skip(
+          "approved security finding requires `securitySeverity` (critical, high, medium, or low)",
+          filePath,
+        );
+      }
+      if (
+        rawSecuritySeverity !== undefined &&
+        rawSecuritySeverity !== null &&
+        !finding.securitySeverity
+      ) {
+        return skip(
+          "approved comment has an invalid `securitySeverity`",
+          filePath,
+        );
+      }
+    }
+
     findings.push(finding);
     if (finding.outside_diff) {
       outsideDiff.push(finding);
@@ -221,8 +359,50 @@ export function parseValidatedReview(raw: string): ParsedValidatedReview {
     });
   });
 
-  const summary = asRecord(root.reviewSummary);
-  if (Array.isArray(root.findingResolutions)) {
+  if (singlePass) {
+    if (root.findingResolutions !== undefined) {
+      if (!Array.isArray(root.findingResolutions)) {
+        throw new InvalidValidatedReviewError(
+          "`findingResolutions` must be an array",
+        );
+      }
+      const resolutionStatusById = new Map<string, "fixed" | "open">();
+      root.findingResolutions.forEach((rawResolution, index) => {
+        const resolution = asRecord(rawResolution);
+        const rawId = resolution ? asNonEmptyString(resolution.id) : null;
+        const evidence = resolution
+          ? asNonEmptyString(resolution.evidence)
+          : null;
+        const status = resolution?.status;
+        if (
+          !resolution ||
+          !rawId ||
+          !evidence ||
+          (status !== "fixed" && status !== "open")
+        ) {
+          throw new InvalidValidatedReviewError(
+            `findingResolutions[${index}] requires id, status ("fixed" | "open"), and evidence`,
+          );
+        }
+        const id = rawId.trim();
+        const existingStatus = resolutionStatusById.get(id);
+        if (existingStatus && existingStatus !== status) {
+          throw new InvalidValidatedReviewError(
+            `conflicting finding resolutions for id "${id}"`,
+          );
+        }
+        resolutionStatusById.set(id, status);
+        if (status === "fixed" && seenApprovedIds.has(id)) {
+          throw new InvalidValidatedReviewError(
+            `finding "${id}" cannot be both approved and marked fixed`,
+          );
+        }
+        if (status === "fixed" && !fixedFindings.some((f) => f.id === id)) {
+          fixedFindings.push({ id, evidence });
+        }
+      });
+    }
+  } else if (Array.isArray(root.findingResolutions)) {
     for (const rawResolution of root.findingResolutions) {
       const resolution = asRecord(rawResolution);
       if (!resolution || resolution.status !== "fixed") continue;

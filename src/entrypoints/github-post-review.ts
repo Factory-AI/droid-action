@@ -430,7 +430,12 @@ async function postReview(
     );
   }
 
-  const parsed = parseValidatedReview(validatedRaw);
+  const parsed = parseValidatedReview(
+    validatedRaw,
+    process.env.REVIEW_SINGLE_PASS === "true"
+      ? { headSha: target?.head || process.env.REVIEW_HEAD_SHA || "" }
+      : undefined,
+  );
   if (parsed.conflictingCommitIds)
     throw new Error("Validated review declares conflicting commit identities.");
   let posted: GitHubPostReviewResult = {
