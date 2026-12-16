@@ -107,6 +107,8 @@ export type ReviewLifecycleRun = {
   renderInput?: ReviewRenderInput;
   completed?: boolean;
   superseded?: boolean;
+  /** The pull request's head moved past this run's head. */
+  headMoved?: boolean;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
@@ -228,6 +230,7 @@ export async function loadBoundReviewLifecycle(
     eligibleFixedIds: undefined,
     skipReason: undefined,
     superseded: false,
+    headMoved: false,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -361,7 +364,7 @@ export async function loadBoundReviewLifecycle(
     warn,
   );
   if (pr) {
-    if (pr.data.head.sha !== target.head) run.superseded = true;
+    if (pr.data.head.sha !== target.head) run.superseded = run.headMoved = true;
     run.pullRequest = {
       title: pr.data.title,
       body: pr.data.body || "",
@@ -876,6 +879,30 @@ async function createEyes(
   if (response?.status === 201)
     run.reaction = { id: response.data.id, kind, targetId: target };
 }
+/** A supplied tracking comment is reused only when this run's bot wrote it on this pull request. */
+async function ownedTrackingCommentId(
+  octokit: Octokits,
+  target: { owner: string; repo: string; prNumber: number },
+  commentId?: number,
+): Promise<number> {
+  if (!commentId) return 0;
+  try {
+    const [comment, viewer] = await Promise.all([
+      octokit.rest.issues.getComment({
+        owner: target.owner,
+        repo: target.repo,
+        comment_id: commentId,
+      }),
+      viewerLogin(octokit),
+    ]);
+    return isOwnBotAuthor(comment.data.user, viewer) &&
+      comment.data.issue_url.endsWith(`/issues/${target.prNumber}`)
+      ? commentId
+      : 0;
+  } catch {
+    return 0;
+  }
+}
 export async function prepareReviewLifecycle(options: {
   octokit: Octokits;
   context: ParsedGitHubContext;
@@ -911,6 +938,13 @@ export async function prepareReviewLifecycle(options: {
   } catch {
     lookupFailed = true;
   }
+  const trackingCommentId = existing
+    ? 0
+    : await ownedTrackingCommentId(
+        options.octokit,
+        { owner, repo, prNumber: options.context.entityNumber },
+        options.trackingCommentId,
+      );
   const state = decodeReviewState(existing?.body || "") ?? {
     head: "",
     findings: [],
@@ -933,7 +967,7 @@ export async function prepareReviewLifecycle(options: {
     owner,
     repo,
     prNumber: options.context.entityNumber,
-    commentId: existing?.id || options.trackingCommentId || 0,
+    commentId: existing?.id || trackingCommentId,
     head: options.headSha,
     runId: options.context.runId,
     runAttempt,

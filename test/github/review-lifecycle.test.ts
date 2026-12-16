@@ -913,8 +913,8 @@ describe("review lifecycle production boundaries", () => {
     expect(prepared.run.runAttempt).toBeUndefined();
     const exactFirst = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 attempt=1 -->`;
     f.setSummary(exactFirst);
-    await f.post([]);
-    expect(outputs.conclusion).toBe("skipped");
+    await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
     expect(f.body()).toBe(exactFirst);
   });
   it("does not downgrade known attempt 2 when an optional identity omits its attempt", async () => {
@@ -923,8 +923,10 @@ describe("review lifecycle production boundaries", () => {
     await f.prepare();
     const legacy = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 -->`;
     f.setSummary(legacy);
-    await f.post([], undefined, { runId: "123" });
-    expect(outputs.conclusion).toBe("skipped");
+    await expect(f.post([], undefined, { runId: "123" })).rejects.toThrow(
+      "superseded",
+    );
+    expect(outputs.conclusion).toBeUndefined();
     expect(f.body()).toBe(legacy);
   });
   it("captures the attempt before preparation awaits and retains legacy attempt 1 compatibility", async () => {
@@ -1024,6 +1026,47 @@ describe("review lifecycle production boundaries", () => {
     expect(check?.input).toMatchObject({
       status: "completed",
       conclusion: "neutral",
+    });
+  });
+  it("still fails a run whose session was lost on the same head", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
+  });
+  describe("with a supplied tracking comment and no own summary", () => {
+    const prepareWithTracking = (f: ReturnType<typeof fixture>) =>
+      prepareReviewLifecycle({
+        octokit: f.octokit,
+        context: f.context,
+        headSha: HEAD,
+        baseSha: BASE,
+        trackingCommentId: 40,
+      });
+    const firstWrite = (f: ReturnType<typeof fixture>) =>
+      f.calls.find(
+        (call) =>
+          call.method === "createComment" || call.method === "updateComment",
+      );
+    it("creates its own summary instead of editing another App's comment", async () => {
+      process.env.DROID_BOT_LOGIN = "factory-droid-dev[bot]";
+      const f = fixture([]);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
+    it("reuses a tracking comment its own bot wrote", async () => {
+      const f = fixture([]);
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
     });
   });
   it("still fails a run whose posting genuinely fails", async () => {
