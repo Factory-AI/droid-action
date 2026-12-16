@@ -350,6 +350,11 @@ describe("rerunCitedChecks", () => {
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "sample;2"));
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "ok;"));
       await writeFile(join(edgeCheckout, "ok;2"), "#!/bin/sh\nexit 0\n");
+      await writeFile(
+        join(edgeCheckout, "RUN=tool"),
+        '#!/bin/sh\nexec bash "$1"\n',
+        { mode: 0o755 },
+      );
       await symlink(
         join(scratch, "probe.sh"),
         join(edgeCheckout, ".visible.sh"),
@@ -520,6 +525,18 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["visible.sh"],
           },
+          // Quoted or escaped assignment prefixes are executables, so their operands
+          // must still undergo physical path validation.
+          {
+            command: 'cd evidence/head && PATH=.:$PATH "RUN"=* probe.sh',
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "cd evidence/head && PATH=.:$PATH R\\UN=* probe.sh",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
           // Leading and trailing adjacent fd prefixes work even with a symlink named "2",
           // while shopt -u dotglob and option names in comments do not over-reject.
           {
@@ -536,10 +553,17 @@ describe("rerunCitedChecks", () => {
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Wildcard executables preserve command position and reset per-stage glob state.
+          // Wildcard executables preserve command position and reset per-stage glob state;
+          // genuine wildcard-valued prefix assignments are not pathname-expanded under nullglob.
           {
             command:
               "cd evidence/head && /usr/bin/pr?ntf shopt >/dev/null && test -f app.t? && exit 6",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command:
+              "cd evidence/head && shopt -s nullglob && PATTERN=*.test.ts printenv PATTERN >/dev/null && exit 7",
             exitCode: 0,
             covers: ["app.ts"],
           },
@@ -572,26 +596,34 @@ describe("rerunCitedChecks", () => {
         { index: 11, outcome: "rejected", reason: "outside_path" },
         { index: 12, outcome: "rejected", reason: "outside_path" },
         { index: 13, outcome: "rejected", reason: "unsupported_syntax" },
+        { index: 14, outcome: "rejected", reason: "outside_path" },
+        { index: 15, outcome: "rejected", reason: "outside_path" },
         {
-          index: 14,
+          index: 16,
           outcome: "ran",
           exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 15,
+          index: 17,
           outcome: "ran",
           exitCode: 5,
           durationMs: expect.any(Number),
         },
         {
-          index: 16,
+          index: 18,
           outcome: "ran",
           exitCode: 6,
           durationMs: expect.any(Number),
         },
         {
-          index: 17,
+          index: 19,
+          outcome: "ran",
+          exitCode: 7,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 20,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
