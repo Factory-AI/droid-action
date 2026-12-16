@@ -44,11 +44,11 @@ export async function loadGitlabReviewConfig(
     if (!isMissingFile(error)) throw error;
   }
   return resolveReviewUxConfig({
-    fileConfig: {
+    platformDefaults: {
       automatic_review: true,
       automatic_security_review: true,
-      ...fileConfig,
     },
+    fileConfig,
     inputs: reviewInputsFromEnvironment(env),
   });
 }

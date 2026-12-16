@@ -147,6 +147,13 @@ spec:
     review_pre_merge_checks:
       description: "Comma-separated title,description,linked_issue checks. Default: none; [] clears."
       default: ""
+    review_defaults:
+      description: |
+        Review settings as YAML in the .factory/review.yaml format, for
+        group-wide includes. Applied below the project's target-branch
+        .factory/review.yaml, which overrides them; nonempty inputs
+        override both. Empty adds no defaults.
+      default: ""
     security_severity_threshold:
       description: "Minimum security severity: critical,high,medium,low. Effective default: medium."
       default: ""
@@ -253,6 +260,11 @@ droid-review:
     REVIEW_CATEGORY_CHIPS: "$[[ inputs.review_category_chips ]]"
     REVIEW_SUGGEST_REVIEWERS: "$[[ inputs.review_suggest_reviewers ]]"
     REVIEW_PRE_MERGE_CHECKS: "$[[ inputs.review_pre_merge_checks ]]"
+    # Literal `$` in the YAML (such as an ignore path) must reach the parser
+    # unchanged, so GitLab must not expand variable references in it.
+    REVIEW_DEFAULTS:
+      value: "$[[ inputs.review_defaults ]]"
+      expand: false
     SECURITY_SEVERITY_THRESHOLD: "$[[ inputs.security_severity_threshold ]]"
     DROID_SUCCESS: "true"
   before_script:

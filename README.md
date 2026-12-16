@@ -468,7 +468,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 
 ### Base-branch repository configuration
 
-Precedence is built-in defaults, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
+Precedence is built-in defaults, then the [`review_defaults`](#organization-defaults) input, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.
 
 ```yaml
 # .factory/review.yaml, merged to the base branch
@@ -500,6 +500,22 @@ fix_mode: commit
 ```
 
 The shorter aliases `depth`, `severity_threshold`, `ignore_paths`, `summary_sections`, `badges`, `incremental`, `auto_resolve`, and `max_auto_runs` are accepted. Do not specify an alias and its full key together. Model and reasoning inputs still override the selected depth preset.
+
+### Organization defaults
+
+A workflow that reviews many repositories, such as one an organization ruleset requires, can set `review_defaults`: YAML in the same format as `.factory/review.yaml`. A repository's base-branch `.factory/review.yaml` overrides it setting by setting, and a list in the file replaces the list from `review_defaults`. A nonempty input such as `review_depth` overrides both, so pass settings that repositories should be able to change through `review_defaults`, not as inputs.
+
+```yaml
+- uses: Factory-AI/droid-action@main
+  with:
+    factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+    review_defaults: |
+      review_depth: shallow
+      auto_review:
+        enabled: true
+```
+
+The GitLab component accepts the same `review_defaults` input.
 
 ### Review Depth
 

@@ -102,6 +102,66 @@ describe("trusted base review configuration", () => {
     ).toBe(true);
   });
 
+  it("layers review_defaults below the base-branch file and explicit inputs", () => {
+    const config = resolveReviewUxConfig({
+      fileConfig: parseReviewConfigYaml(
+        "badges: emoji\nauto_review:\n  enabled: false\n",
+      ),
+      inputs: {
+        review_defaults: [
+          "depth: shallow",
+          "badges: text",
+          "review_reactions: false",
+          "auto_review:",
+          "  enabled: true",
+          "  drafts: true",
+          "",
+        ].join("\n"),
+        review_reactions: "true",
+      },
+    });
+    expect(config).toMatchObject({
+      review_depth: "shallow",
+      review_badges: "emoji",
+      review_reactions: true,
+      automatic_review: false,
+      automatic_security_review: false,
+      review_drafts: true,
+    });
+  });
+
+  it("parses indented review_defaults YAML as written", () => {
+    expect(
+      resolveReviewUxConfig({
+        inputs: { review_defaults: "  depth: shallow\n  badges: text\n" },
+      }),
+    ).toMatchObject({ review_depth: "shallow", review_badges: "text" });
+  });
+
+  it.each([
+    "depth: unsafe",
+    "unknown_setting: true",
+    "value: [unclosed",
+    "- depth\n- shallow",
+  ])("names the review_defaults input when it is invalid: %s", (raw) => {
+    expect(() =>
+      resolveReviewUxConfig({ inputs: { review_defaults: raw } }),
+    ).toThrow("Invalid review_defaults input: ");
+  });
+
+  it("reads REVIEW_DEFAULTS from the environment until configuration is bound", () => {
+    expect(
+      reviewConfigFromEnvironment({ REVIEW_DEFAULTS: "depth: shallow" })
+        .review_depth,
+    ).toBe("shallow");
+    expect(
+      reviewConfigFromEnvironment({
+        REVIEW_DEFAULTS: "depth: shallow",
+        REVIEW_CONFIG_JSON: JSON.stringify(resolveReviewUxConfig()),
+      }).review_depth,
+    ).toBe("deep");
+  });
+
   it("roundtrips every effective setting through step environment", () => {
     const config = resolveReviewUxConfig({
       inputs: {
@@ -354,6 +414,46 @@ describe("trusted base review configuration", () => {
     expect(config).toEqual(resolveReviewUxConfig());
     expect(getContent).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { file: null, badges: "text" },
+    { file: "badges: emoji", badges: "emoji" },
+  ])(
+    "applies review_defaults below a base config of $file",
+    async ({ file, badges }) => {
+      const config = await loadReviewUxConfigFromBase({
+        client: {
+          rest: {
+            pulls: {
+              get: async () => ({ data: { base: { sha: "a".repeat(40) } } }),
+            },
+            repos: {
+              getContent: async () => {
+                if (file === null)
+                  throw Object.assign(new Error("missing"), { status: 404 });
+                return {
+                  data: {
+                    type: "file",
+                    encoding: "base64",
+                    content: Buffer.from(file).toString("base64"),
+                  },
+                };
+              },
+            },
+            git,
+          },
+        },
+        owner: "owner",
+        repo: "repo",
+        prNumber: 7,
+        inputs: { review_defaults: "depth: shallow\nbadges: text" },
+      });
+      expect(config).toMatchObject({
+        review_depth: "shallow",
+        review_badges: badges,
+      });
+    },
+  );
 
   it("refuses unsafe ref fallback and symlink config", async () => {
     const getContent = mock(async () => ({

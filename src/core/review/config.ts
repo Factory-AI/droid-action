@@ -83,10 +83,14 @@ export type ReviewConfigInputs = Record<string, string | undefined>;
 export const REVIEW_CONFIG_PATH = ".factory/review.yaml";
 export const MAX_REVIEW_CONFIG_BYTES = 64 * 1024;
 export const REVIEW_CONFIG_KEYS = Object.keys(configSchema.shape);
+/** YAML in the review.yaml format, layered below the base-branch file. */
+export const REVIEW_DEFAULTS_INPUT = "review_defaults";
+export const REVIEW_INPUT_KEYS = [...REVIEW_CONFIG_KEYS, REVIEW_DEFAULTS_INPUT];
+const REVIEW_DEFAULTS_ORIGIN = `${REVIEW_DEFAULTS_INPUT} input`;
 
 export class ReviewConfigError extends Error {
-  constructor(message: string) {
-    super(`Invalid ${REVIEW_CONFIG_PATH}: ${message}`);
+  constructor(message: string, origin = REVIEW_CONFIG_PATH) {
+    super(`Invalid ${origin}: ${message}`);
     this.name = "ReviewConfigError";
   }
 }
@@ -109,9 +113,12 @@ const aliases: Record<string, string> = {
   max_auto_runs: "review_max_auto_runs",
 };
 
-function normalizeFileConfig(value: unknown): Record<string, unknown> {
+function normalizeFileConfig(
+  value: unknown,
+  origin: string,
+): Record<string, unknown> {
   const source = record(value);
-  if (!source) throw new ReviewConfigError("expected a YAML mapping");
+  if (!source) throw new ReviewConfigError("expected a YAML mapping", origin);
   const normalized: Record<string, unknown> = Object.create(null);
   for (const [key, entry] of Object.entries(source)) {
     if (key === "auto_review") {
@@ -125,6 +132,7 @@ function normalizeFileConfig(value: unknown): Record<string, unknown> {
       ) {
         throw new ReviewConfigError(
           "auto_review accepts enabled, security, triggers, and drafts",
+          origin,
         );
       }
       for (const [name, target] of Object.entries({
@@ -135,7 +143,7 @@ function normalizeFileConfig(value: unknown): Record<string, unknown> {
       })) {
         if (automatic[name] !== undefined) {
           if (source[target] !== undefined)
-            throw new ReviewConfigError(`duplicate setting ${target}`);
+            throw new ReviewConfigError(`duplicate setting ${target}`, origin);
           normalized[target] = automatic[name];
         }
       }
@@ -146,14 +154,17 @@ function normalizeFileConfig(value: unknown): Record<string, unknown> {
       (key !== target && source[target] !== undefined) ||
       Object.hasOwn(normalized, target)
     ) {
-      throw new ReviewConfigError(`duplicate setting ${target}`);
+      throw new ReviewConfigError(`duplicate setting ${target}`, origin);
     }
     normalized[target] = entry;
   }
   return normalized;
 }
 
-function invalidConfig(error: z.ZodError): ReviewConfigError {
+function invalidConfig(
+  error: z.ZodError,
+  origin = REVIEW_CONFIG_PATH,
+): ReviewConfigError {
   return new ReviewConfigError(
     error.issues
       .map((issue) => {
@@ -166,26 +177,33 @@ function invalidConfig(error: z.ZodError): ReviewConfigError {
         return `${setting}: ${issue.code === "unrecognized_keys" ? "unknown configuration setting" : "invalid value"}`;
       })
       .join("; "),
+    origin,
   );
 }
 
-/** The caller supplies content fetched from the base commit, never the checkout. */
-export function parseReviewConfigYaml(raw: string): Record<string, unknown> {
+/**
+ * The caller supplies file content fetched from the base commit, never the
+ * checkout, or the review_defaults input with `origin` naming it in errors.
+ */
+export function parseReviewConfigYaml(
+  raw: string,
+  origin = REVIEW_CONFIG_PATH,
+): Record<string, unknown> {
   if (Buffer.byteLength(raw, "utf8") > MAX_REVIEW_CONFIG_BYTES)
-    throw new ReviewConfigError("file exceeds 64 KiB");
+    throw new ReviewConfigError("file exceeds 64 KiB", origin);
   try {
     const document = parseDocument(raw, { uniqueKeys: true });
     if (document.errors.length)
-      throw new ReviewConfigError("configuration is not valid YAML");
+      throw new ReviewConfigError("configuration is not valid YAML", origin);
     const value: unknown = document.toJS({ maxAliasCount: 20 });
-    const config = normalizeFileConfig(value ?? {});
+    const config = normalizeFileConfig(value ?? {}, origin);
     const parsed = configSchema.partial().safeParse(config);
-    if (!parsed.success) throw invalidConfig(parsed.error);
+    if (!parsed.success) throw invalidConfig(parsed.error, origin);
     return config;
   } catch (error) {
     if (error instanceof ReviewConfigError) throw error;
     // Parser errors can quote source values. Never leak raw config or secrets.
-    throw new ReviewConfigError("configuration is not valid YAML");
+    throw new ReviewConfigError("configuration is not valid YAML", origin);
   }
 }
 
@@ -226,19 +244,29 @@ function inputValue(key: string, raw: string): unknown {
   return raw;
 }
 
-/** Precedence: built-in defaults < base-branch file < nonempty action inputs. */
+/**
+ * Precedence: built-in defaults < platform defaults < review_defaults input <
+ * base-branch file < nonempty action inputs.
+ */
 export function resolveReviewUxConfig(
   options: {
+    platformDefaults?: Record<string, unknown>;
     fileConfig?: Record<string, unknown>;
     inputs?: ReviewConfigInputs;
   } = {},
 ): ReviewUxConfig {
+  const defaults = options.inputs?.[REVIEW_DEFAULTS_INPUT];
   const overrides: Record<string, unknown> = {};
   for (const key of REVIEW_CONFIG_KEYS) {
     const raw = options.inputs?.[key]?.trim();
     if (raw) overrides[key] = inputValue(key, raw);
   }
   const parsed = configSchema.safeParse({
+    ...options.platformDefaults,
+    // Untrimmed: leading indentation is part of the YAML.
+    ...(defaults?.trim()
+      ? parseReviewConfigYaml(defaults, REVIEW_DEFAULTS_ORIGIN)
+      : {}),
     ...options.fileConfig,
     ...overrides,
   });
@@ -254,7 +282,7 @@ export function reviewInputsFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): ReviewConfigInputs {
   return Object.fromEntries(
-    REVIEW_CONFIG_KEYS.map((key) => [key, env[key.toUpperCase()]]),
+    REVIEW_INPUT_KEYS.map((key) => [key, env[key.toUpperCase()]]),
   );
 }
 
