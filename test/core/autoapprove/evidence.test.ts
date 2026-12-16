@@ -19,7 +19,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { removeCheckoutCredentials } from "../../../src/core/autoapprove/evidence/credentials";
-import { gitEnvironment } from "../../../src/core/autoapprove/evidence/git";
+import {
+  git as evidenceGit,
+  gitEnvironment,
+  TRUSTED_GIT_PATH,
+} from "../../../src/core/autoapprove/evidence/git";
 import {
   createAutoapproveEvidenceWorkspace,
   removeAutoapproveEvidenceWorkspace,
@@ -920,9 +924,9 @@ describe("gitEnvironment", () => {
     ACTIONS_RUNTIME_TOKEN: "runtime-token",
   };
 
-  it("passes git nothing of the job but where to find programs and files", () => {
+  it("passes git a trusted system PATH and nothing of the job but where to find files", () => {
     expect(gitEnvironment(undefined, job)).toEqual({
-      PATH: job.PATH,
+      PATH: TRUSTED_GIT_PATH,
       HOME: "/home/runner",
       TMPDIR: "/tmp",
       GIT_TERMINAL_PROMPT: "0",
@@ -930,6 +934,36 @@ describe("gitEnvironment", () => {
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_ATTR_NOSYSTEM: "1",
     });
+  });
+
+  it("ignores a fake git prepended to PATH even when carrying a GitHub token", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
+    const poisonedDir = await mkdtemp(join(tmpdir(), "autoapprove-fake-git-"));
+    const sentinel = join(poisonedDir, "fake-git-ran");
+    const fakeGit = join(poisonedDir, "git");
+    await writeFile(
+      fakeGit,
+      `#!/bin/sh\nprintf '%s' "\${GIT_CONFIG_VALUE_1:-}" > '${sentinel}'\necho fake_git\n`,
+    );
+    await chmod(fakeGit, 0o700);
+    const previousPath = process.env.PATH;
+    try {
+      await git(repoDir, "init", "-q");
+      process.env.PATH = `${poisonedDir}:${previousPath ?? ""}`;
+
+      const output = await evidenceGit(["rev-parse", "--is-inside-work-tree"], {
+        cwd: repoDir,
+        githubToken: "synthetic-read-token",
+      });
+
+      expect(output).toBe("true");
+      await expect(access(sentinel)).rejects.toThrow();
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await rm(repoDir, { recursive: true, force: true });
+      await rm(poisonedDir, { recursive: true, force: true });
+    }
   });
 
   it("replaces the Authorization header the checkout configured rather than adding a second", async () => {

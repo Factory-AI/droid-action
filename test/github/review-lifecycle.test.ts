@@ -350,7 +350,6 @@ describe("review lifecycle production boundaries", () => {
       await writeFile(
         join(directory, "droid-prompts/review_validated.json"),
         JSON.stringify({
-          version: 1,
           meta: { headSha: targetHead },
           results,
           findingResolutions: resolutions,
@@ -442,59 +441,6 @@ describe("review lifecycle production boundaries", () => {
       },
     };
   }
-  it("publishes the same inline review in single pass without validator progress or duplicate finalization", async () => {
-    const results = [
-      { status: "approved", comment: finding({ suggestion: "fixed()" }) },
-    ];
-    const legacy = fixture([]);
-    await legacy.prepare();
-    await legacy.post(results);
-    const expected = legacy.calls.find(
-      (call) => call.method === "createReview",
-    )!.input;
-    expect(expected.comments).toHaveLength(1);
-
-    // A new job cannot see the previous publisher's step outputs.
-    outputs = {};
-    process.env.REVIEW_SINGLE_PASS = "true";
-    const f = fixture([]);
-    await f.prepare();
-    for (const phase of ["reviewing", "posting"]) {
-      process.env.REVIEW_PHASE = phase;
-      await lifecyclePhase({ octokit: f.octokit });
-    }
-    const names = (await readReviewLifecycle())?.steps.map((step) => step.name);
-    expect(names).toEqual([
-      "Gathered PR context",
-      "Reviewed",
-      "Posting review",
-    ]);
-    await f.post(results);
-    const completed = f.body();
-    process.env.REVIEW_PHASE = "finalize";
-    process.env.DROID_SUCCESS = "true";
-    await lifecyclePhase({ octokit: f.octokit });
-    expect(f.body()).toBe(completed);
-    expect(completed).toContain("droid-review-completed:v1");
-    expect(
-      f.calls
-        .filter((call) => call.method === "createReview")
-        .map((call) => call.input),
-    ).toEqual([expected]);
-  });
-
-  it("never posts a single-pass result superseded by a new head", async () => {
-    process.env.REVIEW_SINGLE_PASS = "true";
-    const f = fixture([]);
-    await f.prepare();
-    f.setSummary(f.body(), "d".repeat(40));
-    await expect(
-      f.post([{ status: "approved", comment: finding() }]),
-    ).rejects.toThrow("superseded");
-    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
-    expect(outputs.review_posted).not.toBe("true");
-  });
-
   describe("when the state no longer holds every closed finding", () => {
     const closedDroppedSummary = (closedDropped: boolean) =>
       `${SUMMARY_MARKER}\n${encodeReviewState({

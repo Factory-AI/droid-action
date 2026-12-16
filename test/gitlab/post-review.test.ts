@@ -524,6 +524,8 @@ describe("gitlab-post-review entrypoint", () => {
     "DROID_STATE_FILE",
     "REVIEW_VALIDATED_PATH",
     "REVIEW_POST_RESULTS_PATH",
+    "DROID_SINGLE_PASS",
+    "DROID_REVIEW_HEAD_SHA",
     "DROID_PROMPT_FILE",
     "CI_PROJECT_DIR",
     "CI_PROJECT_ID",
@@ -746,6 +748,27 @@ describe("gitlab-post-review entrypoint", () => {
     stubFetch(posted);
 
     await expect(postReviewRun()).rejects.toThrow(/unexpanded/i);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("enforces strict single-pass validation and headSha match when DROID_SINGLE_PASS=true", async () => {
+    const EXPECTED_HEAD = "0123456789abcdef0123456789abcdef01234567";
+    const STALE_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
+    process.env.DROID_SINGLE_PASS = "true";
+    process.env.DROID_REVIEW_HEAD_SHA = EXPECTED_HEAD;
+    await writeState({ headSha: EXPECTED_HEAD, singlePass: true });
+    await fs.writeFile(
+      path.join(tmpDir, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: STALE_HEAD },
+        results: [],
+        reviewSummary: { body: "LGTM" },
+      }),
+    );
+    stubFetch(posted);
+
+    await expect(postReviewRun()).rejects.toThrow(/headSha/i);
     expect(calls).toHaveLength(0);
   });
 });

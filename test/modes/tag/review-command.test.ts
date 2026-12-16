@@ -320,6 +320,41 @@ describe("prepareReviewMode", () => {
         runId: "1234567890",
       }),
     });
+
+    // Single-pass prompt & args are also emitted in the same prepare call so the
+    // workflow can switch once the frozen CLI version is probed.
+    const singleReadyCall = setOutputSpy.mock.calls.find(
+      (call: unknown[]) => call[0] === "review_single_pass_ready",
+    ) as [string, string] | undefined;
+    expect(singleReadyCall?.[1]).toBe("true");
+    const singleArgsCall = setOutputSpy.mock.calls.find(
+      (call: unknown[]) => call[0] === "droid_args_single",
+    ) as [string, string] | undefined;
+    expect(singleArgsCall?.[1]).toBeDefined();
+    expect(singleArgsCall?.[1]).not.toContain("github_comment");
+    expect(singleArgsCall?.[1]).not.toContain("github_pr");
+    expect(singleArgsCall?.[1]).not.toContain("github_inline_comment");
+    expect(parseSessionTagFromDroidArgs(singleArgsCall?.[1] ?? "")).toEqual({
+      name: "code-review",
+      metadata: expect.objectContaining({
+        pass: "full",
+        reviewType: "code",
+        platform: "github",
+        repo: "test-owner/test-repo",
+        pr: "24",
+        securityReview: "false",
+        runId: "1234567890",
+      }),
+    });
+    const additionalPrompts = promptSpy.mock.calls[0]?.[0]?.additionalPrompts;
+    expect(additionalPrompts).toHaveLength(1);
+    expect(additionalPrompts?.[0]?.fileName).toBe("droid-prompt-single.txt");
+    const generatedSingle = additionalPrompts?.[0]?.generatePrompt(
+      promptModule.prepareContext(context),
+    );
+    expect(generatedSingle).toContain("the migration for locking issues");
+    expect(generatedSingle).toContain("Invoke the 'review' skill");
+    expect(generatedSingle).not.toContain("Phase 2 (validator)");
   });
 
   it("checks out a same-repository PR", async () => {

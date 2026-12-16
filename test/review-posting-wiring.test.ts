@@ -32,57 +32,6 @@ describe("review safety wiring", () => {
     );
   });
 
-  it("limits single pass to the root action and routes it straight to the trusted publisher", () => {
-    const action = loadAction("action.yml");
-    const steps = action.runs.steps;
-    const pilot = stepById(action, "prepare").env.REVIEW_SINGLE_PASS_REVISION;
-    expect(pilot).toMatch(
-      /github.repository == 'Factory-AI\/factory-mono' && '[a-f0-9]{40}' \|\| ''/,
-    );
-    for (const file of [
-      "prepare/action.yml",
-      "review/action.yml",
-      "security/action.yml",
-    ]) {
-      expect(JSON.stringify(loadAction(file))).not.toContain(
-        "REVIEW_SINGLE_PASS_REVISION",
-      );
-    }
-    const exec = stepById(action, "droid");
-    const single = "steps.prepare.outputs.review_single_pass";
-    for (const key of ["GITHUB_TOKEN", "INPUT_MCP_TOOLS"]) {
-      expect(exec.env[key]).toContain(`${single} != 'true'`);
-    }
-    expect(exec.env.INPUT_SINGLE_PASS_OUTPUT).toContain(
-      `${single} == 'true' && inputs.review_validated_path`,
-    );
-    for (const step of [
-      stepById(action, "prepare_validator"),
-      stepById(action, "droid_validator"),
-      steps.find((step: any) => step.env?.REVIEW_PHASE === "validated"),
-    ]) {
-      expect(step.if).toContain(`${single} != 'true'`);
-    }
-    const post = stepById(action, "post_review");
-    expect(post.if).toContain("steps.droid.outputs.conclusion == 'success'");
-    expect(post.if).toContain(
-      `(${single} == 'true' || steps.droid_validator.outputs.conclusion == 'success')`,
-    );
-    expect(post.env.REVIEW_SINGLE_PASS).toContain(single);
-    expect(post.run).toContain('REVIEW_SINGLE_PASS="${REVIEW_SINGLE_PASS:-}"');
-    for (const name of [
-      "Update comment with job link",
-      "Review lifecycle finalize",
-    ]) {
-      const success = steps.find((step: any) => step.name === name).env
-        .DROID_SUCCESS;
-      expect(success).toContain(
-        "steps.post_review.outputs.conclusion == 'success'",
-      );
-      expect(success).not.toContain("steps.droid_validator.outputs.conclusion");
-    }
-  });
-
   it("wires candidate/validator caps and deterministic posting in the main action", () => {
     const action = loadAction("action.yml");
 

@@ -247,6 +247,67 @@ describe("autoapprove action entrypoints", () => {
       expect(received).toHaveLength(1);
     });
 
+    it("lets explicit AUTOAPPROVE_DRY_RUN=false override deprecated RISK_DRY_RUN=true", async () => {
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await expect(
+        begin(
+          jobEnv({
+            GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+            AUTOAPPROVE_DRY_RUN: "false",
+            RISK_DRY_RUN: " true ",
+          }),
+        ),
+      ).rejects.toMatchObject({ reason: "oidc_unavailable" });
+
+      expect(received).toEqual([]);
+    });
+
+    it("lets explicit AUTOAPPROVE_MANUAL=false override deprecated RISK_MANUAL=true and workflow_dispatch default", async () => {
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          AUTOAPPROVE_MANUAL: "false",
+          RISK_MANUAL: " true ",
+        }),
+      );
+      expect(received[0]?.body).toMatchObject({ manual: false });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
+          AUTOAPPROVE_PR_NUMBER: "456",
+          AUTOAPPROVE_MANUAL: "false",
+          RISK_MANUAL: "true",
+        }),
+      );
+      expect(received[1]?.body).toMatchObject({ manual: false });
+    });
+
+    it("defaults manual to true on workflow_dispatch when both AUTOAPPROVE_MANUAL and RISK_MANUAL are empty", async () => {
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
+          AUTOAPPROVE_PR_NUMBER: "456",
+          AUTOAPPROVE_MANUAL: "",
+          RISK_MANUAL: "",
+        }),
+      );
+
+      expect(received[0]?.body).toMatchObject({
+        pr: 456,
+        manual: true,
+        run: { ...plan.run, trigger: "workflow_dispatch" },
+      });
+    });
+
     it("hands the settle step Factory's lease token as a masked output, and keeps it out of the plan", async () => {
       const masked: string[] = [];
       spyOn(core, "setSecret").mockImplementation((secret) => {
@@ -558,6 +619,30 @@ describe("autoapprove action entrypoints", () => {
         result: { status: "failed", reason: "droid_cli_unavailable" },
       });
     });
+
+    it.each([
+      ["missing", ""],
+      ["relative", "droid"],
+    ])(
+      "refuses to fall back to PATH when install succeeded with a %s DROID_BIN",
+      async (_label, droidBin) => {
+        await mkdir(join(dir, "pr-risk"), { recursive: true });
+        await writeFile(planPath, JSON.stringify(planFor()));
+
+        await assess(
+          [],
+          jobEnv({
+            GITHUB_WORKSPACE: dir,
+            AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+            DROID_BIN: droidBin,
+          }),
+        );
+
+        expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+          result: { status: "failed", reason: "droid_cli_unavailable" },
+        });
+      },
+    );
 
     it("leaves a failed result, and nothing else, when it has no token to read GitHub with", async () => {
       const plan = planFor();

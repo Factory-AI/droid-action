@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { pickEnv } from "./env";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,7 +11,9 @@ export async function readDroidCliVersion(
   droidBinary = "droid",
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
-  const restrictedEnv = pickEnv(env, ["PATH", "HOME"]);
+  const restrictedEnv: NodeJS.ProcessEnv = {};
+  if (env.PATH) restrictedEnv.PATH = env.PATH;
+  if (env.HOME) restrictedEnv.HOME = env.HOME;
   if (!restrictedEnv.PATH) restrictedEnv.PATH = "/usr/bin:/bin";
   try {
     const { stdout } = await execFileAsync(droidBinary, ["--version"], {

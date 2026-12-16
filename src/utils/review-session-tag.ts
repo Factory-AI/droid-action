@@ -12,7 +12,7 @@ import { DroidRunType } from "../run-type";
  */
 export const REVIEW_SESSION_TAG_NAME = "code-review";
 
-export type ReviewPass = "candidates" | "validator" | "single";
+export type ReviewPass = "candidates" | "validator" | "full";
 export type ReviewType = "code" | "security";
 export type ReviewPlatform = "github" | "gitlab" | "bitbucket" | "azure-devops";
 
@@ -30,11 +30,11 @@ export type ReviewSessionTagMetadata = {
   /** PR number on GitHub, MR iid on GitLab. */
   pr: string;
   /**
-   * Code reviews only, on both passes: "true" when the candidates pass
-   * spawns the `security-reviewer` subagent. That subagent's session carries
-   * only the CLI's `subagent` tag, so this is the run-level record that part
-   * of the review's spend is security work. Absent when `reviewType` is
-   * "security".
+   * Code reviews only, on single-pass ("full") and both two-pass passes:
+   * "true" when the review spawns the `security-reviewer` subagent. That
+   * subagent's session carries only the CLI's `subagent` tag, so this is
+   * the run-level record that part of the review's spend is security work.
+   * Absent when `reviewType` is "security".
    */
   securityReview?: "true" | "false";
   /** `GITHUB_RUN_ID` / `CI_JOB_ID`; shared by both passes of one run. */

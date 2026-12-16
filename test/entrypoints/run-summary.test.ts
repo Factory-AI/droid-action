@@ -191,14 +191,16 @@ describe("DroidRunOutputV2 builder", () => {
     });
   });
 
-  it("handles whitespace-padded legacy flags and rejects prototype-key capabilities", () => {
+  it("handles whitespace-padded legacy flags when canonical values are empty and rejects prototype-key capabilities", () => {
     const output = buildDroidRunOutput({
       env: {
         GITHUB_REPOSITORY: "owner/repo",
         SUMMARY_RUN_CAPABILITIES: "review,constructor,__proto__,risk",
+        SUMMARY_AUTOMATIC_APPROVE: "",
         SUMMARY_RISK_ASSESSMENT: " true ",
+        SUMMARY_AUTOAPPROVE_MANUAL: "",
         SUMMARY_RISK_MANUAL: " TRUE ",
-        SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
+        SUMMARY_AUTOAPPROVE_DRY_RUN: "",
         SUMMARY_RISK_DRY_RUN: " true ",
       },
       now: fixedNow,
@@ -214,6 +216,39 @@ describe("DroidRunOutputV2 builder", () => {
     expect(
       DroidRunOutputV2Schema.safeParse({ ...output, schemaVersion: 1 }).success,
     ).toBe(false);
+  });
+
+  it("lets explicit canonical false override deprecated boolean aliases and defaults manual on workflow_dispatch", () => {
+    const canonicalFalse = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        SUMMARY_AUTOMATIC_APPROVE: "false",
+        SUMMARY_AUTOMATIC_RISK: "true",
+        SUMMARY_RISK_ASSESSMENT: "true",
+        SUMMARY_AUTOAPPROVE_MANUAL: "false",
+        SUMMARY_RISK_MANUAL: "true",
+        SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
+        SUMMARY_RISK_DRY_RUN: "true",
+      },
+      now: fixedNow,
+    });
+    expect(canonicalFalse.plan).toMatchObject({
+      automaticApprove: false,
+      autoapproveManual: false,
+    });
+    expect(canonicalFalse.autoapprove.dryRun).toBe(false);
+
+    const dispatchDefault = buildDroidRunOutput({
+      env: {
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        SUMMARY_AUTOAPPROVE_MANUAL: "",
+        SUMMARY_RISK_MANUAL: "",
+      },
+      now: fixedNow,
+    });
+    expect(dispatchDefault.plan.autoapproveManual).toBe(true);
   });
 
   it("pairs autoapprove verdict with the judged base SHA when review and autoapprove base SHAs differ", () => {

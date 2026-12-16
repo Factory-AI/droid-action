@@ -1,6 +1,11 @@
 /**
- * Both GitHub review modes use the same final JSON contract. Only the
- * deterministic publisher posts the resulting review.
+ * GitHub Pass-2 (validator) and single-pass review prompt adapters.
+ *
+ * Delegates to the platform-agnostic builder in
+ * `src/core/review/prompts/validator.ts`, mapping the GitHub
+ * `PreparedContext` shape onto the shared `ReviewPromptContext` and
+ * supplying `GITHUB_TERMINOLOGY`. GitHub uses file-only posting: the
+ * review writes JSON, then a deterministic CI step posts it.
  */
 
 import { generateFinalReviewPrompt } from "../../core/review/prompts/validator";
@@ -26,7 +31,7 @@ export function generateSinglePassReviewPrompt(
 ): string {
   return generateFinalReviewPrompt(
     finalReviewContext(context, options.fixOutline),
-    "single",
+    "full",
   );
 }
 
@@ -57,10 +62,10 @@ function finalReviewContext(
       context.reviewArtifacts?.descriptionPath ??
       "$RUNNER_TEMP/droid-prompts/pr_description.txt",
     candidatesPath:
-      process.env.REVIEW_CANDIDATES_PATH ??
+      process.env.REVIEW_CANDIDATES_PATH ||
       "$RUNNER_TEMP/droid-prompts/review_candidates.json",
     validatedPath:
-      process.env.REVIEW_VALIDATED_PATH ??
+      process.env.REVIEW_VALIDATED_PATH ||
       "$RUNNER_TEMP/droid-prompts/review_validated.json",
     includeSuggestions: context.includeSuggestions !== false,
     securityReviewEnabled: process.env.SECURITY_REVIEW_ENABLED === "true",
