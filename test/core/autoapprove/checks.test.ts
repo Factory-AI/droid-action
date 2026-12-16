@@ -344,7 +344,9 @@ describe("rerunCitedChecks", () => {
       const edgeCheckout = await createOriginAndCheckout(edgeRepoDir);
       await writeFile(join(edgeCheckout, "app.ts"), "export const x = 1;\n");
       await writeFile(join(edgeCheckout, "visible.sh"), "#!/bin/sh\nexit 0\n");
+      await writeFile(join(edgeCheckout, "setup.sh"), "shopt -s dotglob\n");
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "probe.sh"));
+      await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "2"));
       await symlink(
         join(scratch, "probe.sh"),
         join(edgeCheckout, ".visible.sh"),
@@ -454,13 +456,39 @@ describe("rerunCitedChecks", () => {
           },
           // Leading in-workspace redirection preserves command-position builtin handling.
           {
-            command: "cd evidence/head && < app.ts test -f app.ts && exit 2",
+            command: "cd evidence/head && < app.ts test -f app.ts && exit 4",
             exitCode: 0,
             covers: ["app.ts"],
           },
-          // Default glob ignores hidden outside symlink beside regular visible file.
+          // Numeric argument before a redirection is still validated as a path.
           {
-            command: "cd evidence/head && bash *visible.sh",
+            command: "cd evidence/head && bash 2 >local.log",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Quote-concatenated dotglob activation and sourced setup scripts are caught.
+          {
+            command:
+              'cd evidence/head && sh"opt" -s dot"glob" && bash *visible.sh',
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          {
+            command: "cd evidence/head && source setup.sh && bash *visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          // Leading fd prefix preserves command-position builtin handling, while
+          // explicit shopt -u dotglob and option names in comments do not over-reject.
+          {
+            command:
+              "cd evidence/head && 2> local.log test -f app.ts && exit 3",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command:
+              "cd evidence/head && shopt -s dotglob && shopt -u dotglob && bash *visible.sh # extglob dotglob",
             exitCode: 0,
             covers: ["visible.sh"],
           },
@@ -475,11 +503,20 @@ describe("rerunCitedChecks", () => {
         {
           index: 4,
           outcome: "ran",
-          exitCode: 2,
+          exitCode: 4,
+          durationMs: expect.any(Number),
+        },
+        { index: 5, outcome: "rejected", reason: "outside_path" },
+        { index: 6, outcome: "rejected", reason: "outside_path" },
+        { index: 7, outcome: "rejected", reason: "unsupported_syntax" },
+        {
+          index: 8,
+          outcome: "ran",
+          exitCode: 3,
           durationMs: expect.any(Number),
         },
         {
-          index: 5,
+          index: 9,
           outcome: "ran",
           exitCode: 0,
           durationMs: expect.any(Number),
