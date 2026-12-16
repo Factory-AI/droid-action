@@ -27,7 +27,7 @@
 import * as core from "@actions/core";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   assessPullRequest,
@@ -96,6 +96,16 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       "The Droid CLI for the judge could not be installed",
     );
   }
+  const droidBinary = env.DROID_BIN?.trim() || undefined;
+  if (
+    (install === "success" && !droidBinary) ||
+    (droidBinary && !isAbsolute(droidBinary))
+  ) {
+    throw new AutoapproveError(
+      "droid_cli_unavailable",
+      "The Droid CLI path from this run's install is missing",
+    );
+  }
   return {
     options: {
       plan: await readAutoapprovePlan(autoapprovePlanPath(env)),
@@ -104,7 +114,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       // read here, and a `GITHUB_TOKEN` in the job's environment is the
       // caller's, which may write.
       githubToken: env.GH_TOKEN?.trim() || undefined,
-      droidBinary: env.DROID_BIN?.trim() || undefined,
+      droidBinary,
       judgeApiBaseUrl: envWithFallback(
         env,
         "AUTOAPPROVE_JUDGE_API_BASE_URL",

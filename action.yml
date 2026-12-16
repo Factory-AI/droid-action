@@ -278,7 +278,7 @@ inputs:
   automatic_approve:
     description: "Preview. Set to 'true' to run pull request autoapprove automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's autoapprove settings can still skip the assessment. When it is 'true', an `@droid autoapprove` comment on a pull request runs a manual assessment; a workflow_dispatch with autoapprove_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
     required: false
-    default: "false"
+    default: ""
   run:
     description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove; deprecated alias risk is normalized to autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_approve: true. Use this instead of an if: on the step, which also stops autoapprove."
     required: false
@@ -302,11 +302,11 @@ inputs:
   autoapprove_dry_run:
     description: "Set to 'true' to tell Factory the autoapprove assessment is a dry run."
     required: false
-    default: "false"
+    default: ""
   autoapprove_manual:
     description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch."
     required: false
-    default: ${{ github.event_name == 'workflow_dispatch' }}
+    default: ""
 
   automatic_risk_assessment:
     description: "Deprecated: use automatic_approve."
@@ -1970,42 +1970,99 @@ runs:
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         RUNNER_TEMP: ${{ runner.temp }}
 
-    # Installed again even when the review installed one: the judge must not
-    # start from an executable the review's session could have replaced.
+    # Installed again into a fresh temp directory even when the review
+    # installed one: the judge must not start from an executable or PATH
+    # directory the review's session could have replaced, and this step must
+    # never run with OIDC credentials or mutable PATH entries.
     - name: Install Droid CLI for the autoapprove judge
       id: autoapprove_droid
       if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
       # A failure here does not fail the job: the assess step starts no judge
       # without this install, and the settle step reports that.
       continue-on-error: true
-      shell: bash
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        "$HOME/.local/bin/droid" --version
+        set -euo pipefail
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
+        elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
+        else echo "::error::Autoapprove Droid install: no trusted SHA-256 verifier is available"; exit 1; fi
+        tmp_base="${RUNNER_TEMP:-/tmp}"
+        tmp_base="${tmp_base%/}"
+        install_home=$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin mktemp -d "${tmp_base:-/tmp}/autoapprove-droid-XXXXXX")
+        /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" \
+          /usr/bin/curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli \
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" /bin/sh
+        droid_path="$install_home/.local/bin/droid"
+        [ -f "$droid_path" ] && [ ! -L "$droid_path" ] && [ -x "$droid_path" ] || { echo "::error::Autoapprove Droid install: installed binary is missing or a symlink"; exit 1; }
+        /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$install_home" TMPDIR="$install_home" "$droid_path" --version
+        droid_hash=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$droid_path")
+        droid_sha256=${droid_hash%% *}
+        [[ "$droid_sha256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Autoapprove Droid install: could not hash Droid executable"; exit 1; }
+        {
+          printf 'droid_path=%s\n' "$droid_path"
+          printf 'droid_sha256=%s\n' "$droid_sha256"
+        } >> "$GITHUB_OUTPUT"
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_TEMP: ${{ runner.temp }}
 
     # `gh` is how the judge reads the pull request on GitHub and ripgrep backs
     # its Grep tool. GitHub-hosted images ship both; a judge without them
     # still runs, so a failed install is a warning.
     - name: Install judge tools
       if: ${{ !cancelled() && steps.autoapprove_begin.outputs.action == 'judge' }}
-      shell: bash
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
+        set -euo pipefail
+        unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        check_path="$PATH"
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          check_path="$PATH:/opt/homebrew/bin:/usr/local/bin"
+        fi
         missing=()
-        command -v gh > /dev/null 2>&1 || missing+=(gh)
-        command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
+        PATH="$check_path" command -v gh > /dev/null 2>&1 || missing+=(gh)
+        PATH="$check_path" command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
         if [ "${#missing[@]}" -eq 0 ]; then
           exit 0
         fi
-        if [ "$RUNNER_OS" != "Linux" ] || ! command -v apt-get > /dev/null 2>&1; then
+        if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
           echo "::warning::Not installed on this runner: ${missing[*]}. The judge runs without them."
           exit 0
         fi
-        sudo=""
-        if [ "$(id -u)" != "0" ]; then sudo="sudo"; fi
-        if ! { $sudo apt-get update -qq && $sudo apt-get install -y -qq "${missing[@]}"; }; then
+        apt_prefix=()
+        if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
+          if [ ! -x /usr/bin/sudo ]; then
+            echo "::warning::Could not install ${missing[*]}. The judge runs without them."
+            exit 0
+          fi
+          apt_prefix=(/usr/bin/sudo)
+        fi
+        if ! {
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq "${missing[@]}"
+        }; then
           echo "::warning::Could not install ${missing[*]}. The judge runs without them."
         fi
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
 
     # The judge session's GitHub credential: read-only, so `gh` can read the
     # pull request, its checks and its linked issues, and nothing can be
@@ -2067,6 +2124,11 @@ runs:
       run: |
         set -euo pipefail
         refuse() { echo "::error::Assess: $1"; exit 1; }
+        droid_unavailable() {
+          echo "::warning::Assess: $1"
+          export AUTOAPPROVE_DROID_INSTALL_OUTCOME="integrity_failed"
+          export DROID_BIN=""
+        }
         if [ -x /usr/bin/sha256sum ]; then digest=(/usr/bin/sha256sum --)
         elif [ -x /usr/bin/shasum ]; then digest=(/usr/bin/shasum -a256 --)
         else refuse "no trusted SHA-256 verifier is available; refusing to execute"; fi
@@ -2078,10 +2140,34 @@ runs:
           actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
           [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
+        if [ "${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" = "success" ]; then
+          case "${DROID_BIN:-}" in
+            /*)
+              if [ ! -f "$DROID_BIN" ] || [ -L "$DROID_BIN" ]; then
+                droid_unavailable "the installed Droid CLI is missing or a symlink; refusing to execute"
+              elif [[ ! "${DROID_BIN_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+                droid_unavailable "the installed Droid CLI has no digest; refusing to execute"
+              elif ! actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$DROID_BIN" 2>/dev/null) || [ "${actual%% *}" != "$DROID_BIN_SHA256" ]; then
+                droid_unavailable "the installed Droid CLI changed; refusing to execute"
+              fi
+              ;;
+            *)
+              droid_unavailable "the installed Droid CLI path is missing or non-absolute; refusing to execute"
+              ;;
+          esac
+        fi
+        trusted_path="/usr/sbin:/usr/bin:/sbin:/bin"
+        if [ "${RUNNER_OS:-}" = "macOS" ]; then
+          trusted_path="$trusted_path:/opt/homebrew/bin:/usr/local/bin"
+        elif [ -d /usr/local/bin ]; then
+          trusted_path="$trusted_path:/usr/local/bin"
+        fi
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
+          -u DROID_BIN_SHA256 \
           -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
           -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
+          PATH="$trusted_path" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_path }}
@@ -2096,9 +2182,12 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
         FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.autoapprove_token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.autoapprove_droid.outcome }}
+        DROID_BIN: ${{ steps.autoapprove_droid.outputs.droid_path }}
+        DROID_BIN_SHA256: ${{ steps.autoapprove_droid.outputs.droid_sha256 }}
         AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.autoapprove_judge_api_base_url || inputs.risk_judge_api_base_url }}
         RISK_JUDGE_API_BASE_URL: ""
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json

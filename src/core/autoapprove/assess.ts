@@ -193,12 +193,13 @@ async function finishJudgment(
           "The judge answered without a recorded attempt",
         );
       }
-      // Only an enforced approval is published on the strength of its
-      // checks, so only its checks are run again.
+      // Only an enforced run that may be approved is published on the strength
+      // of its checks (an explicit decline is not; an omitted verdict is
+      // decided by Factory from scores, so its checks must still be verified).
       const checkRuns =
         incremental?.mode === "enforce" &&
         evidence.incremental &&
-        verdict.verdict &&
+        verdict.verdict !== false &&
         verdict.checks?.length
           ? await rerunCitedChecks({
               repoDir: options.repoDir,

@@ -14,14 +14,16 @@ export function pickEnv(
   return picked;
 }
 
-/** Reads a canonical env var, falling back to its deprecated alias when blank. */
+/** Reads the first non-blank env var from canonical, then deprecated aliases in order. */
 export function envWithFallback(
   env: NodeJS.ProcessEnv,
   canonical: string,
   deprecated: string,
+  ...moreDeprecated: string[]
 ): string | undefined {
-  const primary = env[canonical]?.trim();
-  if (primary) return primary;
-  const fallback = env[deprecated]?.trim();
-  return fallback || undefined;
+  for (const name of [canonical, deprecated, ...moreDeprecated]) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
 }
