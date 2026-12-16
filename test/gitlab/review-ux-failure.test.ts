@@ -58,6 +58,7 @@ afterEach(() => mock.restore());
 
 describe("GitLab failed summary when the review does not fit", () => {
   it("lists outside-diff findings and explains the size limit", () => {
+    failFirst(1);
     const body = renderGitlabSummary(overflowing());
     expect(body).toContain("Droid couldn't finish this review.");
     expect(body).toContain(
@@ -101,6 +102,7 @@ describe("GitLab failed summary when the review does not fit", () => {
   });
 
   it("keeps the size-limit explanation when many findings force the strongest compaction", () => {
+    failFirst(1);
     const body = renderGitlabSummary(overflowing(150));
     expect(body).toContain(
       "The review summary is larger than GitLab allows in one comment.",
@@ -109,6 +111,7 @@ describe("GitLab failed summary when the review does not fit", () => {
   });
 
   it("advertises a retry that is not skipped on the head it saved as reviewed", () => {
+    failFirst(1);
     const body = renderGitlabSummary(overflowing());
     const advertised = [...body.matchAll(/Comment `(@droid [^`]+)` to retry/g)];
     expect(advertised).toHaveLength(1);

@@ -287,31 +287,81 @@ function markerBytes(value: unknown): number {
  * context read. Their full text already lives in the review thread or in the
  * summary that reported them.
  */
+function isCompactOpenFinding(finding: ReviewFinding): boolean {
+  return (
+    !finding.why &&
+    !finding.verification &&
+    !finding.agent_prompt &&
+    !finding.also_at.length &&
+    finding.suggestion === undefined &&
+    !finding.source_guideline &&
+    !finding.cwe
+  );
+}
+
+function compactFindingRecord(
+  finding: ReviewFinding,
+  options: { closed: boolean },
+): Record<string, unknown> {
+  return {
+    id: finding.id,
+    title: options.closed ? closedTitle(finding.title) : finding.title,
+    severity: finding.severity,
+    category: finding.category,
+    ...(finding.security
+      ? { security: true, securitySeverity: finding.securitySeverity }
+      : {}),
+    path: finding.path,
+    ...(finding.oldPath ? { oldPath: finding.oldPath } : {}),
+    ...(finding.line !== null ? { line: finding.line } : {}),
+    ...(!options.closed && finding.startLine !== null
+      ? { startLine: finding.startLine }
+      : {}),
+    ...(finding.side !== "RIGHT" ? { side: finding.side } : {}),
+    body: options.closed ? "" : finding.body,
+    ...(finding.outside_diff ? { outside_diff: true } : {}),
+    ...(finding.fixedIn ? { fixedIn: finding.fixedIn } : {}),
+    ...(!options.closed && finding.threadId !== undefined
+      ? { threadId: finding.threadId }
+      : {}),
+    ...(!options.closed && finding.threadUrl
+      ? { threadUrl: finding.threadUrl }
+      : {}),
+    ...(!options.closed && finding.isNew !== undefined
+      ? { isNew: finding.isNew }
+      : {}),
+    ...(!options.closed && finding.pendingThreadAction
+      ? { pendingThreadAction: finding.pendingThreadAction }
+      : {}),
+  };
+}
+
 function persistedItem(item: ReviewStateFinding): Record<string, unknown> {
   const finding = item.finding;
-  if (!finding) return item;
+  if (!finding) {
+    if (!closed(item)) return item;
+    const { body: _body, ...rest } = item;
+    return {
+      ...rest,
+      ...(rest.title ? { title: closedTitle(rest.title) } : {}),
+    };
+  }
   if (closed(item))
     return {
       state: item.state,
       threadId: item.threadId,
       thread: item.threadId === undefined ? item.thread : undefined,
       commentId: item.commentId,
-      finding: {
-        id: finding.id,
-        title: closedTitle(finding.title),
-        severity: finding.severity,
-        category: finding.category,
-        ...(finding.security
-          ? { security: true, securitySeverity: finding.securitySeverity }
-          : {}),
-        path: finding.path,
-        ...(finding.oldPath ? { oldPath: finding.oldPath } : {}),
-        line: finding.line,
-        side: finding.side,
-        body: "",
-        ...(finding.outside_diff ? { outside_diff: true } : {}),
-        ...(finding.fixedIn ? { fixedIn: finding.fixedIn } : {}),
-      },
+      finding: compactFindingRecord(finding, { closed: true }),
+    };
+  if (isCompactOpenFinding(finding))
+    return {
+      state: item.state,
+      threadId: item.threadId,
+      thread: item.thread,
+      commentId: item.commentId,
+      url: item.url,
+      finding: compactFindingRecord(finding, { closed: false }),
     };
   return {
     ...item,
@@ -363,9 +413,13 @@ export function encodeReviewState(state: ReviewState): string {
 /** Only owned persisted state, never validator/model input, carries lifecycle metadata. */
 function persistedFinding(value: unknown): ReviewFinding | undefined {
   const data = record(value);
-  if (!data || typeof data.path !== "string" || typeof data.body !== "string")
+  if (
+    !data ||
+    typeof data.path !== "string" ||
+    (data.body !== undefined && typeof data.body !== "string")
+  )
     return undefined;
-  const finding = normalizeFinding(data);
+  const finding = normalizeFinding({ ...data, body: data.body ?? "" });
   return {
     ...finding,
     also_at: Array.isArray(data.also_at)

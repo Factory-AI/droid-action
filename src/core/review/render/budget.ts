@@ -1,7 +1,10 @@
 import type { ReviewFinding, ReviewSummaryData } from "../validated/types";
 import type { ReviewErrorCode } from "./error-codes";
 import type { RenderOptions, ReviewRenderInput } from "./types";
-import { isDroppableStateFinding } from "../state-retention";
+import {
+  isClosedStateFinding,
+  isDroppableStateFinding,
+} from "../state-retention";
 import { redactSecrets } from "./helpers";
 
 /** Conservative UTF-8 budgets, below GitHub's 65,536-character limit. */
@@ -115,6 +118,27 @@ function compactSummary(
     })),
   };
 }
+export type OutsideDiffLimits = { expanded: number; collapsed: number };
+export const DEFAULT_OUTSIDE_DIFF_LIMITS: OutsideDiffLimits = {
+  expanded: 10,
+  collapsed: 40,
+};
+const STAGE_OUTSIDE_DIFF_LIMITS: Record<number, OutsideDiffLimits> = {
+  1: { expanded: 10, collapsed: 40 },
+  2: { expanded: 5, collapsed: 20 },
+  3: { expanded: 3, collapsed: 0 },
+  4: { expanded: 0, collapsed: 0 },
+};
+const stageOutsideDiffLimits = new WeakMap<
+  ReviewRenderInput,
+  OutsideDiffLimits
+>();
+
+/** Outside-diff rendering caps chosen by `fitReviewOutput`, or the default caps. */
+export function outsideDiffLimits(input: ReviewRenderInput): OutsideDiffLimits {
+  return stageOutsideDiffLimits.get(input) ?? DEFAULT_OUTSIDE_DIFF_LIMITS;
+}
+
 function compactInput(
   input: ReviewRenderInput,
   stage: number,
@@ -127,7 +151,8 @@ function compactInput(
   );
   const limit = stage === 1 ? 20 : stage === 2 ? 10 : 3;
   const suggestionLimit = stage === 1 ? 16 * 1024 : stage === 2 ? 4 * 1024 : 0;
-  return {
+  const stripStateBody = stage >= 3;
+  const compacted: ReviewRenderInput = {
     ...input,
     findings: input.findings?.map((finding) =>
       compactFinding(
@@ -145,7 +170,7 @@ function compactInput(
       reason: truncateReviewText(finding.reason, quota),
       title: finding.title ? truncateReviewText(finding.title, 100) : undefined,
     })),
-    includeAgentPrompts: stage === 3 ? false : input.includeAgentPrompts,
+    includeAgentPrompts: stage >= 3 ? false : input.includeAgentPrompts,
     previousBody:
       input.previousBody &&
       stage < 3 &&
@@ -168,14 +193,15 @@ function compactInput(
             title: finding.title
               ? truncateReviewText(finding.title, 140)
               : undefined,
-            body: finding.body
-              ? truncateReviewText(finding.body, quota)
-              : undefined,
+            body:
+              finding.body && !stripStateBody
+                ? truncateReviewText(finding.body, quota)
+                : undefined,
             finding: finding.finding
               ? {
                   ...compactFinding(
                     finding.finding,
-                    stage === 3 ? 0 : Math.min(quota, 300),
+                    stripStateBody ? 0 : Math.min(quota, 300),
                     0,
                   ),
                   title: truncateReviewText(finding.finding.title, 140),
@@ -186,7 +212,7 @@ function compactInput(
                   suggestion: undefined,
                   body: truncateReviewText(
                     finding.finding.body,
-                    stage === 3 ? 0 : Math.min(quota, 300),
+                    stripStateBody ? 0 : Math.min(quota, 300),
                   ),
                 }
               : undefined,
@@ -194,6 +220,9 @@ function compactInput(
         }
       : undefined,
   };
+  const outsideLimits = STAGE_OUTSIDE_DIFF_LIMITS[stage];
+  if (outsideLimits) stageOutsideDiffLimits.set(compacted, outsideLimits);
+  return compacted;
 }
 const hiddenOnly = new WeakSet<ReviewRenderInput>();
 /**
@@ -252,34 +281,57 @@ export function fitReviewOutput(
   const hidden = trimHiddenState(input);
   const notice = compactionNotice ? `\n\n${compactionNotice}` : "";
   // Without state, stage 0 would only re-render the input that just failed.
-  for (const stage of input.reviewState ? [0, 1, 2, 3] : [1, 2, 3]) {
+  for (const stage of input.reviewState ? [0, 1, 2, 3, 4] : [1, 2, 3, 4]) {
     // Compact once per stage so dropping state records cannot change the
     // visible quota; the rendered size then only shrinks as more are dropped.
     const base = stage === 0 ? hidden : compactInput(hidden, stage);
+    const renderStage = (candidate: ReviewRenderInput) =>
+      stage === 0 ? render(candidate) : `${render(candidate)}${notice}`;
     const result = withFewestClosedDropped(
       base,
-      (candidate) =>
-        stage === 0 ? render(candidate) : `${render(candidate)}${notice}`,
+      renderStage,
       maxBytes,
+      isDroppableStateFinding,
     );
     if (result !== undefined) return result;
+    // Last resort before failing: also drop oldest non-droppable closed
+    // records (e.g., threadless dismissed history), never open findings.
+    if (stage === 4) {
+      const lastResort = withFewestClosedDropped(
+        base,
+        renderStage,
+        maxBytes,
+        isClosedStateFinding,
+      );
+      if (lastResort !== undefined) return lastResort;
+    }
   }
   throw new ReviewOutputBudgetError();
 }
 
-/** Drops the fewest oldest droppable closed records that make `base` fit. */
+/** Drops the fewest oldest eligible closed records that make `base` fit. */
 function withFewestClosedDropped(
   base: ReviewRenderInput,
   renderStage: (candidate: ReviewRenderInput) => string,
   maxBytes: number,
+  canDrop: (
+    item: NonNullable<ReviewRenderInput["reviewState"]>["findings"][number],
+  ) => boolean,
 ): string | undefined {
   const fits = (value: string) => outputBytes(value) <= maxBytes;
   const state = base.reviewState;
-  // State order is oldest first, so slicing from the front drops the oldest.
+  // Drop thread-backed closed records first (reloadable from threads), then
+  // oldest-first within each group.
   const droppable = state
-    ? state.findings.flatMap((item, index) =>
-        isDroppableStateFinding(item) ? [index] : [],
-      )
+    ? state.findings
+        .map((item, index) => ({ item, index }))
+        .filter(({ item }) => canDrop(item))
+        .sort(
+          (a, b) =>
+            Number(isDroppableStateFinding(b.item)) -
+            Number(isDroppableStateFinding(a.item)),
+        )
+        .map(({ index }) => index)
     : [];
   const without = (count: number): ReviewRenderInput => {
     if (!state || count === 0) return base;
@@ -293,6 +345,8 @@ function withFewestClosedDropped(
       },
     };
     if (hiddenOnly.has(base)) hiddenOnly.add(next);
+    const outsideLimits = stageOutsideDiffLimits.get(base);
+    if (outsideLimits) stageOutsideDiffLimits.set(next, outsideLimits);
     return next;
   };
   const first = renderStage(base);

@@ -16,6 +16,7 @@ import {
   renderReviewSummary,
   renderStepSummary,
   ReviewOutputBudgetError,
+  validateRenderedMarkdown,
   type ReviewRenderInput,
 } from "../../../src/core/review/render";
 import {
@@ -1068,5 +1069,209 @@ describe("closed titles, kept dismissals, and failed-summary rows", () => {
     ]);
     expect(summary).not.toContain("glpa");
     expect(summary).not.toContain("AAAAAAAAAA");
+  });
+});
+
+describe("outside-diff overflow capping and compact state resilience", () => {
+  const outsideFinding = (
+    i: number,
+    overrides: Partial<ReviewFinding> = {},
+  ): ReviewFinding => ({
+    ...normalizeFinding({
+      id: `out-${i}`,
+      title: `Outside finding ${i} in cross-file caller`,
+      severity: "P2",
+      category: "correctness",
+      path: `apps/service/module_${i}/handler.ts`,
+      line: 50 + i,
+      body: text(450, `OutsideBody${i}`),
+      why: text(300, `OutsideWhy${i}`),
+      verification: text(200, `OutsideVerify${i}`),
+      agent_prompt: text(400, `OutsidePrompt${i}`),
+      outside_diff: true,
+    }),
+    state: "open" as const,
+    isNew: true,
+    ...overrides,
+  });
+
+  it("collapses overflow outside-diff findings while keeping highest-priority items expanded", () => {
+    const findings = [
+      ...Array.from({ length: 14 }, (_, i) =>
+        outsideFinding(i, { isNew: false }),
+      ),
+      outsideFinding(99, {
+        severity: "P1",
+        title: "Critical cross-file auth bypass",
+        isNew: true,
+      }),
+    ];
+    const summary = renderReviewSummary({
+      state: "findings",
+      head: HEAD,
+      repositoryUrl: "https://github.com/example/repo",
+      findings,
+      reviewState: stateWith([], findings),
+    });
+    expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(summary).toContain("### Outside the diff (15)");
+    expect(summary).toContain("<strong>5 more outside-diff findings</strong>");
+    const detailsStart = summary.indexOf(
+      "<summary><strong>5 more outside-diff findings</strong></summary>",
+    );
+    expect(detailsStart).toBeGreaterThan(0);
+    // The new P1 finding stays expanded above the collapsed overflow block.
+    expect(summary.indexOf("Critical cross-file auth bypass")).toBeLessThan(
+      detailsStart,
+    );
+    expect(validateRenderedMarkdown(summary)).toEqual([]);
+  });
+
+  it("keeps huge dismissed history plus 60 outside-diff findings under GitHub's 65,536-byte limit with parseable state", () => {
+    const dismissedThreaded = closedHistory(200);
+    const dismissedThreadless = Array.from({ length: 150 }, (_, i) =>
+      fixedThreadless(i),
+    );
+    const outside = [
+      ...Array.from({ length: 59 }, (_, i) => outsideFinding(i)),
+      outsideFinding(999, {
+        severity: "P0",
+        title: "Payment webhook accepts unsigned payloads",
+        security: true,
+        securitySeverity: "critical",
+      }),
+    ];
+    const summary = renderReviewSummary({
+      state: "findings",
+      head: HEAD,
+      base: "2".repeat(40),
+      repositoryUrl: "https://github.com/example/repo",
+      findings: outside,
+      reviewState: stateWith(
+        [...dismissedThreaded, ...dismissedThreadless],
+        outside,
+      ),
+    });
+    expect(summary.length).toBeLessThanOrEqual(65_536);
+    expect(outputBytes(summary)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(summary).toContain("### Outside the diff (60)");
+    expect(summary).toContain("Payment webhook accepts unsigned payloads");
+    expect(summary).toMatch(
+      /\d+ more outside-diff findings? omitted to fit the comment limit\./,
+    );
+    expect(validateRenderedMarkdown(summary)).toEqual([]);
+    // Hidden state JSON is never sliced and retains every open finding identity.
+    const decoded = decodeReviewState(summary);
+    expect(decoded).not.toBeNull();
+    const openIds = new Set(
+      decoded!.findings.filter((f) => f.state === "open").map((f) => f.id),
+    );
+    expect(openIds.size).toBe(60);
+    for (const finding of outside) expect(openIds.has(finding.id)).toBe(true);
+  });
+
+  it("strips prose from flat legacy closed items and stays backward-compatible with old and compact v1 markers", () => {
+    const flatClosed: ReviewStateFinding = {
+      id: "legacy-flat-1",
+      sev: "P2",
+      state: "dismissed",
+      path: "src/legacy.ts",
+      line: 12,
+      title: "Legacy dismissed title",
+      body: text(1500, "LegacyProse"),
+    };
+    const encodedFlat = encodeReviewState({
+      head: HEAD,
+      findings: [flatClosed],
+    });
+    expect(encodedFlat).not.toContain("LegacyProse");
+    expect(decodeReviewState(encodedFlat)?.findings[0]).toMatchObject({
+      id: "legacy-flat-1",
+      sev: "P2",
+      state: "dismissed",
+      path: "src/legacy.ts",
+      line: 12,
+      title: "Legacy dismissed title",
+    });
+
+    // Old v1 marker with verbose closed prose + compact v1 marker with omitted body/side/line.
+    const oldAndCompactMarker = `<!-- droid-review-state:v1 ${JSON.stringify({
+      head: HEAD,
+      findings: [
+        {
+          id: "old-dismissed",
+          sev: "P2",
+          state: "dismissed",
+          finding: {
+            id: "old-dismissed",
+            title: "Old dismissed finding",
+            severity: "P2",
+            category: "maintainability",
+            path: "src/old.ts",
+            line: null,
+            side: "RIGHT",
+            body: "Verbose legacy prose",
+            why: "Legacy why",
+          },
+        },
+        {
+          state: "resolved",
+          finding: {
+            id: "compact-fixed",
+            title: "Compact fixed finding",
+            severity: "P1",
+            category: "correctness",
+            path: "src/compact.ts",
+            fixedIn: "abcdef1",
+          },
+        },
+      ],
+    })} -->`;
+    const decoded = decodeReviewState(oldAndCompactMarker)!;
+    expect(decoded.findings).toHaveLength(2);
+    expect(decoded.findings[0]!.finding).toMatchObject({
+      id: "old-dismissed",
+      side: "RIGHT",
+      line: null,
+      body: "Verbose legacy prose",
+    });
+    expect(decoded.findings[1]!.finding).toMatchObject({
+      id: "compact-fixed",
+      side: "RIGHT",
+      line: null,
+      body: "",
+      fixedIn: "abcdef1",
+    });
+
+    // Dedupe for dismissed and reopen for resolved-with-fixedIn both hold.
+    const previous = stateFindings(decoded);
+    const { findings } = reconcileFindings({
+      previous,
+      current: [
+        normalizeFinding({
+          id: "old-dismissed",
+          title: "Old dismissed finding",
+          severity: "P2",
+          path: "src/old.ts",
+          body: "Raised again",
+        }),
+        normalizeFinding({
+          id: "compact-fixed",
+          title: "Compact fixed finding",
+          severity: "P1",
+          path: "src/compact.ts",
+          body: "Regressed",
+        }),
+      ],
+      threads: [],
+      head: HEAD,
+    });
+    expect(findings.find((f) => f.id === "old-dismissed")?.state).toBe(
+      "dismissed",
+    );
+    expect(findings.find((f) => f.id === "compact-fixed")).toMatchObject({
+      state: "open",
+      fixedIn: undefined,
+    });
   });
 });

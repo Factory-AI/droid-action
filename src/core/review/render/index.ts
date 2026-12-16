@@ -57,7 +57,9 @@ import {
   fitInlineOutput,
   fitReviewOutput,
   NOTICE,
+  outsideDiffLimits,
   truncateReviewText,
+  type OutsideDiffLimits,
 } from "./budget";
 
 const FACTORY_FIX_START = "<!-- droid-factory-fix:start -->";
@@ -540,17 +542,58 @@ const MAX_UNPOSTED_ROWS = 50;
  * would appear, so list them, this run's first and then most severe first,
  * instead of losing them. Only earlier findings are marked `isNew: false`.
  */
-function unpostedFindings(
-  input: ReviewRenderInput,
-  maxRows = MAX_UNPOSTED_ROWS,
-): string {
+function prioritizeOutsideDiff(findings: ReviewFinding[]): ReviewFinding[] {
   const rank = { P0: 0, P1: 1, P2: 2 };
-  const unposted = unpostedOf(input).sort(
+  return [...findings].sort(
     (a, b) =>
       Number(b.isNew !== false) - Number(a.isNew !== false) ||
       rank[a.severity] - rank[b.severity] ||
       Number(b.security) - Number(a.security),
   );
+}
+function outsideDiffSection(
+  outside: ReviewFinding[],
+  input: ReviewRenderInput,
+  limits: OutsideDiffLimits,
+): string {
+  if (!outside.length) return "";
+  const header = `### Outside the diff (${outside.length})\n\nThese findings cannot be anchored to a changed line.`;
+  if (outside.length <= limits.expanded)
+    return `${header}\n\n${outside.map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`).join("\n\n")}`;
+  const ordered = prioritizeOutsideDiff(outside);
+  const expanded = ordered.slice(0, limits.expanded);
+  const collapsed = ordered.slice(
+    limits.expanded,
+    limits.expanded + limits.collapsed,
+  );
+  const omitted = ordered.length - expanded.length - collapsed.length;
+  const omittedLabel =
+    expanded.length + collapsed.length > 0
+      ? pluralize(omitted, "more outside-diff finding")
+      : pluralize(omitted, "outside-diff finding");
+  return [
+    header,
+    expanded
+      .map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`)
+      .join("\n\n"),
+    collapsed.length
+      ? details(
+          `<strong>${pluralize(collapsed.length, expanded.length > 0 ? "more outside-diff finding" : "outside-diff finding")}</strong>`,
+          collapsed.map((f) => findingRow(f, input)).join("\n"),
+        )
+      : "",
+    omitted > 0
+      ? `${omittedLabel} ${input.jobSummaryUrl ? `in the ${link("job summary", input.jobSummaryUrl)}` : "omitted to fit the comment limit"}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+function unpostedFindings(
+  input: ReviewRenderInput,
+  maxRows = MAX_UNPOSTED_ROWS,
+): string {
+  const unposted = prioritizeOutsideDiff(unpostedOf(input));
   if (!unposted.length) return "";
   const rows = unposted
     .slice(0, maxRows)
@@ -584,6 +627,7 @@ function reviewSummaryBody(
   factoryFixEnabled: boolean,
   compactionNotice = "",
   maxUnpostedRows?: number,
+  outsideLimits: OutsideDiffLimits = outsideDiffLimits(input),
 ): string {
   const markers = [
     summaryMarker(),
@@ -690,7 +734,7 @@ function reviewSummaryBody(
         )
       : "",
     selected(input, "findings") && outside.length
-      ? `### Outside the diff (${outside.length})\n\nThese findings cannot be anchored to a changed line.\n\n${outside.map((f) => `${findingRow(f, input)}\n\n  ${prose(f.body)}`).join("\n\n")}`
+      ? outsideDiffSection(outside, input, outsideLimits)
       : "",
     selected(input, "changes") ||
     selected(input, "diagram") ||
@@ -815,6 +859,7 @@ export function renderStepSummary(
         input.includeAgentPrompts !== false,
         contextShortened(compact, value) ? NOTICE : "",
         uncapped ? Infinity : undefined,
+        uncapped ? { expanded: Infinity, collapsed: 0 } : undefined,
       )}`,
     "",
     uncapped ? MAX_STEP_SUMMARY_BYTES : undefined,

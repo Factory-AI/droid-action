@@ -1543,6 +1543,11 @@ describe("review lifecycle production boundaries", () => {
   it("lists findings that only the summary would have published when the summary cannot fit", async () => {
     const f = fixture();
     await f.prepare();
+    const original = render.renderReviewSummary;
+    spyOn(render, "renderReviewSummary").mockImplementation((input) => {
+      if (input.state !== "failed") throw new ReviewOutputBudgetError();
+      return original(input);
+    });
     // Only 50 of them fit in the list, so the post step reports the rest.
     const posting = f.post(
       Array.from({ length: 120 }, (_, i) => ({
