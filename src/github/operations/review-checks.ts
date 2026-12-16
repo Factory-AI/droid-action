@@ -145,6 +145,7 @@ export async function hasOtherReviewCheck(options: {
   securityOnly?: boolean;
   exceptId?: number;
   warn: (message: string) => void;
+  onError?: boolean;
 }): Promise<boolean> {
   try {
     const { data } = await options.octokit.rest.checks.listForRef({
@@ -160,7 +161,7 @@ export async function hasOtherReviewCheck(options: {
     options.warn(
       "Droid could not list this commit's checks, so the skipped review left them as they were.",
     );
-    return true;
+    return options.onError ?? true;
   }
 }
 

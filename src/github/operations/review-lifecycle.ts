@@ -108,10 +108,14 @@ export type ReviewLifecycleRun = {
   completed?: boolean;
   stepSummaryWritten?: boolean;
   superseded?: boolean;
+  supersededSameHead?: boolean;
+  currentSummaryState?: ReviewState;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
 };
+
+const SUPERSEDED_SKIP_REASON = "Superseded by a newer review or PR head.";
 
 export type ReviewSessionIdentity = Readonly<{
   runId: string;
@@ -230,6 +234,8 @@ export async function loadBoundReviewLifecycle(
     eligibleFixedIds: undefined,
     skipReason: undefined,
     superseded: false,
+    supersededSameHead: undefined,
+    currentSummaryState: undefined,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -552,14 +558,24 @@ async function ownsReviewSummary(
     comment_id: run.commentId,
   });
   const body = comment.data.body || "";
-  const owned =
-    pr.data.head.sha === run.head &&
+  const trustedSummary =
     trustedAuthor(comment.data.user, viewer) &&
     comment.data.issue_url.endsWith(`/issues/${run.prNumber}`) &&
-    hasSummaryMarker(body) &&
+    hasSummaryMarker(body);
+  const owned =
+    pr.data.head.sha === run.head &&
+    trustedSummary &&
     (hasSession(body, run, "active") ||
       (allowCompleted && hasSession(body, run, "completed")));
-  if (!owned) run.superseded = true;
+  if (!owned) {
+    run.superseded = true;
+    run.supersededSameHead = pr.data.head.sha === run.head;
+    if (trustedSummary)
+      run.currentSummaryState = decodeReviewState(body) ?? {
+        head: "",
+        findings: [],
+      };
+  }
   return owned;
 }
 export async function findReviewSummary(options: {
@@ -1186,6 +1202,17 @@ export function selectStepError(
  * caller can report findings that only the summary carries. A run that a
  * newer one took over returns true.
  */
+/** Complete a superseded run's check/step summary using the lifecycle's skipped policy. */
+export async function finishSupersededReviewLifecycle(options: {
+  octokit: Octokits;
+  run: ReviewLifecycleRun;
+}): Promise<boolean> {
+  options.run.superseded = true;
+  return finishReviewLifecycle({
+    octokit: options.octokit,
+    run: options.run,
+  });
+}
 export async function finishReviewLifecycle(options: {
   octokit: Octokits;
   run?: ReviewLifecycleRun;
@@ -1215,7 +1242,7 @@ export async function finishReviewLifecycle(options: {
     ...(run.superseded
       ? {
           state: "skipped",
-          skipReason: "Superseded by a newer review or PR head.",
+          skipReason: SUPERSEDED_SKIP_REASON,
         }
       : {}),
   };
@@ -1372,15 +1399,47 @@ export async function finishReviewLifecycle(options: {
     }, warn));
   if (summarized && !run.superseded && config.review_summary === "description")
     listed = await publishDescriptionSummary(options.octokit, run, input);
+  const policy = {
+    failOnSeverity: config.fail_on_severity,
+    securityBlockOnCritical: config.security_block_on_critical,
+    securityBlockOnHigh: config.security_block_on_high,
+  };
+  let otherReviewCheck: boolean | undefined;
+  const checkOtherReview = async (onError: boolean): Promise<boolean> => {
+    if (otherReviewCheck !== undefined) return otherReviewCheck;
+    if (!run.checkId) return false;
+    otherReviewCheck = await hasOtherReviewCheck({
+      octokit: checkClient(options.octokit),
+      owner: run.owner,
+      repo: run.repo,
+      head: run.head,
+      securityOnly: run.securityOnly,
+      exceptId: run.checkId,
+      warn,
+      onError,
+    });
+    return otherReviewCheck;
+  };
   if (run.superseded && input.state !== "skipped") {
-    run.state = run.previousState || { head: "", findings: [] };
-    input = {
-      ...input,
-      state: "skipped",
-      skipReason: "Superseded by a newer review or PR head.",
-      reviewState: run.state,
-    };
-    stepInput = input;
+    // A same-head run that skips review can claim the sticky summary without
+    // creating a replacement check. Preserve validated blocking findings when
+    // this check is still the sole review check on the head.
+    const preserveBlockingOnSoleCheck =
+      Boolean(run.checkId) &&
+      Boolean(run.supersededSameHead) &&
+      reviewCheckConclusion(prior.findings || [], policy) === "failure" &&
+      !(await checkOtherReview(false));
+    if (!preserveBlockingOnSoleCheck) {
+      run.state = run.currentSummaryState ||
+        run.previousState || { head: "", findings: [] };
+      input = {
+        ...input,
+        state: "skipped",
+        skipReason: SUPERSEDED_SKIP_REASON,
+        reviewState: run.state,
+      };
+      stepInput = input;
+    }
   }
   if (!stepSummaryAttempted) await writeStepSummary();
   const last = run.steps.at(-1);
@@ -1395,11 +1454,6 @@ export async function finishReviewLifecycle(options: {
           .reduce((sum, step) => sum + (step.durationSeconds || 0), 0),
     );
   }
-  const policy = {
-    failOnSeverity: config.fail_on_severity,
-    securityBlockOnCritical: config.security_block_on_critical,
-    securityBlockOnHigh: config.security_block_on_high,
-  };
   // A validated blocking finding still blocks when the review or its summary
   // failed afterwards.
   let conclusion =
@@ -1416,15 +1470,7 @@ export async function finishReviewLifecycle(options: {
     conclusion =
       run.checkId &&
       reviewCheckConclusion(stateFindings(run.state), policy) === "failure" &&
-      (await hasOtherReviewCheck({
-        octokit: checkClient(options.octokit),
-        owner: run.owner,
-        repo: run.repo,
-        head: run.head,
-        securityOnly: run.securityOnly,
-        exceptId: run.checkId,
-        warn,
-      }))
+      (await checkOtherReview(true))
         ? "failure"
         : "neutral";
   let output: ReturnType<typeof renderCheckRun>;

@@ -977,6 +977,10 @@ describe("review lifecycle production boundaries", () => {
       process.env.FAIL_ON_SEVERITY = "P1";
       await f.prepare();
       const newerHead = changedHead ? OLD : HEAD;
+      if (!changedHead)
+        spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+          data: { check_runs: [{ id: 50 }, { id: 51 }] },
+        } as any);
       const newer = `${SUMMARY_MARKER}\n${encodeReviewState({ head: newerHead, findings: [] })}\n<!-- droid-review-active:v1 head=${newerHead} run=456 -->`;
       let release!: () => void;
       let entered!: () => void;
@@ -1019,6 +1023,96 @@ describe("review lifecycle production boundaries", () => {
       );
     },
   );
+  it("preserves a validated blocking check when a same-head skipped successor takes summary ownership without a replacement check", async () => {
+    const f = fixture([]);
+    const stepSummary = join(directory, "late-same-head-sole-check.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    process.env.FAIL_ON_SEVERITY = "P1";
+    await f.prepare();
+    const skippedSuccessor = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-completed:v1 head=${HEAD} run=456 -->`;
+    let release!: () => void;
+    let entered!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    spyOn(f.octokit.rest.pulls, "createReview").mockImplementation(
+      (async () => {
+        entered();
+        await blocked;
+        return { data: { id: 70 } };
+      }) as any,
+    );
+    f.calls.length = 0;
+    const posting = f.post([
+      { status: "approved", comment: finding({ severity: "P1" }) },
+    ]);
+    await waiting;
+    // Same-head excluded event (e.g. PR edited) claims summary without creating a check.
+    f.setSummary(skippedSuccessor, HEAD);
+    release();
+    await posting;
+    expect(f.body()).toBe(skippedSuccessor);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(finalCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "failure",
+    });
+  });
+  it("uses the authenticated current clean summary state on late same-head takeover when prior state had a blocking finding", async () => {
+    const stepSummary = join(directory, "late-takeover-cleared-blocking.md");
+    process.env.GITHUB_STEP_SUMMARY = stepSummary;
+    process.env.FAIL_ON_SEVERITY = "P1";
+    const priorBlocking = finding({ id: "f-old-p1", severity: "P1" });
+    const f = fixture([]);
+    // Seed the sticky summary with an open blocking P1 from an earlier round.
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: OLD,
+        findings: [
+          {
+            id: priorBlocking.id,
+            sev: "P1",
+            state: "open",
+            finding: priorBlocking,
+          },
+        ],
+      })}`,
+    );
+    await f.prepare();
+    // Competing same-head run completes a clean review and has its own check run.
+    const winnerClean = `${SUMMARY_MARKER}\n${encodeReviewState({ head: HEAD, findings: [] })}\n<!-- droid-review-completed:v1 head=${HEAD} run=456 -->`;
+    spyOn(f.octokit.rest.checks, "listForRef").mockResolvedValue({
+      data: { check_runs: [{ id: 50 }, { id: 51 }] },
+    } as any);
+    const originalGetComment = f.octokit.rest.issues.getComment;
+    let getCommentCalls = 0;
+    spyOn(f.octokit.rest.issues, "getComment").mockImplementation((async (
+      args: any,
+    ) => {
+      getCommentCalls += 1;
+      if (getCommentCalls === 2) f.setSummary(winnerClean, HEAD);
+      return originalGetComment(args);
+    }) as any);
+    f.calls.length = 0;
+    await f.post([]);
+    expect(outputs.conclusion).toBe("neutral");
+    expect(outputs.review_posted).toBe("superseded");
+    expect(f.body()).toBe(winnerClean);
+    expect(f.calls.some((call) => call.method === "updateComment")).toBe(false);
+    const finalCheck = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(finalCheck?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+  });
   it("completes the check neutrally on late supersession during a clean review", async () => {
     const stepSummary = join(directory, "late-superseded-clean.md");
     process.env.GITHUB_STEP_SUMMARY = stepSummary;

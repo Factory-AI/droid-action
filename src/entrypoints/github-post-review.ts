@@ -70,6 +70,7 @@ import {
   authoritativeReviewTarget,
   fetchImmutableReviewDiff,
   finishReviewLifecycle,
+  finishSupersededReviewLifecycle,
   lifecycleWarning,
   listDroidThreads,
   loadBoundReviewLifecycle,
@@ -453,13 +454,9 @@ async function postReview(
     ? await loadBoundReviewLifecycle(octokit, options.reviewSession)
     : null;
   if (lifecycle?.superseded) {
-    await finishReviewLifecycle({
+    await finishSupersededReviewLifecycle({
       octokit: octokit!,
       run: lifecycle,
-      input: {
-        state: "skipped",
-        skipReason: "Superseded by a newer PR head or review.",
-      },
     });
     const message =
       parsed.approvedCount > 0

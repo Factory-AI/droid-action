@@ -19,6 +19,7 @@ import { readReviewPostOutcome } from "../core/review/tracking/results";
 import { parsePrValidationRunType } from "../run-type";
 import {
   finishReviewLifecycle,
+  finishSupersededReviewLifecycle,
   loadBoundReviewLifecycle,
   selectStepError,
 } from "../github/operations/review-lifecycle";
@@ -60,17 +61,8 @@ export async function run() {
     if (lifecycle) {
       if (!lifecycle.completed) {
         if (process.env.REVIEW_POSTED === "superseded") {
-          if (lifecycle.checkId) {
-            lifecycle.superseded = true;
-            await finishReviewLifecycle({
-              octokit,
-              run: lifecycle,
-              input: {
-                state: "skipped",
-                skipReason: "Superseded by a newer PR head or review.",
-              },
-            });
-          }
+          if (lifecycle.checkId)
+            await finishSupersededReviewLifecycle({ octokit, run: lifecycle });
         } else {
           const failed =
             process.env.DROID_SUCCESS === "false" ||

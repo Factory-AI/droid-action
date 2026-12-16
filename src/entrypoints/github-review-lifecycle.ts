@@ -3,6 +3,7 @@ import { createOctokit, type Octokits } from "../github/api/client";
 import {
   advanceReviewLifecycle,
   finishReviewLifecycle,
+  finishSupersededReviewLifecycle,
   loadBoundReviewLifecycle,
   selectStepError,
   type ReviewSessionIdentity,
@@ -33,15 +34,7 @@ export async function run(
   const phase = process.env.REVIEW_PHASE || "finalize";
   if (supersededPost) {
     if (phase !== "finalize" || !lifecycle.checkId) return;
-    lifecycle.superseded = true;
-    await finishReviewLifecycle({
-      octokit,
-      run: lifecycle,
-      input: {
-        state: "skipped",
-        skipReason: "Superseded by a newer PR head or review.",
-      },
-    });
+    await finishSupersededReviewLifecycle({ octokit, run: lifecycle });
     return;
   }
   if (phase === "finalize") {
