@@ -258,8 +258,6 @@ describe("github-post-review entrypoint", () => {
     "REVIEW_VALIDATED_PATH",
     "REVIEW_DIFF_PATH",
     "REVIEW_POST_RESULTS_PATH",
-    "REVIEW_SINGLE_PASS",
-    "REVIEW_HEAD_SHA",
     "GITHUB_TOKEN",
   ] as const;
   let savedEnv: Record<string, string | undefined>;
@@ -282,80 +280,6 @@ describe("github-post-review entrypoint", () => {
       else process.env[key] = savedEnv[key];
     }
     await fs.rm(tmpDir, { recursive: true, force: true });
-  });
-
-  it("requires a matching head and complete results even on a clean single-pass review", async () => {
-    const head = "a".repeat(40);
-    process.env.REVIEW_SINGLE_PASS = "true";
-    process.env.REVIEW_HEAD_SHA = head;
-    const context = createMockContext({ isPR: true, entityNumber: 42 });
-    const output = path.join(tmpDir, "droid-prompts/review_validated.json");
-    const clean = {
-      version: 1,
-      meta: { headSha: head },
-      results: [],
-      reviewSummary: { body: "No findings." },
-    };
-    await expect(run({ context })).rejects.toThrow("could not read");
-    for (const invalid of [
-      "{",
-      { ...clean, meta: {} },
-      { ...clean, meta: { headSha: "b".repeat(40) } },
-      { ...clean, reviewSummary: null },
-      { ...clean, findingResolutions: [{ id: "old", status: "fixed" }] },
-      { ...clean, results: [{ status: "approved" }] },
-      { ...clean, results: [{ status: "unexpected" }] },
-      { ...clean, results: [{ status: "approved", comment: comment() }] },
-    ]) {
-      await fs.writeFile(
-        output,
-        typeof invalid === "string" ? invalid : JSON.stringify(invalid),
-      );
-      await expect(run({ context })).rejects.toThrow(
-        "Invalid validated review",
-      );
-    }
-    await fs.writeFile(output, JSON.stringify(clean));
-    expect(await run({ context })).toMatchObject({
-      posted: 0,
-      approved: 0,
-      skipped: 0,
-    });
-  });
-
-  it("counts even a misclassified P3 as below threshold without posting or promoting it", async () => {
-    const head = "a".repeat(40);
-    process.env.REVIEW_SINGLE_PASS = "true";
-    process.env.REVIEW_HEAD_SHA = head;
-    await fs.writeFile(
-      path.join(tmpDir, "droid-prompts/review_validated.json"),
-      JSON.stringify({
-        version: 1,
-        meta: { headSha: head },
-        reviewSummary: { body: "Below threshold." },
-        results: [
-          {
-            status: "approved",
-            comment: {
-              ...comment(),
-              title: "Minor drift",
-              id: "f-minor",
-              severity: "P3",
-              verification: "Read both versions.",
-            },
-          },
-        ],
-      }),
-    );
-    const result = await run({
-      context: createMockContext({ isPR: true, entityNumber: 42 }),
-    });
-    expect(result).toMatchObject({
-      posted: 0,
-      approved: 0,
-      rejected: 1,
-      skipped: 0,
-    });
   });
 
   it("reads validated output and diff, posts once, and writes result counts", async () => {

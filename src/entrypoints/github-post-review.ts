@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 
 /**
- * Both review modes produce `review_validated.json` without GitHub mutation
- * tools. This step validates the model-written file, checks every anchor against
+ * Deterministic GitHub posting step for the two-pass review pipeline.
+ *
+ * Pass 2 writes `review_validated.json` and has no GitHub mutation tools.
+ * This step validates the model-written file, checks every anchor against
  * the precomputed PR diff, and creates one batched GitHub review.
  */
 
@@ -428,12 +430,7 @@ async function postReview(
     );
   }
 
-  const parsed = parseValidatedReview(
-    validatedRaw,
-    process.env.REVIEW_SINGLE_PASS === "true"
-      ? { headSha: process.env.REVIEW_HEAD_SHA ?? "" }
-      : undefined,
-  );
+  const parsed = parseValidatedReview(validatedRaw);
   if (parsed.conflictingCommitIds)
     throw new Error("Validated review declares conflicting commit identities.");
   let posted: GitHubPostReviewResult = {
