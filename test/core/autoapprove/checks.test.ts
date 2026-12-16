@@ -343,7 +343,12 @@ describe("rerunCitedChecks", () => {
       await writeFile(join(scratch, "probe.sh"), "#!/bin/sh\nexit 0\n");
       const edgeCheckout = await createOriginAndCheckout(edgeRepoDir);
       await writeFile(join(edgeCheckout, "app.ts"), "export const x = 1;\n");
+      await writeFile(join(edgeCheckout, "visible.sh"), "#!/bin/sh\nexit 0\n");
       await symlink(join(scratch, "probe.sh"), join(edgeCheckout, "probe.sh"));
+      await symlink(
+        join(scratch, "probe.sh"),
+        join(edgeCheckout, ".visible.sh"),
+      );
       await symlink("/usr/bin/test", join(edgeCheckout, "test"));
       await mkdir(join(edgeCheckout, "nested"), { recursive: true });
       await symlink("..", join(edgeCheckout, "nested", "link"));
@@ -410,6 +415,67 @@ describe("rerunCitedChecks", () => {
           index: 4,
           outcome: "ran",
           exitCode: 1,
+          durationMs: expect.any(Number),
+        },
+        {
+          index: 5,
+          outcome: "ran",
+          exitCode: 0,
+          durationMs: expect.any(Number),
+        },
+      ]);
+
+      const redirAndDotRuns = await rerunCitedChecks({
+        repoDir: edgeCheckout,
+        headSha: edgeHead,
+        evidence: incrementalEvidence(["app.ts", "visible.sh"]),
+        checks: [
+          // Leading input and output redirections to outside symlinks are rejected.
+          {
+            command: "cd evidence/head && < probe.sh true",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          {
+            command: "cd evidence/head && > probe.sh true",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Explicit leading-dot glob and dotglob option still reject hidden outside symlink.
+          {
+            command: "cd evidence/head && bash .*visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          {
+            command: "cd evidence/head && shopt -s dotglob && bash *visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+          // Leading in-workspace redirection preserves command-position builtin handling.
+          {
+            command: "cd evidence/head && < app.ts test -f app.ts && exit 2",
+            exitCode: 0,
+            covers: ["app.ts"],
+          },
+          // Default glob ignores hidden outside symlink beside regular visible file.
+          {
+            command: "cd evidence/head && bash *visible.sh",
+            exitCode: 0,
+            covers: ["visible.sh"],
+          },
+        ],
+        env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      });
+      expect(redirAndDotRuns).toEqual([
+        { index: 0, outcome: "rejected", reason: "outside_path" },
+        { index: 1, outcome: "rejected", reason: "outside_path" },
+        { index: 2, outcome: "rejected", reason: "outside_path" },
+        { index: 3, outcome: "rejected", reason: "outside_path" },
+        {
+          index: 4,
+          outcome: "ran",
+          exitCode: 2,
           durationMs: expect.any(Number),
         },
         {

@@ -45,6 +45,17 @@ type RerunCitedChecksOptions = {
 const EXPANDED_PATH = /\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\//u;
 
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+const REDIR_OPS = new Set([
+  "<",
+  ">",
+  ">>",
+  "<>",
+  ">|",
+  "&>",
+  "&>>",
+  "<&",
+  ">&",
+]);
 
 function splitUnquotedLines(command: string): string[] {
   const lines: string[] = [];
@@ -159,12 +170,7 @@ export function rejectCheckCommand(
     cwd: string,
     commandPosition = false,
   ): string | undefined => {
-    if (
-      commandPosition &&
-      !word.includes("/") &&
-      !word.startsWith("~") &&
-      !ENV_ASSIGNMENT.test(word)
-    ) {
+    if (commandPosition && !word.includes("/") && !word.startsWith("~")) {
       return undefined;
     }
     for (const raw of word.split(/[\s"'`=()<>]+/u)) {
@@ -229,6 +235,11 @@ export function rejectCheckCommand(
     }
     if (!existsSync(scanDir)) return undefined;
 
+    if (/\b(?:nocaseglob|extglob)\b/u.test(command)) {
+      return "unsupported_syntax";
+    }
+    const matchDotfiles = /\b(?:dotglob|GLOBIGNORE)\b/u.test(command);
+
     // Validate each glob prefix level so directory symlinks matched by an
     // intermediate wildcard (e.g. `evidence/head/*/probe.sh`) are caught
     // without following symlinks into cycles.
@@ -238,7 +249,7 @@ export function rejectCheckCommand(
         const glob = new Bun.Glob(levelPattern);
         for (const match of glob.scanSync({
           cwd: scanDir,
-          dot: true,
+          dot: matchDotfiles,
           onlyFiles: false,
           followSymlinks: false,
         })) {
@@ -351,15 +362,46 @@ export function rejectCheckCommand(
       }
 
       let expectCommand = true;
-      for (const token of segment) {
+      let redirOp: string | undefined;
+      for (let i = 0; i < segment.length; i += 1) {
+        const token = segment[i]!;
         if (typeof token !== "string") {
           if (token.op === "glob" && typeof token.pattern === "string") {
             const rejected = checkGlobPattern(token.pattern, physicalCwd);
             if (rejected) return rejected;
-            expectCommand = false;
+            if (redirOp) {
+              redirOp = undefined;
+            } else {
+              expectCommand = false;
+            }
+          } else if (REDIR_OPS.has(token.op)) {
+            redirOp = token.op;
           } else if (token.op === "|" || token.op === "(" || token.op === "&") {
+            redirOp = undefined;
             expectCommand = true;
+          } else {
+            redirOp = undefined;
           }
+          continue;
+        }
+        if (redirOp) {
+          const isFdDup =
+            (redirOp === ">&" || redirOp === "<&") &&
+            /^(?:\d+|-)$/u.test(token);
+          redirOp = undefined;
+          if (!isFdDup) {
+            const rejected = checkWord(token, physicalCwd, false);
+            if (rejected) return rejected;
+          }
+          continue;
+        }
+        const nextToken = segment[i + 1];
+        if (
+          /^\d+$/u.test(token) &&
+          typeof nextToken === "object" &&
+          nextToken !== null &&
+          REDIR_OPS.has(nextToken.op)
+        ) {
           continue;
         }
         const isEnvAssignment = expectCommand && ENV_ASSIGNMENT.test(token);
