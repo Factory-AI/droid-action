@@ -1,10 +1,14 @@
 /**
- * Both GitHub review modes use the same final JSON contract. Only the
- * deterministic publisher posts the resulting review.
+ * GitHub Pass-2 (validator) prompt — thin adapter.
+ *
+ * Delegates to the platform-agnostic builder in
+ * `src/core/review/prompts/validator.ts`, mapping the GitHub
+ * `PreparedContext` shape onto the shared `ReviewPromptContext` and
+ * supplying `GITHUB_TERMINOLOGY`. GitHub uses file-only posting: the
+ * validator writes JSON, then a deterministic CI step posts it.
  */
 
-import { generateFinalReviewPrompt } from "../../core/review/prompts/validator";
-import type { ReviewPromptContext } from "../../core/review/prompts/types";
+import { generateValidatorPrompt } from "../../core/review/prompts/validator";
 import { githubReviewPromptSettingsFromEnvironment } from "../review-settings";
 import { forkPrSourceNote } from "../fork-notice";
 import { GITHUB_TERMINOLOGY } from "../terminology";
@@ -13,23 +17,13 @@ import type { PreparedContext } from "../types";
 export function generateReviewValidatorPrompt(
   context: PreparedContext,
 ): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "validator");
-}
-
-export function generateSinglePassReviewPrompt(
-  context: PreparedContext,
-): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "single");
-}
-
-function finalReviewContext(context: PreparedContext): ReviewPromptContext {
   const prNumber = context.eventData.isPR
     ? context.eventData.prNumber
     : context.githubContext && "entityNumber" in context.githubContext
       ? String(context.githubContext.entityNumber)
       : "unknown";
 
-  return {
+  return generateValidatorPrompt({
     terminology: GITHUB_TERMINOLOGY,
     postingMode: "file",
     entityNumber: prNumber,
@@ -60,5 +54,5 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
       context.eventData.baseBranch ?? "base",
     ),
     repoGuidelines: context.reviewGuidelines,
-  };
+  });
 }

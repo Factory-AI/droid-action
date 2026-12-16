@@ -47,15 +47,13 @@ export async function run(
     return;
   }
   const name = {
-    reviewing: "Reviewing",
-    posting: "Posting review",
     gathered: "Generating candidates",
     candidates: "Generating candidates",
     validated: "Validating candidates",
     posted: "Posting review",
   }[phase];
   if (!name) throw new Error(`Unknown review lifecycle phase: ${phase}`);
-  let completedName = phase === "posting" ? "Reviewed" : undefined;
+  let completedName: string | undefined;
   try {
     if (phase === "validated") {
       const candidateFile =
