@@ -1391,7 +1391,7 @@ export async function finishReviewLifecycle(options: {
       options.octokit,
       run,
       input,
-      recordOutsideCap,
+      renderSummaryTracked,
     );
   const last = run.steps.at(-1);
   if (last?.status === "running") {
@@ -1452,7 +1452,7 @@ export async function finishReviewLifecycle(options: {
       text: "",
     };
   }
-  let checkOutsideCap: number | undefined;
+  let checkOutsideLimits: OutsideDiffLimits | undefined;
   if (
     config.review_summary === "off" &&
     input.findings?.some((finding) => finding.outside_diff)
@@ -1463,7 +1463,7 @@ export async function finishReviewLifecycle(options: {
         (candidate) =>
           `${renderReviewSummary(candidate, {
             onOutsideDiffLimits: (limits) => {
-              checkOutsideCap = limits.expanded + limits.collapsed;
+              checkOutsideLimits = limits;
             },
           })}\n\n${renderCheckRun({ ...candidate, phase: "completed" }).text}`,
       );
@@ -1486,8 +1486,7 @@ export async function finishReviewLifecycle(options: {
   });
   if (config.review_summary === "off") {
     listed &&= checkWritten;
-    if (listed && checkOutsideCap !== undefined)
-      publishedOutsideCap = checkOutsideCap;
+    if (listed && checkOutsideLimits) recordOutsideCap(checkOutsideLimits);
   }
   if (config.review_reactions && run.reaction && !run.superseded) {
     const { id, targetId, kind } = run.reaction;
@@ -1606,13 +1605,13 @@ async function publishDescriptionSummary(
   octokit: Octokits,
   run: ReviewLifecycleRun,
   input: ReviewRenderInput,
-  onOutsideDiffLimits?: (limits: OutsideDiffLimits) => void,
+  renderSummary: (value: ReviewRenderInput) => string = renderReviewSummary,
 ): Promise<boolean> {
   return !!(await optionalGitHubOperation(async () => {
     if (!(await ownsReviewSummary(octokit, run, true))) return;
     const body = replaceReviewDescription(
       run.pullRequest!.body,
-      renderReviewSummary(input, { onOutsideDiffLimits }),
+      renderSummary(input),
     );
     return octokit.rest.pulls.update({
       owner: run.owner,
