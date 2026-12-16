@@ -110,8 +110,6 @@ export type ReviewLifecycleRun = {
   superseded?: boolean;
   /** The pull request's head moved past this run's head. */
   headMoved?: boolean;
-  /** The summary carries this run's own completed session. */
-  completedSession?: boolean;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
@@ -234,7 +232,6 @@ export async function loadBoundReviewLifecycle(
     skipReason: undefined,
     superseded: false,
     headMoved: false,
-    completedSession: false,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -290,11 +287,7 @@ export async function loadBoundReviewLifecycle(
         reviewConfigFromEnvironment().review_summary !== "off" &&
         !hasSession(comment.data.body || "", run, "active")
       ) {
-        run.completed = run.completedSession = hasSession(
-          comment.data.body || "",
-          run,
-          "completed",
-        );
+        run.completed = hasSession(comment.data.body || "", run, "completed");
         run.superseded = !run.completed;
       }
     }
@@ -891,12 +884,12 @@ async function createEyes(
  * A supplied tracking comment is reused only when this run's bot wrote it on
  * this pull request and it is not another check's summary.
  */
-async function ownedTrackingCommentId(
+async function ownedTrackingComment(
   octokit: Octokits,
   target: { owner: string; repo: string; prNumber: number },
   commentId?: number,
-): Promise<number> {
-  if (!commentId) return 0;
+): Promise<{ id: number; body: string } | undefined> {
+  if (!commentId) return undefined;
   try {
     const [comment, viewer] = await Promise.all([
       retryWithBackoff(
@@ -918,10 +911,10 @@ async function ownedTrackingCommentId(
     return isOwnBotAuthor(comment.data.user, viewer) &&
       comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
       (!summaryMarkerIn(body) || hasSummaryMarker(body))
-      ? commentId
-      : 0;
+      ? { id: commentId, body }
+      : undefined;
   } catch {
-    return 0;
+    return undefined;
   }
 }
 export async function prepareReviewLifecycle(options: {
@@ -959,14 +952,19 @@ export async function prepareReviewLifecycle(options: {
   } catch {
     lookupFailed = true;
   }
-  const trackingCommentId = existing
-    ? 0
-    : await ownedTrackingCommentId(
+  const tracked = existing
+    ? undefined
+    : await ownedTrackingComment(
         options.octokit,
         { owner, repo, prNumber: options.context.entityNumber },
         options.trackingCommentId,
       );
-  const state = decodeReviewState(existing?.body || "") ?? {
+  // When discovery failed, a supplied comment that is this check's summary
+  // still holds the findings and history the update must keep.
+  const prior =
+    existing ??
+    (tracked && hasSummaryMarker(tracked.body) ? tracked : undefined);
+  const state = decodeReviewState(prior?.body || "") ?? {
     head: "",
     findings: [],
   };
@@ -988,14 +986,14 @@ export async function prepareReviewLifecycle(options: {
     owner,
     repo,
     prNumber: options.context.entityNumber,
-    commentId: existing?.id || trackingCommentId,
+    commentId: existing?.id || tracked?.id || 0,
     head: options.headSha,
     runId: options.context.runId,
     runAttempt,
     base: options.baseSha || process.env.REVIEW_BASE_SHA,
     state,
-    previousBody: existing?.body
-      ? stripReviewSessionMarkers(existing.body)
+    previousBody: prior?.body
+      ? stripReviewSessionMarkers(prior.body)
       : undefined,
     automatic,
     securityOnly: !!options.securityOnly,

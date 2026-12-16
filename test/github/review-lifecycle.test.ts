@@ -1029,14 +1029,15 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
-  it("ends a replay of its own completed review as a skip", async () => {
+  it("still fails a replay of its own completed review on the same head", async () => {
     const f = fixture([]);
     await f.prepare();
     await f.post([]);
     expect(outputs.conclusion).toBe("success");
+    delete outputs.conclusion;
     const reviews = f.calls.filter((call) => call.method === "createReview");
-    await f.post([]);
-    expect(outputs.conclusion).toBe("skipped");
+    await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
     expect(f.calls.filter((call) => call.method === "createReview")).toEqual(
       reviews,
     );
@@ -1100,6 +1101,19 @@ describe("review lifecycle production boundaries", () => {
         method: "updateComment",
         input: { comment_id: 40 },
       });
+    });
+    it("keeps the findings of its own summary when discovery failed", async () => {
+      const f = fixture();
+      spyOn(f.octokit.rest.issues, "listComments").mockRejectedValue(
+        Object.assign(new Error("Forbidden"), { status: 403 }),
+      );
+      await prepareWithTracking(f);
+      const write = firstWrite(f);
+      expect(write).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+      expect(decodeReviewState(write!.input.body)?.findings).toHaveLength(1);
     });
     it("reuses a tracking comment its own bot wrote", async () => {
       const f = fixture([]);
