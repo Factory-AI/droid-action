@@ -1,6 +1,7 @@
 import { describe, expect, it, mock, spyOn } from "bun:test";
 import {
   automaticReviewSkipReason,
+  parseReviewConfigFile,
   parseReviewConfigYaml,
   resolveReviewUxConfig,
   reviewConfigEnvironment,
@@ -183,6 +184,34 @@ describe("trusted base review configuration", () => {
     );
     for (const rules of ["not-a-list", "{unknown_setting: true}", ""])
       expect(parseReviewConfigYaml(`rules: ${rules}`)).toEqual({});
+  });
+
+  it("ignores heavy YAML alias reuse inside rules while still bounding aliases in review settings", () => {
+    const repeatedRules = Array.from(
+      { length: 25 },
+      () => "  - include_paths: *shared",
+    );
+    const parsed = parseReviewConfigFile(
+      [
+        "depth: shallow",
+        "rules:",
+        "  - include_paths: &shared ['docs/**']",
+        ...repeatedRules,
+      ].join("\n"),
+    );
+    expect(parsed).toEqual({
+      config: { review_depth: "shallow" },
+      hasRules: true,
+    });
+
+    const tooManyAliases = [
+      "review_ignore_paths:",
+      "  - &p 'docs/**'",
+      ...Array.from({ length: 25 }, () => "  - *p"),
+    ].join("\n");
+    expect(() => parseReviewConfigFile(tooManyAliases)).toThrow(
+      "configuration is not valid YAML",
+    );
   });
 
   it.each([

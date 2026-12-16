@@ -36,6 +36,7 @@ type RerunCitedChecksOptions = {
   checks: NonNullable<AutoapproveVerdict["checks"]>;
   env?: NodeJS.ProcessEnv;
   checkTimeoutMs?: number;
+  totalTimeoutMs?: number;
 };
 
 // A variable expanded into a path, such as `$HOME/x` or `${TMPDIR}/x`: the
@@ -65,14 +66,28 @@ export function rejectCheckCommand(
       : posix.normalize(workspaceDir).replace(/\/+$/u, "");
   if (EXPANDED_PATH.test(command)) return "expanded_path";
   for (const raw of command.split(/[\s"'`=;&|()<>]+/u)) {
+    if (!raw) continue;
     if (raw.startsWith("~")) return "home_path";
-    // `/tmp/ws/../x` is `/tmp/x`.
-    const token = raw.startsWith("/") ? posix.normalize(raw) : raw;
-    const under = (root: string) =>
-      token === root || token.startsWith(`${root}/`);
-    if (workspace && under(workspace)) continue;
-    if (roots.some(under)) {
-      return "outside_path";
+    if (raw.startsWith("/")) {
+      // `/tmp/ws/../x` is `/tmp/x`.
+      const token = posix.normalize(raw);
+      const under = (root: string) =>
+        token === root || token.startsWith(`${root}/`);
+      if (workspace && under(workspace)) continue;
+      if (roots.some(under)) {
+        return "outside_path";
+      }
+      continue;
+    }
+    // Relative parent traversal such as `../probe.js` or `a/../../probe.js`
+    // escapes the clean workspace into sibling directories (often tmpdir).
+    const normalized = posix.normalize(raw);
+    if (normalized === ".." || normalized.startsWith("../")) {
+      if (!workspace) return "outside_path";
+      const resolved = posix.resolve(workspace, raw);
+      const under = (root: string) =>
+        resolved === root || resolved.startsWith(`${root}/`);
+      if (!under(workspace)) return "outside_path";
     }
   }
   return undefined;
@@ -188,7 +203,8 @@ export async function rerunCitedChecks(
 ): Promise<AutoapproveCheckRun[]> {
   const env = options.env ?? process.env;
   const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
-  const deadline = Date.now() + ALL_CHECKS_TIMEOUT_MS;
+  const deadline =
+    Date.now() + (options.totalTimeoutMs ?? ALL_CHECKS_TIMEOUT_MS);
   const changed = new Set(
     options.evidence.incremental?.focus.paths.map(({ path }) => path) ?? [],
   );
@@ -262,8 +278,7 @@ export async function rerunCitedChecks(
         runs.push({ index, outcome: "rejected", reason: rejected });
         continue;
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
+      if (deadline - Date.now() <= 0) {
         runs.push({ index, outcome: "skipped", reason: "time_budget" });
         continue;
       }
@@ -274,6 +289,11 @@ export async function rerunCitedChecks(
         await git(["reset", "--quiet", "--hard", options.headSha], headTree);
         await git(["clean", "--quiet", "--force", "-d"], headTree);
         await stageEvidence();
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        runs.push({ index, outcome: "skipped", reason: "time_budget" });
+        continue;
       }
       dirty = true;
       const startedAt = Date.now();

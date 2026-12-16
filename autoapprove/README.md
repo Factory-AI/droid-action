@@ -119,15 +119,23 @@ git configuration. The action does not use it, and removes it before the
 judge runs when it finds it there (see
 [What the judge can reach](#what-the-judge-can-reach)).
 
-When the action runs after a review step in the same job, pass that step's
-conclusion so Factory can tell whether the pull request is ready to assess:
+When the action runs after a review step in the same job, pass the review's
+skip-aware outcome so internal skips (such as drafts or events outside
+`review_auto_triggers`) are reported as `skipped` while failures and
+cancellations are still passed through:
 
 ```yaml
+- id: review
+  uses: Factory-AI/droid-action@main
+  with:
+    factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+    automatic_review: true
+
 - uses: Factory-AI/droid-action/autoapprove@main
   if: ${{ !cancelled() }}
   with:
     factory_api_key: ${{ secrets.FACTORY_API_KEY }}
-    review_outcome: ${{ steps.review.outcome }}
+    review_outcome: ${{ steps.review.outcome == 'success' && steps.review.outputs.review_outcome || steps.review.outcome }}
 ```
 
 `review_base_sha` and `review_has_rules` are deprecated. Factory no longer

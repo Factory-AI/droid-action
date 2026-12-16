@@ -350,6 +350,9 @@ outputs:
   review_has_rules:
     description: "Whether .factory/review.yaml at review_base_sha has a `rules` key: true or false, and empty when the file was not read. The autoapprove sub-action no longer needs it."
     value: ${{ steps.prepare.outputs.review_has_rules }}
+  review_outcome:
+    description: "Skip-aware conclusion of the review run for a follow-up autoapprove step: success, failure, cancelled, or skipped when the review step did not review the pull request (for example a draft or an event outside review_auto_triggers)."
+    value: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}
 
   autoapprove_action:
     description: "What Factory asked autoapprove to do: skip, hold or judge. Empty when no autoapprove assessment ran."

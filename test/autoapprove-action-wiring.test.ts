@@ -732,6 +732,31 @@ describe("what the review read, passed between two steps", () => {
       expect(begin?.env?.[variable]).toBe(`\${{ inputs.${name} }}`);
     },
   );
+
+  it("exposes a skip-aware review_outcome output matching the bundled AUTOAPPROVE_REVIEW_OUTCOME expression", () => {
+    const bundled =
+      rootSteps[rootAutoapproveStart]?.env?.AUTOAPPROVE_REVIEW_OUTCOME;
+    if (!bundled) throw new Error("missing AUTOAPPROVE_REVIEW_OUTCOME");
+    expect(root.outputs?.review_outcome?.value).toBe(bundled);
+  });
+
+  it.each(["autoapprove/action.yml", "risk/action.yml"])(
+    "%s quotes GITHUB_ACTION_PATH and never uses unquoted github.action_path in shell commands",
+    (file) => {
+      const steps = load(file);
+      for (const step of steps) {
+        if (!step.run) continue;
+        expect(step.run).not.toContain("github.action_path");
+        for (const match of step.run.matchAll(/GITHUB_ACTION_PATH/g)) {
+          const prefix = step.run.slice(
+            Math.max(0, match.index - 2),
+            match.index,
+          );
+          expect(prefix).toContain('"$');
+        }
+      }
+    },
+  );
 });
 
 // Factory does not read autoapprove settings from the workflow, so an input

@@ -20,9 +20,10 @@ const BUN_STUB = `#!/usr/bin/env bash
 case " $* " in *" -e "*) exec "${process.execPath}" "$@" ;; esac
 printf '%s\\n' "$*" >> "__DIR__/bun.args"
 env > "__DIR__/bun.env"
+__WRITE_RESULT__
 `;
 
-function setup(plan = true) {
+function setup(plan = true, { writeResult = true } = {}) {
   const dir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "run-autoapprove-")),
   );
@@ -36,9 +37,17 @@ function setup(plan = true) {
       path.join(runnerTemp, "pr-risk/plan.json"),
       '{"repo":"acme/widgets"}',
     );
-  fs.writeFileSync(path.join(bin, "bun"), BUN_STUB.replaceAll("__DIR__", dir), {
-    mode: 0o755,
-  });
+  const writeResultCmd = writeResult
+    ? 'if [ -n "${AUTOAPPROVE_RESULT_PATH:-}" ]; then printf \'{}\\n\' > "$AUTOAPPROVE_RESULT_PATH"; fi'
+    : "";
+  fs.writeFileSync(
+    path.join(bin, "bun"),
+    BUN_STUB.replaceAll("__DIR__", dir).replace(
+      "__WRITE_RESULT__",
+      writeResultCmd,
+    ),
+    { mode: 0o755 },
+  );
   const run = (
     part: string,
     env: Record<string, string> = {},
@@ -216,6 +225,14 @@ describe("github/run-autoapprove.sh", () => {
       expect(read("bun.args")).toBe("install --frozen-lockfile\n");
     },
   );
+
+  it("judge exits non-zero when autoapprove-assess.ts exits 0 without writing result.json", () => {
+    const { run } = setup(true, { writeResult: false });
+    expect(run("prepare").status).toBe(0);
+    const result = run("judge", JUDGE_ENV);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("exited without writing");
+  });
 
   it.each(["GH_TOKEN", "FACTORY_API_KEY"])(
     "judge starts nothing without %s",

@@ -7,9 +7,6 @@ const REQUEST_TIMEOUT_MS = 30_000;
 
 const PullRequestSchema = z.object({
   title: z.string(),
-  additions: z.number().int().nonnegative(),
-  deletions: z.number().int().nonnegative(),
-  changed_files: z.number().int().nonnegative(),
   head: z.object({ sha: z.string() }),
   base: z.object({ sha: z.string() }),
 });
@@ -44,8 +41,11 @@ export async function fetchPullRequestAutoapproveSummary({
         maxDelayMs: 4000,
         // Octokit reports a request that got no answer as a 500, and a
         // request that timed out with no status at all.
-        shouldRetry: (error) =>
-          !("status" in error) || Number(error.status) >= 500,
+        shouldRetry: (error) => {
+          if (!("status" in error)) return true;
+          const status = Number(error.status);
+          return status === 429 || status >= 500;
+        },
       },
     ));
   } catch (error) {
@@ -63,9 +63,6 @@ export async function fetchPullRequestAutoapproveSummary({
     baseSha: pullRequest.base.sha,
     pullRequest: {
       title: pullRequest.title,
-      additions: pullRequest.additions,
-      deletions: pullRequest.deletions,
-      changedFiles: pullRequest.changed_files,
     },
   };
 }

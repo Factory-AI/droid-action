@@ -102,7 +102,11 @@ judge() {
   git init -q "$GITHUB_WORKSPACE" &&
     git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/$repo.git" || exit 1
   cd "$JUDGE_DIR" || exit 1
-  exec "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/autoapprove-assess.ts"
+  "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/autoapprove-assess.ts" || exit $?
+  [ -f "$AUTOAPPROVE_RESULT_PATH" ] || {
+    echo "Autoapprove judge exited without writing $AUTOAPPROVE_RESULT_PATH." >&2
+    exit 1
+  }
 }
 
 "$PART"

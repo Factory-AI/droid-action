@@ -70,6 +70,7 @@ export async function createAutoapproveEvidenceWorkspace(
     [
       "fetch",
       "--no-tags",
+      "--no-recurse-submodules",
       ...(shallow ? ["--unshallow"] : []),
       "origin",
       baseSha,

@@ -35,6 +35,14 @@ describe("rejectCheckCommand", () => {
       rejectCheckCommand(command, "/home/runner", "/tmp", "/tmp/ws");
     expect(check("node /tmp/ws/evidence/checks/probe.js")).toBeUndefined();
     expect(check("node /tmp/ws/../probe.js")).toBe("outside_path");
+    expect(check("node ../probe.js")).toBe("outside_path");
+    expect(check("bash evidence/checks/../../../probe.sh")).toBe(
+      "outside_path",
+    );
+    expect(check("node evidence/head/../checks/probe.sh")).toBeUndefined();
+    expect(rejectCheckCommand("node ../probe.js", "/home/runner", "/tmp")).toBe(
+      "outside_path",
+    );
   });
 });
 
@@ -110,7 +118,11 @@ describe("rerunCitedChecks", () => {
 
   const run = (
     checks: { command: string; exitCode: number; covers: string[] }[],
-    overrides: { checkTimeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+    overrides: {
+      checkTimeoutMs?: number;
+      totalTimeoutMs?: number;
+      env?: NodeJS.ProcessEnv;
+    } = {},
   ) =>
     rerunCitedChecks({
       repoDir: checkoutDir,
@@ -226,6 +238,23 @@ describe("rerunCitedChecks", () => {
       { index: 1, outcome: "timed_out", durationMs: expect.any(Number) },
     ]);
     expect(runs[1]?.durationMs).toBeLessThan(10_000);
+  });
+
+  it("skips a later check when restaging exhausts the remaining total budget", async () => {
+    const runs = await run(
+      [
+        { command: "sleep 0.05; exit 1", exitCode: 0, covers: ["app.ts"] },
+        { command: "true", exitCode: 0, covers: ["app.ts"] },
+      ],
+      { checkTimeoutMs: 500, totalTimeoutMs: 40 },
+    );
+    expect(runs).toHaveLength(2);
+    expect(runs[0]?.outcome).toBe("timed_out");
+    expect(runs[1]).toEqual({
+      index: 1,
+      outcome: "skipped",
+      reason: "time_budget",
+    });
   });
 
   it("leaves every check unrun when the head cannot be checked out", async () => {

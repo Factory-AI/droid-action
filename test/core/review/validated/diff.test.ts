@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   buildFileLineIndex,
   buildUnifiedDiffIndex,
+  pathsFromDiffHeader,
 } from "../../../../src/core/review/validated/diff";
 
 describe("buildFileLineIndex", () => {
@@ -86,5 +87,14 @@ diff --git "a/docs/\\303\\251.txt" "b/docs/\\303\\251.txt"
     expect(index.has("options.txt")).toBe(true);
     expect(index.has("old option")).toBe(false);
     expect(index.has("new option")).toBe(false);
+  });
+
+  it("parses same-path diff headers whose filename contains ' b/'", () => {
+    expect(
+      pathsFromDiffHeader("diff --git a/pkg b/icon.png b/pkg b/icon.png"),
+    ).toEqual({
+      oldPath: "pkg b/icon.png",
+      newPath: "pkg b/icon.png",
+    });
   });
 });

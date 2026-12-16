@@ -11,6 +11,8 @@ export const DIFF_OPTIONS = [
   "--no-ext-diff",
   "--no-textconv",
   "--find-renames",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
 ];
 // What `git diff --name-status` calls each change. Anything else, such as a
 // file that became a symlink, is reported as changed.

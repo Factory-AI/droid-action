@@ -54,7 +54,14 @@ export async function writeIncrementalEvidence(input: {
   const { priorHeadSha, priorBaseSha } = incremental;
   try {
     await git(
-      ["fetch", "--no-tags", "origin", priorBaseSha, priorHeadSha],
+      [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "origin",
+        priorBaseSha,
+        priorHeadSha,
+      ],
       repo,
     );
   } catch {
@@ -124,9 +131,11 @@ export async function writeIncrementalEvidence(input: {
   }
   const pathspecs = [
     ...new Set(
-      changed.flatMap((entry) =>
-        entry.previousPath ? [entry.path, entry.previousPath] : [entry.path],
-      ),
+      changed.flatMap((entry) => [
+        entry.path,
+        ...(entry.previousPaths ??
+          (entry.previousPath ? [entry.previousPath] : [])),
+      ]),
     ),
   ].map((path) => `:(literal)${path}`);
   if (pathspecs.length === 0) {
@@ -161,9 +170,15 @@ export async function writeIncrementalEvidence(input: {
     const names = [
       ...new Set(searched.map(({ stem }) => stem.split("/").at(-1) ?? stem)),
     ];
-    const pattern = `['"][^'"]*\\b(${names
+    const includesIndex = searched.some(({ path }) =>
+      /(?:^|\/)index\.[cm]?[jt]sx?$/i.test(path),
+    );
+    const namedPart = `[^'"]*\\b(${names
       .map(escapeRegExp)
-      .join("|")})(/index)?(\\.[cm]?[jt]sx?)?['"]`;
+      .join("|")})(/index)?(\\.[cm]?[jt]sx?)?`;
+    const pattern = includesIndex
+      ? `['"](${namedPart}|\\.{1,2}/?)['"]`
+      : `['"]${namedPart}['"]`;
     let output = "";
     try {
       // One search for every stem: each match is printed as

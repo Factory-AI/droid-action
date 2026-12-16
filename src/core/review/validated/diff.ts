@@ -176,7 +176,29 @@ export function pathsFromDiffHeader(line: string): {
   }
 
   const quotedNew = value.lastIndexOf(' "b/');
-  const separator = quotedNew >= 0 ? quotedNew : value.lastIndexOf(" b/");
+  if (quotedNew >= 0) {
+    return {
+      oldPath: normalizePatchPath(value.slice(0, quotedNew)),
+      newPath: normalizePatchPath(value.slice(quotedNew + 1)),
+    };
+  }
+
+  // Same-path headers (`a/<path> b/<path>`) split at the exact midpoint even
+  // when `<path>` itself contains `" b/"`.
+  if (value.length % 2 === 1) {
+    const mid = (value.length - 1) / 2;
+    if (
+      value[mid] === " " &&
+      value.startsWith("a/") &&
+      value.slice(mid + 1).startsWith("b/") &&
+      value.slice(2, mid) === value.slice(mid + 3)
+    ) {
+      const path = normalizePatchPath(value.slice(0, mid));
+      return { oldPath: path, newPath: path };
+    }
+  }
+
+  const separator = value.lastIndexOf(" b/");
   if (separator < 0) return { oldPath: null, newPath: null };
   return {
     oldPath: normalizePatchPath(value.slice(0, separator)),

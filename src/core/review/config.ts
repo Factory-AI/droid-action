@@ -1,4 +1,4 @@
-import { parseDocument } from "yaml";
+import { isMap, parseDocument } from "yaml";
 import { z } from "zod";
 import { normalizeReviewDepth } from "../../utils/review-depth";
 import type { ReviewPlatform } from "../../utils/review-session-tag";
@@ -190,13 +190,17 @@ export function parseReviewConfigFile(raw: string): {
     const document = parseDocument(raw, { uniqueKeys: true });
     if (document.errors.length)
       throw new ReviewConfigError("configuration is not valid YAML");
+    // Drop the Factory-owned `rules` subtree before alias-limited JS
+    // conversion so valid rulesets reusing anchors never break review config.
+    const hasRules = isMap(document.contents) && document.has(RULES_KEY);
+    if (hasRules) document.delete(RULES_KEY);
     const value: unknown = document.toJS({ maxAliasCount: 20 });
     const config = normalizeFileConfig(value ?? {});
     const parsed = configSchema.partial().safeParse(config);
     if (!parsed.success) throw invalidConfig(parsed.error);
     // Whatever the key holds, an empty list included: what it means is
     // Factory's to say.
-    return { config, hasRules: Object.hasOwn(record(value) ?? {}, RULES_KEY) };
+    return { config, hasRules };
   } catch (error) {
     if (error instanceof ReviewConfigError) throw error;
     // Parser errors can quote source values. Never leak raw config or secrets.

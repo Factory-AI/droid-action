@@ -678,6 +678,143 @@ describe("createAutoapproveEvidenceWorkspace incremental", () => {
     }
   });
 
+  it("forces a/ and b/ diff prefixes even when diff.noprefix is enabled, discovers root '.' importers, and keeps both rename sources in interdiff", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
+    let workspace: AutoapproveEvidenceWorkspace | undefined;
+    try {
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      await git(checkoutDir, "config", "diff.noprefix", "true");
+      await writeFile(join(checkoutDir, "index.ts"), "export const v = 1;\n");
+      await writeFile(
+        join(checkoutDir, "consumer.test.ts"),
+        'import { v } from ".";\nconsole.log(v);\n',
+      );
+      await writeFile(join(checkoutDir, "old.ts"), "export const same = 1;\n");
+      await writeFile(join(checkoutDir, "alt.ts"), "export const same = 1;\n");
+      const baseSha = await commit(checkoutDir, "base");
+
+      // Prior head renames old.ts -> new.ts.
+      await git(checkoutDir, "mv", "old.ts", "new.ts");
+      const priorHeadSha = await commit(checkoutDir, "prior rename old");
+
+      // Current head restores old.ts, renames alt.ts -> new.ts, and edits root index.ts.
+      await git(checkoutDir, "checkout", "-q", baseSha, "--", "old.ts");
+      await git(checkoutDir, "rm", "-q", "new.ts");
+      await git(checkoutDir, "mv", "alt.ts", "new.ts");
+      await writeFile(join(checkoutDir, "index.ts"), "export const v = 2;\n");
+      const headSha = await commit(
+        checkoutDir,
+        "head rename alt and edit index",
+      );
+
+      await git(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+
+      const built = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        {
+          repoDir: checkoutDir,
+          githubToken: "test-token",
+          incremental: {
+            mode: "enforce",
+            reason: "eligible",
+            priorHeadSha,
+            priorBaseSha: baseSha,
+            prior,
+          },
+        },
+      );
+      workspace = built.evidence;
+      expect(built.incrementalFallback).toBeUndefined();
+      const incremental = workspace.incremental;
+      if (!incremental) throw new Error("no incremental evidence");
+      const diff = await readFile(workspace.diffPath, "utf8");
+      expect(diff).toContain("diff --git a/index.ts b/index.ts");
+      const interdiff = await readFile(incremental.interdiffPath, "utf8");
+      expect(interdiff).toContain("old.ts");
+      expect(interdiff).toContain("alt.ts");
+      const indexEntry = incremental.focus.paths.find(
+        (entry) => entry.path === "index.ts",
+      );
+      expect(indexEntry?.importers).toContain("consumer.test.ts");
+      expect(incremental.focus.testsToRerun).toContain("consumer.test.ts");
+    } finally {
+      if (workspace) await removeAutoapproveEvidenceWorkspace(workspace);
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not fail when fetch.recurseSubmodules is enabled with an unreachable submodule", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
+    let workspace: AutoapproveEvidenceWorkspace | undefined;
+    try {
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      const subDir = join(repoDir, "sub-origin");
+      await mkdir(subDir, { recursive: true });
+      await git(subDir, "init", "-q", "-b", "main");
+      await writeFile(join(subDir, "sub.txt"), "v1\n");
+      const subV1 = await commit(subDir, "sub v1");
+
+      await writeFile(join(checkoutDir, "app.ts"), "export const a = 1;\n");
+      await git(
+        checkoutDir,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        subDir,
+        "vendor/sub",
+      );
+      const baseSha = await commit(checkoutDir, "base with submodule");
+
+      // Advance the submodule, commit gitlink update, then delete the submodule origin
+      // so any recursive submodule fetch fails.
+      await writeFile(join(subDir, "sub.txt"), "v2\n");
+      await commit(subDir, "sub v2");
+      await git(
+        join(checkoutDir, "vendor/sub"),
+        "pull",
+        "-q",
+        "origin",
+        "main",
+      );
+      await git(checkoutDir, "add", "vendor/sub");
+      await writeFile(join(checkoutDir, "app.ts"), "export const a = 2;\n");
+      const headSha = await commit(checkoutDir, "head updates submodule");
+      await git(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      // Reset submodule back to v1 and remove its origin so recursing would fail.
+      await git(join(checkoutDir, "vendor/sub"), "checkout", "-q", subV1);
+      await rm(subDir, { recursive: true, force: true });
+      await git(checkoutDir, "config", "fetch.recurseSubmodules", "true");
+
+      const built = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        { repoDir: checkoutDir, githubToken: "test-token" },
+      );
+      workspace = built.evidence;
+      expect(await readFile(workspace.diffPath, "utf8")).toContain(
+        "+export const a = 2;",
+      );
+    } finally {
+      if (workspace) await removeAutoapproveEvidenceWorkspace(workspace);
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to full evidence when the prior head cannot be read", async () => {
     const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
     let workspace: AutoapproveEvidenceWorkspace | undefined;

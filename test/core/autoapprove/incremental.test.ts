@@ -113,6 +113,54 @@ describe("parseDiffFootprints", () => {
     expect([...scanInterdiff(diff).keys()]).toEqual(["p q.ts", "ü.ts"]);
   });
 
+  it("keeps both rename sources when an equal-content rename changes its source path", () => {
+    const fromOld = [
+      "diff --git a/old.ts b/new.ts",
+      "similarity index 100%",
+      "rename from old.ts",
+      "rename to new.ts",
+      "",
+    ].join("\n");
+    const fromAlt = [
+      "diff --git a/alt.ts b/new.ts",
+      "similarity index 100%",
+      "rename from alt.ts",
+      "rename to new.ts",
+      "",
+    ].join("\n");
+    expect(
+      changedOwnPaths(
+        parseDiffFootprints(fromOld),
+        parseDiffFootprints(fromAlt),
+      ),
+    ).toEqual([
+      {
+        path: "new.ts",
+        previousPath: "alt.ts",
+        previousPaths: ["alt.ts", "old.ts"],
+        change: "changed",
+      },
+    ]);
+  });
+
+  it("counts hunk lines starting with +++ or --- as changed lines in scanInterdiff", () => {
+    const diff = [
+      "diff --git a/counter.ts b/counter.ts",
+      "index 1111111..2222222 100644",
+      "--- a/counter.ts",
+      "+++ b/counter.ts",
+      "@@ -1,2 +1,2 @@ function tick() {",
+      "---count;",
+      "+++count;",
+      "",
+    ].join("\n");
+    expect(scanInterdiff(diff).get("counter.ts")).toEqual({
+      symbols: ["tick"],
+      contractLines: 0,
+      lines: 2,
+    });
+  });
+
   it("tells files that joined or left the pull request apart, keyed by their new path", () => {
     const renamed = [
       "diff --git a/old.ts b/new.ts",

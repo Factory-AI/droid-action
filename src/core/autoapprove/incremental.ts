@@ -126,31 +126,46 @@ export function changedOwnPaths(
 ): Array<{
   path: string;
   previousPath?: string;
+  previousPaths?: string[];
   change: AutoapproveFocusPath["change"];
 }> {
   const changed: Array<{
     path: string;
     previousPath?: string;
+    previousPaths?: string[];
     change: AutoapproveFocusPath["change"];
   }> = [];
   for (const [path, file] of current) {
     const before = prior.get(path);
+    const sources = [
+      ...new Set(
+        [file.previousPath, before?.previousPath].filter(
+          (source): source is string => source !== undefined,
+        ),
+      ),
+    ];
+    const sourceFields =
+      sources.length === 0
+        ? {}
+        : sources.length === 1
+          ? { previousPath: sources[0] }
+          : { previousPath: sources[0], previousPaths: sources };
     const baseChanged =
       upstreamPaths.has(path) ||
-      (file.previousPath !== undefined && upstreamPaths.has(file.previousPath));
+      sources.some((source) => upstreamPaths.has(source));
     if (!before) {
       changed.push({
         path,
-        ...(file.previousPath ? { previousPath: file.previousPath } : {}),
+        ...sourceFields,
         change: "added_to_pr",
       });
     } else if (
       before.footprint !== file.footprint ||
       (!baseChanged && before.section !== file.section)
     ) {
-      changed.push({ path, change: "changed" });
+      changed.push({ path, ...sourceFields, change: "changed" });
     } else if (baseChanged) {
-      changed.push({ path, change: "base_changed" });
+      changed.push({ path, ...sourceFields, change: "base_changed" });
     }
   }
   for (const [path, file] of prior) {
@@ -185,13 +200,15 @@ export function scanInterdiff(
     const symbols = new Set<string>();
     let contractLines = 0;
     let changedLines = 0;
+    let inHunk = false;
     for (const line of lines.slice(1)) {
-      if (line.startsWith("+++") || line.startsWith("---")) continue;
       if (line.startsWith("@@")) {
+        inHunk = true;
         const context = HUNK_CONTEXT.exec(line)?.[1];
         if (context) symbols.add(context);
         continue;
       }
+      if (!inHunk) continue;
       if (!line.startsWith("+") && !line.startsWith("-")) continue;
       changedLines++;
       const declared = DECLARATION.exec(line)?.[1];
@@ -278,7 +295,11 @@ export function buildFocus(input: {
       upstreamTouched:
         input.upstreamPaths.has(entry.path) ||
         (entry.previousPath !== undefined &&
-          input.upstreamPaths.has(entry.previousPath)),
+          input.upstreamPaths.has(entry.previousPath)) ||
+        (entry.previousPaths?.some((source) =>
+          input.upstreamPaths.has(source),
+        ) ??
+          false),
       symbols: scan?.symbols ?? [],
       contractLines: scan?.contractLines ?? 0,
       importers: [...(input.importers.get(entry.path) ?? [])].slice(

@@ -57,8 +57,16 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     consoleLogSpy.mockRestore();
   });
 
-  it("reads one pull request's commits, title and counts with the token it is given", async () => {
-    const { octokits, requests } = createStubOctokits([{ body: PULL_REQUEST }]);
+  it("reads one pull request's commits and title without requiring live diff counters", async () => {
+    const { octokits, requests } = createStubOctokits([
+      {
+        body: {
+          title: PULL_REQUEST.title,
+          head: PULL_REQUEST.head,
+          base: PULL_REQUEST.base,
+        },
+      },
+    ]);
 
     expect(
       await fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
@@ -67,9 +75,6 @@ describe("fetchPullRequestAutoapproveSummary", () => {
       baseSha: BASE,
       pullRequest: {
         title: "Rotate sessions safely",
-        additions: 430,
-        deletions: 90,
-        changedFiles: 7,
       },
     });
     expect(requests).toEqual([
@@ -80,8 +85,9 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     ]);
   });
 
-  it("asks again when GitHub answers with a server error", async () => {
+  it("asks again when GitHub answers with a server error or 429 rate limit", async () => {
     const { octokits, requests } = createStubOctokits([
+      { status: 429, body: { message: "Too Many Requests" } },
       { status: 502, body: { message: "Bad Gateway" } },
       { body: PULL_REQUEST },
     ]);
@@ -89,7 +95,7 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     expect(
       await fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
     ).toMatchObject({ headSha: HEAD });
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(3);
   }, 15000);
 
   it("does not ask again for an answer that will not change, and labels the failure", async () => {

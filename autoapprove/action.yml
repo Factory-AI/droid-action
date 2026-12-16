@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   review_outcome:
-    description: "Conclusion of the review step that ran before this one: success, failure, cancelled or skipped (for example steps.review.outcome). Factory uses it to decide whether the pull request is ready to assess."
+    description: "Conclusion of the review step that ran before this one: success, failure, cancelled or skipped (for example steps.review.outcome == 'success' && steps.review.outputs.review_outcome || steps.review.outcome). Factory uses it to decide whether the pull request is ready to assess."
     required: false
     default: ""
   review_base_sha:
@@ -62,7 +62,7 @@ runs:
       run: |
         set -euo pipefail
         unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_RUNTIME_TOKEN GITHUB_ENV GITHUB_PATH
-        cd "${{ github.action_path }}/.."
+        cd "$GITHUB_ACTION_PATH/.."
         bun install
       env:
         LD_AUDIT: ""
@@ -81,7 +81,7 @@ runs:
       id: begin
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-begin.ts
+        bun --config=/dev/null --env-file=/dev/null run "$GITHUB_ACTION_PATH/../src/entrypoints/autoapprove-begin.ts"
       env:
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -213,7 +213,7 @@ runs:
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
-        bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/get-token.ts
+        bun --config=/dev/null --env-file=/dev/null run "$GITHUB_ACTION_PATH/../src/entrypoints/get-token.ts"
       env:
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
@@ -281,7 +281,7 @@ runs:
           -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
           -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
           PATH="$trusted_path" \
-          "$bun_bin" --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
+          "$bun_bin" --config=/dev/null --env-file=/dev/null run "$GITHUB_ACTION_PATH/../src/entrypoints/autoapprove-assess.ts"
       env:
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
