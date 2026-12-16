@@ -1107,7 +1107,8 @@ describe("review lifecycle production boundaries", () => {
       spyOn(f.octokit.rest.issues, "listComments").mockRejectedValue(
         Object.assign(new Error("Forbidden"), { status: 403 }),
       );
-      await prepareWithTracking(f);
+      const prepared = await prepareWithTracking(f);
+      expect(prepared.priorSummaryAuthor).toMatchObject({ id: 138933559 });
       const write = firstWrite(f);
       expect(write).toMatchObject({
         method: "updateComment",

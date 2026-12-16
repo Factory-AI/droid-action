@@ -888,7 +888,16 @@ async function ownedTrackingComment(
   octokit: Octokits,
   target: { owner: string; repo: string; prNumber: number },
   commentId?: number,
-): Promise<{ id: number; body: string } | undefined> {
+): Promise<
+  | {
+      id: number;
+      body: string;
+      user: Awaited<
+        ReturnType<Octokits["rest"]["issues"]["getComment"]>
+      >["data"]["user"];
+    }
+  | undefined
+> {
   if (!commentId) return undefined;
   try {
     const [comment, viewer] = await Promise.all([
@@ -911,7 +920,7 @@ async function ownedTrackingComment(
     return isOwnBotAuthor(comment.data.user, viewer) &&
       comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
       (!summaryMarkerIn(body) || hasSummaryMarker(body))
-      ? { id: commentId, body }
+      ? { id: commentId, body, user: comment.data.user }
       : undefined;
   } catch {
     return undefined;
@@ -1111,7 +1120,7 @@ export async function prepareReviewLifecycle(options: {
   return {
     commentId: run.commentId,
     state,
-    priorSummaryAuthor: existing?.user,
+    priorSummaryAuthor: prior?.user,
     incrementalBaseSha: run.incrementalBaseSha,
     skipReason: run.skipReason,
     run,
