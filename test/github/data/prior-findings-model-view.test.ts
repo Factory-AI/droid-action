@@ -14,6 +14,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { computeReviewArtifacts } from "../../../src/github/data/review-artifacts";
 import type { Octokits } from "../../../src/github/api/client";
+import { mockShallowCheck } from "../../helpers/git";
 import type { ReviewStateFinding } from "../../../src/core/review/markers";
 import type { ReviewFinding } from "../../../src/core/review/validated/types";
 import * as incremental from "../../../src/core/review/incremental";
@@ -246,12 +247,12 @@ describe("GitHub prior findings model view", () => {
     if (lifecycle) {
       await writeFile(process.env.REVIEW_LIFECYCLE_PATH!, original);
     }
+    mockShallowCheck(false);
     spyOn(childProcess, "execFileSync").mockImplementation(((
       file: string,
       args: readonly string[] = [],
     ) => {
       const command = [file, ...args].join(" ");
-      if (command === "git rev-parse --is-shallow-repository") return "false\n";
       if (command.startsWith("git fetch origin refs/heads/main:")) return "";
       if (command.startsWith("git cat-file -e ")) return "";
       if (command.startsWith("git merge-base ")) return BASE;

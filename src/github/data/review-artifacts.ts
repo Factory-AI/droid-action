@@ -65,7 +65,7 @@ function shallowCloneMergeBase(
     if (result.status !== 0) {
       const stderr = result.stderr.trim();
       throw new Error(
-        `git ${args.join(" ")} exited ${result.status}${stderr && `: ${stderr}`}`,
+        `git ${args.join(" ")} ${result.signal ? `was killed by ${result.signal}` : `exited ${result.status}`}${stderr && `: ${stderr}`}`,
       );
     }
     return result.stdout.trim();

@@ -132,6 +132,30 @@ describe("the diff step in a shallow clone", () => {
     expect(result.diff).not.toContain("a.ts");
   });
 
+  it("unshallows when the fetched depth misses the merge base", () => {
+    const { root, url } = origin((work) => {
+      commit(work, "a.ts", "0\n");
+      git(work, "checkout", "-qb", "feature");
+      for (const n of [1, 2, 3]) commit(work, "f.ts", `feature ${n}\n`);
+      git(work, "checkout", "-q", "main");
+      for (const n of [1, 2, 3]) commit(work, "a.ts", `${n}\n`);
+    });
+    const checkout = shallowCheckout(root, url, 1);
+
+    const result = diffStep(checkout, root, {
+      baseSha: git(checkout, "rev-parse", "origin/main"),
+    });
+
+    expect(result.status).toBe(0);
+    // merge-base prints nothing when the clone holds no common commit.
+    expect(result.stdout).toContain(
+      "(git merge-base HEAD refs/remotes/origin/main exited 1)",
+    );
+    expect(result.shallow).toBe("false");
+    expect(result.diff).toContain("+feature 3");
+    expect(result.diff).not.toContain("a.ts");
+  });
+
   it("unshallows when a shallow boundary hides a newer common ancestor", () => {
     // feature reaches y in two steps, but reaches x, the true merge base,
     // only through a long chain that a depth-3 fetch cuts. main reaches x in

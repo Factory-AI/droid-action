@@ -16,6 +16,7 @@ import {
   computeReviewArtifacts,
 } from "../../../src/github/data/review-artifacts";
 import type { Octokits } from "../../../src/github/api/client";
+import { mockShallowCheck } from "../../helpers/git";
 
 const OLD = "b".repeat(40);
 const HEAD = "a".repeat(40);
@@ -27,6 +28,7 @@ describe("incremental safety: model artifact boundaries", () => {
   beforeEach(async () => {
     savedEnv = { ...process.env };
     directory = await mkdtemp(join(tmpdir(), "incremental-safety-g2-"));
+    mockShallowCheck(false);
     delete process.env.REVIEW_CONFIG;
     delete process.env.REVIEW_IGNORE_PATHS;
     process.env.REVIEW_LIFECYCLE_PATH = join(
@@ -41,29 +43,9 @@ describe("incremental safety: model artifact boundaries", () => {
     Object.assign(process.env, savedEnv);
     await rm(directory, { recursive: true, force: true });
   });
-  /**
-   * Answers git by its command line and returns the commands that ran. The
-   * shallow check runs through the shared git runner's spawnSync, so it is
-   * answered there too; other spawnSync calls run for real.
-   */
-  const realSpawnSync = childProcess.spawnSync;
+  /** Answers git by its command line and returns the commands that ran. */
   function mockGit(answer: (command: string) => string) {
     const commands: string[] = [];
-    spyOn(childProcess, "spawnSync").mockImplementation(((
-      file: string,
-      args: string[] = [],
-      options?: childProcess.SpawnSyncOptions,
-    ) => {
-      if (!args.includes("--is-shallow-repository"))
-        return realSpawnSync(file, args, options ?? {});
-      const command = [file, ...args].join(" ");
-      commands.push(command);
-      try {
-        return { status: 0, stdout: answer(command), stderr: "" };
-      } catch (error) {
-        return { status: 1, stdout: "", stderr: String(error) };
-      }
-    }) as unknown as typeof childProcess.spawnSync);
     spyOn(childProcess, "execFileSync").mockImplementation(((
       file: string,
       args: readonly string[] = [],
@@ -76,7 +58,6 @@ describe("incremental safety: model artifact boundaries", () => {
   }
   function git(diff: string, diverged = false) {
     return mockGit((command) => {
-      if (command.includes("--is-shallow-repository")) return "false\n";
       if (command.includes("--is-ancestor")) {
         if (diverged) throw new Error("Synthetic divergent history");
         return "";
@@ -129,7 +110,6 @@ describe("incremental safety: model artifact boundaries", () => {
     mockGit((command) => {
       if (command.includes("cat-file") || command.includes("--is-ancestor"))
         throw new Error("Synthetic unavailable object");
-      if (command.includes("--is-shallow-repository")) return "false\n";
       if (command.includes("merge-base")) return BASE;
       if (command.includes("--no-pager diff")) return "synthetic full diff\n";
       return "";
@@ -233,7 +213,6 @@ describe("incremental safety: model artifact boundaries", () => {
       const priorDiff =
         "diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-old\n+new\n";
       mockGit((command) => {
-        if (command.includes("--is-shallow-repository")) return "false\n";
         if (command.includes("merge-base")) return BASE;
         if (command.includes(`${OLD}..${HEAD}`)) return priorDiff;
         if (command.includes(`${BASE}..${HEAD}`))
