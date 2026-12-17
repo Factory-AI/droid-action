@@ -264,7 +264,7 @@ export async function loadBoundReviewLifecycle(
     if (comment) {
       if (!isOwnBotAuthor(comment.data.user, viewer))
         throw new Error(
-          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by ${process.env.DROID_BOT_LOGIN || viewer || "the Factory Droid App"}, the bot this run posts as.`,
         );
       if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
         throw new Error(
@@ -544,7 +544,12 @@ export async function findReviewSummary(options: {
   repo: string;
   prNumber: number;
 }) {
-  const viewer = await viewerLogin(options.octokit);
+  return findReviewSummaryAs(options, await viewerLogin(options.octokit));
+}
+async function findReviewSummaryAs(
+  options: Parameters<typeof findReviewSummary>[0],
+  viewer: string | undefined,
+) {
   for (let page = 1; ; page++) {
     const response = await retryWithBackoff(
       () =>
@@ -882,11 +887,13 @@ async function createEyes(
 }
 /**
  * A supplied tracking comment is reused only when this run's bot wrote it on
- * this pull request and it is not another check's summary.
+ * this pull request and it is not another check's summary. `viewer` is the
+ * identity discovery used, so both decide ownership the same way.
  */
 async function ownedTrackingComment(
   octokit: Octokits,
-  target: { owner: string; repo: string; prNumber: number },
+  target: Pick<ReviewLifecycleRun, "owner" | "repo" | "prNumber">,
+  viewer: string | undefined,
   commentId?: number,
 ): Promise<
   | {
@@ -899,32 +906,25 @@ async function ownedTrackingComment(
   | undefined
 > {
   if (!commentId) return undefined;
-  try {
-    const [comment, viewer] = await Promise.all([
-      retryWithBackoff(
-        () =>
-          octokit.rest.issues.getComment({
-            owner: target.owner,
-            repo: target.repo,
-            comment_id: commentId,
-          }),
-        {
-          initialDelayMs: 250,
-          maxDelayMs: 1000,
-          shouldRetry: (error) => !isPermissionError(error),
-        },
+  const comment = await optionalGitHubOperation(
+    () =>
+      octokit.rest.issues.getComment({
+        owner: target.owner,
+        repo: target.repo,
+        comment_id: commentId,
+      }),
+    () =>
+      core.warning(
+        `Droid could not read tracking comment ${commentId} on PR #${target.prNumber}, so it creates its own summary instead.`,
       ),
-      viewerLogin(octokit),
-    ]);
-    const body = comment.data.body || "";
-    return isOwnBotAuthor(comment.data.user, viewer) &&
-      comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
-      (!summaryMarkerIn(body) || hasSummaryMarker(body))
-      ? { id: commentId, body, user: comment.data.user }
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  );
+  if (!comment) return undefined;
+  const body = comment.data.body || "";
+  return isOwnBotAuthor(comment.data.user, viewer) &&
+    comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
+    (!summaryMarkerIn(body) || hasSummaryMarker(body))
+    ? { id: commentId, body, user: comment.data.user }
+    : undefined;
 }
 export async function prepareReviewLifecycle(options: {
   octokit: Octokits;
@@ -949,15 +949,19 @@ export async function prepareReviewLifecycle(options: {
     options.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
   );
   const { owner, repo } = options.context.repository;
+  const viewer = await viewerLogin(options.octokit);
   let existing;
   let lookupFailed = false;
   try {
-    existing = await findReviewSummary({
-      octokit: options.octokit,
-      owner,
-      repo,
-      prNumber: options.context.entityNumber,
-    });
+    existing = await findReviewSummaryAs(
+      {
+        octokit: options.octokit,
+        owner,
+        repo,
+        prNumber: options.context.entityNumber,
+      },
+      viewer,
+    );
   } catch {
     lookupFailed = true;
   }
@@ -966,6 +970,7 @@ export async function prepareReviewLifecycle(options: {
     : await ownedTrackingComment(
         options.octokit,
         { owner, repo, prNumber: options.context.entityNumber },
+        viewer,
         options.trackingCommentId,
       );
   // When discovery failed, a supplied comment that is this check's summary
