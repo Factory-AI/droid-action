@@ -1127,6 +1127,41 @@ describe("review lifecycle production boundaries", () => {
         input: { comment_id: 40 },
       });
     });
+    it("turns its own unmarked tracking comment into the summary", async () => {
+      const f = fixture([]);
+      f.setSummary("Droid is working on it…");
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      const write = firstWrite(f);
+      expect(write).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+      expect(write!.input.body).toContain(SUMMARY_MARKER);
+    });
+    it("judges the tracking comment as the bot discovery saw", async () => {
+      const f = fixture([]);
+      const graphql = f.octokit.graphql;
+      let viewerQueries = 0;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) =>
+        query.includes("DroidViewer")
+          ? {
+              viewer: {
+                login:
+                  ++viewerQueries === 1
+                    ? "factory-droid-dev[bot]"
+                    : "factory-droid[bot]",
+              },
+            }
+          : graphql(query, input)) as typeof graphql);
+      await prepareWithTracking(f).catch(() => undefined);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
   });
   it("still fails a run whose posting genuinely fails", async () => {
     const f = fixture([]);
@@ -1159,6 +1194,12 @@ describe("review lifecycle production boundaries", () => {
         repo: "r",
         prNumber: 7,
       });
+    it("recognizes its own summary when DROID_BOT_LOGIN differs only in case", async () => {
+      process.env.DROID_BOT_LOGIN = "Factory-Droid[bot]";
+      expect((await find(fixture([])))?.id).toBe(40);
+      process.env.DROID_BOT_LOGIN = "Factory-Droid-Dev[bot]";
+      expect(await find(fixture([]))).toBeUndefined();
+    });
     it("does not find the prod App's summary for a run configured as another App", async () => {
       process.env.DROID_BOT_LOGIN = DEV_LOGIN;
       expect(await find(fixture([]))).toBeUndefined();
@@ -1176,33 +1217,40 @@ describe("review lifecycle production boundaries", () => {
       );
       expect((await find(f))?.id).toBe(40);
     });
-    it("finds its own summary when another App's comes first", async () => {
-      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
-      const f = fixture([]);
-      spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
-        (async () => ({
-          data: [
-            {
-              id: 40,
-              body: SUMMARY_MARKER,
-              user: { id: 138933559, login: "factory-droid[bot]", type: "Bot" },
-            },
-            {
-              id: 41,
-              body: SUMMARY_MARKER,
-              user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
-            },
-          ],
-        })) as typeof f.octokit.rest.issues.listComments,
-      );
-      expect((await find(f))?.id).toBe(41);
-    });
+    it.each([DEV_LOGIN, "Factory-Droid-Dev[bot]"])(
+      "finds its own summary when another App's comes first (DROID_BOT_LOGIN=%s)",
+      async (configured) => {
+        process.env.DROID_BOT_LOGIN = configured;
+        const f = fixture([]);
+        spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
+          (async () => ({
+            data: [
+              {
+                id: 40,
+                body: SUMMARY_MARKER,
+                user: {
+                  id: 138933559,
+                  login: "factory-droid[bot]",
+                  type: "Bot",
+                },
+              },
+              {
+                id: 41,
+                body: SUMMARY_MARKER,
+                user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
+              },
+            ],
+          })) as typeof f.octokit.rest.issues.listComments,
+        );
+        expect((await find(f))?.id).toBe(41);
+      },
+    );
     it("refuses a prepared summary comment the prod App wrote", async () => {
       process.env.DROID_BOT_LOGIN = DEV_LOGIN;
       const f = fixture([]);
       process.env.REVIEW_COMMENT_ID = "40";
       await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
-        "not by Droid",
+        "not by factory-droid-dev[bot], the bot this run posts as",
       );
     });
     it("does not take the prod App's review threads as its own", async () => {
