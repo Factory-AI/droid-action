@@ -41,9 +41,29 @@ describe("incremental safety: model artifact boundaries", () => {
     Object.assign(process.env, savedEnv);
     await rm(directory, { recursive: true, force: true });
   });
-  /** Answers git by its command line and returns the commands that ran. */
+  /**
+   * Answers git by its command line and returns the commands that ran. The
+   * shallow check runs through the shared git runner's spawnSync, so it is
+   * answered there too; other spawnSync calls run for real.
+   */
+  const realSpawnSync = childProcess.spawnSync;
   function mockGit(answer: (command: string) => string) {
     const commands: string[] = [];
+    spyOn(childProcess, "spawnSync").mockImplementation(((
+      file: string,
+      args: string[] = [],
+      options?: childProcess.SpawnSyncOptions,
+    ) => {
+      if (!args.includes("--is-shallow-repository"))
+        return realSpawnSync(file, args, options ?? {});
+      const command = [file, ...args].join(" ");
+      commands.push(command);
+      try {
+        return { status: 0, stdout: answer(command), stderr: "" };
+      } catch (error) {
+        return { status: 1, stdout: "", stderr: String(error) };
+      }
+    }) as unknown as typeof childProcess.spawnSync);
     spyOn(childProcess, "execFileSync").mockImplementation(((
       file: string,
       args: readonly string[] = [],

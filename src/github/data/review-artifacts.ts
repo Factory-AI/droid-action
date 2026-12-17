@@ -63,7 +63,10 @@ function shallowCloneMergeBase(
   const run = (args: string[]) => {
     const result = git(args);
     if (result.status !== 0) {
-      throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
+      const stderr = result.stderr.trim();
+      throw new Error(
+        `git ${args.join(" ")} exited ${result.status}${stderr && `: ${stderr}`}`,
+      );
     }
     return result.stdout.trim();
   };
@@ -82,7 +85,9 @@ function shallowCloneMergeBase(
       incrementalBaseSha &&
       git(["cat-file", "-e", `${incrementalBaseSha}^{commit}`]).status !== 0
     ) {
-      return declined("it lacks the previously reviewed commit");
+      return declined(
+        `it lacks the previously reviewed commit ${incrementalBaseSha}`,
+      );
     }
     const mergeBase = run(["merge-base", headRevision, base]);
     const boundaries = new Set(

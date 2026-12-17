@@ -13,8 +13,28 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { git } from "../../helpers/git";
 
-/** Answers each command by its command line, as a shell would show it. */
+const realSpawnSync = childProcess.spawnSync;
+let runnerSpy: ReturnType<typeof spyOn> | undefined;
+afterEach(() => runnerSpy?.mockRestore());
+/**
+ * Answers each command by its command line, as a shell would show it. The
+ * shallow check runs through the shared git runner's spawnSync, so it is
+ * answered there too; other spawnSync calls run for real.
+ */
 function mockCommands(answer: (cmd: string, opts?: any) => string) {
+  runnerSpy = spyOn(childProcess, "spawnSync").mockImplementation(((
+    file: string,
+    args: string[] = [],
+    opts?: any,
+  ) => {
+    if (!args.includes("--is-shallow-repository"))
+      return realSpawnSync(file, args, opts);
+    try {
+      return { status: 0, stdout: answer([file, ...args].join(" "), opts) };
+    } catch (error) {
+      return { status: 1, stdout: "", stderr: String(error) };
+    }
+  }) as unknown as typeof childProcess.spawnSync);
   return spyOn(childProcess, "execFileSync").mockImplementation(((
     file: string,
     args: readonly string[] = [],
@@ -105,20 +125,10 @@ describe("review-artifacts", () => {
         return "";
       });
 
-      // The shallow check runs through the shared git runner.
-      const shallow = spyOn(childProcess, "spawnSync").mockReturnValue({
-        status: 0,
-        stdout: "true\n",
-        stderr: "",
-      } as unknown as ReturnType<typeof childProcess.spawnSync>);
-      try {
-        await computeAndStoreDiff("main", "/tmp/test", {
-          githubToken: "test-token",
-          prNumber: 42,
-        });
-      } finally {
-        shallow.mockRestore();
-      }
+      await computeAndStoreDiff("main", "/tmp/test", {
+        githubToken: "test-token",
+        prNumber: 42,
+      });
 
       expect(fetches).toHaveLength(2);
       for (const fetch of fetches) {
