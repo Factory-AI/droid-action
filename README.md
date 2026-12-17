@@ -452,7 +452,7 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 | `fail_on_severity`          | `""`                                           | Fail only when an open finding meets `P0`, `P1`, or `P2` or a higher priority.       |
 | `review_incremental`        | `true`                                         | Review only new changes after a successful review; full-review commands override it. |
 | `review_auto_resolve`       | `true`                                         | Resolve only validator-confirmed fixed threads.                                      |
-| `review_max_auto_runs`      | `0`                                            | Automatic-run budget; `0` means unlimited.                                           |
+| `review_max_auto_runs`      | `5`                                            | Pause after this many automatic reviews per PR or MR. Set `0` for unlimited reviews. |
 | `show_dropped_findings`     | `false`                                        | Show dropped candidate details/reasons. Aggregate counts always remain visible.      |
 | `include_agent_prompts`     | `true`                                         | Per-finding and fix-all prompts with an untrusted-data preamble.                     |
 | `fix_mode`                  | `commit`                                       | `commit`, `pr` (stacked PR/MR), or `off`.                                            |
@@ -478,7 +478,7 @@ review_summary: comment
 review_summary_sections: [verdict, findings, changes, details, risk]
 review_incremental: true
 review_auto_resolve: true
-review_max_auto_runs: 0
+review_max_auto_runs: 5
 review_severity_threshold: P2
 review_ignore_paths:
   - "**/*.lock"

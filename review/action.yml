@@ -88,7 +88,7 @@ inputs:
     required: false
     default: ""
   review_max_auto_runs:
-    description: "Auto-pause after this many automatic reviews. Effective default 0 (unlimited); explicit 0 overrides base config."
+    description: "Pause after this many automatic reviews per PR. Effective default 5; set 0 for unlimited reviews. Empty inherits base config."
     required: false
     default: ""
   show_dropped_findings:

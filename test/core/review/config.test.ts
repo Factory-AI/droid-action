@@ -41,7 +41,7 @@ describe("trusted base review configuration", () => {
       fail_on_severity: "",
       review_incremental: true,
       review_auto_resolve: true,
-      review_max_auto_runs: 0,
+      review_max_auto_runs: 5,
       show_dropped_findings: false,
       include_agent_prompts: true,
       fix_mode: "commit",
@@ -86,6 +86,17 @@ describe("trusted base review configuration", () => {
     expect(config.fail_on_severity).toBe("");
     expect(config.review_drafts).toBe(true);
   });
+
+  it.each(["max_auto_runs", "review_max_auto_runs"])(
+    "inherits unlimited automatic reviews from %s: 0 when the input is empty",
+    (key) => {
+      const config = resolveReviewUxConfig({
+        fileConfig: parseReviewConfigYaml(`${key}: 0`),
+        inputs: { review_max_auto_runs: "" },
+      });
+      expect(config.review_max_auto_runs).toBe(0);
+    },
+  );
 
   it("does not erase explicit security opt-out when automatic code review is enabled", () => {
     expect(

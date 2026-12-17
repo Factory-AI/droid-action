@@ -432,8 +432,8 @@ describe("review lifecycle production boundaries", () => {
         };
         body = `${SUMMARY_MARKER}\n${encodeReviewState(state)}`;
       },
-      nextHead: () => {
-        targetHead = "d".repeat(40);
+      nextHead: (head = "d".repeat(40)) => {
+        targetHead = head;
         liveHead = targetHead;
         process.env.REVIEW_HEAD_SHA = targetHead;
       },
@@ -676,6 +676,37 @@ describe("review lifecycle production boundaries", () => {
     cache.base = "f".repeat(40);
     await saveReviewLifecycle(cache);
     expect((await loadBoundReviewLifecycle(f.octokit))?.base).toBe(BASE);
+  });
+  it("allows five automatic reviews by default, then skips until @droid resume without blocking manual reviews", async () => {
+    process.env.REVIEW_REACTIONS = "false";
+    const f = fixture([]);
+    for (let run = 1; run <= 5; run++) {
+      f.nextHead(String(run).repeat(40));
+      expect((await f.prepare()).skipReason).toBeUndefined();
+      await f.post([]);
+      expect(decodeReviewState(f.body())?.autoRunCount).toBe(run);
+    }
+
+    f.nextHead("6".repeat(40));
+    expect((await f.prepare()).skipReason).toBe(
+      "Automatic review limit reached. Comment `@droid review` to run manually or `@droid resume` to reset the limit.",
+    );
+
+    f.context.eventName = "issue_comment";
+    expect((await f.prepare()).skipReason).toBeUndefined();
+    await f.post([]);
+    expect(decodeReviewState(f.body())?.autoRunCount).toBe(5);
+
+    await lifecycleOps.setReviewPaused({
+      octokit: f.octokit,
+      ...f.context.repository,
+      prNumber: f.context.entityNumber,
+      paused: false,
+    });
+    expect(decodeReviewState(f.body())?.autoRunCount).toBe(0);
+    f.context.eventName = "pull_request";
+    f.nextHead("7".repeat(40));
+    expect((await f.prepare()).skipReason).toBeUndefined();
   });
   it("QA75 2141 retries summary discovery and retains paused history without creating a second sticky", async () => {
     const f = fixture();

@@ -34,7 +34,7 @@ const configSchema = z
     fail_on_severity: z.enum(["", "P0", "P1", "P2"]).default(""),
     review_incremental: z.boolean().default(true),
     review_auto_resolve: z.boolean().default(true),
-    review_max_auto_runs: z.number().int().min(0).max(10000).default(0),
+    review_max_auto_runs: z.number().int().min(0).max(10000).default(5),
     show_dropped_findings: z.boolean().default(false),
     include_agent_prompts: z.boolean().default(true),
     fix_mode: z.enum(["commit", "pr", "off"]).default("commit"),

@@ -109,7 +109,7 @@ spec:
       description: "Resolve discussions only after explicit fixed validation. Default: true."
       default: ""
     review_max_auto_runs:
-      description: "Pause after N automatic reviews. Default: 0 (unlimited)."
+      description: "Pause after this many automatic reviews per MR. Default: 5. Set 0 for unlimited reviews."
       default: ""
     show_dropped_findings:
       description: "List validator-dropped candidates and reasons. Default: false."

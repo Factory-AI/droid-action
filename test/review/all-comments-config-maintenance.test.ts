@@ -147,7 +147,7 @@ describe("all-comments lossless configuration transport", () => {
       );
       expect(reviewConfigFromEnvironment().review_auto_triggers).toEqual([]);
       expect(reviewConfigFromEnvironment().review_reactions).toBe(false);
-      expect(reviewConfigFromEnvironment().review_max_auto_runs).toBe(0);
+      expect(reviewConfigFromEnvironment().review_max_auto_runs).toBe(5);
       expect(
         JSON.parse(process.env.REVIEW_CONFIG_JSON!).review_ignore_paths,
       ).toEqual(ignorePaths);

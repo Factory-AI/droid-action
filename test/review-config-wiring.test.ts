@@ -158,7 +158,7 @@ describe("review configuration action wiring", () => {
       REVIEW_SUMMARY: "comment",
       REVIEW_BADGES: "image",
       REVIEW_REACTIONS: "true",
-      REVIEW_MAX_AUTO_RUNS: "0",
+      REVIEW_MAX_AUTO_RUNS: "5",
       AUTOMATIC_REVIEW: "false",
     });
   });
