@@ -33,13 +33,35 @@ function origin(build: (work: string) => void): { root: string; url: string } {
   return { root, url: `file://${remote}` };
 }
 
-function diffStep(checkout: string, root: string) {
+/** One fetch of both tips `depth` deep, with the PR's head checked out. */
+function shallowCheckout(root: string, url: string, depth: number): string {
+  const checkout = path.join(root, "checkout");
+  git(root, "init", "-q", checkout);
+  git(checkout, "remote", "add", "origin", url);
+  git(
+    checkout,
+    "fetch",
+    "-q",
+    `--depth=${depth}`,
+    "origin",
+    "refs/heads/main:refs/remotes/origin/main",
+    "refs/heads/feature:refs/remotes/origin/feature",
+  );
+  git(checkout, "checkout", "-q", "--detach", "origin/feature");
+  return checkout;
+}
+
+function diffStep(
+  checkout: string,
+  root: string,
+  options: { baseSha?: string; incrementalBaseSha?: string } = {},
+) {
   const run = spawnSync(
     "bun",
     [
       "-e",
       `const { computeAndStoreDiff } = await import(${JSON.stringify(path.join(REPO_ROOT, "src/github/data/review-artifacts.ts"))});
-await computeAndStoreDiff("main", ${JSON.stringify(root)});`,
+await computeAndStoreDiff("main", ${JSON.stringify(root)}, ${JSON.stringify(options)});`,
     ],
     { cwd: checkout, encoding: "utf8" },
   );
@@ -64,19 +86,8 @@ describe("the diff step in a shallow clone", () => {
       for (const n of [3, 4, 5]) commit(work, "a.ts", `${n}\n`);
     });
     // One fetch of both tips, as deep as the longer side plus the merge base.
-    const checkout = path.join(root, "checkout");
-    git(root, "init", "-q", checkout);
-    git(checkout, "remote", "add", "origin", url);
-    git(
-      checkout,
-      "fetch",
-      "-q",
-      "--depth=4",
-      "origin",
-      "refs/heads/main:refs/remotes/origin/main",
-      "refs/heads/feature:refs/remotes/origin/feature",
-    );
-    git(checkout, "checkout", "-q", "--detach", "origin/feature");
+    const checkout = shallowCheckout(root, url, 4);
+    const baseSha = git(checkout, "rev-parse", "origin/main");
     // Fetching would fail, so a fetch would show as a failed diff step.
     git(
       checkout,
@@ -86,7 +97,7 @@ describe("the diff step in a shallow clone", () => {
       path.join(root, "missing.git"),
     );
 
-    const result = diffStep(checkout, root);
+    const result = diffStep(checkout, root, { baseSha });
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("skipping unshallow");
@@ -131,31 +142,75 @@ describe("the diff step in a shallow clone", () => {
       git(work, "checkout", "-q", "main");
       commit(work, "a.ts", "main moved\n");
     });
-    const checkout = path.join(root, "checkout");
-    git(root, "init", "-q", checkout);
-    git(checkout, "remote", "add", "origin", url);
-    git(
-      checkout,
-      "fetch",
-      "-q",
-      "--depth=3",
-      "origin",
-      "refs/heads/main:refs/remotes/origin/main",
-      "refs/heads/feature:refs/remotes/origin/feature",
-    );
-    git(checkout, "checkout", "-q", "--detach", "origin/feature");
+    const checkout = shallowCheckout(root, url, 3);
     const x = git(checkout, "rev-parse", "origin/main~1");
     const shallowMergeBase = git(checkout, "merge-base", "HEAD", "origin/main");
     // The clone is the case this guards: git's shallow answer is not x.
     expect(shallowMergeBase).not.toBe(x);
 
-    const result = diffStep(checkout, root);
+    const result = diffStep(checkout, root, {
+      baseSha: git(checkout, "rev-parse", "origin/main"),
+    });
 
     expect(result.status).toBe(0);
-    expect(result.stdout).not.toContain("skipping unshallow");
+    expect(result.stdout).toContain("a shallow boundary at");
     expect(result.shallow).toBe("false");
     // Diffed from x: main's own change to a.ts is not in the PR's diff.
     expect(result.diff).not.toContain("a.ts");
     expect(result.diff).toContain("+p1");
+  });
+  it("fetches when origin/<base> is not at the PR's base commit", () => {
+    // feature merges main after main moved, so a stale origin/main would put
+    // main's own changes into the PR's diff.
+    let stale = "";
+    const { root, url } = origin((work) => {
+      commit(work, "a.ts", "0\n");
+      commit(work, "a.ts", "1\n");
+      stale = commit(work, "a.ts", "2\n");
+      git(work, "checkout", "-qb", "feature");
+      commit(work, "f.ts", "feature\n");
+      git(work, "checkout", "-q", "main");
+      commit(work, "a.ts", "3\n");
+      commit(work, "a.ts", "4\n");
+      git(work, "checkout", "-q", "feature");
+      git(work, "merge", "-q", "--no-edit", "main");
+    });
+    const checkout = shallowCheckout(root, url, 4);
+    const baseSha = git(checkout, "rev-parse", "origin/main");
+    git(checkout, "update-ref", "refs/remotes/origin/main", stale);
+
+    const result = diffStep(checkout, root, { baseSha });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`not the PR's base ${baseSha}`);
+    expect(result.stdout).not.toContain("skipping unshallow");
+    expect(result.diff).toContain("+feature");
+    expect(result.diff).not.toContain("a.ts");
+  });
+
+  it("fetches when the previously reviewed commit is not in the clone", () => {
+    let reviewed = "";
+    const { root, url } = origin((work) => {
+      reviewed = commit(work, "a.ts", "0\n");
+      for (const n of [1, 2, 3]) commit(work, "a.ts", `${n}\n`);
+      git(work, "checkout", "-qb", "feature");
+      commit(work, "f.ts", "feature\n");
+      git(work, "checkout", "-q", "main");
+      commit(work, "a.ts", "4\n");
+    });
+    const checkout = shallowCheckout(root, url, 2);
+    const baseSha = git(checkout, "rev-parse", "origin/main");
+
+    const result = diffStep(checkout, root, {
+      baseSha,
+      incrementalBaseSha: reviewed,
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("lacks the previously reviewed commit");
+    expect(result.stdout).not.toContain(
+      "previous reviewed commit is unavailable",
+    );
+    expect(result.shallow).toBe("false");
   });
 });
