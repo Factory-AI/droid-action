@@ -22,6 +22,8 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun test
+      - name: Test release signing offline
+        run: bash test/release/signed-release-tag.test.sh
 
   typecheck:
     runs-on: ubuntu-latest
