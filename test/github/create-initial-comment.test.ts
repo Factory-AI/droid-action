@@ -299,4 +299,94 @@ describe("createInitialComment", () => {
       expect(updateComment.mock.calls[0]![0]).toMatchObject({ comment_id: 2 });
     });
   });
+
+  describe("with summaries from different Droid Apps", () => {
+    const PROD = { id: 138933559, login: "factory-droid[bot]", type: "Bot" };
+    const DEV = { id: 138730140, login: "factory-droid-dev[bot]", type: "Bot" };
+    const originalBotLogin = process.env.DROID_BOT_LOGIN;
+    const body = `${SUMMARY_MARKER}\n\nOld\n\n${createPrCommentMarker("issue-comment", DroidRunType.Review)}`;
+    afterEach(() => {
+      if (originalBotLogin === undefined) delete process.env.DROID_BOT_LOGIN;
+      else process.env.DROID_BOT_LOGIN = originalBotLogin;
+    });
+    function github(
+      authors: Array<typeof PROD>,
+      viewer: string | Error = PROD.login,
+    ) {
+      const updateComment = mock(async (input: { comment_id: number }) => ({
+        data: { id: input.comment_id },
+      }));
+      const createComment = mock(async (_input: { body: string }) => ({
+        data: { id: 99 },
+      }));
+      const octokit = {
+        rest: {
+          issues: {
+            listComments: async () => ({
+              data: authors.map((user, index) => ({
+                id: index + 1,
+                user,
+                body,
+              })),
+            }),
+            updateComment,
+            createComment,
+          },
+        },
+        graphql: async () => {
+          if (viewer instanceof Error) throw viewer;
+          return { viewer: { login: viewer } };
+        },
+      };
+      return { octokit, updateComment, createComment };
+    }
+    const review = (octokit: unknown) =>
+      createInitialComment(
+        octokit as any,
+        createMockContext({ eventName: "pull_request", isPR: true }),
+        "default",
+        DroidRunType.Review,
+      );
+
+    it.each([
+      ["DROID_BOT_LOGIN", true],
+      ["the token's viewer", false],
+    ])(
+      "does not adopt the prod App's summary for a run that posts as another App (identity from %s)",
+      async (_source, configured) => {
+        if (configured) process.env.DROID_BOT_LOGIN = DEV.login;
+        else delete process.env.DROID_BOT_LOGIN;
+        const g = github([PROD], DEV.login);
+        await review(g.octokit);
+        expect(g.updateComment).not.toHaveBeenCalled();
+        expect(g.createComment).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("adopts its own summary when another App's comes first", async () => {
+      process.env.DROID_BOT_LOGIN = DEV.login;
+      const g = github([PROD, DEV]);
+      await review(g.octokit);
+      expect(g.createComment).not.toHaveBeenCalled();
+      expect(g.updateComment.mock.calls[0]![0]).toMatchObject({
+        comment_id: 2,
+      });
+    });
+
+    it.each([
+      ["the prod App", PROD.login],
+      ["unknown", new Error("Viewer unavailable")],
+    ])(
+      "keeps adopting the prod App's summary when the viewer is %s",
+      async (_name, viewer) => {
+        delete process.env.DROID_BOT_LOGIN;
+        const g = github([PROD], viewer);
+        await review(g.octokit);
+        expect(g.createComment).not.toHaveBeenCalled();
+        expect(g.updateComment.mock.calls[0]![0]).toMatchObject({
+          comment_id: 1,
+        });
+      },
+    );
+  });
 });
