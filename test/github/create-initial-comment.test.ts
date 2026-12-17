@@ -26,9 +26,11 @@ import { SUMMARY_MARKER, summaryMarker } from "../../src/core/review/markers";
 describe("createInitialComment", () => {
   const originalGitHubOutput = process.env.GITHUB_OUTPUT;
   const originalReviewCheckName = process.env.REVIEW_CHECK_NAME;
+  const originalBotLogin = process.env.DROID_BOT_LOGIN;
   let tempDir: string;
 
   beforeEach(() => {
+    delete process.env.DROID_BOT_LOGIN;
     tempDir = mkdtempSync(join(tmpdir(), "droid-initial-comment-"));
     process.env.GITHUB_OUTPUT = join(tempDir, "github-output");
     spyOn(core, "exportVariable").mockImplementation(() => {});
@@ -36,6 +38,8 @@ describe("createInitialComment", () => {
 
   afterEach(() => {
     mock.restore();
+    if (originalBotLogin === undefined) delete process.env.DROID_BOT_LOGIN;
+    else process.env.DROID_BOT_LOGIN = originalBotLogin;
     if (originalReviewCheckName === undefined) {
       delete process.env.REVIEW_CHECK_NAME;
     } else {
@@ -303,12 +307,7 @@ describe("createInitialComment", () => {
   describe("with summaries from different Droid Apps", () => {
     const PROD = { id: 138933559, login: "factory-droid[bot]", type: "Bot" };
     const DEV = { id: 138730140, login: "factory-droid-dev[bot]", type: "Bot" };
-    const originalBotLogin = process.env.DROID_BOT_LOGIN;
     const body = `${SUMMARY_MARKER}\n\nOld\n\n${createPrCommentMarker("issue-comment", DroidRunType.Review)}`;
-    afterEach(() => {
-      if (originalBotLogin === undefined) delete process.env.DROID_BOT_LOGIN;
-      else process.env.DROID_BOT_LOGIN = originalBotLogin;
-    });
     function github(
       authors: Array<typeof PROD>,
       viewer: string | Error = PROD.login,
