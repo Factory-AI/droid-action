@@ -32,17 +32,19 @@ export function isOwnBotAuthor(
   author: BotCommentAuthor,
   viewer?: string,
 ): boolean {
-  const login = process.env.DROID_BOT_LOGIN || viewer;
+  // GitHub logins are case-insensitive.
+  const login = (process.env.DROID_BOT_LOGIN || viewer)?.toLowerCase();
   if (
     author?.id === DROID_APP_BOT_ID &&
     (!login || login === DROID_APP_BOT_LOGIN)
   )
     return true;
+  const authorLogin = author?.login?.toLowerCase();
   return (
     !!login &&
-    !!author?.login &&
-    (author.login === login ||
+    !!authorLogin &&
+    (authorLogin === login ||
       // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
-      (author.type === "Bot" && `${author.login}[bot]` === login))
+      (author?.type === "Bot" && `${authorLogin}[bot]` === login))
   );
 }

@@ -166,7 +166,7 @@ inputs:
 
 outputs:
   conclusion:
-    description: "Review conclusion: success, failure, or skipped when a newer review or PR head superseded this run"
+    description: "Review conclusion: success, failure, or skipped when the pull request's head moved past the reviewed commit. A newer review on the same head still fails this run."
     value: ${{ steps.post_review.outputs.conclusion || steps.validator.outputs.conclusion || steps.review.outputs.conclusion }}
 
 runs:
