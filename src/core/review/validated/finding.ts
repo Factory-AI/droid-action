@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { ReviewUxConfig } from "../config";
 import type {
   FindingLocation,
   ReviewFinding,
@@ -8,6 +9,32 @@ import type {
 export const SECURITY_SEVERITY_RANK: Readonly<
   Record<NonNullable<ReviewFinding["securitySeverity"]>, number>
 > = { critical: 0, high: 1, medium: 2, low: 3 };
+
+const priority = { P0: 0, P1: 1, P2: 2 };
+
+export function severityDropReason(
+  finding: ReviewFinding,
+  config: ReviewUxConfig,
+  trackedOnFollowUp: boolean,
+): string | null {
+  if (finding.security) {
+    const threshold = config.security_severity_threshold;
+    if (
+      finding.securitySeverity &&
+      SECURITY_SEVERITY_RANK[finding.securitySeverity] >
+        SECURITY_SEVERITY_RANK[threshold]
+    )
+      return `Below security threshold ${threshold}`;
+    return null;
+  }
+  const threshold = config.review_severity_threshold;
+  // A previously fixed P2 must reach reconciliation to reopen its thread.
+  if (trackedOnFollowUp && threshold === "P1" && finding.severity === "P2")
+    return null;
+  if (priority[finding.severity] > priority[threshold])
+    return `Below report priority threshold ${threshold}`;
+  return null;
+}
 
 export function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)

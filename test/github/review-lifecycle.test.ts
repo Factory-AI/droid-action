@@ -57,6 +57,7 @@ import {
   reviewCheckConclusion,
 } from "../../src/github/operations/review-checks";
 import { run as postReview } from "../../src/entrypoints/github-post-review";
+import { githubReviewPromptSettingsFromEnvironment } from "../../src/create-prompt/review-settings";
 import { run as lifecyclePhase } from "../../src/entrypoints/github-review-lifecycle";
 import {
   changedFindingCandidates,
@@ -1763,7 +1764,8 @@ describe("review lifecycle production boundaries", () => {
     });
   }
   it("lists findings that only the summary would have published when the summary cannot fit", async () => {
-    const f = fixture();
+    const f = fixture([]);
+    f.setSummary(SUMMARY_MARKER);
     await f.prepare();
     // Only 50 of them fit in the list, so the post step reports the rest.
     const posting = f.post(
@@ -1795,6 +1797,108 @@ describe("review lifecycle production boundaries", () => {
     const rows = body.split("\n").filter((line) => line.startsWith("- **"));
     expect(rows[0]).toContain("Retries drop the original request body");
     expect(rows).toHaveLength(50);
+  });
+  for (const incremental of [true, false]) {
+    it(`hides only new code P2s on automatic follow-ups (incremental=${incremental})`, async () => {
+      process.env.REVIEW_INCREMENTAL = String(incremental);
+      process.env.SECURITY_SEVERITY_THRESHOLD = "high";
+      const prior = finding({ severity: "P2" });
+      const f = fixture([prior]);
+      f.setThreads(false);
+      const { run } = await f.prepare();
+      expect(
+        JSON.parse(outputs.review_config_json!).review_severity_threshold,
+      ).toBe("P1");
+      expect(githubReviewPromptSettingsFromEnvironment()).toMatchObject({
+        severityThreshold: "P1",
+        securitySeverityThreshold: "high",
+      });
+      await saveReviewLifecycle({
+        ...run,
+        automatic: false,
+        full: true,
+        state: { head: "", findings: [] },
+      });
+      const candidates = [
+        finding({ id: "new", title: "New code issue", severity: "P2" }),
+        finding({ id: "important", title: "Important issue" }),
+        finding({
+          id: "high",
+          severity: "P2",
+          security: true,
+          securitySeverity: "high",
+        }),
+        finding({
+          id: "low",
+          severity: "P0",
+          security: true,
+          securitySeverity: "low",
+        }),
+      ];
+      const result = await f.post(
+        candidates.map((comment) => ({ status: "approved", comment })),
+      );
+      expect(result.posted).toBe(2);
+      expect(
+        decodeReviewState(f.body())?.findings.map((item) => item.id),
+      ).toEqual([prior.id, "important", "high"]);
+      expect(f.body()).toContain("Still open from earlier reviews");
+      expect(f.body()).toContain(prior.title);
+      expect(f.body()).not.toContain("New code issue");
+    });
+  }
+  for (const mode of ["first", "manual", "full", "P0", "P1"]) {
+    it(`honors the configured priority for ${mode} reviews`, async () => {
+      const f = fixture([]);
+      if (mode === "first") f.setSummary(SUMMARY_MARKER);
+      if (mode === "manual") {
+        process.env.REVIEW_REACTIONS = "false";
+        f.context.eventName = "issue_comment";
+      }
+      const threshold = mode === "P0" || mode === "P1" ? mode : "P2";
+      process.env.REVIEW_SEVERITY_THRESHOLD = threshold;
+      await f.prepare(undefined, mode === "full");
+      expect(
+        githubReviewPromptSettingsFromEnvironment().severityThreshold,
+      ).toBe(threshold);
+      const result = await f.post(
+        ["P0", "P1", "P2"].map((severity) => ({
+          status: "approved",
+          comment: finding({ id: severity, severity }),
+        })),
+      );
+      expect(result.posted).toBe({ P0: 1, P1: 2, P2: 3 }[threshold]);
+    });
+  }
+  it("can resolve and reopen a P2 without posting a new thread", async () => {
+    const prior = finding({ severity: "P2" });
+    const f = fixture([prior]);
+    f.setThreads(false);
+    await f.prepare();
+    await f.post(
+      [],
+      [
+        {
+          id: prior.id,
+          status: "fixed",
+          evidence: "The timeout guard was restored.",
+        },
+      ],
+    );
+    expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("resolved");
+    f.nextHead();
+    f.setThreads(true);
+    await f.prepare();
+    const result = await f.post([{ status: "approved", comment: prior }]);
+    expect(result.posted).toBe(0);
+    expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("open");
+    expect(
+      f.calls.some(
+        (call) =>
+          call.method === "graphql" &&
+          call.input.query.includes("DroidReopenThread"),
+      ),
+    ).toBe(true);
   });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
     for (const status of ["dismissed", "open"] as const) {

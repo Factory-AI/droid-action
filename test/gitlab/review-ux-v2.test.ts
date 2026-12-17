@@ -2881,6 +2881,100 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  for (const manual of [false, true]) {
+    it(`uses the reviewed head and authenticated trigger for P2s (manual=${manual})`, async () => {
+      const t = setup({
+        yaml: "review_incremental: false\nsecurity_severity_threshold: high",
+        command: "@droid review",
+      });
+      const prior = { ...finding, severity: "P2" as const };
+      t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+        head: BASE,
+        findings: [stateFinding(prior)],
+      })}`;
+      await environment(async (directory) => {
+        if (manual) process.env.DROID_TRIGGER_NOTE_ID = "20";
+        await prepareRun();
+        const statePath = path.join(directory, "state.json");
+        const prepared = JSON.parse(await fs.readFile(statePath, "utf8"));
+        const threshold = manual ? "P2" : "P1";
+        const checkPrompt = async () => {
+          const prompt = await fs.readFile(prepared.promptPath, "utf8");
+          expect(prompt).toContain(`"severityThreshold": "${threshold}"`);
+          expect(prompt).toContain(
+            `"review_severity_threshold":"${threshold}"`,
+          );
+          expect(prompt).toContain('"securitySeverityThreshold": "high"');
+        };
+        await checkPrompt();
+        const shim = await fs.readFile(
+          path.join(directory, "resolved-env.sh"),
+          "utf8",
+        );
+        expect(shim).toContain(
+          `export REVIEW_CONFIG_JSON='${JSON.stringify(prepared.reviewConfig)}'`,
+        );
+        await fs.writeFile(
+          statePath,
+          JSON.stringify({
+            ...prepared,
+            automatic: manual,
+            fullReview: !manual,
+            previousReviewState: null,
+            reviewConfig: config(),
+          }),
+        );
+        await fs.writeFile(
+          prepared.candidatesPath,
+          JSON.stringify({ comments: [] }),
+        );
+        await validatorPrepareRun();
+        await checkPrompt();
+        delete process.env.REVIEW_SEVERITY_THRESHOLD;
+        const candidates = [
+          { ...prior, id: "new", title: "New issue" },
+          {
+            ...prior,
+            id: "critical",
+            title: "Critical issue",
+            security: true,
+            securitySeverity: "critical",
+          },
+          {
+            ...prior,
+            id: "low",
+            title: "Low issue",
+            security: true,
+            securitySeverity: "low",
+          },
+        ];
+        await fs.writeFile(
+          prepared.validatedPath,
+          JSON.stringify({
+            meta: { headSha: HEAD },
+            results: candidates.map((comment) => ({
+              status: "approved",
+              comment,
+            })),
+          }),
+        );
+        await postRun();
+        const result = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(result.posted).toBe(manual ? 2 : 1);
+        expect(result.renderInput.blocked).toBe(true);
+        expect(
+          result.renderInput.reviewState.findings.map(
+            (item: ReviewFinding) => item.id,
+          ),
+        ).toEqual(
+          manual ? [prior.id, "new", "critical"] : [prior.id, "critical"],
+        );
+        expect(renderGitlabSummary(result.renderInput)).toContain(prior.title);
+      });
+    });
+  }
   it("reports effective security blocking flags and all configured-filter drop reasons", async () => {
     const t = setup({
       noState: true,

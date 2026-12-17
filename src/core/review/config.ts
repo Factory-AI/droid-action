@@ -330,6 +330,21 @@ export function shouldIgnoreReviewPath(
   );
 }
 
+/** The diff may be full even on a follow-up, e.g. when incremental review is off. */
+export function reviewConfigForRun(
+  config: ReviewUxConfig,
+  run: { automatic: boolean; previousHead?: string; full?: boolean },
+): ReviewUxConfig {
+  if (
+    !run.automatic ||
+    !run.previousHead ||
+    run.full ||
+    config.review_severity_threshold !== "P2"
+  )
+    return config;
+  return { ...config, review_severity_threshold: "P1" };
+}
+
 const AUTO_TRIGGER_DESCRIPTIONS: Record<string, string> = {
   opened: "newly opened pull requests",
   reopened: "reopened pull requests",

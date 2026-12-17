@@ -43,7 +43,7 @@ import {
 } from "../run-type";
 import {
   normalizeFinding,
-  SECURITY_SEVERITY_RANK,
+  severityDropReason,
 } from "../core/review/validated/finding";
 import {
   decodeFindingMarker,
@@ -505,15 +505,28 @@ async function postReview(
   }
   let findings = parsed.findings;
   const config = reviewConfigFromEnvironment();
-  const priority = { P0: 0, P1: 1, P2: 2 };
+  const listed =
+    lifecycle && octokit
+      ? await optionalGitHubOperation(
+          () =>
+            listDroidThreads({
+              octokit,
+              owner: lifecycle.owner,
+              repo: lifecycle.repo,
+              prNumber: lifecycle.prNumber,
+            }),
+          lifecycleWarning(lifecycle),
+        )
+      : undefined;
+  const threads = listed ?? [];
+  const previous = lifecycle ? stateFindings(lifecycle.state) : [];
+  const tracked = new Set(previous.map((item) => item.id));
+  for (const thread of threads) tracked.add(thread.findingId);
+  const followUp = Boolean(lifecycle?.automatic && lifecycle.state.head);
   const excluded = findings.filter(
     (finding) =>
       shouldIgnoreReviewPath(finding.path, config) ||
-      priority[finding.severity] > priority[config.review_severity_threshold] ||
-      (finding.security &&
-        finding.securitySeverity &&
-        SECURITY_SEVERITY_RANK[finding.securitySeverity] >
-          SECURITY_SEVERITY_RANK[config.security_severity_threshold]),
+      severityDropReason(finding, config, followUp && tracked.has(finding.id)),
   );
   const excludedIds = new Set(excluded.map((finding) => finding.id));
   findings = findings.filter((finding) => !excludedIds.has(finding.id));
@@ -531,7 +544,6 @@ async function postReview(
   let newFindings = findings;
   let resolved: ReviewFinding[] = [];
   let unchangedSuggestions = 0;
-  let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
     failed.finish = (error) => {
       // As in the failed summary tiers: a failed review keeps the previous
@@ -549,24 +561,12 @@ async function postReview(
       run: lifecycle,
       name: "Posting review",
     });
-    const listed = await optionalGitHubOperation(
-      () =>
-        listDroidThreads({
-          octokit,
-          owner: lifecycle.owner,
-          repo: lifecycle.repo,
-          prNumber: lifecycle.prNumber,
-        }),
-      lifecycleWarning(lifecycle),
-    );
     // A dropped closed record comes back only from its thread, so without
     // the threads a dismissed finding raised again would be posted as new.
     if (!listed && lifecycle.state.closedDropped)
       throw new Error(
         "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
       );
-    threads = listed ?? [];
-    const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {
       if (previous.some((finding) => finding.id === thread.findingId)) continue;
       const marker = decodeFindingMarker(thread.body)!;
