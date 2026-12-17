@@ -11,7 +11,7 @@ import { spawnSync } from "child_process";
 import * as fsPromises from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { git, mockShallowCheck } from "../../helpers/git";
+import { git } from "../../helpers/git";
 
 /** Answers each command by its command line, as a shell would show it. */
 function mockCommands(answer: (cmd: string, opts?: any) => string) {
@@ -30,17 +30,14 @@ describe("review-artifacts", () => {
   let execSpy: ReturnType<typeof spyOn>;
   let writeFileSpy: ReturnType<typeof spyOn>;
   let mkdirSpy: ReturnType<typeof spyOn>;
-  let shallowSpy: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
-    shallowSpy = mockShallowCheck(false);
     writeFileSpy = spyOn(fsPromises, "writeFile").mockResolvedValue();
     mkdirSpy = spyOn(fsPromises, "mkdir").mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     execSpy?.mockRestore();
-    shallowSpy.mockRestore();
     writeFileSpy.mockRestore();
     mkdirSpy.mockRestore();
   });
@@ -48,6 +45,7 @@ describe("review-artifacts", () => {
   describe("computeAndStoreDiff", () => {
     it("computes diff via git merge-base and writes to disk", async () => {
       execSpy = mockCommands((cmd) => {
+        if (cmd.includes("is-shallow-repository")) return "false\n";
         if (cmd.includes("fetch origin main")) return "";
         if (cmd.includes("merge-base")) return "abc123\n";
         if (cmd.includes("diff")) return "diff --git a/f.ts b/f.ts\n+line\n";
@@ -70,6 +68,7 @@ describe("review-artifacts", () => {
 
     it("falls back to gh pr diff when merge-base fails", async () => {
       execSpy = mockCommands((cmd, opts) => {
+        if (cmd.includes("is-shallow-repository")) return "false\n";
         if (cmd.includes("merge-base")) throw new Error("no merge base");
         if (cmd.includes("gh pr diff")) {
           expect(opts?.env?.GH_TOKEN).toBe("test-token");
@@ -96,6 +95,7 @@ describe("review-artifacts", () => {
     it("authenticates its fetches through gh when given a token", async () => {
       const fetches: { cmd: string; token?: string }[] = [];
       execSpy = mockCommands((cmd, opts) => {
+        if (cmd.includes("is-shallow-repository")) return "true\n";
         if (cmd.includes(" fetch ")) {
           fetches.push({ cmd, token: opts?.env?.GH_TOKEN });
           return "";
@@ -105,12 +105,20 @@ describe("review-artifacts", () => {
         return "";
       });
 
-      shallowSpy.mockRestore();
-      shallowSpy = mockShallowCheck(true);
-      await computeAndStoreDiff("main", "/tmp/test", {
-        githubToken: "test-token",
-        prNumber: 42,
-      });
+      // The shallow check runs through the shared git runner.
+      const shallow = spyOn(childProcess, "spawnSync").mockReturnValue({
+        status: 0,
+        stdout: "true\n",
+        stderr: "",
+      } as unknown as ReturnType<typeof childProcess.spawnSync>);
+      try {
+        await computeAndStoreDiff("main", "/tmp/test", {
+          githubToken: "test-token",
+          prNumber: 42,
+        });
+      } finally {
+        shallow.mockRestore();
+      }
 
       expect(fetches).toHaveLength(2);
       for (const fetch of fetches) {
@@ -123,6 +131,7 @@ describe("review-artifacts", () => {
 
     it("throws when merge-base fails and no fallback credentials", async () => {
       execSpy = mockCommands((cmd) => {
+        if (cmd.includes("is-shallow-repository")) return "false\n";
         if (cmd.includes("merge-base")) throw new Error("no merge base");
         return "";
       });
@@ -166,6 +175,7 @@ describe("review-artifacts", () => {
   describe("computeReviewArtifacts", () => {
     it("runs all three artifact computations in parallel", async () => {
       execSpy = mockCommands((cmd) => {
+        if (cmd.includes("is-shallow-repository")) return "false\n";
         if (cmd.includes("merge-base")) return "abc123\n";
         if (cmd.includes("diff")) return "some diff\n";
         return "";
@@ -214,7 +224,6 @@ it("keeps credential-like path segments out of the prompt artifacts", async () =
   const exec = mockCommands((command) =>
     command.includes(" diff ") ? original : "false\n",
   );
-  const shallow = mockShallowCheck(false);
   try {
     const result = await computeReviewArtifacts({
       baseRef: "main",
@@ -240,7 +249,6 @@ it("keeps credential-like path segments out of the prompt artifacts", async () =
     });
   } finally {
     exec.mockRestore();
-    shallow.mockRestore();
     if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
     else process.env.GITHUB_TOKEN = previousToken;
     if (previousLifecycle === undefined)

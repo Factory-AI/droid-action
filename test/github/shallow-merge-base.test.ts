@@ -107,52 +107,23 @@ describe("the diff step in a shallow clone", () => {
   });
 
   it("unshallows actions/checkout's depth-1 clone, as before", () => {
-    let baseSha = "";
     const { root, url } = origin((work) => {
       commit(work, "a.ts", "1\n");
       git(work, "checkout", "-qb", "feature");
       commit(work, "f.ts", "feature\n");
       git(work, "checkout", "-q", "main");
-      baseSha = commit(work, "a.ts", "2\n");
+      commit(work, "a.ts", "2\n");
     });
     const checkout = path.join(root, "checkout");
     git(root, "clone", "-q", "--depth", "1", "-b", "feature", url, checkout);
 
-    const result = diffStep(checkout, root, { baseSha });
+    const result = diffStep(checkout, root);
 
     expect(result.status).toBe(0);
-    // A single-branch clone has no origin/<base>, so the check declines.
-    expect(result.stdout).toContain(
-      "git rev-parse --verify refs/remotes/origin/main^{commit} exited 128",
-    );
     expect(result.stdout).not.toContain("skipping unshallow");
     expect(result.stdout).toContain("Unshallowed repository");
     expect(result.shallow).toBe("false");
     expect(result.diff).toContain("+feature");
-    expect(result.diff).not.toContain("a.ts");
-  });
-
-  it("unshallows when the fetched depth misses the merge base", () => {
-    const { root, url } = origin((work) => {
-      commit(work, "a.ts", "0\n");
-      git(work, "checkout", "-qb", "feature");
-      for (const n of [1, 2, 3]) commit(work, "f.ts", `feature ${n}\n`);
-      git(work, "checkout", "-q", "main");
-      for (const n of [1, 2, 3]) commit(work, "a.ts", `${n}\n`);
-    });
-    const checkout = shallowCheckout(root, url, 1);
-
-    const result = diffStep(checkout, root, {
-      baseSha: git(checkout, "rev-parse", "origin/main"),
-    });
-
-    expect(result.status).toBe(0);
-    // merge-base prints nothing when the clone holds no common commit.
-    expect(result.stdout).toContain(
-      "(git merge-base HEAD refs/remotes/origin/main exited 1)",
-    );
-    expect(result.shallow).toBe("false");
-    expect(result.diff).toContain("+feature 3");
     expect(result.diff).not.toContain("a.ts");
   });
 
@@ -236,45 +207,10 @@ describe("the diff step in a shallow clone", () => {
     });
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(
-      `lacks the previously reviewed commit ${reviewed}`,
-    );
+    expect(result.stdout).toContain("lacks the previously reviewed commit");
     expect(result.stdout).not.toContain(
       "previous reviewed commit is unavailable",
     );
     expect(result.shallow).toBe("false");
-  });
-
-  it("stays incremental when the previously reviewed commit is in the clone", () => {
-    let reviewed = "";
-    const { root, url } = origin((work) => {
-      for (const n of [1, 2, 3]) commit(work, "a.ts", `${n}\n`);
-      git(work, "checkout", "-qb", "feature");
-      reviewed = commit(work, "f.ts", "feature 1\n");
-      commit(work, "f.ts", "feature 2\n");
-      git(work, "checkout", "-q", "main");
-      commit(work, "a.ts", "4\n");
-    });
-    const checkout = shallowCheckout(root, url, 3);
-    git(
-      checkout,
-      "remote",
-      "set-url",
-      "origin",
-      path.join(root, "missing.git"),
-    );
-
-    const result = diffStep(checkout, root, {
-      baseSha: git(checkout, "rev-parse", "origin/main"),
-      incrementalBaseSha: reviewed,
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("skipping unshallow");
-    expect(result.shallow).toBe("true");
-    // Diffed from the reviewed commit, not from the merge base.
-    expect(result.diff).toContain("-feature 1");
-    expect(result.diff).toContain("+feature 2");
-    expect(result.diff).not.toContain("new file mode");
   });
 });

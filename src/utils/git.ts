@@ -3,13 +3,7 @@ import { spawnSync } from "child_process";
 /** A full SHA-1 or SHA-256 commit ID. */
 export const FULL_COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
-export type GitResult = {
-  status: number;
-  stdout: string;
-  stderr: string;
-  /** The signal that killed git, when it did not exit on its own. */
-  signal?: NodeJS.Signals;
-};
+export type GitResult = { status: number; stdout: string; stderr: string };
 export type GitRunner = (
   args: string[],
   env?: Record<string, string>,
@@ -35,7 +29,6 @@ export function createGitRunner(
       status: result.status ?? 1,
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? (result.error ? String(result.error) : ""),
-      ...(result.signal ? { signal: result.signal } : {}),
     };
   };
 }
