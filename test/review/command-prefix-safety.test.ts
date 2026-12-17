@@ -28,6 +28,9 @@ describe("command Markdown and whitespace safety", () => {
   test.each([
     "    @droid pause",
     "\t@droid resolve",
+    ">    @droid pause",
+    "> \t@droid resolve",
+    "> > ~~~text\n> > @droid pause\n> > ~~~",
     "`example\n@droid resolve\nend`",
     "``example\n@droid pause\nend``",
   ])(
@@ -63,7 +66,10 @@ describe("command Markdown and whitespace safety", () => {
       expect(withoutMarkdownCode(body).length).toBe(body.length);
     },
   );
-  test("dispatches a real command following a multiline code example", async () => {
+  test.each([
+    "`example\n@droid resolve\nend`\n\n@droid pause",
+    ">    ```text\n> @droid resolve\n>    ```\n\n@droid pause",
+  ])("dispatches a real command following a code example: %s", async (body) => {
     const paused = spyOn(lifecycle, "setReviewPaused").mockResolvedValue();
     spies.push(
       paused,
@@ -71,7 +77,6 @@ describe("command Markdown and whitespace safety", () => {
       spyOn(actors, "checkHumanActor").mockResolvedValue(),
       spyOn(core, "setOutput").mockImplementation(() => {}),
     );
-    const body = "`example\n@droid resolve\nend`\n\n@droid pause";
     const client = {
       rest: { issues: { createComment: async () => ({ data: {} }) } },
     } as unknown as Octokits;
