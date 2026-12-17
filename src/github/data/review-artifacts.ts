@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import { readFileSync } from "fs";
 import { writeFile, mkdir, readFile } from "fs/promises";
 import { createHash } from "crypto";
 import type { Octokits } from "../api/client";
@@ -29,7 +30,7 @@ import {
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
 import { prepareReviewBaseRef } from "../../core/review/base-ref";
-import { createGitRunner } from "../../utils/git";
+import { createGitRunner, FULL_COMMIT_SHA } from "../../utils/git";
 import {
   collectCommentPages,
   createCommentTrust,
@@ -37,6 +38,50 @@ import {
 } from "./comment-trust";
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
+
+/**
+ * Whether a shallow clone already holds the PR head's true merge base with
+ * `refs/remotes/origin/<baseRef>`. Git computes a merge base in a shallow
+ * clone over the history it has, so it is the full history's only when no
+ * shallow boundary sits between either side and that merge base: then a cut
+ * hides no newer common ancestor, and neither unshallowing nor fetching the
+ * base branch could change the diff. A clone that does not show this, such as
+ * actions/checkout's depth-1 clone, takes the fetches as before.
+ */
+function shallowCloneHasMergeBase(
+  headRevision: string,
+  baseRef: string,
+): boolean {
+  const git = (args: string[]) =>
+    execFileSync("git", args, {
+      encoding: "utf8",
+      stdio: "pipe",
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    }).trim();
+  try {
+    if (git(["rev-parse", "--is-shallow-repository"]) !== "true") return false;
+    const base = `refs/remotes/origin/${baseRef}`;
+    if (
+      !FULL_COMMIT_SHA.test(
+        git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`]),
+      )
+    ) {
+      return false;
+    }
+    const mergeBase = git(["merge-base", headRevision, base]);
+    if (!FULL_COMMIT_SHA.test(mergeBase)) return false;
+    const boundaries = new Set(
+      readFileSync(git(["rev-parse", "--git-path", "shallow"]), "utf8")
+        .split("\n")
+        .filter(Boolean),
+    );
+    return !git(["rev-list", headRevision, base, `^${mergeBase}`])
+      .split("\n")
+      .some((commit) => boundaries.has(commit));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Compute the PR diff and store it on disk.
@@ -81,29 +126,37 @@ export async function computeAndStoreDiff(
           : process.env,
       });
 
-    // Unshallow the repo if it's a shallow clone (needed for merge-base)
-    try {
-      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
-        encoding: "utf8",
-        stdio: "pipe",
-      }).trim() === "true" && gitFetch(["fetch", "--unshallow"]);
-      console.log("Unshallowed repository");
-    } catch {
-      console.log("Repository already has full history");
-    }
+    if (shallowCloneHasMergeBase(headRevision, baseRef)) {
+      console.log(
+        `The shallow clone already holds the merge base with ${baseRef}; skipping unshallow and the base branch fetch`,
+      );
+    } else {
+      // Unshallow the repo if it's a shallow clone (needed for merge-base)
+      try {
+        execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
+          encoding: "utf8",
+          stdio: "pipe",
+        }).trim() === "true" && gitFetch(["fetch", "--unshallow"]);
+        console.log("Unshallowed repository");
+      } catch {
+        console.log("Repository already has full history");
+      }
 
-    // Fetch the base branch (it may not exist locally yet)
-    try {
-      // refs/heads/ keeps a branch name that starts with "-" from reading
-      // as an option.
-      gitFetch([
-        "fetch",
-        "origin",
-        `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
-      ]);
-      console.log(`Fetched base branch: ${baseRef}`);
-    } catch {
-      console.log(`Base branch fetch skipped (may already exist): ${baseRef}`);
+      // Fetch the base branch (it may not exist locally yet)
+      try {
+        // refs/heads/ keeps a branch name that starts with "-" from reading
+        // as an option.
+        gitFetch([
+          "fetch",
+          "origin",
+          `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
+        ]);
+        console.log(`Fetched base branch: ${baseRef}`);
+      } catch {
+        console.log(
+          `Base branch fetch skipped (may already exist): ${baseRef}`,
+        );
+      }
     }
 
     let incrementalBase: string | undefined;
