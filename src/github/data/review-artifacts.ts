@@ -30,7 +30,7 @@ import {
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
 import { prepareReviewBaseRef } from "../../core/review/base-ref";
-import { createGitRunner, FULL_COMMIT_SHA } from "../../utils/git";
+import { createGitRunner } from "../../utils/git";
 import {
   collectCommentPages,
   createCommentTrust,
@@ -60,16 +60,9 @@ function shallowCloneHasMergeBase(
     }).trim();
   try {
     if (git(["rev-parse", "--is-shallow-repository"]) !== "true") return false;
+    // Fails, and so returns false, without the base ref or a merge base.
     const base = `refs/remotes/origin/${baseRef}`;
-    if (
-      !FULL_COMMIT_SHA.test(
-        git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`]),
-      )
-    ) {
-      return false;
-    }
     const mergeBase = git(["merge-base", headRevision, base]);
-    if (!FULL_COMMIT_SHA.test(mergeBase)) return false;
     const boundaries = new Set(
       readFileSync(git(["rev-parse", "--git-path", "shallow"]), "utf8")
         .split("\n")
