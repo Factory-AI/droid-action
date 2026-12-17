@@ -1189,11 +1189,16 @@ describe("review lifecycle production boundaries", () => {
     await f.prepare();
     await writeFile(
       join(directory, "droid-prompts/review_validated.json"),
-      JSON.stringify({ meta: { headSha: OLD }, results: [] }),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: OLD },
+        results: [],
+        reviewSummary: { body: "Review complete." },
+      }),
     );
     await expect(
       postReview({ context: f.context, octokit: f.octokit }),
-    ).rejects.toThrow("does not match the prepared immutable PR head");
+    ).rejects.toThrow("missing or mismatched `meta.headSha`");
     expect(outputs.conclusion).toBeUndefined();
   });
   describe("when hosted and CI reviews post as different Droid Apps", () => {
