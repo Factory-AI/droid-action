@@ -1,22 +1,36 @@
+import * as core from "@actions/core";
+import { retryWithBackoff } from "../utils/retry";
+
 // Stable GitHub user ID and REST login of the Factory Droid App.
 export const DROID_APP_BOT_ID = 138933559;
-export const DROID_APP_BOT_LOGIN = "factory-droid[bot]";
+const DROID_APP_BOT_LOGIN = "factory-droid[bot]";
 
-export type BotCommentAuthor =
+type BotCommentAuthor =
   | { id?: number; login?: string; type?: string }
   | null
   | undefined;
 
-/** The login of the account the token posts as, or undefined when GitHub does not say. */
+/**
+ * The login of the account the token posts as, or undefined when GitHub does
+ * not say. A failure is warned about once, since an unknown identity changes
+ * which comments a run treats as its own.
+ */
 export async function viewerLogin(octokit: {
   graphql: <T>(query: string) => Promise<T>;
 }): Promise<string | undefined> {
   try {
-    const result = await octokit.graphql<{ viewer: { login: string } }>(
-      "query DroidViewer { viewer { login } }",
+    const result = await retryWithBackoff(
+      () =>
+        octokit.graphql<{ viewer: { login: string } }>(
+          "query DroidViewer { viewer { login } }",
+        ),
+      { initialDelayMs: 250, maxDelayMs: 1000, quiet: true },
     );
     return result.viewer.login;
-  } catch {
+  } catch (error) {
+    core.warning(
+      `Droid could not read the login of the account it posts as (${error instanceof Error ? error.message : String(error)}); it treats comments from the Factory Droid App as its own unless DROID_BOT_LOGIN is set.`,
+    );
     return undefined;
   }
 }

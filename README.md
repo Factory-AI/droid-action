@@ -290,7 +290,7 @@ PR-level `@droid fix` selects open inline Droid finding threads, not summary-onl
 
 - Mention `@droid review` in a PR comment.
 - Droid inspects the diff, prioritizes potential bugs or high-impact issues, and leaves inline comments directly on the changed lines.
-- One sticky summary comment holds the verdict, linked findings, resolved findings, and outside-diff findings, without a Review details dropdown.
+- One sticky summary comment holds the verdict, linked findings, resolved findings, and outside-diff findings, without a Review details dropdown. Each GitHub App keeps its own summary comment, review threads and security-review receipt, so a pull request reviewed by two Apps (for example a hosted Factory review and a CI workflow) shows one summary per App, and switching a repository to another App or token starts a new summary.
 
 ### `@droid fix`
 
