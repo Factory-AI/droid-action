@@ -1182,27 +1182,34 @@ describe("review lifecycle production boundaries", () => {
       );
       expect((await find(f))?.id).toBe(40);
     });
-    it("finds its own summary when another App's comes first", async () => {
-      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
-      const f = fixture([]);
-      spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
-        (async () => ({
-          data: [
-            {
-              id: 40,
-              body: SUMMARY_MARKER,
-              user: { id: 138933559, login: "factory-droid[bot]", type: "Bot" },
-            },
-            {
-              id: 41,
-              body: SUMMARY_MARKER,
-              user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
-            },
-          ],
-        })) as typeof f.octokit.rest.issues.listComments,
-      );
-      expect((await find(f))?.id).toBe(41);
-    });
+    it.each([DEV_LOGIN, "Factory-Droid-Dev[bot]"])(
+      "finds its own summary when another App's comes first (DROID_BOT_LOGIN=%s)",
+      async (configured) => {
+        process.env.DROID_BOT_LOGIN = configured;
+        const f = fixture([]);
+        spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
+          (async () => ({
+            data: [
+              {
+                id: 40,
+                body: SUMMARY_MARKER,
+                user: {
+                  id: 138933559,
+                  login: "factory-droid[bot]",
+                  type: "Bot",
+                },
+              },
+              {
+                id: 41,
+                body: SUMMARY_MARKER,
+                user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
+              },
+            ],
+          })) as typeof f.octokit.rest.issues.listComments,
+        );
+        expect((await find(f))?.id).toBe(41);
+      },
+    );
     it("refuses a prepared summary comment the prod App wrote", async () => {
       process.env.DROID_BOT_LOGIN = DEV_LOGIN;
       const f = fixture([]);
