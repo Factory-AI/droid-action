@@ -1159,6 +1159,12 @@ describe("review lifecycle production boundaries", () => {
         repo: "r",
         prNumber: 7,
       });
+    it("recognizes its own summary when DROID_BOT_LOGIN differs only in case", async () => {
+      process.env.DROID_BOT_LOGIN = "Factory-Droid[bot]";
+      expect((await find(fixture([])))?.id).toBe(40);
+      process.env.DROID_BOT_LOGIN = "Factory-Droid-Dev[bot]";
+      expect(await find(fixture([]))).toBeUndefined();
+    });
     it("does not find the prod App's summary for a run configured as another App", async () => {
       process.env.DROID_BOT_LOGIN = DEV_LOGIN;
       expect(await find(fixture([]))).toBeUndefined();
