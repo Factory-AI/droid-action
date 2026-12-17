@@ -11,6 +11,7 @@ import * as fsPromises from "fs/promises";
 import { DroidRunType } from "../../../src/run-type";
 import { parseSessionTagFromDroidArgs } from "../../utils/session-tag-helpers";
 import * as lifecycle from "../../../src/github/operations/review-lifecycle";
+import { mockShallowCheck } from "../../helpers/git";
 
 const MOCK_PR_DATA = {
   title: "PR for review",
@@ -56,6 +57,7 @@ describe("prepareReviewMode", () => {
   let createInitialSpy: ReturnType<typeof spyOn>;
   let exportVariableSpy: ReturnType<typeof spyOn>;
   let execSpy: ReturnType<typeof spyOn>;
+  let shallowSpy: ReturnType<typeof spyOn>;
   let writeFileSpy: ReturnType<typeof spyOn>;
   let mkdirSpy: ReturnType<typeof spyOn>;
   let fetchSpy: ReturnType<typeof spyOn>;
@@ -103,6 +105,7 @@ describe("prepareReviewMode", () => {
       () => {},
     );
     // Mock git and gh
+    shallowSpy = mockShallowCheck(false);
     execSpy = spyOn(childProcess, "execFileSync").mockImplementation(
       answerCommands((cmd) => {
         if (cmd.includes("merge-base")) {
@@ -130,6 +133,7 @@ describe("prepareReviewMode", () => {
     createInitialSpy.mockRestore();
     exportVariableSpy.mockRestore();
     execSpy.mockRestore();
+    shallowSpy.mockRestore();
     writeFileSpy.mockRestore();
     mkdirSpy.mockRestore();
     if (originalArgs === undefined) {
