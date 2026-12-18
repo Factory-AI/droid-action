@@ -15,7 +15,7 @@ import {
   type PullRequestAutoapproveSnapshot,
   type PullRequestAutoapproveTarget,
 } from "../types";
-import { git } from "./git";
+import { addHeadWorktree, git } from "./git";
 import { readGuidelines, resolveDefaultBranchTip } from "./guidelines";
 import { writeIncrementalEvidence } from "./incremental-evidence";
 import { DIFF_OPTIONS, listChangedFiles } from "./inventory";
@@ -50,6 +50,7 @@ export async function createAutoapproveEvidenceWorkspace(
   options: {
     repoDir: string;
     githubToken: string;
+    allowSshCommand?: boolean;
     priorDeclines?: readonly AutoapprovePriorDecline[];
     incremental?: AutoapproveIncremental;
   },
@@ -60,7 +61,11 @@ export async function createAutoapproveEvidenceWorkspace(
   incrementalFallback?: string;
 }> {
   const { baseSha, headSha, prNumber } = pullRequest;
-  const repo = { cwd: options.repoDir, githubToken: options.githubToken };
+  const repo = {
+    cwd: options.repoDir,
+    githubToken: options.githubToken,
+    allowSshCommand: options.allowSshCommand,
+  };
   const guidelinesSha = await resolveDefaultBranchTip(repo);
   // actions/checkout clones one commit deep by default, and a merge base
   // cannot be found across a shallow boundary.
@@ -187,7 +192,7 @@ export async function createAutoapproveEvidenceWorkspace(
         );
       }
     }
-    await git(["worktree", "add", "--detach", headTreeDir, headSha], repo);
+    await addHeadWorktree(options.repoDir, headTreeDir, headSha);
     const hash = createHash("sha256")
       .update(headSha)
       .update("\0")

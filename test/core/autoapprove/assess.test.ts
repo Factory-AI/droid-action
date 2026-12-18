@@ -331,6 +331,46 @@ describe("assessPullRequest", () => {
         "ssh -i /tmp/key",
       );
     });
+
+    it("only uses a caller-owned SSH transport for offline judgments", async () => {
+      const origin = await git(checkoutDir, "remote", "get-url", "origin");
+      const transport = join(repoDir, "local-ssh");
+      const marker = join(repoDir, "transport-used");
+      await writeFile(
+        transport,
+        `#!/bin/sh\necho used >> '${marker}'\nexec git-upload-pack '${origin}'\n`,
+        { mode: 0o700 },
+      );
+      await git(checkoutDir, "config", "core.sshCommand", transport);
+      await git(
+        checkoutDir,
+        "remote",
+        "set-url",
+        "origin",
+        "git@example.invalid:acme/app.git",
+      );
+      try {
+        const options = {
+          plan: planFor({ baseSha, headSha }),
+          repoDir: checkoutDir,
+          githubToken: "read-token",
+          env,
+          executeDroid: async () => execSummary(validVerdict),
+        };
+        expect((await assessPullRequest(options)).result.status).toBe("failed");
+        await expect(readFile(marker)).rejects.toThrow();
+        const offline = await assessPullRequest({
+          ...options,
+          keepCheckoutCredentials: true,
+        });
+        expect(offline.result.status).toBe("judged");
+        expect(
+          (await readFile(marker, "utf8")).trim().split("\n").length,
+        ).toBeGreaterThanOrEqual(2);
+      } finally {
+        await git(checkoutDir, "remote", "set-url", "origin", origin);
+      }
+    });
   });
 
   it("re-checks a prior verdict on the inter-diff when the plan asks, and says when it could not", async () => {

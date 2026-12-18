@@ -606,6 +606,34 @@ describe("autoapprove action entrypoints", () => {
   });
 
   describe("autoapprove-assess", () => {
+    it.each(["acme", "/app", "acme/", "acme/app/extra"])(
+      "classifies an invalid repository %s in both modes",
+      async (repo) => {
+        await mkdir(dirname(planPath));
+        await writeFile(planPath, JSON.stringify(planFor({ repo })));
+        const env = jobEnv({ GH_TOKEN: "read-token", GITHUB_WORKSPACE: dir });
+        await assess([], env);
+        expect(
+          JSON.parse(await readFile(resultPath, "utf8")).result.reason,
+        ).toBe("plan_unreadable");
+        await expect(
+          assess(
+            [
+              "--repo",
+              repo,
+              "--pr",
+              "123",
+              "--repo-dir",
+              dir,
+              "--judge",
+              "judge.json",
+            ],
+            env,
+          ),
+        ).rejects.toMatchObject({ reason: "usage" });
+      },
+    );
+
     it("leaves a failed result when the plan cannot be read", async () => {
       await assess([], jobEnv({ GITHUB_WORKSPACE: dir }));
 

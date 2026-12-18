@@ -84,6 +84,11 @@ type AssessInputs = {
   resultPath: string;
 };
 
+function parseRepository(value: string) {
+  const [owner, repo, ...extra] = value.split("/");
+  return owner && repo && !extra.length ? { owner, repo } : undefined;
+}
+
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   // Without this run's own install, the `droid` on PATH may be one an earlier
   // session of the job could have replaced. It is never given the key.
@@ -109,13 +114,13 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   // and verify the exact assigned head before fetching any PR code.
   const githubToken = env.GH_TOKEN?.trim() || undefined;
   if (githubToken) {
-    const [owner, repo, ...extra] = plan.repo.split("/");
-    if (!owner || !repo || extra.length) {
+    const repository = parseRepository(plan.repo);
+    if (!repository) {
       throw new AutoapproveError("plan_unreadable", "Invalid plan repository");
     }
     const live = await fetchPullRequestAutoapproveSummary({
       octokits: createOctokit(githubToken),
-      repository: { owner, repo },
+      repository,
       prNumber: plan.pr,
     });
     if (live.headSha !== plan.headSha) {
@@ -164,13 +169,11 @@ async function offlineInputs(
   const repoDir = values["repo-dir"];
   const droidBinary = values["droid-binary"];
   const prNumber = parsePositiveInt(pr);
-  const [owner, name, ...rest] = repo?.split("/") ?? [];
+  const repository = repo && parseRepository(repo);
   if (
     !judgePath ||
     !repo ||
-    !owner ||
-    !name ||
-    rest.length > 0 ||
+    !repository ||
     !repoDir ||
     prNumber === undefined ||
     (values.head === undefined) !== (values.base === undefined) ||
@@ -221,7 +224,7 @@ async function offlineInputs(
   }
   const live = await fetchPullRequestAutoapproveSummary({
     octokits: createOctokit(token),
-    repository: { owner, repo: name },
+    repository,
     prNumber,
   });
   return {

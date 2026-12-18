@@ -9,6 +9,8 @@ import * as core from "@actions/core";
 import { setupGitHubToken } from "../github/token";
 import { isPullRequestEventName } from "../github/autoapprove/run-plan";
 import { appTokenPermissionsFor } from "../github/token-permissions";
+import { extractCommandFromContext } from "../github/utils/command-parser";
+import { isNewBodyCommand } from "../github/utils/review-intent";
 import { checkWritePermissions } from "../github/validation/permissions";
 import { checkHumanActor } from "../github/validation/actor";
 import { createOctokit } from "../github/api/client";
@@ -146,10 +148,17 @@ export async function run() {
     } else if (
       autoapproveInputs.run.kind === "explicit" &&
       autoapproveInputs.run.capabilities.includes("review") &&
+      !context.inputs.automaticReview &&
       isPullRequestEventName(context.eventName)
     ) {
-      // Selecting review enables it, but does not override the PR's automatic gates.
-      context.inputs.automaticReview = true;
+      // A new fill request takes precedence in review-only workflows. A
+      // persistent mention must not suppress automatic reviews on later pushes.
+      const command = extractCommandFromContext(context);
+      const fillRequested =
+        !autoapproveInputs.run.capabilities.includes("autoapprove") &&
+        command?.command === "fill" &&
+        isNewBodyCommand(context, command);
+      context.inputs.automaticReview = !fillRequested;
     }
 
     // Check trigger conditions

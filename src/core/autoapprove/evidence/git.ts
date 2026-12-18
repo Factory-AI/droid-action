@@ -44,7 +44,11 @@ export function resolveTrustedGitBinary(
   );
 }
 
-export type GitRepo = { cwd: string; githubToken?: string };
+export type GitRepo = {
+  cwd: string;
+  githubToken?: string;
+  allowSshCommand?: boolean;
+};
 
 /**
  * The environment every evidence git command runs in: an allow-list, so no
@@ -116,8 +120,6 @@ export async function git(
 ): Promise<string> {
   try {
     const remote = args[0] === "fetch" || args[0] === "ls-remote";
-    const checkout =
-      args[0] === "reset" || (args[0] === "worktree" && args[1] === "add");
     const { stdout } = await execFileAsync(
       resolveTrustedGitBinary(),
       [
@@ -133,8 +135,7 @@ export async function git(
         "submodule.recurse=false",
         ...(remote
           ? [
-              "-c",
-              "core.sshCommand=",
+              ...(repo.allowSshCommand ? [] : ["-c", "core.sshCommand="]),
               "-c",
               "credential.helper=",
               "-c",
@@ -143,7 +144,7 @@ export async function git(
               "fetch.recurseSubmodules=false",
             ]
           : []),
-        ...(checkout ? await disableFilters(repo.cwd) : []),
+        ...(args[0] === "reset" ? await disableFilters(repo.cwd) : []),
         ...args,
       ],
       {
@@ -156,6 +157,14 @@ export async function git(
     return options.raw ? stdout : stdout.trim();
   } catch (error) {
     if (error instanceof AutoapproveError) throw error;
+    // git grep exits 1 for an empty match set.
+    if (
+      args[0] === "grep" &&
+      error instanceof Error &&
+      "code" in error &&
+      error.code === 1
+    )
+      return "";
     // The token travels in the environment, so neither the command line nor
     // git's own message in this error carries it.
     throw new AutoapproveError(
@@ -163,5 +172,47 @@ export async function git(
       error instanceof Error ? error.message : "git failed",
       { cause: error },
     );
+  }
+}
+
+export async function addHeadWorktree(
+  repoDir: string,
+  headTreeDir: string,
+  headSha: string,
+): Promise<void> {
+  // includeIf.gitdir can select different filters in the linked worktree.
+  // Discover them there, before the first file is populated.
+  await git(
+    ["worktree", "add", "--detach", "--no-checkout", headTreeDir, headSha],
+    { cwd: repoDir },
+  );
+  try {
+    const tree = { cwd: headTreeDir };
+    await git(["reset", "--quiet", "--hard", headSha], tree);
+    // Disabled filters leave LFS pointers even when objects are cached locally.
+    const pointers = await git(
+      [
+        "grep",
+        "--cached",
+        "--no-textconv",
+        "-l",
+        "-E",
+        "^version https://(git-lfs|hawser)\\.github\\.com/spec/v1",
+        "--",
+        ":(attr:filter=lfs)",
+      ],
+      tree,
+    );
+    if (pointers) {
+      throw new AutoapproveError(
+        "evidence_lfs_unsupported",
+        "Cannot judge a checkout containing unmaterialized Git LFS pointers",
+      );
+    }
+  } catch (error) {
+    await git(["worktree", "remove", "--force", headTreeDir], {
+      cwd: repoDir,
+    }).catch(() => undefined);
+    throw error;
   }
 }

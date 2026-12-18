@@ -7,8 +7,11 @@ import * as token from "../../src/github/token";
 import * as client from "../../src/github/api/client";
 import * as permissions from "../../src/github/validation/permissions";
 import * as actor from "../../src/github/validation/actor";
+import * as initialComment from "../../src/github/operations/comments/create-initial";
 import * as reviewConfig from "../../src/prepare/review-config";
 import * as tag from "../../src/tag";
+import * as fill from "../../src/tag/commands/fill";
+import * as review from "../../src/tag/commands/review";
 import * as preparation from "../../src/prepare";
 import * as collect from "../../src/entrypoints/collect-inputs";
 import * as retry from "../../src/utils/retry";
@@ -39,7 +42,12 @@ const realParseGitHubContext = contextModule.parseGitHubContext;
 const realShouldTriggerTag = tag.shouldTriggerTag;
 
 const COMMENT_ID = 4242;
-const pullRequest = (action: string, draft = false) =>
+const pullRequest = (
+  action: string,
+  draft = false,
+  body = "",
+  previous?: string,
+) =>
   createMockContext({
     eventName: "pull_request",
     eventAction: action,
@@ -49,7 +57,10 @@ const pullRequest = (action: string, draft = false) =>
     inputs: {},
     payload: {
       action,
-      pull_request: { number: 7, draft, body: "" },
+      pull_request: { number: 7, draft, body },
+      ...(previous !== undefined
+        ? { changes: { body: { from: previous } } }
+        : {}),
     } as any,
   });
 const prComment = (body: string, action = "created") =>
@@ -326,6 +337,48 @@ describe("prepare's run plan", () => {
     expect(outputs.run_autoapprove).toBe("false");
     expect(reactions).toHaveLength(0);
   });
+
+  it.each([
+    ["opened", false, undefined, true],
+    ["opened", true, undefined, true],
+    ["edited", true, "no command", true],
+    ["edited", true, "@droid fill", false],
+    ["synchronize", false, undefined, false],
+  ] as const)(
+    "routes a fill request on %s (draft=%j, previous body=%j)",
+    async (action, draft, previous, shouldFill) => {
+      process.env.RUN_MODE = "review";
+      reviewInputs = { automatic_review: "false" };
+      context = pullRequest(action, draft, "@droid fill", previous);
+      const result = {
+        branchInfo: { baseBranch: "dev", currentBranch: "feature" },
+        mcpTools: "",
+      };
+      const fillSpy = spyOn(fill, "prepareFillMode").mockResolvedValue(result);
+      const reviewSpy = spyOn(review, "prepareReviewMode").mockResolvedValue(
+        result,
+      );
+      spies.push(
+        fillSpy,
+        reviewSpy,
+        spyOn(initialComment, "createInitialComment").mockResolvedValue({
+          id: COMMENT_ID,
+        } as any),
+        spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
+        spyOn(preparation, "prepare").mockImplementation(
+          tag.prepareTagExecution,
+        ),
+      );
+      await run();
+      expect(outputs.prepare_error).toBeUndefined();
+      expect(fillSpy).toHaveBeenCalledTimes(shouldFill ? 1 : 0);
+      expect(reviewSpy).toHaveBeenCalledTimes(shouldFill ? 0 : 1);
+      if (!shouldFill)
+        expect(isManualReviewRequest(reviewSpy.mock.calls[0]![0].context)).toBe(
+          false,
+        );
+    },
+  );
 
   it("keeps run: all subject to the event allowlist and draft gate", async () => {
     process.env.RUN_MODE = "all";

@@ -116,6 +116,7 @@ async function prepareJudgment(
       {
         repoDir: options.repoDir,
         githubToken: token,
+        allowSshCommand: options.keepCheckoutCredentials,
         priorDeclines: plan.priorDeclines,
         incremental,
       },

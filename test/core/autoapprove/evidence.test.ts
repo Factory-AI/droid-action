@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { removeCheckoutCredentials } from "../../../src/core/autoapprove/evidence/credentials";
 import {
+  addHeadWorktree,
   git as evidenceGit,
   gitEnvironment,
   TRUSTED_GIT_PATH,
@@ -34,6 +35,86 @@ import { commit, createOriginAndCheckout, git, pullRequest } from "./fixtures";
 const execFileAsync = promisify(execFile);
 
 describe("createAutoapproveEvidenceWorkspace", () => {
+  it("disables filters selected only in the new linked worktree", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autoapprove-worktree-filter-"));
+    let workspace: AutoapproveEvidenceWorkspace | undefined;
+    try {
+      const cwd = await createOriginAndCheckout(dir);
+      await writeFile(join(cwd, ".gitattributes"), "app.ts filter=custom\n");
+      const baseSha = await commit(cwd, "base");
+      await writeFile(join(cwd, "app.ts"), "original\n");
+      const headSha = await commit(cwd, "head");
+      await git(
+        cwd,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      const config = join(dir, "worktree.config");
+      const marker = join(dir, "filter-ran");
+      await git(
+        cwd,
+        "config",
+        "--file",
+        config,
+        "filter.custom.smudge",
+        `touch '${marker}'; cat`,
+      );
+      await git(cwd, "config", "includeIf.gitdir:**/worktrees/*.path", config);
+      ({ evidence: workspace } = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        { repoDir: cwd, githubToken: "test-token" },
+      ));
+      expect(
+        await git(workspace.headTreeDir, "config", "filter.custom.smudge"),
+      ).toContain(marker);
+      expect(
+        await readFile(join(workspace.headTreeDir, "app.ts"), "utf8"),
+      ).toBe("original\n");
+      await expect(access(marker)).rejects.toThrow();
+    } finally {
+      if (workspace) await removeAutoapproveEvidenceWorkspace(workspace);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses pointer-only LFS evidence and unregisters the worktree", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autoapprove-lfs-"));
+    try {
+      const cwd = await createOriginAndCheckout(dir);
+      await writeFile(join(cwd, ".gitattributes"), "*.bin filter=lfs -text\n");
+      const baseSha = await commit(cwd, "base");
+      await writeFile(
+        join(cwd, "asset.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12\n`,
+      );
+      const headSha = await commit(cwd, "head");
+      await git(
+        cwd,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      await expect(
+        createAutoapproveEvidenceWorkspace(
+          { ...pullRequest, baseSha, headSha },
+          { repoDir: cwd, githubToken: "test-token" },
+        ),
+      ).rejects.toMatchObject({ reason: "evidence_lfs_unsupported" });
+      expect(
+        (await git(cwd, "worktree", "list", "--porcelain")).match(
+          /^worktree /gm,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("checks out the exact head with files, modes, and symlinks intact regardless of attributes, and unregisters it on removal", async () => {
     const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
     let workspace: AutoapproveEvidenceWorkspace | undefined;
@@ -959,7 +1040,7 @@ describe("gitEnvironment", () => {
       );
       await git(cwd, "config", "filter.custom.required", "true");
       const tree = join(dir, "head");
-      await evidenceGit(["worktree", "add", "--detach", tree, head], { cwd });
+      await addHeadWorktree(cwd, tree, head);
       expect(await readFile(join(tree, "app.ts"), "utf8")).toBe("original\n");
       await writeFile(join(tree, "app.ts"), "dirty\n");
       await evidenceGit(["reset", "--hard", head], { cwd: tree });

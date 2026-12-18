@@ -297,6 +297,10 @@ for example `github_token_missing`, `evidence_git_failed`,
 `invalid_pr_risk_verdict`, `runner_died` or `unexpected`. The job log names
 the reason; it never contains the judge's instructions or its answer.
 
+An assessment fails with `evidence_lfs_unsupported` if a tracked Git LFS
+file would be checked out as a pointer. The action does not run repository
+filters to hydrate assets, even if the objects are cached locally.
+
 ## Running a judge offline
 
 `src/entrypoints/autoapprove-assess.ts` can run a judge file against a pull request
@@ -315,8 +319,9 @@ bun run src/entrypoints/autoapprove-assess.ts \
   --out ./out
 ```
 
-`--repo-dir` is a clone of the repository whose `origin` is GitHub; its git
-configuration, credentials included, is left as it is. The judge
+`--repo-dir` must be a trusted clone of the repository whose `origin` is GitHub.
+Its Git configuration, credentials included, is left as it is. Unlike the
+action, offline fetches honor a repository-local `core.sshCommand`. The judge
 file is JSON with `skill` (the judge's instructions; the pull request
 snapshot replaces `{{PR_SNAPSHOT_JSON}}` in it, or is appended when the
 placeholder is absent), `enabledTools`, `settings` (written as the session's

@@ -15,7 +15,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { pickEnv } from "../../utils/env";
-import { git } from "./evidence/git";
+import { addHeadWorktree, git } from "./evidence/git";
 import { REMOVE_WORKSPACE_OPTIONS } from "./evidence/workspace";
 import { describeFailure } from "./plan";
 import type {
@@ -242,9 +242,7 @@ export async function rerunCitedChecks(
     await stageEvidence();
     headTreeDir = join(workspace, "evidence", "head");
     const headTree = { cwd: headTreeDir };
-    await git(["worktree", "add", "--detach", headTreeDir, options.headSha], {
-      cwd: options.repoDir,
-    });
+    await addHeadWorktree(options.repoDir, headTreeDir, options.headSha);
     const childEnv = checkEnvironment(env, tempDir);
     let dirty = false;
     for (const [index, check] of options.checks.entries()) {

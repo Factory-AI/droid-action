@@ -400,7 +400,7 @@ The `run` input accepts `auto`, `all`, or any comma-separated list of capabiliti
 | `autoapprove`                | never                                              | on opened, reopened, ready_for_review and synchronize (implies autoapprove enablement)                                                  |
 | `all` / `review,autoapprove` | automatic on PR events, subject to review settings | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` or `@droid` comment |
 
-Explicitly selecting `review` enables automatic review on PR events even if `automatic_review` is off. It still respects `review_auto_triggers`, `review_drafts`, `@droid pause`, and `review_max_auto_runs`. Review commands in PR comments remain manual.
+Explicitly selecting `review` enables automatic review on PR events even if `automatic_review` is off. It still respects `review_auto_triggers`, `review_drafts`, `@droid pause`, and `review_max_auto_runs`. With `run: review` and `automatic_review` off, adding `@droid fill` to the PR description still requests a fill instead of a review. Leaving it there does not repeat the fill on later pushes. Review commands in PR comments remain manual.
 
 Without `automatic_approve: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
 
