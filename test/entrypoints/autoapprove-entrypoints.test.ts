@@ -201,53 +201,7 @@ describe("autoapprove action entrypoints", () => {
       expect((await stat(planPath)).mode % 0o1000).toBe(0o600);
     });
 
-    it("accepts deprecated RISK_* env vars when AUTOAPPROVE_* vars are unset", async () => {
-      const { received } = serve({ action: "skip", reason: "draft" });
-
-      await begin({
-        GITHUB_REPOSITORY: "acme/app",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
-        GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
-        GITHUB_RUN_ID: "77",
-        GITHUB_RUN_ATTEMPT: "2",
-        FACTORY_API_KEY: "factory-key",
-        RISK_API_BASE_URL: factory?.url,
-        RISK_DRY_RUN: "true",
-        RISK_PR_NUMBER: "456",
-        RISK_MANUAL: "true",
-        RISK_REVIEW_OUTCOME: "success",
-        RISK_REVIEW_BASE_SHA: plan.baseSha,
-        RISK_REVIEW_HAS_RULES: "true",
-        RISK_PLAN_PATH: planPath,
-        RISK_RESULT_PATH: resultPath,
-      });
-
-      expect(received).toHaveLength(1);
-      expect(received[0]?.body).toMatchObject({
-        repo: "acme/app",
-        pr: 456,
-        manual: true,
-        reviewOutcome: "success",
-        reviewConfig: { baseSha: plan.baseSha, hasRules: true },
-        run: { ...plan.run, trigger: "workflow_dispatch", dryRun: true },
-      });
-    });
-
-    it("sends requests to AUTOAPPROVE_API_BASE_URL instead of RISK_API_BASE_URL when both are set", async () => {
-      const { received } = serve({ action: "skip", reason: "draft" });
-
-      await begin(
-        jobEnv({
-          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
-          AUTOAPPROVE_API_BASE_URL: factory?.url,
-          RISK_API_BASE_URL: "http://127.0.0.1:1",
-        }),
-      );
-
-      expect(received).toHaveLength(1);
-    });
-
-    it("lets explicit AUTOAPPROVE_DRY_RUN=false override deprecated RISK_DRY_RUN=true", async () => {
+    it("requires OIDC when dry run is explicitly disabled", async () => {
       const { received } = serve({ action: "skip", reason: "draft" });
 
       await expect(
@@ -255,7 +209,6 @@ describe("autoapprove action entrypoints", () => {
           jobEnv({
             GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
             AUTOAPPROVE_DRY_RUN: "false",
-            RISK_DRY_RUN: " true ",
           }),
         ),
       ).rejects.toMatchObject({ reason: "oidc_unavailable" });
@@ -263,32 +216,21 @@ describe("autoapprove action entrypoints", () => {
       expect(received).toEqual([]);
     });
 
-    it("lets explicit AUTOAPPROVE_MANUAL=false override deprecated RISK_MANUAL=true and workflow_dispatch default", async () => {
+    it("lets explicit AUTOAPPROVE_MANUAL=false override the workflow_dispatch default", async () => {
       const { received } = serve({ action: "skip", reason: "draft" });
 
       await begin(
         jobEnv({
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
+          AUTOAPPROVE_PR_NUMBER: "456",
           AUTOAPPROVE_MANUAL: "false",
-          RISK_MANUAL: " true ",
         }),
       );
       expect(received[0]?.body).toMatchObject({ manual: false });
-
-      await begin(
-        jobEnv({
-          GITHUB_EVENT_NAME: "workflow_dispatch",
-          GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
-          AUTOAPPROVE_PR_NUMBER: "456",
-          AUTOAPPROVE_MANUAL: "false",
-          RISK_MANUAL: "true",
-        }),
-      );
-      expect(received[1]?.body).toMatchObject({ manual: false });
     });
 
-    it("defaults manual to true on workflow_dispatch when both AUTOAPPROVE_MANUAL and RISK_MANUAL are empty", async () => {
+    it("defaults manual to true on workflow_dispatch when AUTOAPPROVE_MANUAL is blank", async () => {
       const { received } = serve({ action: "skip", reason: "draft" });
 
       await begin(
@@ -296,8 +238,7 @@ describe("autoapprove action entrypoints", () => {
           GITHUB_EVENT_NAME: "workflow_dispatch",
           GITHUB_EVENT_PATH: await eventFile({ inputs: {} }),
           AUTOAPPROVE_PR_NUMBER: "456",
-          AUTOAPPROVE_MANUAL: "",
-          RISK_MANUAL: "",
+          AUTOAPPROVE_MANUAL: "  ",
         }),
       );
 
@@ -386,6 +327,36 @@ describe("autoapprove action entrypoints", () => {
 
         expect(received).toHaveLength(1);
         expect(received[0]?.body).not.toHaveProperty("reviewConfig");
+      },
+    );
+
+    it.each([
+      ["pull_request", pullRequestEvent],
+      ["issue_comment", { issue: { number: 123, pull_request: {} } }],
+      ["workflow_run", { workflow_run: { pull_requests: [{ number: 123 }] } }],
+    ])(
+      "only sends %s review evidence for the reviewed PR",
+      async (name, event) => {
+        const { received } = serve({ action: "skip", reason: "draft" });
+        const env = jobEnv({
+          GITHUB_EVENT_NAME: name,
+          GITHUB_EVENT_PATH: await eventFile(event),
+          AUTOAPPROVE_REVIEW_OUTCOME: "success",
+          AUTOAPPROVE_REVIEW_BASE_SHA: plan.baseSha,
+          AUTOAPPROVE_REVIEW_HAS_RULES: "true",
+        });
+
+        await begin({ ...env, AUTOAPPROVE_PR_NUMBER: "123" });
+        await begin({ ...env, AUTOAPPROVE_PR_NUMBER: "456" });
+
+        expect(received[0]?.body).toMatchObject({
+          pr: 123,
+          reviewOutcome: "success",
+          reviewConfig: { baseSha: plan.baseSha, hasRules: true },
+        });
+        expect(received[1]?.body).toMatchObject({ pr: 456 });
+        expect(received[1]?.body).not.toHaveProperty("reviewOutcome");
+        expect(received[1]?.body).not.toHaveProperty("reviewConfig");
       },
     );
 
@@ -595,23 +566,6 @@ describe("autoapprove action entrypoints", () => {
         jobEnv({
           GITHUB_WORKSPACE: dir,
           AUTOAPPROVE_DROID_INSTALL_OUTCOME: "failure",
-        }),
-      );
-
-      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
-        result: { status: "failed", reason: "droid_cli_unavailable" },
-      });
-    });
-
-    it("also honors deprecated RISK_DROID_INSTALL_OUTCOME fallback", async () => {
-      await mkdir(join(dir, "pr-risk"), { recursive: true });
-      await writeFile(planPath, JSON.stringify(planFor()));
-
-      await assess(
-        [],
-        jobEnv({
-          GITHUB_WORKSPACE: dir,
-          RISK_DROID_INSTALL_OUTCOME: "failure",
         }),
       );
 
@@ -896,44 +850,6 @@ describe("autoapprove action entrypoints", () => {
         run: { ...plan.run, droidCliVersion: "1.2.3" },
         result: judged.result,
       });
-    });
-
-    it("accepts deprecated RISK_* env vars when AUTOAPPROVE_* vars are unset", async () => {
-      const { received } = serve({
-        status: "published",
-        outcome: "unavailable",
-      });
-      await writeFile(resultPath, JSON.stringify(judged));
-
-      await settle({
-        FACTORY_API_KEY: "factory-key",
-        RISK_API_BASE_URL: factory?.url,
-        RISK_PLAN_PATH: planPath,
-        RISK_RESULT_PATH: resultPath,
-        RISK_LEASE_TOKEN: "legacy-lease",
-        RISK_JOB_STATUS: "cancelled",
-      });
-
-      expect(received).toHaveLength(1);
-      expect(received[0]?.body).toMatchObject({
-        headSha: plan.headSha,
-        leaseToken: "legacy-lease",
-        result: { status: "failed", reason: "cancelled" },
-      });
-    });
-
-    it("sends settle requests to AUTOAPPROVE_API_BASE_URL instead of RISK_API_BASE_URL when both are set", async () => {
-      const { received } = serve({ status: "published", outcome: "approve" });
-      await writeFile(resultPath, JSON.stringify(judged));
-
-      await settle(
-        jobEnv({
-          AUTOAPPROVE_API_BASE_URL: factory?.url,
-          RISK_API_BASE_URL: "http://127.0.0.1:1",
-        }),
-      );
-
-      expect(received).toHaveLength(1);
     });
 
     it("sends no lease token when begin passed none on", async () => {

@@ -22,7 +22,7 @@ import {
 import {
   compileAutoapproveVerdictSchema,
   describeAutoapproveContract,
-  extractJsonCandidates,
+  extractJsonAnswer,
   type AutoapproveVerdict,
 } from "./verdict";
 
@@ -107,22 +107,26 @@ type JudgeContract = {
   verdictField?: AutoapproveVerdictField;
 };
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
 function parseAutoapproveJudgeOutput(
   stdout: string,
   scores: RiskScoreRanges,
   contract: JudgeContract,
 ): AutoapproveJudgeParse {
-  let summary: z.infer<typeof execSummarySchema>;
-  try {
-    summary = execSummarySchema.parse(JSON.parse(stdout));
-  } catch (error) {
-    if (error instanceof SyntaxError || error instanceof z.ZodError) {
-      return {
-        invalidReason: "exec_error",
-        retryFeedback: ["<root>: the session produced no result"],
-      };
-    }
-    throw error;
+  const summary = execSummarySchema.safeParse(parseJson(stdout)).data;
+  if (!summary) {
+    return {
+      invalidReason: "exec_error",
+      retryFeedback: ["<root>: the session produced no result"],
+    };
   }
   const sessionId = summary.session_id;
   if (summary.is_error) {
@@ -132,32 +136,20 @@ function parseAutoapproveJudgeOutput(
       retryFeedback: ["<root>: the session ended in an error"],
     };
   }
-  const schema = compileAutoapproveVerdictSchema(scores, contract);
-  const trimmed = summary.result.trim();
-  const candidates = new Set([
-    ...(trimmed.startsWith("{") && trimmed.endsWith("}") ? [trimmed] : []),
-    ...extractJsonCandidates(summary.result),
-  ]);
-  let schemaFailure: z.ZodError | undefined;
-  for (const candidate of candidates) {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(candidate);
-    } catch (error) {
-      if (error instanceof SyntaxError) continue;
-      throw error;
-    }
-    const result = schema.safeParse(payload);
-    if (result.success) return { sessionId, verdict: result.data };
-    schemaFailure ??= result.error;
-  }
-  if (!schemaFailure) {
+  const answer = extractJsonAnswer(summary.result);
+  const payload = answer && parseJson(answer);
+  if (payload === undefined) {
     return {
       sessionId,
       invalidReason: "no_json",
       retryFeedback: ["<root>: return exactly one JSON object"],
     };
   }
+  const result = compileAutoapproveVerdictSchema(scores, contract).safeParse(
+    payload,
+  );
+  if (result.success) return { sessionId, verdict: result.data };
+  const schemaFailure = result.error;
   const pathOf = (issue: z.ZodIssue) =>
     issue.path.length === 0 ? "<root>" : issue.path.join(".");
   return {
@@ -210,7 +202,7 @@ async function executeAutoapproveDroid(
       error instanceof Error &&
       "stdout" in error &&
       typeof error.stdout === "string" &&
-      error.stdout.trim().startsWith("{")
+      execSummarySchema.safeParse(parseJson(error.stdout)).data?.is_error
     ) {
       return error.stdout;
     }

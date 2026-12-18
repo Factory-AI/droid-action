@@ -37,7 +37,6 @@ import {
   resolveTarget,
 } from "../github/autoapprove/event";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
-import { envWithFallback } from "../utils/env";
 
 export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
   "Autoapprove skipped: Factory did not trust this workflow run";
@@ -48,23 +47,33 @@ export const AUTOAPPROVE_FAILED_WARNING_TITLE =
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
-  const dryRun = parseFlag(
-    envWithFallback(env, "AUTOAPPROVE_DRY_RUN", "RISK_DRY_RUN"),
-  );
-  const manualRaw = envWithFallback(env, "AUTOAPPROVE_MANUAL", "RISK_MANUAL");
-  const manual =
-    manualRaw !== undefined
-      ? parseFlag(manualRaw)
-      : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch";
+  const dryRun = parseFlag(env.AUTOAPPROVE_DRY_RUN);
+  const manualRaw = env.AUTOAPPROVE_MANUAL?.trim();
+  const manual = manualRaw
+    ? parseFlag(manualRaw)
+    : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch";
 
   // An earlier use of the action in this job must not be settled again as
   // this run's answer.
   await rm(autoapprovePlanPath(env), { force: true });
   await rm(autoapproveResultPath(env), { force: true });
 
+  const reviewOutcomeRaw = env.AUTOAPPROVE_REVIEW_OUTCOME?.trim();
+  const reviewOutcome = parseReviewOutcome(reviewOutcomeRaw);
+  if (reviewOutcomeRaw && !reviewOutcome) {
+    core.warning(
+      "review_outcome is not one of success, failure, cancelled or skipped, so it was not reported.",
+    );
+  }
+
+  const reviewConfig = parseReviewConfig(
+    env.AUTOAPPROVE_REVIEW_BASE_SHA,
+    env.AUTOAPPROVE_REVIEW_HAS_RULES,
+  );
   const target = resolveTarget(
-    envWithFallback(env, "AUTOAPPROVE_PR_NUMBER", "RISK_PR_NUMBER"),
+    env.AUTOAPPROVE_PR_NUMBER,
     await readEvent(env.GITHUB_EVENT_PATH),
+    { reviewOutcome, reviewConfig },
   );
   if (!target) {
     core.notice(
@@ -74,42 +83,18 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     return;
   }
 
-  const reviewOutcomeRaw = envWithFallback(
-    env,
-    "AUTOAPPROVE_REVIEW_OUTCOME",
-    "RISK_REVIEW_OUTCOME",
-  );
-  const reviewOutcome = parseReviewOutcome(reviewOutcomeRaw);
-  if (reviewOutcomeRaw && !reviewOutcome) {
-    core.warning(
-      "review_outcome is not one of success, failure, cancelled or skipped, so it was not reported.",
-    );
-  }
-
-  const reviewConfig = parseReviewConfig(
-    envWithFallback(env, "AUTOAPPROVE_REVIEW_BASE_SHA", "RISK_REVIEW_BASE_SHA"),
-    envWithFallback(
-      env,
-      "AUTOAPPROVE_REVIEW_HAS_RULES",
-      "RISK_REVIEW_HAS_RULES",
-    ),
-  );
   const autoapproveRun = buildAutoapproveRun(dryRun, env);
   const response = await beginAutoapprove(
     {
       repo,
-      pr: target.pr,
-      ...(target.eventHeadSha ? { eventHeadSha: target.eventHeadSha } : {}),
-      ...(target.eventDraft ? { eventDraft: true } : {}),
+      ...target,
       manual,
-      ...(reviewOutcome ? { reviewOutcome } : {}),
-      ...(reviewConfig ? { reviewConfig } : {}),
       capabilities: AUTOAPPROVE_CAPABILITIES,
       run: autoapproveRun,
     },
     {
       baseUrl:
-        envWithFallback(env, "AUTOAPPROVE_API_BASE_URL", "RISK_API_BASE_URL") ||
+        env.AUTOAPPROVE_API_BASE_URL?.trim() ||
         AUTOAPPROVE_DEFAULT_API_BASE_URL,
       apiKey,
       getOidcToken: () => getAutoapproveOidcToken(dryRun, env),

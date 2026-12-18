@@ -2,12 +2,12 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { parsePositiveInt } from "../../core/autoapprove/plan";
-import { envWithFallback } from "../../utils/env";
 import {
   AUTOAPPROVE_RUNNER,
   AutoapproveError,
   AutoapproveReviewOutcomeSchema,
   CommitShaSchema,
+  type AutoapproveBeginRequest,
   type AutoapproveReviewConfig,
   type AutoapproveReviewOutcome,
   type AutoapproveRun,
@@ -21,6 +21,12 @@ const PullRequestRefSchema = z.object({
 
 const EventSchema = z.object({
   pull_request: PullRequestRefSchema.optional(),
+  issue: z
+    .object({
+      number: z.number().int().positive(),
+      pull_request: z.object({}).optional(),
+    })
+    .optional(),
   workflow_run: z
     .object({
       head_sha: z.string().optional(),
@@ -64,18 +70,14 @@ function workDir(env: NodeJS.ProcessEnv): string {
 export function autoapprovePlanPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return (
-    envWithFallback(env, "AUTOAPPROVE_PLAN_PATH", "RISK_PLAN_PATH") ||
-    join(workDir(env), "plan.json")
-  );
+  return env.AUTOAPPROVE_PLAN_PATH?.trim() || join(workDir(env), "plan.json");
 }
 
 export function autoapproveResultPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   return (
-    envWithFallback(env, "AUTOAPPROVE_RESULT_PATH", "RISK_RESULT_PATH") ||
-    join(workDir(env), "result.json")
+    env.AUTOAPPROVE_RESULT_PATH?.trim() || join(workDir(env), "result.json")
   );
 }
 
@@ -98,7 +100,8 @@ export async function readEvent(path: string | undefined): Promise<unknown> {
 export function resolveTarget(
   prNumberInput: string | undefined,
   event: unknown,
-): { pr: number; eventHeadSha?: string; eventDraft?: true } | undefined {
+  review?: Pick<AutoapproveBeginRequest, "reviewOutcome" | "reviewConfig">,
+) {
   const parsed = EventSchema.safeParse(event);
   const payload = parsed.success ? parsed.data : {};
   const candidates = [
@@ -129,9 +132,17 @@ export function resolveTarget(
     match = candidates.find((candidate) => candidate.number === pr);
   }
   if (pr === undefined) return undefined;
+  // A standalone dispatch can supply its own review without an event PR.
+  // Never attribute a different event PR's review to an explicit target.
+  if (
+    (!match && candidates.length > 0) ||
+    (payload.issue?.pull_request && payload.issue.number !== pr)
+  )
+    return { pr };
   const sha = match?.head?.sha;
   return {
     pr,
+    ...review,
     ...(sha && CommitShaSchema.safeParse(sha).success
       ? { eventHeadSha: sha }
       : {}),

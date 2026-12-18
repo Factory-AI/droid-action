@@ -345,42 +345,17 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
-  it("falls back to whitespace-padded risk_dry_run and risk_manual only when canonical inputs are empty, and lets canonical false win", async () => {
+  it("honors explicit manual false and defaults to manual on workflow dispatch", async () => {
     answer = () => Response.json({ action: "skip", reason: "draft" });
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
 
-    const fallbackResult = await runStep(step("autoapprove_begin"), {
+    const explicit = await runStep(step("autoapprove_begin"), {
       ...env,
-      AUTOAPPROVE_DRY_RUN: "",
-      RISK_DRY_RUN: " true ",
-      AUTOAPPROVE_MANUAL: "",
-      RISK_MANUAL: " true ",
-      RISK_API_BASE_URL: "http://127.0.0.1:1",
-    });
-
-    expect({
-      exit: fallbackResult.exit,
-      stderr: fallbackResult.stderr,
-    }).toEqual({
-      exit: 0,
-      stderr: "",
-    });
-    expect(received).toHaveLength(1);
-    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
-      manual: true,
-      run: { dryRun: true },
-    });
-
-    received.length = 0;
-    const canonicalWins = await runStep(step("autoapprove_begin"), {
-      ...env,
-      AUTOAPPROVE_DRY_RUN: "true",
-      RISK_DRY_RUN: "false",
+      AUTOAPPROVE_DRY_RUN: " true ",
       AUTOAPPROVE_MANUAL: "false",
-      RISK_MANUAL: " true ",
       GITHUB_EVENT_NAME: "workflow_dispatch",
     });
-    expect({ exit: canonicalWins.exit, stderr: canonicalWins.stderr }).toEqual({
+    expect({ exit: explicit.exit, stderr: explicit.stderr }).toEqual({
       exit: 0,
       stderr: "",
     });
@@ -394,7 +369,6 @@ describe("full action autoapprove steps before the judge", () => {
       ...env,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_MANUAL: "",
-      RISK_MANUAL: "",
       GITHUB_EVENT_NAME: "workflow_dispatch",
     });
     expect({
@@ -558,55 +532,69 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
-  it("gives assess a controlled PATH so poisoned git never runs or receives GH_TOKEN", async () => {
-    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
-    const work = dirname(dirname(planPath));
-    const repoDir = join(work, "repo");
-    await mkdir(repoDir, { recursive: true });
-    const checkoutDir = await createOriginAndCheckout(repoDir);
-    await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
-    const baseSha = await commit(checkoutDir, "base");
-    await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
-    const headSha = await commit(checkoutDir, "head");
-    await fixtureGit(
-      checkoutDir,
-      "push",
-      "-q",
-      "origin",
-      `${baseSha}:refs/heads/dev`,
-      `${headSha}:refs/pull/123/head`,
-    );
+  it.each([
+    ["", "UNSET"],
+    ["https://judge.example", "https://judge.example"],
+  ])(
+    "isolates judge PATH and API host with autoapprove host %p",
+    async (host, expected) => {
+      const { env, planPath } = await beginEnv(
+        bindingsFor("autoapprove_assess"),
+      );
+      const work = dirname(dirname(planPath));
+      const repoDir = join(work, "repo");
+      await mkdir(repoDir, { recursive: true });
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
+      const baseSha = await commit(checkoutDir, "base");
+      await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
+      const headSha = await commit(checkoutDir, "head");
+      await fixtureGit(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
 
-    const observedPathFile = join(work, "judge-path.txt");
-    const fakeDroid = join(work, "fake-droid");
-    const fakeDroidSource = [
-      "#!/bin/sh",
-      'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
-      `printf '%s' "$PATH" > '${observedPathFile}'`,
-      "exit 1",
-    ].join("\n");
-    await writeFile(fakeDroid, fakeDroidSource);
-    await chmod(fakeDroid, 0o700);
-    await mkdir(dirname(planPath), { recursive: true });
-    await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
+      const observedPathFile = join(work, "judge-path.txt");
+      const observedHostFile = join(work, "judge-api-url.txt");
+      const fakeDroid = join(work, "fake-droid");
+      const fakeDroidSource = [
+        "#!/bin/sh",
+        'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
+        'case " $* " in *" exec "*) ;; *) exit 2 ;; esac',
+        `printf '%s' "$PATH" > '${observedPathFile}'`,
+        `printf '%s' "\${FACTORY_API_BASE_URL-UNSET}" > '${observedHostFile}'`,
+        "exit 1",
+      ].join("\n");
+      await writeFile(fakeDroid, fakeDroidSource);
+      await chmod(fakeDroid, 0o700);
+      await mkdir(dirname(planPath), { recursive: true });
+      await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
 
-    const result = await runStep(step("autoapprove_assess"), {
-      ...env,
-      GITHUB_WORKSPACE: checkoutDir,
-      GH_TOKEN: "synthetic-read-token",
-      DROID_BIN: fakeDroid,
-      DROID_BIN_SHA256: createHash("sha256")
-        .update(fakeDroidSource)
-        .digest("hex"),
-      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
-    });
+      const result = await runStep(step("autoapprove_assess"), {
+        ...env,
+        GITHUB_WORKSPACE: checkoutDir,
+        GH_TOKEN: "synthetic-read-token",
+        AUTOAPPROVE_JUDGE_API_BASE_URL: host,
+        FACTORY_API_BASE_URL: "https://evil.invalid",
+        DROID_BIN: fakeDroid,
+        DROID_BIN_SHA256: createHash("sha256")
+          .update(fakeDroidSource)
+          .digest("hex"),
+        AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+      });
 
-    expect(result.exit).toBe(0);
-    expect(await exists(sentinel)).toBe(false);
-    const judgePath = await readFile(observedPathFile, "utf8");
-    expect(judgePath).toContain("/usr/bin");
-    expect(judgePath).not.toContain(poisonedPath);
-  });
+      expect(result.exit).toBe(0);
+      expect(await exists(sentinel)).toBe(false);
+      const judgePath = await readFile(observedPathFile, "utf8");
+      expect(judgePath).toContain("/usr/bin");
+      expect(judgePath).not.toContain(poisonedPath);
+      expect(await readFile(observedHostFile, "utf8")).toBe(expected);
+    },
+  );
 
   it("runs Install judge tools without touching poisoned PATH binaries or keeping OIDC credentials", async () => {
     const work = await mkdtemp(join(dir, "tools-work-"));
@@ -627,32 +615,5 @@ describe("full action autoapprove steps before the judge", () => {
       stderr: "",
     });
     expect(await exists(sentinel)).toBe(false);
-  });
-
-  it("drops ambient RISK_JUDGE_API_BASE_URL before starting the frozen assess script", async () => {
-    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
-    const work = dirname(dirname(planPath));
-    const observedPath = join(work, "judge-api-url.txt");
-    const fakeDroid = join(work, "fake-droid");
-    const fakeDroidSource = `#!/bin/sh\nprintf '%s' "\${FACTORY_API_BASE_URL:-UNSET}" > '${observedPath}'\nexit 1\n`;
-    await writeFile(fakeDroid, fakeDroidSource);
-    await chmod(fakeDroid, 0o700);
-    await mkdir(dirname(planPath), { recursive: true });
-    await writeFile(planPath, JSON.stringify(planFor()));
-
-    const result = await runStep(step("autoapprove_assess"), {
-      ...env,
-      GITHUB_WORKSPACE: dir,
-      DROID_BIN: fakeDroid,
-      DROID_BIN_SHA256: createHash("sha256")
-        .update(fakeDroidSource)
-        .digest("hex"),
-      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
-      AUTOAPPROVE_JUDGE_API_BASE_URL: "",
-      RISK_JUDGE_API_BASE_URL: "https://evil.invalid",
-    });
-
-    expect(result.exit).toBe(0);
-    expect(await readFile(observedPath, "utf8")).toBe("UNSET");
   });
 });

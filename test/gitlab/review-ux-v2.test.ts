@@ -801,28 +801,25 @@ describe("GitLab command bridge", () => {
     );
   });
 
-  it.each(["@droid autoapprove", "@droid risk"])(
-    "answers %s with one line and runs nothing",
-    async (command) => {
-      const t = setup({ command });
-      const execute = mock(async () => "");
-      const result = await dispatchGitlabCommand({
-        client: t.client,
-        projectId: 42,
-        mr,
-        config: config(),
-        noteId: 20,
-        execute,
-      });
-      expect(result.handled).toBe(true);
-      expect(execute).not.toHaveBeenCalled();
-      const posted = t.requests.filter((r) => r.method === "POST");
-      expect(posted).toHaveLength(1);
-      expect(posted[0]?.body.body).toStartWith(
-        "Autoapprove isn't available in this workflow.",
-      );
-    },
-  );
+  it("answers @droid autoapprove with one line and runs nothing", async () => {
+    const t = setup({ command: "@droid autoapprove" });
+    const execute = mock(async () => "");
+    const result = await dispatchGitlabCommand({
+      client: t.client,
+      projectId: 42,
+      mr,
+      config: config(),
+      noteId: 20,
+      execute,
+    });
+    expect(result.handled).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    const posted = t.requests.filter((r) => r.method === "POST");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body.body).toStartWith(
+      "Autoapprove isn't available in this workflow.",
+    );
+  });
 
   it("passes the same filtered thread to the fix model", async () => {
     const t = setup({ command: "@droid fix", thread: true });

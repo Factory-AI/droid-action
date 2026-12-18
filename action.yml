@@ -280,7 +280,7 @@ inputs:
     required: false
     default: ""
   run:
-    description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove; deprecated alias risk is normalized to autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_approve: true. Use this instead of an if: on the step, which also stops autoapprove."
+    description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_approve: true. Use this instead of an if: on the step, which also stops autoapprove."
     required: false
     default: "auto"
   autoapprove_pr_number:
@@ -305,39 +305,6 @@ inputs:
     default: ""
   autoapprove_manual:
     description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch."
-    required: false
-    default: ""
-
-  automatic_risk_assessment:
-    description: "Deprecated: use automatic_approve."
-    required: false
-    default: ""
-  risk_assessment:
-    description: "Deprecated: use automatic_approve."
-    required: false
-    default: ""
-  risk_pr_number:
-    description: "Deprecated: use autoapprove_pr_number."
-    required: false
-    default: ""
-  risk_factory_api_key:
-    description: "Deprecated: use autoapprove_factory_api_key."
-    required: false
-    default: ""
-  risk_api_base_url:
-    description: "Deprecated: use autoapprove_api_base_url."
-    required: false
-    default: ""
-  risk_judge_api_base_url:
-    description: "Deprecated: use autoapprove_judge_api_base_url."
-    required: false
-    default: ""
-  risk_dry_run:
-    description: "Deprecated: use autoapprove_dry_run."
-    required: false
-    default: ""
-  risk_manual:
-    description: "Deprecated: use autoapprove_manual."
     required: false
     default: ""
 outputs:
@@ -366,16 +333,6 @@ outputs:
   run_output_path:
     description: "Absolute path under runner.temp to droid-run-output.json written by the local run summary step, or empty if skipped."
     value: ${{ steps.run_summary.outputs.run_output_path }}
-
-  risk_action:
-    description: "Deprecated: use autoapprove_action."
-    value: ${{ steps.autoapprove_begin.outputs.action }}
-  risk_outcome:
-    description: "Deprecated: use autoapprove_outcome."
-    value: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
-  risk_head_sha:
-    description: "Deprecated: use autoapprove_head_sha."
-    value: ${{ steps.autoapprove_begin.outputs.head_sha }}
 
 runs:
   using: "composite"
@@ -469,11 +426,8 @@ runs:
         # AUTOAPPROVE_STEPS_AVAILABLE.
         AUTOAPPROVE_STEPS_AVAILABLE: "true"
         AUTOMATIC_APPROVE: ${{ inputs.automatic_approve }}
-        AUTOMATIC_RISK_ASSESSMENT: ${{ inputs.automatic_risk_assessment }}
-        RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         RUN_MODE: ${{ inputs.run }}
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number }}
-        RISK_PR_NUMBER: ${{ inputs.risk_pr_number }}
 
         REVIEW_SUMMARY: ${{ inputs.review_summary }}
         REVIEW_SUMMARY_SECTIONS: ${{ inputs.review_summary_sections }}
@@ -1922,8 +1876,8 @@ runs:
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
           AUTOAPPROVE_PR_NUMBER="${AUTOAPPROVE_PR_NUMBER:-}" AUTOAPPROVE_REVIEW_OUTCOME="${AUTOAPPROVE_REVIEW_OUTCOME:-}" \
-          AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}" RISK_DRY_RUN="${RISK_DRY_RUN:-}" \
-          AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}" RISK_MANUAL="${RISK_MANUAL:-}" \
+          AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}" \
+          AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}" \
           AUTOAPPROVE_REVIEW_BASE_SHA="${AUTOAPPROVE_REVIEW_BASE_SHA:-}" AUTOAPPROVE_REVIEW_HAS_RULES="${AUTOAPPROVE_REVIEW_HAS_RULES:-}" \
           AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           TRUSTED_TAIL_PREFROZEN=true \
@@ -1946,20 +1900,18 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
-        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url || inputs.risk_api_base_url }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}
+        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url }}
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
-        AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || inputs.risk_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
         # How the steps above ended. `skipped` when they reviewed nothing:
         # the plan turned the review off, nothing triggered it, or review
         # preparation skipped it (a draft, or an event not in
         # review_auto_triggers). Any failure is still `failure`.
         AUTOAPPROVE_REVIEW_OUTCOME: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}
         AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run }}
-        RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
         AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}
-        RISK_MANUAL: ${{ inputs.risk_manual }}
         # What the prepare step read of .factory/review.yaml, before the
         # review ran: Factory reads the rules at the same commit, and reads
         # nothing when the file has none.
@@ -2164,8 +2116,6 @@ runs:
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
           -u DROID_BIN_SHA256 \
-          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
-          -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
           PATH="$trusted_path" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
@@ -2182,17 +2132,14 @@ runs:
         ENV: ""
         BASH_ENV: ""
         RUNNER_OS: ${{ runner.os }}
-        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.autoapprove_token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.autoapprove_droid.outcome }}
         DROID_BIN: ${{ steps.autoapprove_droid.outputs.droid_path }}
         DROID_BIN_SHA256: ${{ steps.autoapprove_droid.outputs.droid_sha256 }}
-        AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.autoapprove_judge_api_base_url || inputs.risk_judge_api_base_url }}
-        RISK_JUDGE_API_BASE_URL: ""
+        AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.autoapprove_judge_api_base_url }}
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_RESULT_PATH: ""
     # The two steps below run in an environment holding only what is named
     # here.
 
@@ -2281,8 +2228,8 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
-        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}
-        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url || inputs.risk_api_base_url }}
+        FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}
+        AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url }}
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
         AUTOAPPROVE_LEASE_TOKEN: ${{ steps.autoapprove_begin.outputs.lease_token }}
@@ -2327,10 +2274,7 @@ runs:
           SUMMARY_RUN_INPUT="${SUMMARY_RUN_INPUT:-}" \
           SUMMARY_RUN_CAPABILITIES="${SUMMARY_RUN_CAPABILITIES:-}" \
           SUMMARY_AUTOMATIC_APPROVE="${SUMMARY_AUTOMATIC_APPROVE:-}" \
-          SUMMARY_AUTOMATIC_RISK="${SUMMARY_AUTOMATIC_RISK:-}" \
-          SUMMARY_RISK_ASSESSMENT="${SUMMARY_RISK_ASSESSMENT:-}" \
           SUMMARY_AUTOAPPROVE_MANUAL="${SUMMARY_AUTOAPPROVE_MANUAL:-}" \
-          SUMMARY_RISK_MANUAL="${SUMMARY_RISK_MANUAL:-}" \
           SUMMARY_RUN_REASON="${SUMMARY_RUN_REASON:-}" \
           SUMMARY_RUN_CODE_REVIEW="${SUMMARY_RUN_CODE_REVIEW:-}" \
           SUMMARY_REVIEW_HEAD_SHA="${SUMMARY_REVIEW_HEAD_SHA:-}" \
@@ -2349,7 +2293,6 @@ runs:
           SUMMARY_AUTOAPPROVE_HEAD_SHA="${SUMMARY_AUTOAPPROVE_HEAD_SHA:-}" \
           SUMMARY_AUTOAPPROVE_BASE_SHA="${SUMMARY_AUTOAPPROVE_BASE_SHA:-}" \
           SUMMARY_AUTOAPPROVE_DRY_RUN="${SUMMARY_AUTOAPPROVE_DRY_RUN:-}" \
-          SUMMARY_RISK_DRY_RUN="${SUMMARY_RISK_DRY_RUN:-}" \
           AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
           || echo "::warning::Run summary exited non-zero (non-fatal)"
@@ -2372,16 +2315,13 @@ runs:
         GITHUB_EVENT_ACTION: ${{ github.event.action }}
         GITHUB_RUN_ID: ${{ github.run_id }}
         GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
-        SUMMARY_PR_NUMBER: ${{ steps.autoapprove_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.autoapprove_pr_number || inputs.risk_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        SUMMARY_PR_NUMBER: ${{ steps.autoapprove_begin.outputs.pr_number || steps.prepare.outputs.pr_number || inputs.autoapprove_pr_number || github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
         SUMMARY_HEAD_SHA: ${{ steps.autoapprove_begin.outputs.head_sha || steps.prepare.outputs.review_head_sha || github.event.pull_request.head.sha || '' }}
         SUMMARY_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha || steps.prepare.outputs.review_base_sha || github.event.pull_request.base.sha || '' }}
         SUMMARY_RUN_INPUT: ${{ inputs.run }}
         SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
         SUMMARY_AUTOMATIC_APPROVE: ${{ inputs.automatic_approve }}
-        SUMMARY_AUTOMATIC_RISK: ${{ inputs.automatic_risk_assessment }}
-        SUMMARY_RISK_ASSESSMENT: ${{ inputs.risk_assessment }}
         SUMMARY_AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}
-        SUMMARY_RISK_MANUAL: ${{ inputs.risk_manual }}
         SUMMARY_RUN_REASON: ${{ steps.prepare.outputs.run_reason }}
         SUMMARY_RUN_CODE_REVIEW: ${{ steps.prepare.outputs.run_code_review }}
         SUMMARY_REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
@@ -2400,5 +2340,4 @@ runs:
         SUMMARY_AUTOAPPROVE_HEAD_SHA: ${{ steps.autoapprove_begin.outputs.head_sha }}
         SUMMARY_AUTOAPPROVE_BASE_SHA: ${{ steps.autoapprove_begin.outputs.base_sha }}
         SUMMARY_AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run }}
-        SUMMARY_RISK_DRY_RUN: ${{ inputs.risk_dry_run }}
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json

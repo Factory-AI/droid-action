@@ -21,7 +21,7 @@ import * as createInitial from "../../src/github/operations/comments/create-init
 import * as prFetcher from "../../src/github/data/pr-fetcher";
 import { git } from "../helpers/git";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
-import { parseDroidCommand } from "../../src/core/review/triggers/parse-command";
+import { encodeFindingMarker } from "../../src/core/review/markers";
 
 const head = "a".repeat(40);
 type CheckPermission = NonNullable<
@@ -232,24 +232,23 @@ describe("command execution isolation and replies", () => {
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
   });
-  test.each(["@droid autoapprove", "@droid risk"])(
-    "an autoapprove request (%s) that reaches tag mode gets one line, not the command help",
-    async (mention) => {
-      const comment = context();
-      comment.payload = { comment: { id: 101, body: mention } } as any;
-      const result = await prepareTagExecution({
-        context: comment,
-        octokit: client,
-        githubToken: "unused",
-      });
-      expect(result.skipped).toBe(true);
-      expect(reviewSpy).not.toHaveBeenCalled();
-      expect(issueComments.map((comment) => comment.body)).toEqual([
-        "Autoapprove isn't available in this workflow.",
-      ]);
-      expect(output("run_code_review")).toBe("false");
-    },
-  );
+  test("an autoapprove request that reaches tag mode gets one line, not the command help", async () => {
+    const comment = context();
+    comment.payload = {
+      comment: { id: 101, body: "@droid autoapprove" },
+    } as any;
+    const result = await prepareTagExecution({
+      context: comment,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.skipped).toBe(true);
+    expect(reviewSpy).not.toHaveBeenCalled();
+    expect(issueComments.map((comment) => comment.body)).toEqual([
+      "Autoapprove isn't available in this workflow.",
+    ]);
+    expect(output("run_code_review")).toBe("false");
+  });
   test("a run plan's manual review does not run a command from the PR description", async () => {
     const push = createMockContext({
       eventName: "pull_request",
@@ -681,31 +680,6 @@ describe("command execution isolation and replies", () => {
     expect(resolveSpy).toHaveBeenCalledTimes(1);
     expect(issueComments[2].body).toBe("Resolved 1 Droid finding thread.");
   });
-  test("warns on deprecated @droid risk in conversation fallback, but not when `risk` is masked inline code", async () => {
-    const warningSpy = spyOn(core, "warning").mockImplementation(() => {});
-    try {
-      const legacy = parseDroidCommand("@droid risk");
-      await prepareConversationCommand({
-        context: context(),
-        octokit: client,
-        command: { ...legacy!, location: "comment" },
-      });
-      expect(warningSpy).toHaveBeenCalledWith(
-        "@droid risk is deprecated; use @droid autoapprove",
-      );
-
-      warningSpy.mockClear();
-      const canonical = parseDroidCommand("@droid `risk` autoapprove");
-      await prepareConversationCommand({
-        context: context(),
-        octokit: client,
-        command: { ...canonical!, location: "comment" },
-      });
-      expect(warningSpy).not.toHaveBeenCalled();
-    } finally {
-      warningSpy.mockRestore();
-    }
-  });
   test("a question prepares file-only output and freezes the publisher/runtime digests", async () => {
     const result = await prepareConversationCommand({
       context: context(true),
@@ -743,6 +717,33 @@ describe("command execution isolation and replies", () => {
     expect(code).not.toMatch(/^\s*import[^;\n]*from\s+["'](?:@|\.|\/)/m);
     expect(replies).toHaveLength(0);
   });
+  test.each([
+    ["another Droid App's finding", "Bot", true],
+    ["a human's comment", "User", false],
+  ])(
+    "a question in a thread this run does not own, rooted at %s, is silent only for a Droid finding",
+    async (_root, type, silent) => {
+      listSpy.mockResolvedValue([]);
+      (client.rest.pulls as any).getReviewComment = async () => ({
+        data: {
+          body: encodeFindingMarker({ id: "f-dev", sev: "P1", head }),
+          user: { login: "factory-droid-dev[bot]", type },
+        },
+      });
+      const result = await prepareConversationCommand({
+        context: context(true),
+        octokit: client,
+        command: {
+          command: "question",
+          text: "Why is this unsafe?",
+          raw: "@droid why?",
+          location: "comment",
+        },
+      });
+      expect(result.reason === "other_droid_app_thread").toBe(silent);
+      expect(replies).toHaveLength(silent ? 0 : 1);
+    },
+  );
   test("fix gathers only selected snapshots and restricts the model to file tools", async () => {
     await prepareConversationCommand({
       context: context(true),

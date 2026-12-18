@@ -24,7 +24,6 @@ export interface ParsedCommand {
   showme?: boolean;
   focus?: string;
   text?: string;
-  deprecatedAlias?: "risk";
 }
 
 /** Mask code rather than deleting it, so raw command offsets remain accurate. */
@@ -154,7 +153,6 @@ function parseMentions(text: string): ParsedMention[] {
         "pause",
         "resume",
         "autoapprove",
-        "risk",
       ].includes(name)
     )
       return {
@@ -220,16 +218,9 @@ function parseMentions(text: string): ParsedMention[] {
         },
       };
     }
-    const deprecatedAlias = name === "risk" ? "risk" : undefined;
-    const canonical = deprecatedAlias ? "autoapprove" : (name as DroidCommand);
     return {
       fallback: false,
-      command: {
-        ...base,
-        raw,
-        command: canonical,
-        ...(deprecatedAlias ? { deprecatedAlias } : {}),
-      },
+      command: { ...base, raw, command: name as DroidCommand },
     };
   });
 }
