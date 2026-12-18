@@ -740,6 +740,27 @@ describe("autoapprove action entrypoints", () => {
         result: { status: "judged" },
       };
 
+      it("rejects a malformed prior level even if a boolean verdict is present", async () => {
+        const prior = join(dir, "prior.json");
+        await writeFile(
+          prior,
+          JSON.stringify({
+            baseSha,
+            headSha: baseSha,
+            verdict: false,
+            level: "hgh",
+            brief: "Prior",
+            details: "Evidence",
+          }),
+        );
+
+        await expect(
+          judgeOffline(droidPath, process.env.PATH, { prior }),
+        ).rejects.toMatchObject({
+          reason: "prior_file_invalid",
+        });
+      });
+
       it("shows a prior direct level and verifies cited checks even with a stray false verdict", async () => {
         const prior = join(dir, "prior.json");
         const direct = join(dir, "judge.json");

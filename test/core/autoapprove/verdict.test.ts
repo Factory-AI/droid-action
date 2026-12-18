@@ -178,6 +178,12 @@ describe("AutoapprovePlanSchema", () => {
       });
     const prior = { level: "high", ...prose } as const;
     expect(plan(prior).data?.incremental?.prior).toStrictEqual(prior);
+    const both = { ...prior, verdict: false };
+    expect(
+      plan({ ...both, futureKey: 1 }).data?.incremental?.prior,
+    ).toStrictEqual(both);
+    expect(plan({ ...both, level: "hgh" }).success).toBe(false);
+    expect(plan({ ...both, verdict: "false" }).success).toBe(false);
     expect(plan(prose).success).toBe(false);
     expect(plan({ ...prose, level: "unknown" }).success).toBe(false);
   });
