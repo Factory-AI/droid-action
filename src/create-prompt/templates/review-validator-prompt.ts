@@ -1,6 +1,11 @@
 /**
- * Both GitHub review modes use the same final JSON contract. Only the
- * deterministic publisher posts the resulting review.
+ * GitHub Pass-2 (validator) and single-pass review prompt adapters.
+ *
+ * Delegates to the platform-agnostic builder in
+ * `src/core/review/prompts/validator.ts`, mapping the GitHub
+ * `PreparedContext` shape onto the shared `ReviewPromptContext` and
+ * supplying `GITHUB_TERMINOLOGY`. GitHub uses file-only posting: the
+ * review writes JSON, then a deterministic CI step posts it.
  */
 
 import { generateFinalReviewPrompt } from "../../core/review/prompts/validator";
@@ -9,18 +14,6 @@ import { githubReviewPromptSettingsFromEnvironment } from "../review-settings";
 import { forkPrSourceNote } from "../fork-notice";
 import { GITHUB_TERMINOLOGY } from "../terminology";
 import type { PreparedContext } from "../types";
-
-export function generateReviewValidatorPrompt(
-  context: PreparedContext,
-): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "validator");
-}
-
-export function generateSinglePassReviewPrompt(
-  context: PreparedContext,
-): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "single");
-}
 
 function finalReviewContext(context: PreparedContext): ReviewPromptContext {
   const prNumber = context.eventData.isPR
@@ -46,10 +39,10 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
       context.reviewArtifacts?.descriptionPath ??
       "$RUNNER_TEMP/droid-prompts/pr_description.txt",
     candidatesPath:
-      process.env.REVIEW_CANDIDATES_PATH ??
+      process.env.REVIEW_CANDIDATES_PATH ||
       "$RUNNER_TEMP/droid-prompts/review_candidates.json",
     validatedPath:
-      process.env.REVIEW_VALIDATED_PATH ??
+      process.env.REVIEW_VALIDATED_PATH ||
       "$RUNNER_TEMP/droid-prompts/review_validated.json",
     includeSuggestions: context.includeSuggestions !== false,
     securityReviewEnabled: process.env.SECURITY_REVIEW_ENABLED === "true",
@@ -61,4 +54,16 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
     ),
     repoGuidelines: context.reviewGuidelines,
   };
+}
+
+export function generateReviewValidatorPrompt(
+  context: PreparedContext,
+): string {
+  return generateFinalReviewPrompt(finalReviewContext(context), "validator");
+}
+
+export function generateSinglePassReviewPrompt(
+  context: PreparedContext,
+): string {
+  return generateFinalReviewPrompt(finalReviewContext(context), "full");
 }

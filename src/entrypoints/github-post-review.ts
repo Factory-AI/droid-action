@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 
 /**
- * Both review modes produce `review_validated.json` without GitHub mutation
- * tools. This step validates the model-written file, checks every anchor against
+ * Deterministic GitHub posting step for the two-pass review pipeline.
+ *
+ * Pass 2 writes `review_validated.json` and has no GitHub mutation tools.
+ * This step validates the model-written file, checks every anchor against
  * the precomputed PR diff, and creates one batched GitHub review.
  */
 
@@ -76,9 +78,9 @@ import {
   reopenDroidThread,
   saveReviewLifecycle,
   stateFindings,
-  viewerLogin,
   type ReviewSessionIdentity,
 } from "../github/operations/review-lifecycle";
+import { viewerLogin } from "../github/bot-identity";
 import {
   classifyActionErrorCode,
   isPermissionError,
@@ -431,7 +433,7 @@ async function postReview(
   const parsed = parseValidatedReview(
     validatedRaw,
     process.env.REVIEW_SINGLE_PASS === "true"
-      ? { headSha: process.env.REVIEW_HEAD_SHA ?? "" }
+      ? { headSha: target?.head || process.env.REVIEW_HEAD_SHA || "" }
       : undefined,
   );
   if (parsed.conflictingCommitIds)
@@ -459,9 +461,30 @@ async function postReview(
         skipReason: "Superseded by a newer PR head or review.",
       },
     });
-    throw new Error(
-      "Review was superseded by a newer PR head or review; no findings were posted.",
+    // A newer head makes this run's findings obsolete, so it stops quietly.
+    // On the same head, a lost session can mean this run's preparation failed
+    // or a skipped run displaced it, so it still fails.
+    if (!lifecycle.headMoved)
+      throw new Error(
+        `This run's review session on head ${lifecycle.head} was superseded on the same head before posting: its preparation failed, another run took over the summary, or this run already completed. No findings were posted.`,
+      );
+    // A skip keeps this job, and the review outcome Factory reads from it,
+    // from reporting a failure that did not happen.
+    console.log(
+      "Review was superseded by a newer PR head; no findings were posted.",
     );
+    core.setOutput("conclusion", "skipped");
+    core.setOutput("review_posted", "false");
+    return {
+      posted: 0,
+      fallbackPosted: 0,
+      approved: parsed.approvedCount,
+      rejected: parsed.rejectedCount,
+      failed: 0,
+      skipped: parsed.skipped.length,
+      summaryBody: parsed.summaryBody,
+      failures: [],
+    };
   }
   const expectedHead = target?.head || lifecycle?.head;
   if (expectedHead && parsed.commitId && parsed.commitId !== expectedHead)

@@ -111,9 +111,6 @@ jobs:
           pr_number: ${{ inputs.pr_number }}
 ```
 
-`Factory-AI/droid-action/risk@main` remains available as a deprecated shim that
-emits a warning and runs the same steps.
-
 `persist-credentials: false` keeps the workflow token out of the checkout's
 git configuration. The action does not use it, and removes it before the
 judge runs when it finds it there (see
@@ -154,7 +151,7 @@ The full action runs the same steps after its review when
     automatic_approve: true
 ```
 
-Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_approve: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table. `automatic_risk_assessment`, `risk_assessment`, `run: risk`, `@droid risk`, and `risk_*` inputs/outputs are deprecated aliases that remain supported with warnings.
+Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_approve: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table.
 
 The assessment starts once the review's steps have ended and its GitHub App
 token is revoked. The review's model session has run with the pull request
@@ -177,7 +174,7 @@ review unless `autoapprove_factory_api_key` is set, which only the autoapprove s
 (for an `autoapprove_api_base_url` that does not accept the review's key). There is
 no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs
 are `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`,
-and `run_output_path` (with deprecated `risk_*` aliases). Everything else on this page
+and `run_output_path`. Everything else on this page
 applies unchanged.
 
 The pull request is taken from the `pull_request` event, from the pull

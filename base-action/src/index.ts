@@ -40,7 +40,6 @@ async function run() {
       allowedTools: profile ? undefined : process.env.INPUT_ALLOWED_TOOLS,
       disallowedTools: profile ? undefined : process.env.INPUT_DISALLOWED_TOOLS,
       maxTurns: process.env.INPUT_MAX_TURNS,
-      singlePassOutput: process.env.INPUT_SINGLE_PASS_OUTPUT,
       mcpTools: profile ? undefined : process.env.INPUT_MCP_TOOLS,
       systemPrompt: profile ? undefined : process.env.INPUT_SYSTEM_PROMPT,
       appendSystemPrompt: profile
@@ -48,6 +47,9 @@ async function run() {
         : process.env.INPUT_APPEND_SYSTEM_PROMPT,
       pathToDroidExecutable: process.env.INPUT_PATH_TO_DROID_EXECUTABLE,
       showFullOutput: process.env.INPUT_SHOW_FULL_OUTPUT,
+      singlePassOutput: profile
+        ? undefined
+        : process.env.INPUT_SINGLE_PASS_OUTPUT?.trim() || undefined,
       isolatedProfile: profile,
     });
   } catch (error) {

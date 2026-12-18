@@ -4,7 +4,7 @@ import { execFileSync } from "child_process";
 import * as core from "@actions/core";
 import { createOctokit, type Octokits } from "../api/client";
 import type { ParsedGitHubContext } from "../context";
-import { DROID_APP_BOT_ID } from "../bot-identity";
+import { isOwnBotAuthor, viewerLogin } from "../bot-identity";
 import { githubJobUrl } from "../api/config";
 import {
   decodeFindingMarker,
@@ -16,6 +16,7 @@ import {
   reviewSummaryDelimiters,
   summaryMarker,
   stripReviewSessionMarkers,
+  summaryMarkerIn,
   type ReviewState,
 } from "../../core/review/markers";
 import { planIncrementalReview } from "../../core/review/incremental";
@@ -107,6 +108,8 @@ export type ReviewLifecycleRun = {
   renderInput?: ReviewRenderInput;
   completed?: boolean;
   superseded?: boolean;
+  /** The pull request's head moved past this run's head. */
+  headMoved?: boolean;
   pullRequest?: { title: string; body: string; baseSha: string };
   previousState?: ReviewState;
   full?: boolean;
@@ -228,6 +231,7 @@ export async function loadBoundReviewLifecycle(
     eligibleFixedIds: undefined,
     skipReason: undefined,
     superseded: false,
+    headMoved: false,
     previousState: undefined,
     pullRequest: undefined,
     full: undefined,
@@ -258,9 +262,9 @@ export async function loadBoundReviewLifecycle(
     );
     const viewer = await viewerLogin(octokit);
     if (comment) {
-      if (!trustedAuthor(comment.data.user, viewer))
+      if (!isOwnBotAuthor(comment.data.user, viewer))
         throw new Error(
-          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by Droid.`,
+          `The prepared summary comment ${commentId} was written by ${comment.data.user?.login ?? "an unknown user"}, not by ${process.env.DROID_BOT_LOGIN || viewer || "the Factory Droid App"}, the bot this run posts as.`,
         );
       if (!comment.data.issue_url.endsWith(`/issues/${target.prNumber}`))
         throw new Error(
@@ -361,7 +365,7 @@ export async function loadBoundReviewLifecycle(
     warn,
   );
   if (pr) {
-    if (pr.data.head.sha !== target.head) run.superseded = true;
+    if (pr.data.head.sha !== target.head) run.superseded = run.headMoved = true;
     run.pullRequest = {
       title: pr.data.title,
       body: pr.data.body || "",
@@ -479,32 +483,6 @@ function checkClient(octokit: Octokits): Octokits {
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
     : octokit;
 }
-type CommentAuthor =
-  | { id?: number; login?: string; type?: string }
-  | null
-  | undefined;
-function trustedAuthor(author: CommentAuthor, viewer?: string): boolean {
-  const login = process.env.DROID_BOT_LOGIN || viewer;
-  return (
-    author?.id === DROID_APP_BOT_ID ||
-    (!!author?.login &&
-      (author.login === login ||
-        // GitHub's GraphQL API names a bot without the "[bot]" its REST API adds.
-        (author.type === "Bot" && `${author.login}[bot]` === login)))
-  );
-}
-export async function viewerLogin(
-  octokit: Octokits,
-): Promise<string | undefined> {
-  try {
-    const result = await octokit.graphql<{ viewer: { login: string } }>(
-      "query DroidViewer { viewer { login } }",
-    );
-    return result.viewer.login;
-  } catch {
-    return undefined;
-  }
-}
 function sessionMarker(
   run: ReviewLifecycleRun,
   state: "active" | "completed",
@@ -552,7 +530,7 @@ async function ownsReviewSummary(
   const body = comment.data.body || "";
   const owned =
     pr.data.head.sha === run.head &&
-    trustedAuthor(comment.data.user, viewer) &&
+    isOwnBotAuthor(comment.data.user, viewer) &&
     comment.data.issue_url.endsWith(`/issues/${run.prNumber}`) &&
     hasSummaryMarker(body) &&
     (hasSession(body, run, "active") ||
@@ -566,7 +544,12 @@ export async function findReviewSummary(options: {
   repo: string;
   prNumber: number;
 }) {
-  const viewer = await viewerLogin(options.octokit);
+  return findReviewSummaryAs(options, await viewerLogin(options.octokit));
+}
+async function findReviewSummaryAs(
+  options: Parameters<typeof findReviewSummary>[0],
+  viewer: string | undefined,
+) {
   for (let page = 1; ; page++) {
     const response = await retryWithBackoff(
       () =>
@@ -585,7 +568,7 @@ export async function findReviewSummary(options: {
     );
     const comment = response.data.find(
       (comment) =>
-        trustedAuthor(comment.user, viewer) &&
+        isOwnBotAuthor(comment.user, viewer) &&
         hasSummaryMarker(comment.body || ""),
     );
     if (comment || response.data.length < 100) return comment;
@@ -605,7 +588,7 @@ export async function listDroidThreads(options: {
     databaseId?: number;
   } | null;
   const byDroid = (author: Author | undefined) =>
-    trustedAuthor(
+    isOwnBotAuthor(
       author
         ? {
             id: author.databaseId,
@@ -917,6 +900,47 @@ async function createEyes(
   );
   if (reaction) run.reaction = reaction;
 }
+/**
+ * A supplied tracking comment is reused only when this run's bot wrote it on
+ * this pull request and it is not another check's summary. `viewer` is the
+ * identity discovery used, so both decide ownership the same way.
+ */
+async function ownedTrackingComment(
+  octokit: Octokits,
+  target: Pick<ReviewLifecycleRun, "owner" | "repo" | "prNumber">,
+  viewer: string | undefined,
+  commentId?: number,
+): Promise<
+  | {
+      id: number;
+      body: string;
+      user: Awaited<
+        ReturnType<Octokits["rest"]["issues"]["getComment"]>
+      >["data"]["user"];
+    }
+  | undefined
+> {
+  if (!commentId) return undefined;
+  const comment = await optionalGitHubOperation(
+    () =>
+      octokit.rest.issues.getComment({
+        owner: target.owner,
+        repo: target.repo,
+        comment_id: commentId,
+      }),
+    () =>
+      core.warning(
+        `Droid could not read tracking comment ${commentId} on PR #${target.prNumber}, so it creates its own summary instead.`,
+      ),
+  );
+  if (!comment) return undefined;
+  const body = comment.data.body || "";
+  return isOwnBotAuthor(comment.data.user, viewer) &&
+    comment.data.issue_url.endsWith(`/issues/${target.prNumber}`) &&
+    (!summaryMarkerIn(body) || hasSummaryMarker(body))
+    ? { id: commentId, body, user: comment.data.user }
+    : undefined;
+}
 export async function prepareReviewLifecycle(options: {
   octokit: Octokits;
   context: ParsedGitHubContext;
@@ -940,19 +964,36 @@ export async function prepareReviewLifecycle(options: {
     options.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
   );
   const { owner, repo } = options.context.repository;
+  const viewer = await viewerLogin(options.octokit);
   let existing;
   let lookupFailed = false;
   try {
-    existing = await findReviewSummary({
-      octokit: options.octokit,
-      owner,
-      repo,
-      prNumber: options.context.entityNumber,
-    });
+    existing = await findReviewSummaryAs(
+      {
+        octokit: options.octokit,
+        owner,
+        repo,
+        prNumber: options.context.entityNumber,
+      },
+      viewer,
+    );
   } catch {
     lookupFailed = true;
   }
-  const state = decodeReviewState(existing?.body || "") ?? {
+  const tracked = existing
+    ? undefined
+    : await ownedTrackingComment(
+        options.octokit,
+        { owner, repo, prNumber: options.context.entityNumber },
+        viewer,
+        options.trackingCommentId,
+      );
+  // When discovery failed, a supplied comment that is this check's summary
+  // still holds the findings and history the update must keep.
+  const prior =
+    existing ??
+    (tracked && hasSummaryMarker(tracked.body) ? tracked : undefined);
+  const state = decodeReviewState(prior?.body || "") ?? {
     head: "",
     findings: [],
   };
@@ -974,14 +1015,14 @@ export async function prepareReviewLifecycle(options: {
     owner,
     repo,
     prNumber: options.context.entityNumber,
-    commentId: existing?.id || options.trackingCommentId || 0,
+    commentId: existing?.id || tracked?.id || 0,
     head: options.headSha,
     runId: options.context.runId,
     runAttempt,
     base: options.baseSha || process.env.REVIEW_BASE_SHA,
     state,
-    previousBody: existing?.body
-      ? stripReviewSessionMarkers(existing.body)
+    previousBody: prior?.body
+      ? stripReviewSessionMarkers(prior.body)
       : undefined,
     automatic,
     securityOnly: !!options.securityOnly,
@@ -1099,7 +1140,7 @@ export async function prepareReviewLifecycle(options: {
   return {
     commentId: run.commentId,
     state,
-    priorSummaryAuthor: existing?.user,
+    priorSummaryAuthor: prior?.user,
     incrementalBaseSha: run.incrementalBaseSha,
     skipReason: run.skipReason,
     run,

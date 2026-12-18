@@ -58,7 +58,6 @@ import {
   autoapproveResultPath,
 } from "../github/autoapprove/event";
 import { fetchPullRequestAutoapproveSummary } from "../github/data/autoapprove";
-import { envWithFallback } from "../utils/env";
 import { z } from "zod";
 
 const OFFLINE_USAGE =
@@ -89,19 +88,15 @@ type AssessInputs = {
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   // Without this run's own install, the `droid` on PATH may be one an earlier
   // session of the job could have replaced. It is never given the key.
-  const install =
-    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME;
+  const install = env.AUTOAPPROVE_DROID_INSTALL_OUTCOME;
   if (install !== undefined && install !== "success") {
     throw new AutoapproveError(
       "droid_cli_unavailable",
       "The Droid CLI for the judge could not be installed",
     );
   }
-  const judgeApiBaseUrl = envWithFallback(
-    env,
-    "AUTOAPPROVE_JUDGE_API_BASE_URL",
-    "RISK_JUDGE_API_BASE_URL",
-  );
+  const judgeApiBaseUrl =
+    env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined;
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (
     (install === "success" && !droidBinary) ||

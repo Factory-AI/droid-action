@@ -24,7 +24,6 @@ import {
   autoapprovePlanPath,
   autoapproveResultPath,
 } from "../github/autoapprove/event";
-import { envWithFallback } from "../utils/env";
 
 export const AUTOAPPROVE_UNAVAILABLE_WARNING_TITLE = "Autoapprove unavailable";
 export const AUTOAPPROVE_UNREPORTED_WARNING_TITLE =
@@ -35,22 +34,17 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // A cancelled run never reports a verdict, even one the judge finished
   // before the cancellation: the run was told to stop, so it cannot approve.
   const cancelled =
-    envWithFallback(
-      env,
-      "AUTOAPPROVE_JOB_STATUS",
-      "RISK_JOB_STATUS",
-    )?.toLowerCase() === "cancelled";
+    env.AUTOAPPROVE_JOB_STATUS?.trim().toLowerCase() === "cancelled";
   const request = buildSettleRequest(
     plan,
     cancelled
       ? { result: { status: "failed", reason: "cancelled" } }
       : await readAutoapproveResult(autoapproveResultPath(env)),
-    envWithFallback(env, "AUTOAPPROVE_LEASE_TOKEN", "RISK_LEASE_TOKEN"),
+    env.AUTOAPPROVE_LEASE_TOKEN?.trim(),
   );
   const response = await settleAutoapprove(request, {
     baseUrl:
-      envWithFallback(env, "AUTOAPPROVE_API_BASE_URL", "RISK_API_BASE_URL") ||
-      AUTOAPPROVE_DEFAULT_API_BASE_URL,
+      env.AUTOAPPROVE_API_BASE_URL?.trim() || AUTOAPPROVE_DEFAULT_API_BASE_URL,
     apiKey: requiredEnv("FACTORY_API_KEY", env),
     getOidcToken: () => getAutoapproveOidcToken(plan.run.dryRun, env),
   });

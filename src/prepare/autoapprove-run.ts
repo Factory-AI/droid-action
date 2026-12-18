@@ -14,17 +14,12 @@ import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import type { ParsedGitHubContext } from "../github/context";
 import { addEyesReaction } from "../github/operations/review-lifecycle";
-import {
-  extractCommandFromContext,
-  warnDeprecatedCommand,
-} from "../github/utils/command-parser";
+import { extractCommandFromContext } from "../github/utils/command-parser";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
-import { envWithFallback } from "../utils/env";
 
 export type AutoapproveRunInputs = {
   /** Only the full action has autoapprove steps; the prepare sub-action has none. */
   available: boolean;
-  /** Configured automatic_approve (or deprecated automatic_risk_assessment / risk_assessment). */
   automaticApprove: boolean;
   run: RunSelector;
   autoapprovePrNumber: string;
@@ -38,33 +33,6 @@ export const ID_TOKEN_REPLY =
 export const WORKFLOW_DIFFERS_WARNING_TITLE =
   "Autoapprove skipped: workflow file differs from the default branch";
 
-const DEPRECATED_ACTION_INPUTS: ReadonlyArray<readonly [string, string]> = [
-  ["risk_factory_api_key", "autoapprove_factory_api_key"],
-  ["risk_api_base_url", "autoapprove_api_base_url"],
-  ["risk_judge_api_base_url", "autoapprove_judge_api_base_url"],
-  ["risk_dry_run", "autoapprove_dry_run"],
-  ["risk_manual", "autoapprove_manual"],
-];
-
-function warnDeprecatedActionInputs(env: NodeJS.ProcessEnv): void {
-  const raw = env.ALL_INPUTS?.trim();
-  if (!raw) return;
-  let allInputs: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    allInputs = parsed as Record<string, unknown>;
-  } catch {
-    return;
-  }
-  for (const [deprecated, canonical] of DEPRECATED_ACTION_INPUTS) {
-    const value = allInputs[deprecated];
-    if (typeof value === "string" && value.trim() !== "") {
-      core.warning(`${deprecated} is deprecated; use ${canonical}`);
-    }
-  }
-}
-
 /**
  * Reads the inputs that decide what runs. `run` is parsed whenever autoapprove
  * steps are available (the full action); effective autoapprove enablement is
@@ -74,9 +42,7 @@ function warnDeprecatedActionInputs(env: NodeJS.ProcessEnv): void {
 export function readAutoapproveRunInputs(
   env: NodeJS.ProcessEnv = process.env,
 ): AutoapproveRunInputs {
-  const available =
-    parseFlag(env.AUTOAPPROVE_STEPS_AVAILABLE) ||
-    parseFlag(env.RISK_STEPS_AVAILABLE);
+  const available = parseFlag(env.AUTOAPPROVE_STEPS_AVAILABLE);
   if (!available)
     return {
       available,
@@ -85,37 +51,11 @@ export function readAutoapproveRunInputs(
       autoapprovePrNumber: "",
     };
 
-  const deprecatedAutoRisk = env.AUTOMATIC_RISK_ASSESSMENT?.trim() ?? "";
-  if (deprecatedAutoRisk)
-    core.warning(
-      "automatic_risk_assessment is deprecated; use automatic_approve",
-    );
-
-  const deprecatedRiskAssessment = env.RISK_ASSESSMENT?.trim() ?? "";
-  if (deprecatedRiskAssessment)
-    core.warning("risk_assessment is deprecated; use automatic_approve");
-
-  const deprecatedPrNumber = env.RISK_PR_NUMBER?.trim() ?? "";
-  if (deprecatedPrNumber)
-    core.warning("risk_pr_number is deprecated; use autoapprove_pr_number");
-
-  warnDeprecatedActionInputs(env);
-
-  const run = parseRunMode(env.RUN_MODE);
-  const automaticApprove = parseFlag(
-    envWithFallback(
-      env,
-      "AUTOMATIC_APPROVE",
-      "AUTOMATIC_RISK_ASSESSMENT",
-      "RISK_ASSESSMENT",
-    ),
-  );
   return {
     available,
-    automaticApprove,
-    run,
-    autoapprovePrNumber:
-      env.AUTOAPPROVE_PR_NUMBER?.trim() || deprecatedPrNumber,
+    automaticApprove: parseFlag(env.AUTOMATIC_APPROVE),
+    run: parseRunMode(env.RUN_MODE),
+    autoapprovePrNumber: env.AUTOAPPROVE_PR_NUMBER?.trim() ?? "",
   };
 }
 
@@ -251,13 +191,6 @@ export async function replyAutoapproveNeedsIdToken(
       `Could not reply to the autoapprove request: ${describeFailure(error)}`,
     );
   }
-}
-
-/** Emits a deprecation warning when a PR comment triggered autoapprove with `@droid risk`. */
-export function warnDeprecatedAutoapproveCommand(context: GitHubContext): void {
-  if (!isEntityContext(context) || context.eventName !== "issue_comment")
-    return;
-  warnDeprecatedCommand(extractCommandFromContext(context));
 }
 
 /** The eyes reaction tag mode gives a command, for a comment's autoapprove request. */

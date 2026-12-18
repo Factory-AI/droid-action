@@ -93,23 +93,14 @@ runs:
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         AUTOAPPROVE_API_BASE_URL: ${{ inputs.api_base_url }}
-        RISK_API_BASE_URL: ""
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.pr_number }}
-        RISK_PR_NUMBER: ""
         AUTOAPPROVE_REVIEW_OUTCOME: ${{ inputs.review_outcome }}
-        RISK_REVIEW_OUTCOME: ""
         AUTOAPPROVE_REVIEW_BASE_SHA: ${{ inputs.review_base_sha }}
-        RISK_REVIEW_BASE_SHA: ""
         AUTOAPPROVE_REVIEW_HAS_RULES: ${{ inputs.review_has_rules }}
-        RISK_REVIEW_HAS_RULES: ""
         AUTOAPPROVE_DRY_RUN: ${{ inputs.dry_run }}
-        RISK_DRY_RUN: ""
         AUTOAPPROVE_MANUAL: ${{ inputs.manual }}
-        RISK_MANUAL: ""
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_RESULT_PATH: ""
 
     - name: Install Droid CLI
       id: droid
@@ -278,8 +269,6 @@ runs:
         fi
         exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
           -u DROID_BIN_SHA256 \
-          -u RISK_JUDGE_API_BASE_URL -u RISK_DROID_INSTALL_OUTCOME \
-          -u RISK_PLAN_PATH -u RISK_RESULT_PATH \
           PATH="$trusted_path" \
           "$bun_bin" --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
@@ -298,11 +287,8 @@ runs:
         DROID_BIN: ${{ steps.droid.outputs.droid_path }}
         DROID_BIN_SHA256: ${{ steps.droid.outputs.droid_sha256 }}
         AUTOAPPROVE_JUDGE_API_BASE_URL: ${{ inputs.judge_api_base_url }}
-        RISK_JUDGE_API_BASE_URL: ""
         AUTOAPPROVE_PLAN_PATH: ${{ runner.temp }}/pr-risk/plan.json
-        RISK_PLAN_PATH: ""
         AUTOAPPROVE_RESULT_PATH: ${{ runner.temp }}/pr-risk/result.json
-        RISK_RESULT_PATH: ""
 
     # The two steps below run after the judge has run pull request code, so
     # neither trusts the action's checkout or PATH any more. Each runs a copy

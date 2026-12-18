@@ -5,10 +5,6 @@ import * as os from "os";
 import * as path from "path";
 
 const SCRIPT = path.resolve(import.meta.dir, "../../github/run-autoapprove.sh");
-const DEPRECATED_SCRIPT = path.resolve(
-  import.meta.dir,
-  "../../github/run-risk.sh",
-);
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -39,12 +35,8 @@ function setup(plan = true) {
   fs.writeFileSync(path.join(bin, "bun"), BUN_STUB.replaceAll("__DIR__", dir), {
     mode: 0o755,
   });
-  const run = (
-    part: string,
-    env: Record<string, string> = {},
-    script = SCRIPT,
-  ) =>
-    spawnSync("bash", [script, part], {
+  const run = (part: string, env: Record<string, string> = {}) =>
+    spawnSync("bash", [SCRIPT, part], {
       encoding: "utf8",
       env: {
         PATH: `${bin}:${process.env.PATH}`,
@@ -116,36 +108,6 @@ describe("github/run-autoapprove.sh", () => {
       AUTOAPPROVE_PLAN_PATH: path.join(runnerTemp, "pr-risk/plan.json"),
       AUTOAPPROVE_RESULT_PATH: path.join(judgeDir, "result.json"),
     });
-  });
-
-  it("judge also forwards deprecated RISK_JUDGE_API_BASE_URL", () => {
-    const { run, read } = setup();
-    expect(run("prepare").status).toBe(0);
-    const result = run("judge", {
-      ...JUDGE_ENV,
-      RISK_JUDGE_API_BASE_URL: "https://legacy.example",
-    });
-    expect(result.status).toBe(0);
-    expect(read("bun.env")).toContain(
-      "RISK_JUDGE_API_BASE_URL=https://legacy.example",
-    );
-  });
-
-  it("deprecated github/run-risk.sh warns on stderr and delegates to run-autoapprove.sh", () => {
-    const { run, read } = setup();
-    const prep = run("prepare", {}, DEPRECATED_SCRIPT);
-    expect(prep.status).toBe(0);
-    expect(prep.stderr).toContain(
-      "github/run-risk.sh is deprecated; use github/run-autoapprove.sh",
-    );
-    const judged = run("judge", JUDGE_ENV, DEPRECATED_SCRIPT);
-    expect(judged.status).toBe(0);
-    expect(judged.stderr).toContain(
-      "github/run-risk.sh is deprecated; use github/run-autoapprove.sh",
-    );
-    expect(read("bun.args").trim().split("\n").at(-1)).toContain(
-      "autoapprove-assess.ts",
-    );
   });
 
   it("judge leaves an empty repository that names the plan's remote and holds no token", () => {

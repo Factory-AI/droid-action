@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import * as core from "@actions/core";
+import { describe, expect, it } from "bun:test";
 import {
   isAutoapproveEnabled,
   parseRunMode,
@@ -112,16 +111,6 @@ function plan(
   return resolveRunPlan({ automaticApprove, run: selector, ...event });
 }
 
-let warningSpy: ReturnType<typeof spyOn>;
-
-beforeEach(() => {
-  warningSpy = spyOn(core, "warning").mockImplementation(() => {});
-});
-
-afterEach(() => {
-  warningSpy.mockRestore();
-});
-
 describe("resolveRunPlan with automatic_approve and run: auto", () => {
   it.each<[string, Omit<RunPlanInput, "automaticApprove" | "run">, Expected]>([
     ["opened", pr("opened"), REVIEW_THEN_AUTOAPPROVE],
@@ -146,11 +135,6 @@ describe("resolveRunPlan with automatic_approve and run: auto", () => {
     [
       "@droid autoapprove on a PR",
       prComment("@droid autoapprove"),
-      MANUAL_AUTOAPPROVE,
-    ],
-    [
-      "deprecated @droid risk on a PR",
-      prComment("@droid risk"),
       MANUAL_AUTOAPPROVE,
     ],
     [
@@ -180,11 +164,6 @@ describe("resolveRunPlan with automatic_approve and run: auto", () => {
       REVIEW_ONLY,
     ],
     [
-      "@droid risk on an issue",
-      prComment("@droid risk", { isPR: false }),
-      REVIEW_ONLY,
-    ],
-    [
       "@droid review on an issue",
       prComment("@droid review", { isPR: false }),
       REVIEW_ONLY,
@@ -196,20 +175,10 @@ describe("resolveRunPlan with automatic_approve and run: auto", () => {
       }),
       REVIEW_ONLY,
     ],
-    [
-      "@droid risk in a review thread",
-      prComment("@droid risk", { eventName: "pull_request_review_comment" }),
-      REVIEW_ONLY,
-    ],
     // A deleted comment asks for no assessment; the review's rules still read it.
     [
       "a deleted @droid autoapprove on a PR",
       prComment("@droid autoapprove", { eventAction: "deleted" }),
-      NOTHING,
-    ],
-    [
-      "a deleted @droid risk on a PR",
-      prComment("@droid risk", { eventAction: "deleted" }),
       NOTHING,
     ],
     [
@@ -250,13 +219,6 @@ describe("resolveRunPlan with explicit capability selectors", () => {
       AUTOAPPROVE_ONLY,
     ],
     [
-      "risk",
-      false,
-      "opened (deprecated alias implies autoapprove)",
-      pr("opened"),
-      AUTOAPPROVE_ONLY,
-    ],
-    [
       "autoapprove",
       false,
       "draft synchronize (implies autoapprove)",
@@ -291,13 +253,6 @@ describe("resolveRunPlan with explicit capability selectors", () => {
       false,
       "reopened",
       pr("reopened"),
-      MANUAL_REVIEW_THEN_AUTOAPPROVE,
-    ],
-    [
-      "review,risk",
-      false,
-      "opened (deprecated alias)",
-      pr("opened"),
       MANUAL_REVIEW_THEN_AUTOAPPROVE,
     ],
     [
@@ -390,8 +345,6 @@ describe("manual requests", () => {
   > = [
     ["@droid autoapprove on a PR", prComment("@droid autoapprove")],
     ["@DROID AUTOAPPROVE. on a PR", prComment("@DROID AUTOAPPROVE.")],
-    ["deprecated @droid risk on a PR", prComment("@droid risk")],
-    ["deprecated @DROID RISK. on a PR", prComment("@DROID RISK.")],
   ];
   const modes = (
     requests: typeof comments,
@@ -408,12 +361,8 @@ describe("manual requests", () => {
 
   it.each([
     ...modes(comments, SELECTORS, [true]),
-    // Explicit run selectors naming autoapprove (or deprecated risk) also opt into comments.
-    ...modes(
-      comments,
-      ["autoapprove", "review,autoapprove", "risk", "review,risk", "all"],
-      [false],
-    ),
+    // Explicit run selectors naming autoapprove also opt into comments.
+    ...modes(comments, ["autoapprove", "review,autoapprove", "all"], [false]),
     ...modes(
       [["workflow_dispatch with a PR number", dispatch("17")]],
       SELECTORS,
@@ -496,11 +445,10 @@ for (const eventName of [
         for (const text of [
           undefined,
           "@droid autoapprove",
-          "@droid risk",
           "@droid review",
           "@droid",
           "@droid fix",
-          "@droid riskx",
+          "@droid autoapprovex",
         ])
           for (const autoapprovePrNumber of [undefined, "", "5"])
             EVENTS.push({
@@ -517,7 +465,7 @@ describe("properties over every input combination", () => {
     expect(EVENTS.length).toBeGreaterThan(1000);
   });
 
-  it("makes autoapprove manual only for a dispatch with a PR number or, where autoapprove is opted in, an @droid autoapprove (or @droid risk) comment on a PR", () => {
+  it("makes autoapprove manual only for a dispatch with a PR number or, where autoapprove is opted in, an @droid autoapprove comment on a PR", () => {
     for (const event of EVENTS)
       for (const run of SELECTORS)
         for (const automaticApprove of [true, false]) {
@@ -636,56 +584,16 @@ describe("parseRunMode", () => {
         all: false,
       },
     ],
-    ["Risk", { kind: "explicit", capabilities: ["autoapprove"], all: false }],
-    [
-      "review,risk",
-      {
-        kind: "explicit",
-        capabilities: ["review", "autoapprove"],
-        all: false,
-      },
-    ],
-    [
-      " risk , REVIEW ",
-      {
-        kind: "explicit",
-        capabilities: ["review", "autoapprove"],
-        all: false,
-      },
-    ],
-    [
-      "review,risk,autoapprove",
-      {
-        kind: "explicit",
-        capabilities: ["review", "autoapprove"],
-        all: false,
-      },
-    ],
   ])("reads %p as %o", (value, expected) => {
     expect(parseRunMode(value)).toEqual(expected);
-  });
-
-  it("warns once per deprecated capability alias when risk is passed", () => {
-    const selector = parseRunMode("risk, review, RISK");
-    expect(selector).toEqual({
-      kind: "explicit",
-      capabilities: ["review", "autoapprove"],
-      all: false,
-    });
-    expect(warningSpy.mock.calls).toEqual([
-      ["run: risk is deprecated; use autoapprove"],
-    ]);
-
-    warningSpy.mockClear();
-    parseRunMode("review,autoapprove");
-    expect(warningSpy).not.toHaveBeenCalled();
   });
 
   it.each([
     "both",
     " BOTH ",
     "security",
-    "risks",
+    "risk",
+    "review,risk",
     "autoapproves",
     "true",
     "constructor",
@@ -697,7 +605,6 @@ describe("parseRunMode", () => {
     ",",
     "review,",
     ",autoapprove",
-    ",risk",
     "review,,autoapprove",
     "auto,autoapprove",
     "all,review",
