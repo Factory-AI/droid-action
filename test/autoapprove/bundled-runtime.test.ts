@@ -23,7 +23,7 @@ import {
   git as fixtureGit,
   judge,
   planFor,
-} from "./core/autoapprove/fixtures";
+} from "../core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
@@ -39,7 +39,7 @@ type Bindings = {
   TRUSTED_RUNTIME_SHA256: string;
 };
 
-const root = join(import.meta.dir, "..");
+const root = join(import.meta.dir, "../..");
 const exists = (path: string) =>
   access(path).then(
     () => true,
