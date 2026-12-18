@@ -12,7 +12,7 @@ What you get, matching the GitLab and GitHub integrations:
 - A two-pass review (candidate generation, then validation) on every pull request update.
 - Inline comments anchored to the changed lines. A finding on a line outside the diff is posted as a regular PR comment instead.
 - One sticky tracking comment that shows progress, the review summary, comment counts, and run telemetry.
-- An optional security reviewer running in parallel (`AUTOMATIC_SECURITY_REVIEW=true`); its findings are prefixed `[security]`.
+- An optional security reviewer running in parallel (on by default with automatic review; `AUTOMATIC_SECURITY_REVIEW=false` opts out); its findings are prefixed `[security]`.
 - `REVIEW_DEPTH=deep` (default) or `shallow`.
 - Draft pull requests are skipped unless `REVIEW_DRAFTS=true`. A skipped draft gets no `droid-review` build status.
 - An optional `droid-review` commit build status for merge enforcement (`BUILD_STATUS=true`).
@@ -82,7 +82,7 @@ All inputs are environment variables; set them as CI variables or `export` them 
 | Variable                                                               | Default                                | Meaning                                                                                                                                                                                 |
 | ---------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AUTOMATIC_REVIEW`                                                     | `true`                                 | `false` turns the job into a no-op.                                                                                                                                                     |
-| `AUTOMATIC_SECURITY_REVIEW`                                            | `false`                                | Run the security reviewer in parallel.                                                                                                                                                  |
+| `AUTOMATIC_SECURITY_REVIEW`                                            | Follows `AUTOMATIC_REVIEW`             | Run the security reviewer in parallel. Set `false` to opt out.                                                                                                                          |
 | `REVIEW_DEPTH`                                                         | `deep`                                 | `deep` or `shallow`.                                                                                                                                                                    |
 | `REVIEW_MODEL` / `REASONING_EFFORT`                                    | empty                                  | Advanced overrides of the depth preset.                                                                                                                                                 |
 | `INCLUDE_SUGGESTIONS`                                                  | `true`                                 | Allow suggestion blocks in comments.                                                                                                                                                    |

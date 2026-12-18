@@ -64,7 +64,7 @@ describe("parseBitbucketContext: Bitbucket Cloud (Pipelines)", () => {
   it("applies input defaults", () => {
     expect(parseBitbucketContext(PIPELINES_PR_ENV).inputs).toEqual({
       automaticReview: true,
-      automaticSecurityReview: false,
+      automaticSecurityReview: true,
       reviewDepth: "deep",
       reviewModel: "",
       reasoningEffort: "",
@@ -73,6 +73,20 @@ describe("parseBitbucketContext: Bitbucket Cloud (Pipelines)", () => {
       buildStatus: false,
       settings: "",
     });
+  });
+
+  it("defaults security review to follow AUTOMATIC_REVIEW", () => {
+    const inputs = (env: Record<string, string>) =>
+      parseBitbucketContext({ ...PIPELINES_PR_ENV, ...env }).inputs;
+    expect(inputs({ AUTOMATIC_REVIEW: "false" }).automaticSecurityReview).toBe(
+      false,
+    );
+    expect(
+      inputs({ AUTOMATIC_SECURITY_REVIEW: "" }).automaticSecurityReview,
+    ).toBe(true);
+    expect(
+      inputs({ AUTOMATIC_SECURITY_REVIEW: "false" }).automaticSecurityReview,
+    ).toBe(false);
   });
 
   it("reads input overrides", () => {
