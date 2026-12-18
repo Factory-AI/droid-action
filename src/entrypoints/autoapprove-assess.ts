@@ -56,7 +56,7 @@ import {
   autoapprovePlanPath,
   autoapproveResultPath,
 } from "../github/autoapprove/event";
-import { fetchPullRequestAutoapproveSummary } from "../github/data/autoapprove";
+import { fetchPullRequestAutoapproveSummary } from "../github/autoapprove/pull-request";
 import { z } from "zod";
 
 const OFFLINE_USAGE =
