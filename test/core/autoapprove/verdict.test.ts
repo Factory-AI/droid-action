@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { AutoapprovePlanSchema } from "../../../src/core/autoapprove/types";
 import { compileAutoapproveVerdictSchema } from "../../../src/core/autoapprove/verdict";
-import { planFor } from "./fixtures";
+import { judge, planFor, validVerdict } from "./fixtures";
 
 const base = { verdict: true, brief: "- Fine.", details: "Fixed." };
 
@@ -11,20 +11,85 @@ describe("compileAutoapproveVerdictSchema", () => {
   it.each([null, "yes", { value: true }])(
     "drops a stray verdict of any value (%p) from a judge served without one",
     (verdict) => {
-      const { verdict: _omitted, ...answer } = base;
-      const omitted = compileAutoapproveVerdictSchema(
-        {},
-        { verdictField: "omitted" },
-      );
+      const { verdict: _omitted, ...answer } = validVerdict;
+      const omitted = compileAutoapproveVerdictSchema(judge.scores, {
+        verdictField: "omitted",
+      });
 
       expect(omitted.parse({ ...answer, verdict })).toStrictEqual(answer);
       expect(
-        compileAutoapproveVerdictSchema({}).safeParse({ ...answer, verdict })
-          .success,
+        compileAutoapproveVerdictSchema(judge.scores).safeParse({
+          ...answer,
+          verdict,
+        }).success,
       ).toBe(false);
       expect(omitted.safeParse({ ...answer, verdict, extra: 1 }).success).toBe(
         false,
       );
+    },
+  );
+
+  describe("a judge that omits the verdict and declares no scores", () => {
+    const direct = compileAutoapproveVerdictSchema(
+      {},
+      { verdictField: "omitted" },
+    );
+    const prose = { brief: "- Fine.", details: "Fixed." };
+
+    it.each(["minimal", "low", "medium", "high", "critical"] as const)(
+      "accepts %s and drops a stray verdict",
+      (level) => {
+        const answer = { level, ...prose };
+        expect(direct.parse(answer)).toStrictEqual(answer);
+        expect(direct.parse({ ...answer, verdict: false })).toStrictEqual(
+          answer,
+        );
+        expect(direct.parse({ ...answer, verdict: "yes" })).toStrictEqual(
+          answer,
+        );
+      },
+    );
+
+    it.each([
+      {},
+      { level: "unknown" },
+      { level: 0 },
+      { level: "low", scores: {} },
+      { level: "low", confidence: 5 },
+      { level: "low", checks: [] },
+      { level: "low", resolvedConcerns: [] },
+      { level: "low", brief: "" },
+      { level: "low", details: "" },
+    ])("rejects %j", (fields) => {
+      expect(direct.safeParse({ ...prose, ...fields }).success).toBe(false);
+    });
+
+    it("keeps the level when truncating both Markdown fields", () => {
+      expect(
+        direct.parse({
+          level: "high",
+          brief: "b".repeat(801),
+          details: "d".repeat(6001),
+        }),
+      ).toStrictEqual({
+        level: "high",
+        brief: `${"b".repeat(799)}…`,
+        details: `${"d".repeat(5999)}…`,
+      });
+    });
+  });
+
+  it.each(["required", "omitted"] as const)(
+    "does not accept a level alongside or instead of declared scores (%s)",
+    (verdictField) => {
+      const scored = compileAutoapproveVerdictSchema(judge.scores, {
+        verdictField,
+      });
+      expect(scored.safeParse({ ...validVerdict, level: "low" }).success).toBe(
+        false,
+      );
+      expect(scored.safeParse({ ...base, level: "low" }).success).toBe(false);
+      expect(scored.safeParse(base).success).toBe(false);
     },
   );
 
@@ -96,6 +161,27 @@ describe("compileAutoapproveVerdictSchema", () => {
 });
 
 describe("AutoapprovePlanSchema", () => {
+  it("retains a prior risk level without requiring or inventing a boolean verdict", () => {
+    const prose = { brief: "- Prior.", details: "Prior details." };
+    const plan = (prior: unknown) =>
+      AutoapprovePlanSchema.safeParse({
+        ...planFor({
+          judge: { ...judge, scores: {}, verdictField: "omitted" },
+        }),
+        incremental: {
+          mode: "enforce",
+          reason: "eligible",
+          priorHeadSha: "e".repeat(40),
+          priorBaseSha: "f".repeat(40),
+          prior,
+        },
+      });
+    const prior = { level: "high", ...prose } as const;
+    expect(plan(prior).data?.incremental?.prior).toStrictEqual(prior);
+    expect(plan(prose).success).toBe(false);
+    expect(plan({ ...prose, level: "unknown" }).success).toBe(false);
+  });
+
   it("keeps a declined prior's outcome and concerns for the judge", () => {
     const prior = {
       verdict: false,

@@ -197,6 +197,43 @@ describe("runAutoapproveJudge", () => {
       ].join("\n"),
     );
     expect(skills[1]).not.toContain("- verdict (boolean)");
+    expect(skills[1]).not.toContain("- level");
+    expect(skills[1]).toContain("- scores (object");
+  });
+
+  it("retries an invalid direct level with the five allowed values and no rubric", async () => {
+    const answer = {
+      level: "medium",
+      brief: "- Changed.",
+      details: "Verified.",
+    } as const;
+    const skills: string[] = [];
+    const verdict = await runAutoapproveJudge(snapshot, {
+      judge: { ...judge, scores: {}, verdictField: "omitted" },
+      evidence: evidenceAt(evidenceRoot),
+      env,
+      executeDroid: async ({ cwd }) => {
+        skills.push(await readFile(join(cwd, ...SKILL_PATH), "utf8"));
+        return execSummary(
+          skills.length === 1
+            ? { ...answer, level: "untrusted-value" }
+            : answer,
+        );
+      },
+    });
+
+    expect(verdict).toStrictEqual(answer);
+    expect(skills).toHaveLength(2);
+    expect(skills[1]).toContain("## Strict retry");
+    expect(skills[1]).toContain("- level: invalid_enum_value");
+    expect(skills[1]).not.toContain("untrusted-value");
+    expect(skills[1]).toContain(
+      "- level (string; one of minimal, low, medium, high, critical)",
+    );
+    expect(skills[1]).toContain("- brief (string;");
+    expect(skills[1]).toContain("- details (string;");
+    expect(skills[1]).not.toContain("- verdict (boolean)");
+    expect(skills[1]).not.toContain("- scores");
   });
 
   it("still demands the verdict from a judge served with a mode it does not know", async () => {

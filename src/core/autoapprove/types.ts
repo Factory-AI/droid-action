@@ -51,6 +51,13 @@ export const CommitShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const AUTOAPPROVE_VERDICT_FIELD_MODES = ["required", "omitted"] as const;
+export const AutoapproveRiskLevelSchema = z.enum([
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
 
 const VALID_DROID_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -154,6 +161,14 @@ const AutoapprovePriorConcernSchema = z.object({
   text: z.string(),
 });
 
+const AutoapprovePriorSchema = z.object({
+  verdict: z.boolean(),
+  outcome: z.string().optional(),
+  brief: z.string(),
+  details: z.string(),
+  concerns: z.array(AutoapprovePriorConcernSchema).optional(),
+});
+
 /**
  * An earlier verdict on this pull request that Factory asks the judge to
  * re-check against what changed since. `enforce` judges the head that way
@@ -174,13 +189,13 @@ export const AutoapproveIncrementalSchema = z.object({
   priorAssessmentId: z.string().min(1).optional(),
   priorBaseSha: CommitShaSchema,
   judgeSha256: Sha256Schema.optional(),
-  prior: z.object({
-    verdict: z.boolean(),
-    outcome: z.string().optional(),
-    brief: z.string(),
-    details: z.string(),
-    concerns: z.array(AutoapprovePriorConcernSchema).optional(),
-  }),
+  prior: z.union([
+    AutoapprovePriorSchema.extend({
+      verdict: z.boolean().optional(),
+      level: AutoapproveRiskLevelSchema,
+    }),
+    AutoapprovePriorSchema,
+  ]),
 });
 export type AutoapproveIncremental = z.infer<
   typeof AutoapproveIncrementalSchema
