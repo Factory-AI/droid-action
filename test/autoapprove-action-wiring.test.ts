@@ -29,21 +29,14 @@ const rootAutoapproveStart = rootSteps.findIndex(
 const rootAutoapproveEnd =
   rootSteps.findIndex((candidate) => candidate.id === "autoapprove_settle") + 1;
 
-// The same steps ship in the standalone sub-action, its deprecated risk/ shim,
-// and as the tail of the full action. `p` is the prefix the full action gives
-// their ids.
+// The same steps ship standalone and as the tail of the full action.
+// `p` is the prefix the full action gives their ids.
 const variants = [
   {
     file: "autoapprove/action.yml",
     p: "",
     report: "Report to Factory",
     steps: load("autoapprove/action.yml"),
-  },
-  {
-    file: "risk/action.yml",
-    p: "",
-    report: "Report to Factory",
-    steps: load("risk/action.yml"),
   },
   {
     file: "action.yml",
@@ -135,35 +128,6 @@ describe.each(variants)(
       expect(env.GITHUB_TOKEN).toBeUndefined();
       for (const value of Object.values(env)) {
         expect(value).not.toContain("secrets.");
-      }
-    });
-
-    it("masks inherited legacy RISK_* env vars in assess (and standalone begin)", () => {
-      const assess = step("assess");
-      for (const name of [
-        "RISK_JUDGE_API_BASE_URL",
-        "RISK_PLAN_PATH",
-        "RISK_RESULT_PATH",
-      ]) {
-        expect(assess.env?.[name]).toBe("");
-        expect(assess.run).toContain(`-u ${name}`);
-      }
-      expect(assess.run).toContain("-u RISK_DROID_INSTALL_OUTCOME");
-      if (!p) {
-        const beginStep = step("begin");
-        for (const name of [
-          "RISK_API_BASE_URL",
-          "RISK_PR_NUMBER",
-          "RISK_REVIEW_OUTCOME",
-          "RISK_REVIEW_BASE_SHA",
-          "RISK_REVIEW_HAS_RULES",
-          "RISK_DRY_RUN",
-          "RISK_MANUAL",
-          "RISK_PLAN_PATH",
-          "RISK_RESULT_PATH",
-        ]) {
-          expect(beginStep.env?.[name]).toBe("");
-        }
       }
     });
 
@@ -363,40 +327,6 @@ describe.each(variants)(
   },
 );
 
-describe("deprecated risk/action.yml shim", () => {
-  it("emits a deprecation warning first and mirrors autoapprove/action.yml inputs, outputs, and steps", () => {
-    const canonical: {
-      inputs: Record<string, unknown>;
-      outputs: Record<string, unknown>;
-      runs: { steps: Step[] };
-    } = parse(
-      readFileSync(
-        join(import.meta.dir, "..", "autoapprove/action.yml"),
-        "utf8",
-      ),
-    );
-    const shim: {
-      description: string;
-      inputs: Record<string, unknown>;
-      outputs: Record<string, unknown>;
-      runs: { steps: Step[] };
-    } = parse(
-      readFileSync(join(import.meta.dir, "..", "risk/action.yml"), "utf8"),
-    );
-
-    expect(shim.description).toMatch(/^Deprecated:/);
-    expect(Object.keys(shim.inputs)).toEqual(Object.keys(canonical.inputs));
-    expect(shim.outputs).toEqual(canonical.outputs);
-    expect(shim.runs.steps[0]?.run).toContain(
-      "::warning title=Deprecated action::",
-    );
-    expect(shim.runs.steps[0]?.run).toContain(
-      "Factory-AI/droid-action/autoapprove",
-    );
-    expect(shim.runs.steps.slice(1)).toEqual(canonical.runs.steps);
-  });
-});
-
 describe("autoapprove inside the full action", () => {
   const before = rootSteps.slice(0, rootAutoapproveStart);
   const autoapprove = rootSteps.slice(rootAutoapproveStart, rootAutoapproveEnd);
@@ -406,11 +336,8 @@ describe("autoapprove inside the full action", () => {
   const PLAN_INPUTS = {
     AUTOAPPROVE_STEPS_AVAILABLE: "true",
     AUTOMATIC_APPROVE: "${{ inputs.automatic_approve }}",
-    AUTOMATIC_RISK_ASSESSMENT: "${{ inputs.automatic_risk_assessment }}",
-    RISK_ASSESSMENT: "${{ inputs.risk_assessment }}",
     RUN_MODE: "${{ inputs.run }}",
     AUTOAPPROVE_PR_NUMBER: "${{ inputs.autoapprove_pr_number }}",
-    RISK_PR_NUMBER: "${{ inputs.risk_pr_number }}",
   };
 
   it("runs only when prepare's run plan asks for an assessment", () => {
@@ -420,10 +347,6 @@ describe("autoapprove inside the full action", () => {
     );
     expect(JSON.stringify(autoapprove)).not.toContain(
       "inputs.automatic_approve",
-    );
-    expect(JSON.stringify(autoapprove)).not.toContain("inputs.risk_assessment");
-    expect(JSON.stringify(autoapprove)).not.toContain(
-      "inputs.automatic_risk_assessment",
     );
   });
 
@@ -436,8 +359,6 @@ describe("autoapprove inside the full action", () => {
           text = text.replace(expression, "");
       expect(text).not.toContain("inputs.autoapprove_");
       expect(text).not.toContain("inputs.automatic_approve");
-      expect(text).not.toContain("inputs.risk_");
-      expect(text).not.toContain("inputs.automatic_risk_assessment");
       expect(text).not.toContain("inputs.run ");
     }
   });
@@ -450,7 +371,6 @@ describe("autoapprove inside the full action", () => {
     );
     expect(subAction).toBeDefined();
     expect(subAction?.env?.AUTOAPPROVE_STEPS_AVAILABLE).toBeUndefined();
-    expect(subAction?.env?.RISK_STEPS_AVAILABLE).toBeUndefined();
   });
 
   it("leaves every review step gated on prepare's existing outputs only", () => {
@@ -461,15 +381,13 @@ describe("autoapprove inside the full action", () => {
         "run_review",
         "run_autoapprove",
         "autoapprove_manual",
-        "run_risk",
-        "risk_manual",
         "run_reason",
       ])
         expect(candidate.if).not.toContain(`steps.prepare.outputs.${output}`);
     }
   });
 
-  it("forwards raw canonical and deprecated dry-run, manual, and API host inputs to begin, settle, and run_summary", () => {
+  it("forwards dry-run, manual, and API host inputs to begin, settle, and run_summary", () => {
     const settle = autoapprove.find(
       (candidate) => candidate.id === "autoapprove_settle",
     )!;
@@ -478,53 +396,37 @@ describe("autoapprove inside the full action", () => {
     expect(begin.env?.AUTOAPPROVE_DRY_RUN).toBe(
       "${{ inputs.autoapprove_dry_run }}",
     );
-    expect(begin.env?.RISK_DRY_RUN).toBe("${{ inputs.risk_dry_run }}");
     expect(begin.run).toContain(
       'AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}"',
     );
-    expect(begin.run).toContain('RISK_DRY_RUN="${RISK_DRY_RUN:-}"');
 
     expect(begin.env?.AUTOAPPROVE_MANUAL).toBe(
       "${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}",
     );
-    expect(begin.env?.RISK_MANUAL).toBe("${{ inputs.risk_manual }}");
-    expect(begin.run).toContain('RISK_MANUAL="${RISK_MANUAL:-}"');
+    expect(begin.run).toContain('AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}"');
 
     for (const target of [begin, settle]) {
       expect(target.env?.AUTOAPPROVE_API_BASE_URL).toBe(
-        "${{ inputs.autoapprove_api_base_url || inputs.risk_api_base_url }}",
+        "${{ inputs.autoapprove_api_base_url }}",
       );
       expect(target.run).toContain(
         'AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}"',
       );
-      expect(target.run).not.toContain("RISK_API_BASE_URL");
     }
 
     expect(summary.env?.SUMMARY_AUTOAPPROVE_DRY_RUN).toBe(
       "${{ inputs.autoapprove_dry_run }}",
     );
-    expect(summary.env?.SUMMARY_RISK_DRY_RUN).toBe(
-      "${{ inputs.risk_dry_run }}",
-    );
     expect(summary.env?.SUMMARY_AUTOMATIC_APPROVE).toBe(
       "${{ inputs.automatic_approve }}",
-    );
-    expect(summary.env?.SUMMARY_AUTOMATIC_RISK).toBe(
-      "${{ inputs.automatic_risk_assessment }}",
-    );
-    expect(summary.env?.SUMMARY_RISK_ASSESSMENT).toBe(
-      "${{ inputs.risk_assessment }}",
     );
     expect(summary.env?.SUMMARY_AUTOAPPROVE_MANUAL).toBe(
       "${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}",
     );
-    expect(summary.env?.SUMMARY_RISK_MANUAL).toBe("${{ inputs.risk_manual }}");
     for (const name of [
       "SUMMARY_AUTOMATIC_APPROVE",
-      "SUMMARY_AUTOMATIC_RISK",
-      "SUMMARY_RISK_ASSESSMENT",
-      "SUMMARY_RISK_MANUAL",
-      "SUMMARY_RISK_DRY_RUN",
+      "SUMMARY_AUTOAPPROVE_MANUAL",
+      "SUMMARY_AUTOAPPROVE_DRY_RUN",
     ]) {
       expect(summary.run).toContain(`${name}="\${${name}:-}"`);
     }
@@ -558,12 +460,9 @@ describe("autoapprove inside the full action", () => {
       "ACTIONS_ID_TOKEN_REQUEST_URL",
       "ACTIONS_RUNTIME_TOKEN",
       "AUTOAPPROVE_LEASE_TOKEN",
-      "RISK_LEASE_TOKEN",
     ]) {
       expect(summarySerialized).not.toContain(secret);
     }
-    for (const candidate of rootSteps)
-      expect(JSON.stringify(candidate)).not.toContain("risk_setup_error");
   });
 
   it("runs autoapprove_assess standalone without review session handoff and wires review/autoapprove SHAs into run_summary", () => {
@@ -644,11 +543,11 @@ describe("autoapprove inside the full action", () => {
 
   it("assesses the pull request a comment was left on", () => {
     expect(begin.env?.AUTOAPPROVE_PR_NUMBER).toBe(
-      "${{ inputs.autoapprove_pr_number || inputs.risk_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}",
+      "${{ inputs.autoapprove_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}",
     );
   });
 
-  it("gives every autoapprove step the autoapprove key, falling back to deprecated risk key and the review's", () => {
+  it("gives every autoapprove step the autoapprove key, falling back to the review's", () => {
     const keyed = autoapprove.filter(
       (candidate) => candidate.env?.FACTORY_API_KEY,
     );
@@ -659,7 +558,7 @@ describe("autoapprove inside the full action", () => {
     ]);
     for (const candidate of keyed)
       expect(candidate.env?.FACTORY_API_KEY).toBe(
-        "${{ inputs.autoapprove_factory_api_key || inputs.risk_factory_api_key || inputs.factory_api_key }}",
+        "${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}",
       );
   });
 
@@ -744,9 +643,7 @@ describe("autoapprove settings", () => {
 
   it.each([
     { file: "autoapprove/action.yml", prefix: "" },
-    { file: "risk/action.yml", prefix: "" },
     { file: "action.yml", prefix: "autoapprove_" },
-    { file: "action.yml", prefix: "risk_" },
   ])("$file declares no input for one", ({ file, prefix }) => {
     const names = Object.keys(declared(file).inputs ?? {});
     expect(names.length).toBeGreaterThan(0);
@@ -776,7 +673,7 @@ describe("inputs and outputs that choose what runs", () => {
   } = parse(readFileSync(join(import.meta.dir, "..", "action.yml"), "utf8"));
   const { inputs, outputs } = rootManifest;
 
-  it("declares automatic_approve, autoapprove_dry_run, autoapprove_manual, and run with defaults that let canonical inputs override deprecated aliases", () => {
+  it("declares optional autoapprove inputs and defaults run to auto", () => {
     expect(inputs.automatic_approve).toMatchObject({
       required: false,
       default: "",
@@ -793,7 +690,6 @@ describe("inputs and outputs that choose what runs", () => {
     expect(inputs.run).toMatchObject({ required: false, default: "auto" });
   });
 
-  // Empty defaults let canonical inputs override deprecated aliases even when set to the production default.
   it("declares autoapprove_factory_api_key and autoapprove_api_base_url with empty defaults", () => {
     expect(inputs.autoapprove_factory_api_key).toMatchObject({
       required: false,
@@ -805,32 +701,9 @@ describe("inputs and outputs that choose what runs", () => {
     });
   });
 
-  it.each([
-    ["automatic_risk_assessment", "automatic_approve"],
-    ["risk_assessment", "automatic_approve"],
-    ["risk_pr_number", "autoapprove_pr_number"],
-    ["risk_factory_api_key", "autoapprove_factory_api_key"],
-    ["risk_api_base_url", "autoapprove_api_base_url"],
-    ["risk_judge_api_base_url", "autoapprove_judge_api_base_url"],
-    ["risk_dry_run", "autoapprove_dry_run"],
-    ["risk_manual", "autoapprove_manual"],
-  ])(
-    "keeps %s as a deprecated alias of %s that defaults to unset",
-    (deprecated, canonical) => {
-      expect(inputs[deprecated]).toMatchObject({
-        required: false,
-        default: "",
-      });
-      expect(inputs[deprecated]?.description).toMatch(/^Deprecated/);
-      expect(inputs[deprecated]?.description).toContain(canonical);
-    },
-  );
-
-  it("exposes canonical and deprecated autoapprove outputs and omits removed session_mode inputs/outputs", () => {
+  it("exposes autoapprove outputs and omits removed session_mode inputs/outputs", () => {
     expect(inputs.autoapprove_session_mode).toBeUndefined();
-    expect(inputs.risk_session_mode).toBeUndefined();
     expect(outputs.autoapprove_session_mode).toBeUndefined();
-    expect(outputs.risk_session_mode).toBeUndefined();
     expect(outputs.run_capabilities?.value).toBe(
       "${{ steps.prepare.outputs.run_capabilities }}",
     );
@@ -846,16 +719,5 @@ describe("inputs and outputs that choose what runs", () => {
     expect(outputs.run_output_path?.value).toBe(
       "${{ steps.run_summary.outputs.run_output_path }}",
     );
-    for (const [deprecated, canonical] of [
-      ["risk_action", "autoapprove_action"],
-      ["risk_outcome", "autoapprove_outcome"],
-      ["risk_head_sha", "autoapprove_head_sha"],
-    ] as const) {
-      const canonicalValue = outputs[canonical]?.value;
-      expect(canonicalValue).toBeDefined();
-      expect(outputs[deprecated]?.value).toBe(canonicalValue!);
-      expect(outputs[deprecated]?.description).toMatch(/^Deprecated/);
-      expect(outputs[deprecated]?.description).toContain(canonical);
-    }
   });
 });

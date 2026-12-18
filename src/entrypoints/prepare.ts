@@ -35,7 +35,6 @@ import {
   readAutoapproveRunInputs,
   replyAutoapproveNeedsIdToken,
   warnAutoapproveSkippedForWorkflow,
-  warnDeprecatedAutoapproveCommand,
   type AutoapproveRunInputs,
 } from "../prepare/autoapprove-run";
 
@@ -125,7 +124,6 @@ export async function run() {
     if (plan.autoapproveManual && isEntityContext(context)) {
       // Tag mode checks this before it acts on any other command.
       await checkHumanActor(octokit.rest, context);
-      warnDeprecatedAutoapproveCommand(context);
     }
     const published = publishRunPlan(plan);
     runPlanPublished = true;

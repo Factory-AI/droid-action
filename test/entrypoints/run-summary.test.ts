@@ -75,7 +75,7 @@ describe("DroidRunOutputV2 builder", () => {
         SUMMARY_HEAD_SHA: "a".repeat(40),
         SUMMARY_BASE_SHA: "b".repeat(40),
         SUMMARY_RUN_INPUT: "auto",
-        SUMMARY_RUN_CAPABILITIES: "review,autoapprove",
+        SUMMARY_RUN_CAPABILITIES: "review,constructor,__proto__,autoapprove",
         SUMMARY_AUTOMATIC_APPROVE: "true",
         SUMMARY_AUTOAPPROVE_MANUAL: "false",
         SUMMARY_RUN_REASON:
@@ -158,78 +158,19 @@ describe("DroidRunOutputV2 builder", () => {
     const serialized = JSON.stringify(output);
     expect(serialized).not.toContain("SECRET_PROSE_BRIEF");
     expect(serialized).not.toContain("SECRET_PROSE_DETAILS");
-  });
-
-  it("accepts deprecated SUMMARY_RISK_* env vars and maps legacy risk capability to autoapprove", () => {
-    const output = buildDroidRunOutput({
-      env: {
-        GITHUB_REPOSITORY: "owner/repo",
-        SUMMARY_RUN_CAPABILITIES: "review,risk",
-        SUMMARY_AUTOMATIC_RISK: "true",
-        SUMMARY_RISK_MANUAL: "true",
-        SUMMARY_RISK_BEGIN_ACTION: "judge",
-        SUMMARY_RISK_OUTCOME: "approve",
-        SUMMARY_RISK_HEAD_SHA: "a".repeat(40),
-        SUMMARY_RISK_BASE_SHA: "b".repeat(40),
-        SUMMARY_RISK_DRY_RUN: "true",
-      },
-      now: fixedNow,
-    });
-
-    expect(output.plan).toMatchObject({
-      capabilities: ["review", "autoapprove"],
-      automaticApprove: true,
-      autoapproveManual: true,
-    });
-    expect(output.autoapprove).toMatchObject({
-      ran: true,
-      beginAction: "judge",
-      outcome: "approve",
-      headSha: "a".repeat(40),
-      baseSha: "b".repeat(40),
-      dryRun: true,
-    });
-  });
-
-  it("handles whitespace-padded legacy flags when canonical values are empty and rejects prototype-key capabilities", () => {
-    const output = buildDroidRunOutput({
-      env: {
-        GITHUB_REPOSITORY: "owner/repo",
-        SUMMARY_RUN_CAPABILITIES: "review,constructor,__proto__,risk",
-        SUMMARY_AUTOMATIC_APPROVE: "",
-        SUMMARY_RISK_ASSESSMENT: " true ",
-        SUMMARY_AUTOAPPROVE_MANUAL: "",
-        SUMMARY_RISK_MANUAL: " TRUE ",
-        SUMMARY_AUTOAPPROVE_DRY_RUN: "",
-        SUMMARY_RISK_DRY_RUN: " true ",
-      },
-      now: fixedNow,
-    });
-
-    expect(output.schemaVersion).toBe(2);
-    expect(output.plan).toMatchObject({
-      capabilities: ["review", "autoapprove"],
-      automaticApprove: true,
-      autoapproveManual: true,
-    });
-    expect(output.autoapprove.dryRun).toBe(true);
     expect(
       DroidRunOutputV2Schema.safeParse({ ...output, schemaVersion: 1 }).success,
     ).toBe(false);
   });
 
-  it("lets explicit canonical false override deprecated boolean aliases and defaults manual on workflow_dispatch", () => {
+  it("defaults manual on workflow_dispatch unless explicitly disabled", () => {
     const canonicalFalse = buildDroidRunOutput({
       env: {
         GITHUB_REPOSITORY: "owner/repo",
         GITHUB_EVENT_NAME: "workflow_dispatch",
         SUMMARY_AUTOMATIC_APPROVE: "false",
-        SUMMARY_AUTOMATIC_RISK: "true",
-        SUMMARY_RISK_ASSESSMENT: "true",
         SUMMARY_AUTOAPPROVE_MANUAL: "false",
-        SUMMARY_RISK_MANUAL: "true",
         SUMMARY_AUTOAPPROVE_DRY_RUN: "false",
-        SUMMARY_RISK_DRY_RUN: "true",
       },
       now: fixedNow,
     });
@@ -243,8 +184,7 @@ describe("DroidRunOutputV2 builder", () => {
       env: {
         GITHUB_REPOSITORY: "owner/repo",
         GITHUB_EVENT_NAME: "workflow_dispatch",
-        SUMMARY_AUTOAPPROVE_MANUAL: "",
-        SUMMARY_RISK_MANUAL: "",
+        SUMMARY_AUTOAPPROVE_MANUAL: "  ",
       },
       now: fixedNow,
     });

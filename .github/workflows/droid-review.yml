@@ -45,6 +45,6 @@ jobs:
           automatic_security_review: true
           review_auto_triggers: opened,reopened,ready_for_review
           allowed_bots: "dependabot,factory-droid"
-          automatic_risk_assessment: true
-          risk_pr_number: ${{ inputs.pr_number }}
-          risk_dry_run: ${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
+          automatic_approve: true
+          autoapprove_pr_number: ${{ inputs.pr_number }}
+          autoapprove_dry_run: ${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}

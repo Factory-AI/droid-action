@@ -554,7 +554,6 @@ describe("buildJudgeEnvironment", () => {
           ACTIONS_RUNTIME_TOKEN: "runtime-token",
           FACTORY_API_BASE_URL: "https://ambient.example",
           AUTOAPPROVE_PLAN_PATH: "/tmp/pr-risk/plan.json",
-          RISK_PLAN_PATH: "/tmp/pr-risk/plan.json",
         },
       ),
     ).toEqual({

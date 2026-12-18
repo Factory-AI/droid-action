@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { parsePositiveInt } from "../../core/autoapprove/plan";
-import { envWithFallback } from "../../utils/env";
 import {
   AUTOAPPROVE_RUNNER,
   AutoapproveError,
@@ -71,18 +70,14 @@ function workDir(env: NodeJS.ProcessEnv): string {
 export function autoapprovePlanPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return (
-    envWithFallback(env, "AUTOAPPROVE_PLAN_PATH", "RISK_PLAN_PATH") ||
-    join(workDir(env), "plan.json")
-  );
+  return env.AUTOAPPROVE_PLAN_PATH?.trim() || join(workDir(env), "plan.json");
 }
 
 export function autoapproveResultPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   return (
-    envWithFallback(env, "AUTOAPPROVE_RESULT_PATH", "RISK_RESULT_PATH") ||
-    join(workDir(env), "result.json")
+    env.AUTOAPPROVE_RESULT_PATH?.trim() || join(workDir(env), "result.json")
   );
 }
 

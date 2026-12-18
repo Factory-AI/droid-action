@@ -409,9 +409,7 @@ Factory treats both as explicit requests to assess. `@droid autoapprove` in a pu
 
 **Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops autoapprove too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'autoapprove' || 'auto' }}`).
 
-**Deprecated aliases.** `automatic_risk_assessment` and `risk_assessment` are deprecated aliases of `automatic_approve`; the `risk_*` inputs and outputs, `run: risk`, `@droid risk`, and the `Factory-AI/droid-action/risk@main` sub-action shim remain supported with deprecation warnings.
-
-The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha` (plus deprecated `risk_*` aliases), and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
+The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`, and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
 
 ## Authentication
 

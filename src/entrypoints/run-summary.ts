@@ -18,7 +18,6 @@ import {
   type DroidRunOutputV2,
 } from "../core/run-output";
 import { autoapproveResultPath } from "../github/autoapprove/event";
-import { envWithFallback } from "../utils/env";
 
 export async function run(
   env: NodeJS.ProcessEnv = process.env,
@@ -36,13 +35,7 @@ export async function run(
 
   // Read the judge output file only when autoapprove_begin actually launched the
   // judge in this run, preventing stale files from an earlier step in the same job.
-  if (
-    envWithFallback(
-      env,
-      "SUMMARY_AUTOAPPROVE_BEGIN_ACTION",
-      "SUMMARY_RISK_BEGIN_ACTION",
-    ) === "judge"
-  ) {
+  if (env.SUMMARY_AUTOAPPROVE_BEGIN_ACTION?.trim() === "judge") {
     try {
       autoapproveResult = await readAutoapproveResult(
         autoapproveResultPath(env),

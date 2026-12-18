@@ -149,16 +149,12 @@ describe("inputs", () => {
       autoapprovePlanPath({
         ...env,
         AUTOAPPROVE_PLAN_PATH: "/canonical/plan.json",
-        RISK_PLAN_PATH: "/legacy/plan.json",
       }),
     ).toBe("/canonical/plan.json");
     expect(
-      autoapprovePlanPath({ ...env, RISK_PLAN_PATH: "/elsewhere/plan.json" }),
-    ).toBe("/elsewhere/plan.json");
-    expect(
       autoapproveResultPath({
         ...env,
-        RISK_RESULT_PATH: "/elsewhere/result.json",
+        AUTOAPPROVE_RESULT_PATH: "/elsewhere/result.json",
       }),
     ).toBe("/elsewhere/result.json");
     expect(() => autoapproveResultPath({})).toThrow("RUNNER_TEMP is not set");
