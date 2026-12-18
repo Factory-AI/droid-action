@@ -423,6 +423,24 @@ describe("bitbucket/run-review.sh before", () => {
     );
   });
 
+  it("refuses the clone itself as the run directory, before opening a review", () => {
+    const m = machine();
+    const top = fs.realpathSync(m.checkout);
+    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: top });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(`${top} is inside the clone`);
+  });
+
+  it("accepts a run directory next to the clone whose name starts with the clone's", () => {
+    const m = machine();
+    const sibling = `${fs.realpathSync(m.checkout)}x`;
+    fs.mkdirSync(sibling);
+    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: sibling });
+    expect(r.calls).toContain(`runuser test -x ${sibling}\n`);
+    expect(r.stderr).not.toContain("is inside the clone");
+  });
+
   it("refuses a clone whose remote URL holds credentials, before opening a review", () => {
     const m = machine();
     git(
