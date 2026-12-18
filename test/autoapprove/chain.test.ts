@@ -20,10 +20,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run as assess } from "../src/entrypoints/autoapprove-assess";
-import { run as begin } from "../src/entrypoints/autoapprove-begin";
-import { run as settle } from "../src/entrypoints/autoapprove-settle";
-import { AUTOAPPROVE_DEFAULT_API_BASE_URL } from "../src/core/autoapprove/types";
+import { run as assess } from "../../src/entrypoints/autoapprove-assess";
+import { run as begin } from "../../src/entrypoints/autoapprove-begin";
+import { run as settle } from "../../src/entrypoints/autoapprove-settle";
+import { AUTOAPPROVE_DEFAULT_API_BASE_URL } from "../../src/core/autoapprove/types";
 import {
   commit,
   execSummary,
@@ -31,7 +31,7 @@ import {
   judge,
   planFor,
   validVerdict,
-} from "./core/autoapprove/fixtures";
+} from "../core/autoapprove/fixtures";
 
 type Received = { path: string; body: Record<string, unknown> };
 

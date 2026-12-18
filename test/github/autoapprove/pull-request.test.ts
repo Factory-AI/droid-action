@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { graphql } from "@octokit/graphql";
 import { Octokit } from "@octokit/rest";
 import type { Octokits } from "../../../src/github/api/client";
-import { fetchPullRequestAutoapproveSummary } from "../../../src/github/data/autoapprove";
+import { fetchPullRequestAutoapproveSummary } from "../../../src/github/autoapprove/pull-request";
 
 type StubResponse = { status?: number; body: unknown };
 
