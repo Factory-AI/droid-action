@@ -10,6 +10,8 @@ import {
   spyOn,
 } from "bun:test";
 import * as core from "@actions/core";
+import { Octokit } from "@octokit/rest";
+import * as client from "../../src/github/api/client";
 import {
   mkdir,
   mkdtemp,
@@ -52,6 +54,8 @@ describe("autoapprove steps, begin to settle", () => {
   let received: Received[] = [];
   let server: ReturnType<typeof Bun.serve> | undefined;
   let beginAnswer: unknown;
+  let headRepo: { full_name: string } | null;
+  let liveHead: string;
   let settleAnswer: unknown = { status: "published", outcome: "approve" };
 
   beforeAll(async () => {
@@ -106,6 +110,8 @@ describe("autoapprove steps, begin to settle", () => {
     outputs = {};
     failed = [];
     received = [];
+    headRepo = { full_name: "acme/app" };
+    liveHead = headSha;
     settleAnswer = { status: "published", outcome: "approve" };
     spyOn(core, "setOutput").mockImplementation((name, value) => {
       outputs[name] = value;
@@ -121,6 +127,18 @@ describe("autoapprove steps, begin to settle", () => {
       port: 0,
       async fetch(request) {
         const path = new URL(request.url).pathname;
+        if (path === "/repos/acme/app/pulls/123" && request.method === "GET") {
+          if (request.headers.get("authorization") !== "token read-token")
+            return new Response(null, { status: 401 });
+          return Response.json({
+            title: "Example",
+            additions: 1,
+            deletions: 1,
+            changed_files: 1,
+            head: { sha: liveHead, repo: headRepo },
+            base: { sha: baseSha, repo: { full_name: "acme/app" } },
+          });
+        }
         received.push({
           path,
           body: (await request.json()) as Record<string, unknown>,
@@ -130,6 +148,11 @@ describe("autoapprove steps, begin to settle", () => {
         );
       },
     });
+    const { graphql } = client.createOctokit("read-token");
+    spyOn(client, "createOctokit").mockImplementation((auth) => ({
+      rest: new Octokit({ auth, baseUrl: `http://127.0.0.1:${server?.port}` }),
+      graphql,
+    }));
   });
 
   afterEach(async () => {
@@ -251,6 +274,38 @@ describe("autoapprove steps, begin to settle", () => {
     expect(outputs.outcome).toBe("unavailable");
     expect(failed).toEqual([]);
   }, 30_000);
+
+  it.each([
+    ["issue_comment", { full_name: "fork/app" }, "cross_repository_head"],
+    ["workflow_dispatch", null, "cross_repository_head"],
+    ["workflow_run", { full_name: "acme/app" }, "stale_head"],
+  ] as const)(
+    "settles without running the assigned judge for an unsafe %s head",
+    async (event, repo, reason) => {
+      headRepo = repo;
+      if (reason === "stale_head") liveHead = "f".repeat(40);
+      beginAnswer = { action: "judge", ...assignment(), leaseToken: "lease-1" };
+      settleAnswer = { status: "published", outcome: "unavailable" };
+      const eventPath = join(dir, "event.json");
+      await writeFile(
+        eventPath,
+        JSON.stringify(
+          event === "issue_comment"
+            ? { issue: { number: 123, pull_request: {} } }
+            : {},
+        ),
+      );
+      await runSteps(
+        jobEnv({ GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventPath }),
+      );
+      expect(received[1]?.body).toMatchObject({
+        leaseToken: "lease-1",
+        result: { status: "failed", reason },
+      });
+      expect(received[1]?.body.run).not.toHaveProperty("droidCliVersion");
+      expect(outputs.outcome).toBe("unavailable");
+    },
+  );
 
   it.each([
     [{ action: "skip", reason: "gate_off" }, { action: "skip" }],

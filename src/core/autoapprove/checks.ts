@@ -128,8 +128,10 @@ function checkEnvironment(
   tempDir: string,
 ): NodeJS.ProcessEnv {
   return {
-    ...pickEnv(source, ["PATH", "HOME", "LANG"]),
+    ...pickEnv(source, ["PATH", "LANG"]),
+    HOME: tempDir,
     TMPDIR: tempDir,
+    GIT_NO_REPLACE_OBJECTS: "1",
     CI: "true",
   };
 }
