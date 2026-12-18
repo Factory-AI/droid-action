@@ -13,7 +13,11 @@ import { privateStartupEnvironment } from "../helpers/controlled-runtime";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 
-type Job = { script: string[]; after_script: string[] };
+type Job = {
+  before_script: string[];
+  script: string[];
+  after_script: string[];
+};
 
 async function loadJob(): Promise<Job> {
   const raw = await fs.readFile(
@@ -139,4 +143,21 @@ describe("templates/droid-review.yml", () => {
 
     expect(await exists(path.join(tmp, "pwned"))).toBe(false);
   }, 60_000);
+
+  it("does not run an unbounded droid --version probe before runtime freezing so stalling CLIs reach gitlab-prepare", async () => {
+    const job = await loadJob();
+    expect(job.before_script.join("\n")).not.toContain("droid --version");
+    await fs.writeFile(
+      path.join(tmp, "bin", "droid"),
+      "#!/bin/sh\nsleep 60\n",
+      { mode: 0o755 },
+    );
+    const result = await runStep(
+      'set -euo pipefail\n. "$DROID_ACTION_DIR/gitlab/freeze-runtime.sh"\ndroid_freeze_runtime\nprintf "%s" "$DROID_FROZEN_CLI"',
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n").at(-1)).toBe(
+      await fs.realpath(path.join(tmp, "bin", "droid")),
+    );
+  }, 15_000);
 });

@@ -30,6 +30,7 @@ import {
   stripSummaryMarkers,
   tablePath,
 } from "./helpers";
+import { MIN_SINGLE_PASS_CLI_VERSION } from "../../../utils/cli-version";
 import type { ReviewErrorCode } from "./error-codes";
 import type {
   BadgeMode,
@@ -478,6 +479,28 @@ export function friendlyReviewError(
         message:
           "The review reached the maximum turn limit before it could finish.",
         retry: `${retryFirst} to retry. Split a large ${unit} if this happens again.`,
+      };
+    case "cli_version_unsupported": {
+      const detectedMatch =
+        /^Unsupported Droid CLI version (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?):/.exec(
+          error.trim(),
+        );
+      const detected = detectedMatch?.[1];
+      return {
+        message: detected
+          ? `Detected Droid CLI ${detected}, but code review requires Droid CLI >= ${MIN_SINGLE_PASS_CLI_VERSION}.`
+          : `Could not verify Droid CLI >= ${MIN_SINGLE_PASS_CLI_VERSION} for code review.`,
+        retry:
+          platform === "gitlab"
+            ? `Upgrade Droid CLI to >= ${MIN_SINGLE_PASS_CLI_VERSION} (or update/remove any pinned or cached CLI binary), then ${retry} to retry.`
+            : `Upgrade Droid CLI to >= ${MIN_SINGLE_PASS_CLI_VERSION}, or update/remove \`path_to_droid_executable\` or any cached CLI binary, then ${retry} to retry.`,
+      };
+    }
+    case "gitlab_template_outdated":
+      return {
+        message:
+          "Your GitLab CI template is outdated for this version of droid-action.",
+        retry: `Update your \`.gitlab-ci.yml\` to the latest Factory Droid review template/component, then ${retry} to retry.`,
       };
     case "overloaded":
     case "network_error":

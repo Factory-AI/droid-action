@@ -136,13 +136,18 @@ describe("review configuration action wiring", () => {
         return;
       }
       expect(candidates).toHaveLength(1);
-      expect(validators).toHaveLength(1);
+      if (file === "review/action.yml") {
+        // Standalone code review runs single-pass (no separate validator step).
+        expect(validators).toHaveLength(0);
+      } else {
+        expect(validators).toHaveLength(1);
+        // The validator's droid gets only an allowlisted environment.
+        expect(validators[0]!.run).toContain(
+          'FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}"',
+        );
+      }
       for (const step of [...candidates, ...validators])
         expect(step.env?.FACTORY_REVIEW_BASE_REF).toContain(baseRef);
-      // The validator's droid gets only an allowlisted environment.
-      expect(validators[0]!.run).toContain(
-        'FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}"',
-      );
     });
   }
   it("removes the unsupported label trigger default", () => {

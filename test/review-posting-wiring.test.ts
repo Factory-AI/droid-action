@@ -65,36 +65,57 @@ describe("review safety wiring", () => {
     expect(stepById(action, "post_review").env.GITHUB_TOKEN).toBeDefined();
   });
 
-  for (const relativePath of ["review/action.yml", "security/action.yml"]) {
-    it(`wires both caps and posting in ${relativePath}`, () => {
-      const action = loadAction(relativePath);
+  it("wires single-pass cap, token withholding, and deterministic posting in review/action.yml", () => {
+    const action = loadAction("review/action.yml");
 
-      expect(action.inputs.candidates_max_turns.default).toBe("100");
-      expect(action.inputs.validator_max_turns.default).toBe("40");
-      expect(stepById(action, "review").env.INPUT_MAX_TURNS).toContain(
-        "candidates_max_turns",
-      );
-      expect(stepById(action, "validator").env.INPUT_MAX_TURNS).toContain(
-        "validator_max_turns",
-      );
-      expect(stepById(action, "post_review").run).toContain(
-        '"$REVIEW_PUBLISHER_PATH"',
-      );
-      expect(stepById(action, "post_review").env.REVIEW_PUBLISHER_PATH).toBe(
-        "${{ steps.prompt.outputs.review_post_publisher_path }}",
-      );
-      expect(action.outputs.conclusion.value).toContain("post_review");
-    });
+    expect(action.inputs.candidates_max_turns.default).toBe("100");
+    expect(stepById(action, "review").env.INPUT_MAX_TURNS).toContain(
+      "candidates_max_turns",
+    );
+    expect(stepById(action, "review").env.GITHUB_TOKEN).toBe("");
+    expect(
+      action.runs.steps.find(
+        (step: { id?: string }) => step.id === "validator",
+      ),
+    ).toBeUndefined();
+    expect(stepById(action, "post_review").run).toContain(
+      '"$REVIEW_PUBLISHER_PATH"',
+    );
+    expect(stepById(action, "post_review").env.REVIEW_PUBLISHER_PATH).toBe(
+      "${{ steps.prompt.outputs.review_post_publisher_path }}",
+    );
+    expect(stepById(action, "post_review").env.GITHUB_TOKEN).toBeDefined();
+    expect(action.outputs.conclusion.value).toContain("post_review");
+  });
 
-    it(`withholds GITHUB_TOKEN from the validator process in ${relativePath}`, () => {
-      const action = loadAction(relativePath);
+  it("wires both caps and posting in security/action.yml", () => {
+    const action = loadAction("security/action.yml");
 
-      expect(stepById(action, "validator").env).not.toHaveProperty(
-        "GITHUB_TOKEN",
-      );
-      expect(stepById(action, "post_review").env.GITHUB_TOKEN).toBeDefined();
-    });
-  }
+    expect(action.inputs.candidates_max_turns.default).toBe("100");
+    expect(action.inputs.validator_max_turns.default).toBe("40");
+    expect(stepById(action, "review").env.INPUT_MAX_TURNS).toContain(
+      "candidates_max_turns",
+    );
+    expect(stepById(action, "validator").env.INPUT_MAX_TURNS).toContain(
+      "validator_max_turns",
+    );
+    expect(stepById(action, "post_review").run).toContain(
+      '"$REVIEW_PUBLISHER_PATH"',
+    );
+    expect(stepById(action, "post_review").env.REVIEW_PUBLISHER_PATH).toBe(
+      "${{ steps.prompt.outputs.review_post_publisher_path }}",
+    );
+    expect(action.outputs.conclusion.value).toContain("post_review");
+  });
+
+  it("withholds GITHUB_TOKEN from the validator process in security/action.yml", () => {
+    const action = loadAction("security/action.yml");
+
+    expect(stepById(action, "validator").env).not.toHaveProperty(
+      "GITHUB_TOKEN",
+    );
+    expect(stepById(action, "post_review").env.GITHUB_TOKEN).toBeDefined();
+  });
 
   // The post step finishes the review summary, which shows the note.
   for (const relativePath of [

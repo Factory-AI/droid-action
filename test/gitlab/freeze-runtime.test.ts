@@ -146,4 +146,71 @@ describe("GitLab frozen privileged runtime", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("finalization warning");
   });
+
+  it("fails when stream-json ends with a zero-exit is_error result or error event", async () => {
+    const okLog = path.join(directory, "ok.jsonl");
+    await fs.writeFile(
+      okLog,
+      `${JSON.stringify({ type: "result", is_error: false, result: "done" })}\n`,
+    );
+    expect(
+      (await run(`droid_verify_stream_result ${JSON.stringify(okLog)}`))
+        .exitCode,
+    ).toBe(0);
+
+    const errResultLog = path.join(directory, "err-result.jsonl");
+    await fs.writeFile(
+      errResultLog,
+      `${JSON.stringify({ type: "result", is_error: true, result: "API rate limit exceeded" })}\n`,
+    );
+    const errRes = await run(
+      `droid_verify_stream_result ${JSON.stringify(errResultLog)}`,
+    );
+    expect(errRes.exitCode).toBe(1);
+    expect(errRes.stderr).toContain("API rate limit exceeded");
+
+    const errEventLog = path.join(directory, "err-event.jsonl");
+    await fs.writeFile(
+      errEventLog,
+      `${JSON.stringify({ type: "error", message: "Stream aborted" })}\n`,
+    );
+    const errEv = await run(
+      `droid_verify_stream_result ${JSON.stringify(errEventLog)}`,
+    );
+    expect(errEv.exitCode).toBe(1);
+    expect(errEv.stderr).toContain("Stream aborted");
+
+    // A trailing completion event must not hide an earlier failed result.
+    const maskedErrLog = path.join(directory, "masked-err.jsonl");
+    await fs.writeFile(
+      maskedErrLog,
+      [
+        JSON.stringify({
+          type: "result",
+          is_error: true,
+          result: "Model request failed",
+        }),
+        JSON.stringify({ type: "completion", finalText: "done" }),
+      ].join("\n") + "\n",
+    );
+    const maskedErr = await run(
+      `droid_verify_stream_result ${JSON.stringify(maskedErrLog)}`,
+    );
+    expect(maskedErr.exitCode).toBe(1);
+    expect(maskedErr.stderr).toContain("Model request failed");
+
+    // Completion alone (without an error result) succeeds.
+    const completionOnlyLog = path.join(directory, "completion-only.jsonl");
+    await fs.writeFile(
+      completionOnlyLog,
+      `${JSON.stringify({ type: "completion", finalText: "done" })}\n`,
+    );
+    expect(
+      (
+        await run(
+          `droid_verify_stream_result ${JSON.stringify(completionOnlyLog)}`,
+        )
+      ).exitCode,
+    ).toBe(0);
+  });
 });

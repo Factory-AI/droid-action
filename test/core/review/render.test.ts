@@ -558,4 +558,50 @@ describe("shared rendering helpers", () => {
     expect(parseReviewErrorCode("brand_new_future_code")).toBeUndefined();
     expect(parseReviewErrorCode("")).toBeUndefined();
   });
+
+  it("renders actionable cli_version_unsupported and gitlab_template_outdated errors", () => {
+    const ghDetected = friendlyReviewError(
+      "Unsupported Droid CLI version 1.35.0: code review requires Droid CLI >= 1.36.0.",
+      "github",
+      "cli_version_unsupported",
+    );
+    expect(ghDetected.message).toContain("1.35.0");
+    expect(ghDetected.message).toContain(">= 1.36.0");
+    expect(ghDetected.retry).toContain("path_to_droid_executable");
+
+    const ghUnknown = friendlyReviewError(
+      "Could not verify Droid CLI version (version detection failed)",
+      "github",
+      "cli_version_unsupported",
+    );
+    expect(ghUnknown.message).toContain("Could not verify Droid CLI >= 1.36.0");
+    expect(ghUnknown.retry).toContain("path_to_droid_executable");
+
+    const glDetected = friendlyReviewError(
+      "Unsupported Droid CLI version 0.251.0: code review requires Droid CLI >= 1.36.0.",
+      "gitlab",
+      "cli_version_unsupported",
+    );
+    expect(glDetected.message).toContain("0.251.0");
+    expect(glDetected.retry).toContain("pinned or cached CLI binary");
+    expect(glDetected.retry).not.toContain("path_to_droid_executable");
+
+    const glTemplate = friendlyReviewError(
+      "Outdated GitLab CI template",
+      "gitlab",
+      "gitlab_template_outdated",
+    );
+    expect(glTemplate.message).toContain("GitLab CI template is outdated");
+    expect(glTemplate.retry).toContain(".gitlab-ci.yml");
+
+    const summary = renderReviewSummary({
+      state: "failed",
+      head: "abcdef0",
+      error:
+        "Unsupported Droid CLI version 1.35.0: code review requires Droid CLI >= 1.36.0.",
+      errorCode: "cli_version_unsupported",
+    });
+    expect(summary).toContain("Detected Droid CLI 1.35.0");
+    expect(summary).toContain("path_to_droid_executable");
+  });
 });

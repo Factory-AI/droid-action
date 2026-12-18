@@ -267,7 +267,6 @@ droid-review:
     - cd "$CI_PROJECT_DIR"
     - curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
     - export PATH="$HOME/.local/bin:$PATH"
-    - droid --version
     # Copy bundled custom droids (e.g. security-reviewer) into the runner's
     # ~/.factory/droids so the Skill / Task subagents can find them. Mirrors
     # the GitHub action's "Setup Custom Droids" step.
@@ -350,8 +349,16 @@ droid-review:
         echo "droid exec $PASS1_LABEL failed" > /tmp/droid-error.txt
         exit 1
       fi
+      if [ "${DROID_SINGLE_PASS:-}" = "true" ]; then
+        if ! PASS1_STREAM_ERR="$(droid_verify_stream_result "$PASS1_LOG" 2>&1)"; then
+          export DROID_SUCCESS=false
+          printf '%s\n' "${PASS1_STREAM_ERR:-droid exec $PASS1_LABEL reported an error}" > /tmp/droid-error.txt
+          printf '%s\n' "droid exec $PASS1_LABEL reported an error: ${PASS1_STREAM_ERR:-unknown error}" >&2
+          exit 1
+        fi
+      fi
     - |
-      # ---- Prepare Pass 2 prompt (two-pass fallback only) ----
+      # ---- Prepare Pass 2 prompt (security-only / full security scans) ----
       if [ "${DROID_SINGLE_PASS:-}" != "true" ]; then
         if ! droid_run_trusted gitlab-prepare-validator; then
           export DROID_SUCCESS=false
@@ -360,7 +367,7 @@ droid-review:
         fi
       fi
     - |
-      # ---- Pass 2: validator (writes review_validated.json; two-pass fallback only) ----
+      # ---- Pass 2: validator (writes review_validated.json; security-only / full security scans) ----
       # Pass 2 decides which candidates survive and writes the validated
       # JSON. Posting happens in the next step, from CI, so this pass gets
       # no MR-mutation tool either.

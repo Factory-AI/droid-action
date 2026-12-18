@@ -5,6 +5,8 @@ export const REVIEW_ERROR_CODES = [
   "fork_secrets_unavailable",
   "diff_unavailable",
   "output_too_large",
+  "cli_version_unsupported",
+  "gitlab_template_outdated",
 ] as const;
 
 export type ReviewErrorCode = (typeof REVIEW_ERROR_CODES)[number];

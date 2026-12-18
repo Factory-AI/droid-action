@@ -8,7 +8,6 @@ import * as mcpInstaller from "../../../src/mcp/install-mcp-server";
 import * as comments from "../../../src/github/operations/comments/create-initial";
 import * as childProcess from "child_process";
 import * as fsPromises from "fs/promises";
-import { DroidRunType } from "../../../src/run-type";
 import { parseSessionTagFromDroidArgs } from "../../utils/session-tag-helpers";
 import * as lifecycle from "../../../src/github/operations/review-lifecycle";
 
@@ -232,17 +231,11 @@ describe("prepareReviewMode", () => {
       promptModule.prepareContext(context),
     );
     expect(generated).toContain("the migration for locking issues");
-    expect(mcpSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runType: DroidRunType.Review,
-        allowedTools: expect.arrayContaining([
-          "Execute",
-          "github_comment___update_droid_comment",
-          "Task",
-          "FetchUrl",
-        ]),
-      }),
-    );
+    expect(generated).toContain("Invoke the 'review' skill");
+    expect(generated).not.toContain("Phase 2 (validator)");
+    // Standard code review runs file-only single-pass with no MCP server.
+    expect(mcpSpy).not.toHaveBeenCalled();
+    expect(setOutputSpy).toHaveBeenCalledWith("mcp_tools", '{"mcpServers":{}}');
     expect(createInitialSpy).not.toHaveBeenCalled();
     expect(result.commentId).toBe(555);
     expect(result.branchInfo.baseBranch).toBe("main");
@@ -254,41 +247,11 @@ describe("prepareReviewMode", () => {
     expect(droidArgsCall?.[1]).toContain("Execute");
     expect(droidArgsCall?.[1]).toContain("Task");
     expect(droidArgsCall?.[1]).toContain("FetchUrl");
-    expect(droidArgsCall?.[1]).toContain(
-      "github_comment___update_droid_comment",
-    );
-    // Candidate generation phase should NOT have PR mutation tools
-    expect(droidArgsCall?.[1]).not.toContain(
-      "github_inline_comment___create_inline_comment",
-    );
-    expect(droidArgsCall?.[1]).not.toContain("github_pr___submit_review");
+    // Single-pass review is file-only: no GitHub MCP or PR mutation tools.
+    expect(droidArgsCall?.[1]).not.toContain("github_comment");
+    expect(droidArgsCall?.[1]).not.toContain("github_inline_comment");
+    expect(droidArgsCall?.[1]).not.toContain("github_pr");
     expect(parseSessionTagFromDroidArgs(droidArgsCall?.[1] ?? "")).toEqual({
-      name: "code-review",
-      metadata: expect.objectContaining({
-        pass: "candidates",
-        reviewType: "code",
-        platform: "github",
-        repo: "test-owner/test-repo",
-        pr: "24",
-        securityReview: "false",
-        runId: "1234567890",
-      }),
-    });
-
-    // Single-pass prompt & args are also emitted in the same prepare call so the
-    // workflow can switch once the frozen CLI version is probed.
-    const singleReadyCall = setOutputSpy.mock.calls.find(
-      (call: unknown[]) => call[0] === "review_single_pass_ready",
-    ) as [string, string] | undefined;
-    expect(singleReadyCall?.[1]).toBe("true");
-    const singleArgsCall = setOutputSpy.mock.calls.find(
-      (call: unknown[]) => call[0] === "droid_args_single",
-    ) as [string, string] | undefined;
-    expect(singleArgsCall?.[1]).toBeDefined();
-    expect(singleArgsCall?.[1]).not.toContain("github_comment");
-    expect(singleArgsCall?.[1]).not.toContain("github_pr");
-    expect(singleArgsCall?.[1]).not.toContain("github_inline_comment");
-    expect(parseSessionTagFromDroidArgs(singleArgsCall?.[1] ?? "")).toEqual({
       name: "code-review",
       metadata: expect.objectContaining({
         pass: "full",
@@ -300,15 +263,6 @@ describe("prepareReviewMode", () => {
         runId: "1234567890",
       }),
     });
-    const additionalPrompts = promptSpy.mock.calls[0]?.[0]?.additionalPrompts;
-    expect(additionalPrompts).toHaveLength(1);
-    expect(additionalPrompts?.[0]?.fileName).toBe("droid-prompt-single.txt");
-    const generatedSingle = additionalPrompts?.[0]?.generatePrompt(
-      promptModule.prepareContext(context),
-    );
-    expect(generatedSingle).toContain("the migration for locking issues");
-    expect(generatedSingle).toContain("Invoke the 'review' skill");
-    expect(generatedSingle).not.toContain("Phase 2 (validator)");
   });
 
   it("checks out a same-repository PR", async () => {

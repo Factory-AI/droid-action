@@ -454,9 +454,11 @@ describe("review command integration", () => {
       DroidRunType.Default,
     );
     expectStickyLifecycle(context);
-    expect(mcpSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ runType: DroidRunType.Default }),
+    expect(setOutputSpy).toHaveBeenCalledWith(
+      "droid_exec_run_type",
+      DroidRunType.Default,
     );
+    expect(mcpSpy).not.toHaveBeenCalled();
   });
 
   it("keeps the run type null when no command is parsed", async () => {
@@ -493,9 +495,11 @@ describe("review command integration", () => {
       expect.anything(),
     );
     expectStickyLifecycle(context);
-    expect(mcpSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ runType: null }),
+    expect(setOutputSpy).not.toHaveBeenCalledWith(
+      "droid_exec_run_type",
+      expect.anything(),
     );
+    expect(mcpSpy).not.toHaveBeenCalled();
   });
 
   it("sets security flag only for @droid security", async () => {
@@ -604,7 +608,7 @@ describe("review command integration", () => {
       expect(candidatesSessionTag()).toEqual({
         name: "code-review",
         metadata: expect.objectContaining({
-          pass: "candidates",
+          pass: "full",
           reviewType: "code",
           securityReview: "false",
         }),
@@ -722,7 +726,7 @@ describe("review command integration", () => {
       expect(candidatesSessionTag()).toEqual({
         name: "code-review",
         metadata: expect.objectContaining({
-          pass: "candidates",
+          pass: "full",
           reviewType: "code",
           securityReview: "false",
         }),
@@ -761,7 +765,7 @@ describe("review command integration", () => {
       expect(candidatesSessionTag()).toEqual({
         name: "code-review",
         metadata: expect.objectContaining({
-          pass: "candidates",
+          pass: "full",
           reviewType: "code",
           securityReview: "true",
         }),
@@ -811,7 +815,7 @@ describe("review command integration", () => {
             "utf8",
           );
           expect(prompt).toContain("test-owner/test-repo");
-          expect(prompt.includes("## Security Review (run concurrently)")).toBe(
+          expect(prompt.includes('subagent_type: "security-reviewer"')).toBe(
             expectedSecurity,
           );
           expect(candidatesSessionTag()).toEqual({

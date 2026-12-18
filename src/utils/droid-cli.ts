@@ -1,7 +1,6 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import * as childProcess from "node:child_process";
 
-const execFileAsync = promisify(execFile);
+const VERSION_PROBE_TIMEOUT_MS = 15_000;
 
 /**
  * Best-effort restricted version probe for a Droid CLI binary.
@@ -16,9 +15,23 @@ export async function readDroidCliVersion(
   if (env.HOME) restrictedEnv.HOME = env.HOME;
   if (!restrictedEnv.PATH) restrictedEnv.PATH = "/usr/bin:/bin";
   try {
-    const { stdout } = await execFileAsync(droidBinary, ["--version"], {
-      timeout: 15_000,
-      env: restrictedEnv,
+    const stdout = await new Promise<string>((resolve, reject) => {
+      childProcess.execFile(
+        droidBinary,
+        ["--version"],
+        {
+          timeout: VERSION_PROBE_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+          env: restrictedEnv,
+        },
+        (error, out) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve(typeof out === "string" ? out : String(out));
+        },
+      );
     });
     return stdout.trim().split("\n")[0]?.trim() || undefined;
   } catch {

@@ -359,7 +359,7 @@ describe("existing callers use real core", () => {
     },
   );
 
-  it.each(["action.yml", "review/action.yml", "security/action.yml"])(
+  it.each(["action.yml", "security/action.yml"])(
     "runs the unchanged %s validator allowlist without GITHUB_ENV",
     (action) => {
       const result = wrapper(action, false);

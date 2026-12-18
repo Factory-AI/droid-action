@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as childProcess from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,5 +85,43 @@ describe("readDroidCliVersion", () => {
     expect(
       await readDroidCliVersion(join(dir, "does-not-exist")),
     ).toBeUndefined();
+  });
+
+  it("terminates hung binaries that ignore SIGTERM via SIGKILL on timeout", async () => {
+    const hung = await writeFakeCli(
+      "droid-hung",
+      'trap "" TERM\nwhile true; do sleep 1; done',
+    );
+    const realExecFile = childProcess.execFile;
+    let observedTimeout: number | undefined;
+    let observedKillSignal: string | number | undefined;
+    const spy = spyOn(childProcess, "execFile").mockImplementation(((
+      file: string,
+      args: readonly string[],
+      options: childProcess.ExecFileOptions,
+      callback: (
+        error: childProcess.ExecFileException | null,
+        stdout: string,
+        stderr: string,
+      ) => void,
+    ) => {
+      observedTimeout = options?.timeout;
+      observedKillSignal = options?.killSignal;
+      return realExecFile(
+        file,
+        args,
+        { ...options, timeout: 150 },
+        callback as any,
+      );
+    }) as any);
+    try {
+      const start = Date.now();
+      expect(await readDroidCliVersion(hung, process.env)).toBeUndefined();
+      expect(Date.now() - start).toBeLessThan(3_000);
+      expect(observedTimeout).toBe(15_000);
+      expect(observedKillSignal).toBe("SIGKILL");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

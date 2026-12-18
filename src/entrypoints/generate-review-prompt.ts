@@ -17,13 +17,13 @@ import { fetchAndStoreReviewGuidelines } from "../github/data/review-guidelines"
 import { computeReviewArtifacts } from "../github/data/review-artifacts";
 import { createPrompt } from "../create-prompt";
 import { prepareMcpTools } from "../mcp/install-mcp-server";
-import { generateReviewCandidatesPrompt } from "../create-prompt/templates/review-candidates-prompt";
 import { generateSinglePassReviewPrompt } from "../create-prompt/templates/review-validator-prompt";
 import { generateSecurityCandidatesPrompt } from "../create-prompt/templates/security-review-prompt";
 import {
   normalizeDroidArgs,
   parseAllowedTools,
   sanitizeSinglePassDroidArgs,
+  SINGLE_PASS_REVIEW_TOOLS,
 } from "../utils/parse-tools";
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
@@ -44,10 +44,10 @@ export async function run() {
   try {
     const githubToken = process.env.GITHUB_TOKEN!;
     const reviewType = process.env.REVIEW_TYPE || "code";
-    const runType =
-      reviewType === "security"
-        ? DroidRunType.SecurityReview
-        : DroidRunType.Review;
+    const isSecurity = reviewType === "security";
+    const runType = isSecurity
+      ? DroidRunType.SecurityReview
+      : DroidRunType.Review;
     setDroidRunType(runType);
     let commentId = parseInt(process.env.DROID_COMMENT_ID || "0");
 
@@ -84,7 +84,7 @@ export async function run() {
     const focus = await trustedReviewFocus(context, command, commentTrust);
     const manualReview = isManualReviewRequest(
       context,
-      reviewType === "security" ? "security" : "code",
+      isSecurity ? "security" : "code",
     );
     const config = context.inputs.reviewConfig!;
     const skipReason = automaticReviewSkipReason({
@@ -101,10 +101,8 @@ export async function run() {
       headSha: prData.headRefOid,
       baseSha: process.env.REVIEW_BASE_SHA,
       trackingCommentId: commentId,
-      securityOnly: reviewType === "security",
-      full:
-        manualReview &&
-        (reviewType === "security" || command?.fullReview === true),
+      securityOnly: isSecurity,
+      full: manualReview && (isSecurity || command?.fullReview === true),
       skipReason: skipReason ?? undefined,
     });
     commentId = lifecycle.commentId;
@@ -150,22 +148,20 @@ export async function run() {
       return;
     }
 
-    const reviewGuidelines =
-      reviewType === "security"
-        ? undefined
-        : await fetchAndStoreReviewGuidelines({
-            octokit,
-            owner: context.repository.owner,
-            repo: context.repository.repo,
-            baseRef: prData.baseRefName,
-            tempDir,
-          });
+    const reviewGuidelines = isSecurity
+      ? undefined
+      : await fetchAndStoreReviewGuidelines({
+          octokit,
+          owner: context.repository.owner,
+          repo: context.repository.repo,
+          baseRef: prData.baseRefName,
+          tempDir,
+        });
 
-    // Select prompt generator based on review type
-    const generatePrompt =
-      reviewType === "security"
-        ? generateSecurityCandidatesPrompt
-        : generateReviewCandidatesPrompt;
+    // Security reviews use the two-pass pipeline; standard code reviews run single-pass.
+    const generatePrompt = isSecurity
+      ? generateSecurityCandidatesPrompt
+      : generateSinglePassReviewPrompt;
 
     // Pass the output file path so the prompt can instruct the Droid
     // to write structured findings for the combine step
@@ -189,83 +185,15 @@ export async function run() {
       baseBranch: branchInfo.baseBranch,
       prBranchData: prBranchPromptData,
       generatePrompt: (ctx) => generatePrompt(ctx) + focusSuffix,
-      ...(reviewType === "code"
-        ? {
-            additionalPrompts: [
-              {
-                fileName: "droid-prompt-single.txt",
-                generatePrompt: (ctx) =>
-                  generateSinglePassReviewPrompt(ctx) + focusSuffix,
-              },
-            ],
-          }
-        : {}),
       reviewArtifacts,
       reviewGuidelines,
       outputFilePath,
       includeSuggestions,
     });
 
-    const rawUserArgs = process.env.DROID_ARGS || "";
-    const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
-    const userAllowedMCPTools = parseAllowedTools(normalizedUserArgs).filter(
-      (tool) => tool.startsWith("github_") && tool.includes("___"),
-    );
-
-    // Base tools for analysis
-    const baseTools = [
-      "Read",
-      "Grep",
-      "Glob",
-      "LS",
-      "Execute",
-      "Edit",
-      "Create",
-      "ApplyPatch",
-      "github_comment___update_droid_comment",
-    ];
-
-    // Task tool is needed for parallel subagent reviews in candidate generation phase.
-    // FetchUrl is needed to fetch linked tickets from the PR description.
-    // Skill is needed so subagents can invoke review/security-review skills.
-    const candidateGenerationTools = ["Task", "FetchUrl", "Skill"];
-
-    const safeUserAllowedMCPTools = userAllowedMCPTools.filter(
-      (tool) =>
-        tool === "github_comment___update_droid_comment" ||
-        (!tool.startsWith("github_pr___") &&
-          tool !== "github_inline_comment___create_inline_comment"),
-    );
-
-    const allowedTools = Array.from(
-      new Set([
-        ...baseTools,
-        ...candidateGenerationTools,
-        ...safeUserAllowedMCPTools,
-      ]),
-    );
-
-    const mcpTools = await prepareMcpTools({
-      githubToken,
-      owner: context.repository.owner,
-      repo: context.repository.repo,
-      droidCommentId: commentId.toString(),
-      runType,
-      allowedTools,
-      mode: "tag",
-      context,
-    });
-
-    const droidArgParts: string[] = [];
-    droidArgParts.push(`--enabled-tools "${allowedTools.join(",")}"`);
-    droidArgParts.push(
-      githubReviewSessionTagArg({ pass: "candidates", runType, context }),
-    );
-
-    const rawModel =
-      reviewType === "security"
-        ? process.env.SECURITY_MODEL?.trim() || process.env.REVIEW_MODEL?.trim()
-        : process.env.REVIEW_MODEL?.trim();
+    const rawModel = isSecurity
+      ? process.env.SECURITY_MODEL?.trim() || process.env.REVIEW_MODEL?.trim()
+      : process.env.REVIEW_MODEL?.trim();
 
     const { model, reasoningEffort, fallbackNote } =
       await applyModelPolicyFallback(
@@ -275,60 +203,74 @@ export async function run() {
           reviewDepth: process.env.REVIEW_DEPTH?.trim(),
         }),
         {
-          flowLabel:
-            reviewType === "security" ? "security review" : "code review",
-          modelInputName:
-            reviewType === "security" ? "security_model" : "review_model",
+          flowLabel: isSecurity ? "security review" : "code review",
+          modelInputName: isSecurity ? "security_model" : "review_model",
         },
       );
 
-    if (model) {
-      droidArgParts.push(`--model "${model}"`);
-    }
-    if (reasoningEffort) {
-      droidArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
-    }
     if (fallbackNote) {
       core.setOutput("model_fallback_note", fallbackNote);
     }
     core.setOutput("review_model", model);
     core.setOutput("review_reasoning_effort", reasoningEffort || "");
 
-    if (normalizedUserArgs) {
-      droidArgParts.push(normalizedUserArgs);
-    }
+    const rawUserArgs = process.env.DROID_ARGS || "";
 
-    // Output for next step - use core.setOutput which handles GITHUB_OUTPUT internally
-    core.setOutput("droid_args", droidArgParts.join(" ").trim());
-    if (reviewType === "code") {
-      const singlePassTools = Array.from(
+    if (isSecurity) {
+      const normalizedUserArgs = normalizeDroidArgs(rawUserArgs);
+      const userAllowedMCPTools = parseAllowedTools(normalizedUserArgs).filter(
+        (tool) => tool.startsWith("github_") && tool.includes("___"),
+      );
+      const safeUserAllowedMCPTools = userAllowedMCPTools.filter(
+        (tool) =>
+          tool === "github_comment___update_droid_comment" ||
+          (!tool.startsWith("github_pr___") &&
+            tool !== "github_inline_comment___create_inline_comment"),
+      );
+      const allowedTools = Array.from(
         new Set([
-          ...baseTools.filter((tool) => !tool.includes("___")),
-          ...candidateGenerationTools,
+          ...SINGLE_PASS_REVIEW_TOOLS,
+          "github_comment___update_droid_comment",
+          ...safeUserAllowedMCPTools,
         ]),
       );
-      const singlePassArgParts: string[] = [
-        `--enabled-tools "${singlePassTools.join(",")}"`,
+      const mcpTools = await prepareMcpTools({
+        githubToken,
+        owner: context.repository.owner,
+        repo: context.repository.repo,
+        droidCommentId: commentId.toString(),
+        runType,
+        allowedTools,
+        mode: "tag",
+        context,
+      });
+
+      const droidArgParts: string[] = [
+        `--enabled-tools "${allowedTools.join(",")}"`,
+        githubReviewSessionTagArg({ pass: "candidates", runType, context }),
+      ];
+      if (model) droidArgParts.push(`--model "${model}"`);
+      if (reasoningEffort)
+        droidArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
+      if (normalizedUserArgs) droidArgParts.push(normalizedUserArgs);
+
+      core.setOutput("droid_args", droidArgParts.join(" ").trim());
+      core.setOutput("mcp_tools", mcpTools);
+      core.setOutput("review_use_validator", "true");
+    } else {
+      const droidArgParts: string[] = [
+        `--enabled-tools "${SINGLE_PASS_REVIEW_TOOLS.join(",")}"`,
         githubReviewSessionTagArg({ pass: "full", runType, context }),
       ];
-      if (model) {
-        singlePassArgParts.push(`--model "${model}"`);
-      }
-      if (reasoningEffort) {
-        singlePassArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
-      }
-      const sanitizedSinglePassUserArgs =
-        sanitizeSinglePassDroidArgs(rawUserArgs);
-      if (sanitizedSinglePassUserArgs) {
-        singlePassArgParts.push(sanitizedSinglePassUserArgs);
-      }
-      core.setOutput("droid_args_single", singlePassArgParts.join(" ").trim());
-      core.setOutput("review_single_pass_ready", "true");
+      if (model) droidArgParts.push(`--model "${model}"`);
+      if (reasoningEffort)
+        droidArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
+      const sanitizedUserArgs = sanitizeSinglePassDroidArgs(rawUserArgs);
+      if (sanitizedUserArgs) droidArgParts.push(sanitizedUserArgs);
+
+      core.setOutput("droid_args", droidArgParts.join(" ").trim());
+      core.setOutput("mcp_tools", '{"mcpServers":{}}');
     }
-    core.setOutput("mcp_tools", mcpTools);
-    // Security reviews always use the two-pass pipeline; code reviews use
-    // single-pass when the frozen CLI supports it and fall back to two-pass.
-    core.setOutput("review_use_validator", "true");
 
     console.log(`Generated ${reviewType} review prompt`);
   } catch (error) {

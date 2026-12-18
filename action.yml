@@ -110,19 +110,19 @@ inputs:
     required: false
     default: "true"
   review_candidates_path:
-    description: "Path to write review candidates JSON (pass 1 of the two-pass review)."
+    description: "Path to write review candidates JSON (pass 1 for two-pass security-only reviews; unused in single-pass standard code review)."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_candidates.json"
   review_validated_path:
-    description: "Path to write review validated JSON (pass 2 of the two-pass review)."
+    description: "Path to write review validated JSON (written directly in single-pass standard code review, or by pass 2 in two-pass security-only reviews)."
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_validated.json"
   review_candidates_max_turns:
-    description: "Maximum agent turns for review candidate generation (pass 1). Empty disables the cap."
+    description: "Maximum agent turns for single-pass standard code review (or pass 1 candidate generation in two-pass security-only reviews). Empty disables the cap."
     required: false
     default: "100"
   review_validator_max_turns:
-    description: "Maximum agent turns for review validation (pass 2). Empty disables the cap."
+    description: "Maximum agent turns for review validation (pass 2 in two-pass security-only reviews). Empty disables the cap."
     required: false
     default: "40"
   fill_model:
@@ -470,7 +470,7 @@ runs:
         LD_LIBRARY_PATH: ""
         LD_AUDIT: ""
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ inputs.path_to_droid_executable }}
-        REVIEW_SINGLE_PASS_READY: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
+        REQUIRE_SINGLE_PASS_CLI: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && 'true' || 'false' }}
 
     - name: Review lifecycle candidates
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true'
@@ -584,7 +584,7 @@ runs:
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
-        REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'reviewing' || 'candidates' }}
+        REVIEW_PHASE: ${{ steps.prepare.outputs.review_security_only == 'true' && 'candidates' || 'reviewing' }}
 
     - name: Run Droid Exec
       id: droid
@@ -609,20 +609,20 @@ runs:
         # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
         FACTORY_REVIEW_BASE_REF: ${{ steps.prepare.outputs.run_code_review == 'true' && (steps.prepare.outputs.review_base_sha || '0000000000000000000000000000000000000000') || steps.prepare.outputs.review_base_sha }}
         # Base-action inputs
-        INPUT_PROMPT_FILE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && format('{0}/droid-prompts/droid-prompt-single.txt', runner.temp) || format('{0}/droid-prompts/droid-prompt.txt', runner.temp) }}
+        INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
-        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args }}
-        INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || (steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '') }}
+        INPUT_DROID_ARGS: ${{ steps.prepare.outputs.droid_args }}
+        INPUT_MCP_TOOLS: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '' }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ steps.prepare.outputs.command_mode == '' && format('{0}/slash-commands', github.action_path) || '' }}
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}
-        INPUT_PATH_TO_DROID_EXECUTABLE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.review_cli.outputs.review_cli_path || inputs.path_to_droid_executable }}
+        INPUT_PATH_TO_DROID_EXECUTABLE: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && steps.review_cli.outputs.review_cli_path || inputs.path_to_droid_executable }}
         INPUT_PATH_TO_BUN_EXECUTABLE: ${{ inputs.path_to_bun_executable }}
         INPUT_SHOW_FULL_OUTPUT: ${{ inputs.show_full_output }}
         INPUT_MAX_TURNS: ${{ steps.prepare.outputs.run_code_review == 'true' && inputs.review_candidates_max_turns || '' }}
-        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && inputs.review_validated_path || '' }}
+        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only != 'true' && (inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)) || '' }}
 
         # Model configuration
-        GITHUB_TOKEN: ${{ steps.prepare.outputs.command_mode == '' && steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare.outputs.github_token || '' }}
+        GITHUB_TOKEN: ${{ steps.prepare.outputs.command_mode == '' && (steps.prepare.outputs.run_code_review != 'true' || steps.prepare.outputs.review_security_only == 'true') && steps.prepare.outputs.github_token || '' }}
         NODE_VERSION: ${{ env.NODE_VERSION }}
         DETAILED_PERMISSION_MESSAGES: "1"
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
@@ -759,7 +759,7 @@ runs:
         DROID_CONCLUSION: ${{ steps.droid.outputs.conclusion }}
 
     - name: Review lifecycle validated
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.review_cli.outputs.review_single_pass != 'true' && steps.droid.outputs.conclusion == 'success'
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only == 'true' && steps.droid.outputs.conclusion == 'success'
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -874,7 +874,7 @@ runs:
 
     - name: Prepare validator
       id: prepare_validator
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.review_cli.outputs.review_single_pass != 'true'
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only == 'true'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -983,7 +983,7 @@ runs:
 
     - name: Run Droid Exec (validator)
       id: droid_validator
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false'
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_security_only == 'true' && steps.prepare_validator.outputs.validator_should_run != 'false'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1126,7 +1126,7 @@ runs:
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
 
     - name: Review lifecycle posted
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.droid.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && steps.droid_validator.outputs.conclusion == 'success'))
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && ((steps.prepare.outputs.review_security_only != 'true' && steps.droid.outputs.conclusion == 'success') || (steps.prepare.outputs.review_security_only == 'true' && steps.droid_validator.outputs.conclusion == 'success'))
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -1237,11 +1237,11 @@ runs:
         REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
-        REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'posting' || 'posted' }}
+        REVIEW_PHASE: ${{ steps.prepare.outputs.review_security_only == 'true' && 'posted' || 'posting' }}
 
     - name: Post review
       id: post_review
-      if: steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.droid.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success'))
+      if: steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && ((steps.prepare.outputs.review_security_only != 'true' && steps.droid.outputs.conclusion == 'success') || (steps.prepare.outputs.review_security_only == 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success'))
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -1313,7 +1313,6 @@ runs:
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
           MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
-          REVIEW_SINGLE_PASS="${REVIEW_SINGLE_PASS:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
@@ -1363,7 +1362,6 @@ runs:
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_DIFF_PATH: ${{ runner.temp }}/droid-prompts/pr.diff
         REVIEW_POST_RESULTS_PATH: ${{ runner.temp }}/droid-prompts/review_post_results.json
-        REVIEW_SINGLE_PASS: ${{ steps.review_cli.outputs.review_single_pass }}
 
     - name: Update comment with job link
       if: steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.droid_comment_id && github.event_name != 'workflow_run' && always()
@@ -1500,11 +1498,11 @@ runs:
         GITHUB_EVENT_NAME: ${{ github.event_name }}
         TRIGGER_COMMENT_ID: ${{ github.event.comment.id }}
         IS_PR: ${{ github.event.issue.pull_request != null || github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' }}
-        DROID_SUCCESS: ${{ (steps.prepare.outputs.run_code_review == 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.droid.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.droid.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid.outputs.conclusion == 'success' && steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success'))))) || (steps.prepare.outputs.run_code_review != 'true' && steps.droid.outputs.conclusion == 'success') }}
+        DROID_SUCCESS: ${{ (steps.prepare.outputs.run_code_review == 'true' && ((steps.prepare.outputs.review_security_only != 'true' && steps.droid.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare.outputs.review_security_only == 'true' && ((steps.prepare_validator.outputs.validator_should_run == 'false' && steps.droid.outputs.conclusion == 'success') || (steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid.outputs.conclusion == 'success' && steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success'))))) || (steps.prepare.outputs.run_code_review != 'true' && steps.droid.outputs.conclusion == 'success') }}
         TRIGGER_USERNAME: ${{ github.event.comment.user.login || github.event.issue.user.login || github.event.pull_request.user.login || github.event.sender.login || github.triggering_actor || github.actor || '' }}
-        PREPARE_SUCCESS: ${{ steps.prepare.outcome == 'success' }}
-        PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || '' }}
-        PREPARE_ERROR_CODE: ${{ steps.prepare.outputs.prepare_error_code || '' }}
+        PREPARE_SUCCESS: ${{ steps.prepare.outcome == 'success' && steps.review_cli.outcome != 'failure' }}
+        PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || steps.review_cli.outputs.error_message || '' }}
+        PREPARE_ERROR_CODE: ${{ steps.prepare.outputs.prepare_error_code || steps.review_cli.outputs.error_code || '' }}
         DROID_ERROR_MESSAGE: ${{ steps.droid.outputs.error_message || '' }}
         DROID_ERROR_CODE: ${{ steps.droid.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.droid_validator.outputs.error_message || '' }}
@@ -1640,15 +1638,15 @@ runs:
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: finalize
-        DROID_SUCCESS: ${{ steps.droid.outputs.conclusion == 'success' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')))) }}
+        DROID_SUCCESS: ${{ steps.droid.outputs.conclusion == 'success' && ((steps.prepare.outputs.review_security_only != 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.prepare.outputs.review_security_only == 'true' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.droid_validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')))) }}
         DROID_ERROR_MESSAGE: ${{ steps.droid.outputs.error_message || '' }}
         DROID_ERROR_CODE: ${{ steps.droid.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.droid_validator.outputs.error_message || '' }}
         DROID_VALIDATOR_ERROR_CODE: ${{ steps.droid_validator.outputs.error_code || '' }}
         DROID_POST_ERROR_MESSAGE: ${{ steps.post_review.outputs.error_message || '' }}
         DROID_POST_ERROR_CODE: ${{ steps.post_review.outputs.error_code || '' }}
-        PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || '' }}
-        PREPARE_ERROR_CODE: ${{ steps.prepare.outputs.prepare_error_code || '' }}
+        PREPARE_ERROR: ${{ steps.prepare.outputs.prepare_error || steps.review_cli.outputs.error_message || '' }}
+        PREPARE_ERROR_CODE: ${{ steps.prepare.outputs.prepare_error_code || steps.review_cli.outputs.error_code || '' }}
 
     # Workflow artifacts are public on public repositories, so only a redacted
     # copy of selected files is ever staged, and only when asked for.

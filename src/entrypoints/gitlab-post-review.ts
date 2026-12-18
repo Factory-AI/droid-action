@@ -472,7 +472,10 @@ async function run(): Promise<void> {
     );
   }
 
-  const singlePass = process.env.DROID_SINGLE_PASS === "true";
+  const isSecurityTwoPass =
+    process.env.DROID_SECURITY_ONLY === "true" ||
+    process.env.DROID_SECURITY_FULL === "true";
+  const singlePass = !isSecurityTwoPass;
   const scan =
     process.env.DROID_SECURITY_FULL === "true"
       ? parseSecurityReport(raw, process.env.DROID_REVIEW_HEAD_SHA)

@@ -703,20 +703,37 @@ describe("review UX production boundaries", () => {
             }
           : old;
       const results =
-        mode === "absence"
+        mode === "absence" || mode === "fixed"
           ? []
-          : mode === "fixed"
-            ? [
-                {
-                  status: "fixed",
-                  id: old.id,
-                  evidence: "Verified replacement removes the issue.",
+          : [
+              {
+                status: "approved",
+                comment: {
+                  ...current,
+                  verification: "Verified at src/a.ts:2.",
+                  commit_id: HEAD,
                 },
-              ]
-            : [{ status: "approved", comment: current }];
+              },
+            ];
+      const findingResolutions =
+        mode === "fixed"
+          ? [
+              {
+                status: "fixed",
+                id: old.id,
+                evidence: "Verified replacement removes the issue.",
+              },
+            ]
+          : undefined;
       await writeFile(
         process.env.REVIEW_VALIDATED_PATH!,
-        JSON.stringify({ meta: { headSha: HEAD }, results }),
+        JSON.stringify({
+          version: 1,
+          meta: { headSha: HEAD },
+          results,
+          ...(findingResolutions ? { findingResolutions } : {}),
+          reviewSummary: { body: "Review complete." },
+        }),
       );
       await writeFile(
         process.env.REVIEW_DIFF_PATH!,
@@ -857,8 +874,20 @@ describe("review UX production boundaries", () => {
     await writeFile(
       process.env.REVIEW_VALIDATED_PATH!,
       JSON.stringify({
+        version: 1,
         meta: { headSha: HEAD },
-        results: [{ status: "approved", comment: { ...finding(), id: "new" } }],
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...finding(),
+              id: "new",
+              verification: "Verified at src/a.ts:2.",
+              commit_id: HEAD,
+            },
+          },
+        ],
+        reviewSummary: { body: "Review complete." },
       }),
     );
     await writeFile(process.env.REVIEW_DIFF_PATH!, DIFF);
@@ -965,8 +994,20 @@ describe("review UX production boundaries", () => {
     await writeFile(
       process.env.REVIEW_VALIDATED_PATH!,
       JSON.stringify({
+        version: 1,
         meta: { headSha: HEAD },
-        results: [{ status: "approved", comment: { ...finding(), id: "new" } }],
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...finding(),
+              id: "new",
+              verification: "Verified at src/a.ts:2.",
+              commit_id: HEAD,
+            },
+          },
+        ],
+        reviewSummary: { body: "Review complete." },
       }),
     );
     await writeFile(process.env.REVIEW_DIFF_PATH!, DIFF);
@@ -1002,14 +1043,17 @@ describe("review UX production boundaries", () => {
     await writeFile(
       process.env.REVIEW_VALIDATED_PATH!,
       JSON.stringify({
+        version: 1,
         meta: { headSha: HEAD },
-        results: [
+        results: [],
+        findingResolutions: [
           {
             status: "fixed",
             id: old.id,
             evidence: "Verified fix in changed lines.",
           },
         ],
+        reviewSummary: { body: "Review complete." },
       }),
     );
     await writeFile(process.env.REVIEW_DIFF_PATH!, DIFF);
@@ -1206,11 +1250,9 @@ describe("review UX production boundaries", () => {
     {
       file: "../../../review/action.yml",
       preparation: "prompt",
-      validator: "Run Validator",
+      validator: null,
       steps: [
-        ["Review lifecycle validated", "lifecycle"],
-        ["Prepare Validator", "validator"],
-        ["Run Validator", "runner"],
+        ["Review lifecycle posted", "lifecycle"],
         ["Post Review", "post"],
         ["Update tracking comment", "tracking"],
       ],

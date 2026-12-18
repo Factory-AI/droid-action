@@ -2,52 +2,99 @@ import * as core from "@actions/core";
 import { createHash } from "crypto";
 import { readFile, realpath } from "fs/promises";
 import { isAbsolute } from "path";
-import { evaluateSinglePassCliVersion } from "../utils/cli-version";
+import {
+  evaluateSinglePassCliVersion,
+  formatUnsupportedCliVersionError,
+  MIN_SINGLE_PASS_CLI_VERSION,
+} from "../utils/cli-version";
 import { readDroidCliVersion } from "../utils/droid-cli";
 
 export type FreezeReviewCliOptions = {
-  singlePassReady?: boolean;
+  /**
+   * When true (standard code review), require Droid CLI >= minVersion and fail
+   * fast before `droid exec` if missing, unparseable, or older.
+   */
+  requireSinglePassCli?: boolean;
   minVersion?: string;
 };
+
+function failUnsupportedCli(message: string): never {
+  core.setOutput("conclusion", "failure");
+  core.setOutput("error_code", "cli_version_unsupported");
+  core.setOutput("error_message", message);
+  throw new Error(message);
+}
 
 /** Runs after CLI installation and before the first model starts. */
 export async function freezeReviewCli(
   input = process.env.INPUT_PATH_TO_DROID_EXECUTABLE,
   options: FreezeReviewCliOptions = {},
 ) {
+  const requireSinglePassCli =
+    options.requireSinglePassCli ??
+    process.env.REQUIRE_SINGLE_PASS_CLI === "true";
+  const minVersion = options.minVersion ?? MIN_SINGLE_PASS_CLI_VERSION;
+
   const candidate = input?.trim() || Bun.which("droid");
-  if (!candidate)
-    throw new Error("Could not locate the trusted Droid executable");
-  const executable = await realpath(candidate);
-  if (!isAbsolute(executable))
-    throw new Error("Droid executable must resolve to an absolute path");
-  const [bytes, probedVersion] = await Promise.all([
-    readFile(executable),
-    readDroidCliVersion(executable, process.env),
-  ]);
-  const reviewCliVersion = probedVersion ?? "";
-
-  const singlePassReady =
-    options.singlePassReady ?? process.env.REVIEW_SINGLE_PASS_READY === "true";
-  const evaluation = singlePassReady
-    ? evaluateSinglePassCliVersion(probedVersion, options.minVersion)
-    : {
-        supported: false,
-        version: null,
-        reason: "Single-pass code review is not enabled for this run",
-      };
-  const useSinglePass = singlePassReady && evaluation.supported;
-
-  if (singlePassReady) {
-    if (useSinglePass) {
-      console.log(
-        `Droid CLI ${evaluation.version} supports single-pass code review.`,
-      );
-    } else {
-      console.log(
-        `${evaluation.reason ?? "Droid CLI does not support single-pass code review"}; falling back to two-pass review.`,
+  if (!candidate) {
+    if (requireSinglePassCli) {
+      failUnsupportedCli(
+        formatUnsupportedCliVersionError(
+          {
+            supported: false,
+            version: null,
+            reason: "Could not locate the Droid CLI executable",
+          },
+          { platform: "github", minVersion },
+        ),
       );
     }
+    throw new Error("Could not locate the trusted Droid executable");
+  }
+
+  let executable: string;
+  let bytes: Buffer;
+  let probedVersion: string | undefined;
+  try {
+    executable = await realpath(candidate);
+    if (!isAbsolute(executable))
+      throw new Error("Droid executable must resolve to an absolute path");
+    [bytes, probedVersion] = await Promise.all([
+      readFile(executable),
+      readDroidCliVersion(executable, process.env),
+    ]);
+  } catch (error) {
+    if (requireSinglePassCli) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failUnsupportedCli(
+        formatUnsupportedCliVersionError(
+          {
+            supported: false,
+            version: null,
+            reason: detail,
+          },
+          { platform: "github", minVersion },
+        ),
+      );
+    }
+    throw error;
+  }
+
+  const reviewCliVersion = probedVersion ?? "";
+
+  if (requireSinglePassCli) {
+    const evaluation = evaluateSinglePassCliVersion(probedVersion, minVersion);
+    if (!evaluation.supported) {
+      failUnsupportedCli(
+        formatUnsupportedCliVersionError(evaluation, {
+          platform: "github",
+          minVersion,
+        }),
+      );
+    }
+    console.log(
+      `Droid CLI ${evaluation.version} meets minimum version >= ${minVersion}.`,
+    );
   }
 
   const outputs = {
@@ -56,8 +103,6 @@ export async function freezeReviewCli(
     review_cli_version: reviewCliVersion,
     review_path: process.env.PATH || "/usr/bin:/bin",
     review_home: process.env.HOME || "",
-    review_single_pass_supported: evaluation.supported ? "true" : "false",
-    review_single_pass: useSinglePass ? "true" : "false",
   };
   for (const [key, value] of Object.entries(outputs))
     core.setOutput(key, value);
