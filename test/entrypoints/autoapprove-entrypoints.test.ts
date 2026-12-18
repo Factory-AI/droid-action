@@ -389,6 +389,36 @@ describe("autoapprove action entrypoints", () => {
       },
     );
 
+    it.each([
+      ["pull_request", pullRequestEvent],
+      ["issue_comment", { issue: { number: 123, pull_request: {} } }],
+      ["workflow_run", { workflow_run: { pull_requests: [{ number: 123 }] } }],
+    ])(
+      "only sends %s review evidence for the reviewed PR",
+      async (name, event) => {
+        const { received } = serve({ action: "skip", reason: "draft" });
+        const env = jobEnv({
+          GITHUB_EVENT_NAME: name,
+          GITHUB_EVENT_PATH: await eventFile(event),
+          AUTOAPPROVE_REVIEW_OUTCOME: "success",
+          AUTOAPPROVE_REVIEW_BASE_SHA: plan.baseSha,
+          AUTOAPPROVE_REVIEW_HAS_RULES: "true",
+        });
+
+        await begin({ ...env, AUTOAPPROVE_PR_NUMBER: "123" });
+        await begin({ ...env, AUTOAPPROVE_PR_NUMBER: "456" });
+
+        expect(received[0]?.body).toMatchObject({
+          pr: 123,
+          reviewOutcome: "success",
+          reviewConfig: { baseSha: plan.baseSha, hasRules: true },
+        });
+        expect(received[1]?.body).toMatchObject({ pr: 456 });
+        expect(received[1]?.body).not.toHaveProperty("reviewOutcome");
+        expect(received[1]?.body).not.toHaveProperty("reviewConfig");
+      },
+    );
+
     it("tells Factory when the event saw a draft", async () => {
       const { received } = serve({ action: "skip", reason: "draft" });
 

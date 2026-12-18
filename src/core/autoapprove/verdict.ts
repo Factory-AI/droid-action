@@ -147,14 +147,11 @@ export function describeAutoapproveContract(
     .join("\n");
 }
 
-const FENCED_JSON_OPENER = /```json[ \t]*\r?\n[ \t\r\n]*/g;
-
 /**
- * The object opening at `openIndex`, or null when it never balances. The scan
- * is JSON-string-aware so braces inside quoted values (models routinely
- * mention code in their reasoning) do not skew the depth.
+ * Scan whole containers, including arrays, so an example inside an invalid
+ * answer is never a separate candidate. Only JSON.parse validates the syntax.
  */
-function balancedObjectAt(text: string, openIndex: number): string | null {
+function balancedContainerAt(text: string, openIndex: number): string | null {
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -167,9 +164,9 @@ function balancedObjectAt(text: string, openIndex: number): string | null {
       else if (char === '"') inString = false;
     } else if (char === '"') {
       inString = true;
-    } else if (char === "{") {
+    } else if (char === "{" || char === "[") {
       depth++;
-    } else if (char === "}") {
+    } else if (char === "}" || char === "]") {
       depth--;
       if (depth === 0) {
         return text.slice(openIndex, index + 1);
@@ -179,50 +176,19 @@ function balancedObjectAt(text: string, openIndex: number): string | null {
   return null;
 }
 
-/**
- * The last balanced object, then each object enclosing it, innermost first.
- * The last `{` of a bare verdict whose fields hold objects opens one of those
- * fields, so the verdict itself is only reached by walking outward.
- */
-function trailingBalancedObjects(text: string): string[] {
-  const objects: string[] = [];
-  let end = -1;
-  for (
-    let openIndex = text.lastIndexOf("{");
-    openIndex !== -1;
-    // lastIndexOf clamps a negative fromIndex to 0, which would revisit 0.
-    openIndex = openIndex === 0 ? -1 : text.lastIndexOf("{", openIndex - 1)
-  ) {
-    const object = balancedObjectAt(text, openIndex);
-    if (object === null) continue;
-    const objectEnd = openIndex + object.length;
-    // An object ending before the current one is an earlier sibling, not
-    // part of the trailing verdict.
-    if (objectEnd < end) continue;
-    objects.push(object);
-    end = objectEnd;
+/** Prefer the last requested JSON fence over stray objects in surrounding prose. */
+export function extractJsonAnswer(output: string): string | undefined {
+  const opener = /(```json[ \t]*\r?\n[ \t\r\n]*)?[[{]/g;
+  let fenced: string | undefined;
+  let last: string | undefined;
+  let match;
+  while ((match = opener.exec(output))) {
+    const start = opener.lastIndex - 1;
+    const container = balancedContainerAt(output, start);
+    if (!container) return undefined;
+    opener.lastIndex = start + container.length;
+    if (match[1]) fenced = container;
+    last = container;
   }
-  return objects;
-}
-
-/**
- * JSON candidates from a session's final message, most authoritative first:
- * fenced ```json blocks in reverse order, then the last balanced object and
- * the objects enclosing it. A fenced block is read by balancing its object,
- * not by searching for the closing fence: a verdict whose strings quote a
- * code fence would otherwise be cut at the inner fence and never parse.
- */
-export function extractJsonCandidates(output: string): string[] {
-  const candidates: string[] = [];
-  for (const match of output.matchAll(FENCED_JSON_OPENER)) {
-    const openIndex = match.index + match[0].length;
-    if (output[openIndex] !== "{") continue;
-    const object = balancedObjectAt(output, openIndex);
-    if (object) candidates.push(object);
-  }
-  candidates.reverse();
-  // Unfenced fallback last: a stray balanced object trailing the final fenced
-  // verdict must not outrank the block the prompt demanded.
-  candidates.push(...trailingBalancedObjects(output));
-  return candidates;
+  return fenced ?? last;
 }
