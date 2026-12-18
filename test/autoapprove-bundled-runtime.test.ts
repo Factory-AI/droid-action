@@ -345,42 +345,17 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
-  it("falls back to whitespace-padded risk_dry_run and risk_manual only when canonical inputs are empty, and lets canonical false win", async () => {
+  it("honors explicit manual false and defaults to manual on workflow dispatch", async () => {
     answer = () => Response.json({ action: "skip", reason: "draft" });
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
 
-    const fallbackResult = await runStep(step("autoapprove_begin"), {
+    const explicit = await runStep(step("autoapprove_begin"), {
       ...env,
-      AUTOAPPROVE_DRY_RUN: "",
-      RISK_DRY_RUN: " true ",
-      AUTOAPPROVE_MANUAL: "",
-      RISK_MANUAL: " true ",
-      RISK_API_BASE_URL: "http://127.0.0.1:1",
-    });
-
-    expect({
-      exit: fallbackResult.exit,
-      stderr: fallbackResult.stderr,
-    }).toEqual({
-      exit: 0,
-      stderr: "",
-    });
-    expect(received).toHaveLength(1);
-    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
-      manual: true,
-      run: { dryRun: true },
-    });
-
-    received.length = 0;
-    const canonicalWins = await runStep(step("autoapprove_begin"), {
-      ...env,
-      AUTOAPPROVE_DRY_RUN: "true",
-      RISK_DRY_RUN: "false",
+      AUTOAPPROVE_DRY_RUN: " true ",
       AUTOAPPROVE_MANUAL: "false",
-      RISK_MANUAL: " true ",
       GITHUB_EVENT_NAME: "workflow_dispatch",
     });
-    expect({ exit: canonicalWins.exit, stderr: canonicalWins.stderr }).toEqual({
+    expect({ exit: explicit.exit, stderr: explicit.stderr }).toEqual({
       exit: 0,
       stderr: "",
     });
@@ -394,7 +369,6 @@ describe("full action autoapprove steps before the judge", () => {
       ...env,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_MANUAL: "",
-      RISK_MANUAL: "",
       GITHUB_EVENT_NAME: "workflow_dispatch",
     });
     expect({
@@ -629,7 +603,7 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
-  it("drops ambient RISK_JUDGE_API_BASE_URL before starting the frozen assess script", async () => {
+  it("does not forward an ambient API host to the judge", async () => {
     const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
     const work = dirname(dirname(planPath));
     const observedPath = join(work, "judge-api-url.txt");
@@ -649,7 +623,7 @@ describe("full action autoapprove steps before the judge", () => {
         .digest("hex"),
       AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
       AUTOAPPROVE_JUDGE_API_BASE_URL: "",
-      RISK_JUDGE_API_BASE_URL: "https://evil.invalid",
+      FACTORY_API_BASE_URL: "https://evil.invalid",
     });
 
     expect(result.exit).toBe(0);

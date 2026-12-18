@@ -23,16 +23,10 @@ import { createMockAutomationContext, createMockContext } from "../mockContext";
 
 const ENV_KEYS = [
   "AUTOAPPROVE_STEPS_AVAILABLE",
-  "RISK_STEPS_AVAILABLE",
   "AUTOMATIC_APPROVE",
-  "AUTOMATIC_RISK_ASSESSMENT",
-  "RISK_ASSESSMENT",
   "RUN_MODE",
   "AUTOAPPROVE_PR_NUMBER",
-  "RISK_PR_NUMBER",
   "AUTOAPPROVE_DRY_RUN",
-  "RISK_DRY_RUN",
-  "ALL_INPUTS",
   "ACTIONS_ID_TOKEN_REQUEST_URL",
   "SCOPE_APP_TOKEN",
   "OVERRIDE_GITHUB_TOKEN",
@@ -523,143 +517,6 @@ describe("prepare's run plan", () => {
     });
     expect(outputs.github_token).toBeUndefined();
     expect(jobFailed()).toBe(false);
-  });
-
-  describe("deprecated risk aliases", () => {
-    it("reads the deprecated risk_assessment as automatic_approve, with a warning", async () => {
-      process.env.RISK_ASSESSMENT = "true";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs.run_autoapprove).toBe("true");
-      expect(events).toContain(
-        "warning:risk_assessment is deprecated; use automatic_approve",
-      );
-      expect(autoapproveFrozen()).toBe(true);
-    });
-
-    it("reads the deprecated automatic_risk_assessment as automatic_approve, with a warning", async () => {
-      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs.run_autoapprove).toBe("true");
-      expect(events).toContain(
-        "warning:automatic_risk_assessment is deprecated; use automatic_approve",
-      );
-      expect(autoapproveFrozen()).toBe(true);
-    });
-
-    it("lets explicit automatic_approve=false override deprecated automatic_risk_assessment and risk_assessment", async () => {
-      process.env.AUTOMATIC_APPROVE = "false";
-      process.env.AUTOMATIC_RISK_ASSESSMENT = "true";
-      process.env.RISK_ASSESSMENT = "true";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs.run_autoapprove).toBe("false");
-      expect(autoapproveFrozen()).toBe(false);
-      expect(events).toContain(
-        "warning:automatic_risk_assessment is deprecated; use automatic_approve",
-      );
-      expect(events).toContain(
-        "warning:risk_assessment is deprecated; use automatic_approve",
-      );
-    });
-
-    it("lets explicit automatic_risk_assessment=false override deprecated risk_assessment when automatic_approve is empty", async () => {
-      process.env.AUTOMATIC_APPROVE = "";
-      process.env.AUTOMATIC_RISK_ASSESSMENT = "false";
-      process.env.RISK_ASSESSMENT = "true";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs.run_autoapprove).toBe("false");
-      expect(autoapproveFrozen()).toBe(false);
-    });
-
-    it("reads the deprecated risk_pr_number as autoapprove_pr_number, with a warning", async () => {
-      process.env.RISK_PR_NUMBER = "31";
-      context = createMockAutomationContext();
-      await run();
-      expect(outputs).toMatchObject({
-        run_review: "off",
-        run_autoapprove: "true",
-        autoapprove_manual: "true",
-      });
-      expect(events).toContain(
-        "warning:risk_pr_number is deprecated; use autoapprove_pr_number",
-      );
-      expect(autoapproveFrozen()).toBe(true);
-    });
-
-    it("accepts deprecated run: risk as autoapprove, with a warning", async () => {
-      process.env.RUN_MODE = "risk";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs).toMatchObject({
-        run_review: "off",
-        run_autoapprove: "true",
-        run_capabilities: "autoapprove",
-        contains_trigger: "false",
-      });
-      expect(events).toContain(
-        "warning:run: risk is deprecated; use autoapprove",
-      );
-      expect(autoapproveFrozen()).toBe(true);
-    });
-
-    it("accepts deprecated @droid risk PR comment as manual autoapprove, with a warning", async () => {
-      process.env.AUTOMATIC_APPROVE = "true";
-      context = prComment("@droid risk");
-      await run();
-      expect(outputs).toMatchObject({
-        run_review: "off",
-        run_autoapprove: "true",
-        autoapprove_manual: "true",
-        contains_trigger: "false",
-      });
-      expect(events).toContain(
-        "warning:@droid risk is deprecated; use @droid autoapprove",
-      );
-    });
-
-    it("does not emit a deprecation warning when `risk` only appears inside inline code before autoapprove", async () => {
-      process.env.AUTOMATIC_APPROVE = "true";
-      context = prComment("@droid `risk` autoapprove");
-      await run();
-      expect(outputs).toMatchObject({
-        run_review: "off",
-        run_autoapprove: "true",
-        autoapprove_manual: "true",
-        contains_trigger: "false",
-      });
-      expect(events).not.toContain(
-        "warning:@droid risk is deprecated; use @droid autoapprove",
-      );
-    });
-
-    it("emits deprecation warnings for deprecated risk_* action inputs passed via ALL_INPUTS", async () => {
-      process.env.AUTOMATIC_APPROVE = "true";
-      process.env.ALL_INPUTS = JSON.stringify({
-        risk_dry_run: "true",
-        risk_api_base_url: "https://example.test",
-      });
-      context = pullRequest("opened");
-      await run();
-      expect(events).toContain(
-        "warning:risk_dry_run is deprecated; use autoapprove_dry_run",
-      );
-      expect(events).toContain(
-        "warning:risk_api_base_url is deprecated; use autoapprove_api_base_url",
-      );
-    });
-
-    it("still enables autoapprove steps when only legacy RISK_STEPS_AVAILABLE is set", async () => {
-      delete process.env.AUTOAPPROVE_STEPS_AVAILABLE;
-      process.env.RISK_STEPS_AVAILABLE = "true";
-      process.env.AUTOMATIC_APPROVE = "true";
-      context = pullRequest("opened");
-      await run();
-      expect(outputs.run_autoapprove).toBe("true");
-      expect(autoapproveFrozen()).toBe(true);
-    });
   });
 
   it.each(["both", "sometimes", "security", "auto,autoapprove"])(

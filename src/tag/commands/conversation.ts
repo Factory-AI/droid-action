@@ -6,10 +6,7 @@ import type { ParsedGitHubContext } from "../../github/context";
 import { isPullRequestReviewCommentEvent } from "../../github/context";
 import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
-import {
-  warnDeprecatedCommand,
-  type ParsedCommand,
-} from "../../github/utils/command-parser";
+import type { ParsedCommand } from "../../github/utils/command-parser";
 import { reviewConfigFromEnvironment } from "../../core/review/config";
 import { decodeFindingMarker } from "../../core/review/markers";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../../core/review/fix";
@@ -227,7 +224,6 @@ export async function prepareConversationCommand(options: {
   // An autoapprove request on a pull request comment is answered by prepare,
   // before tag mode. One that gets here came where no assessment can run.
   if (command.command === "autoapprove") {
-    warnDeprecatedCommand(command);
     await replyToCommand(octokit, context, AUTOAPPROVE_UNAVAILABLE_REPLY);
     return completed("autoapprove_unavailable");
   }

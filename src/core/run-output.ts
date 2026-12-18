@@ -6,11 +6,9 @@ import {
   type AutoapproveResultFile,
 } from "./autoapprove/types";
 import {
-  resolveRunCapability,
   RUN_CAPABILITIES,
   type RunCapability,
 } from "../github/autoapprove/run-plan";
-import { envWithFallback } from "../utils/env";
 
 export const DEFAULT_RUN_OUTPUT_FILENAME = "droid-run-output.json";
 
@@ -81,14 +79,11 @@ function nonEmpty(value: string | undefined): string | null {
 }
 
 function parseCapabilities(value: string | undefined): RunCapability[] {
-  const trimmed = value?.trim();
-  if (!trimmed) return [];
-  const seen = new Set<RunCapability>();
-  for (const part of trimmed.split(",")) {
-    const resolved = resolveRunCapability(part.trim().toLowerCase());
-    if (resolved) seen.add(resolved.capability);
-  }
-  return RUN_CAPABILITIES.filter((candidate) => seen.has(candidate));
+  const parts = value
+    ?.toLowerCase()
+    .split(",")
+    .map((part) => part.trim());
+  return RUN_CAPABILITIES.filter((candidate) => parts?.includes(candidate));
 }
 
 function extractNumericScores(
@@ -146,36 +141,14 @@ export function buildDroidRunOutput({
     !reviewSkipped &&
     (pass1Conclusion !== null || validatorConclusion !== null || reviewPosted);
 
-  const beginAction = nonEmpty(
-    envWithFallback(
-      env,
-      "SUMMARY_AUTOAPPROVE_BEGIN_ACTION",
-      "SUMMARY_RISK_BEGIN_ACTION",
-    ),
-  );
-  const autoapproveOutcome = nonEmpty(
-    envWithFallback(env, "SUMMARY_AUTOAPPROVE_OUTCOME", "SUMMARY_RISK_OUTCOME"),
-  );
-  const autoapproveHeadSha = nonEmpty(
-    envWithFallback(
-      env,
-      "SUMMARY_AUTOAPPROVE_HEAD_SHA",
-      "SUMMARY_RISK_HEAD_SHA",
-    ),
-  );
+  const beginAction = nonEmpty(env.SUMMARY_AUTOAPPROVE_BEGIN_ACTION);
+  const autoapproveOutcome = nonEmpty(env.SUMMARY_AUTOAPPROVE_OUTCOME);
+  const autoapproveHeadSha = nonEmpty(env.SUMMARY_AUTOAPPROVE_HEAD_SHA);
   const result = autoapproveResult?.result ?? null;
   const judged = result?.status === "judged" ? result : null;
   const failed = result?.status === "failed" ? result : null;
   const autoapproveBaseSha =
-    judged?.baseSha ??
-    nonEmpty(
-      envWithFallback(
-        env,
-        "SUMMARY_AUTOAPPROVE_BASE_SHA",
-        "SUMMARY_RISK_BASE_SHA",
-      ),
-    ) ??
-    null;
+    judged?.baseSha ?? nonEmpty(env.SUMMARY_AUTOAPPROVE_BASE_SHA);
 
   const judgeSessionIds =
     result?.attempts
@@ -188,11 +161,7 @@ export function buildDroidRunOutput({
 
   const autoapproveRan =
     beginAction !== null || autoapproveOutcome !== null || result !== null;
-  const summaryManualRaw = envWithFallback(
-    env,
-    "SUMMARY_AUTOAPPROVE_MANUAL",
-    "SUMMARY_RISK_MANUAL",
-  );
+  const summaryManualRaw = nonEmpty(env.SUMMARY_AUTOAPPROVE_MANUAL);
 
   const output: DroidRunOutputV2 = {
     schemaVersion: 2,
@@ -212,16 +181,9 @@ export function buildDroidRunOutput({
     plan: {
       runInput: nonEmpty(env.SUMMARY_RUN_INPUT) ?? "auto",
       capabilities: parseCapabilities(env.SUMMARY_RUN_CAPABILITIES),
-      automaticApprove: parseFlag(
-        envWithFallback(
-          env,
-          "SUMMARY_AUTOMATIC_APPROVE",
-          "SUMMARY_AUTOMATIC_RISK",
-          "SUMMARY_RISK_ASSESSMENT",
-        ),
-      ),
+      automaticApprove: parseFlag(env.SUMMARY_AUTOMATIC_APPROVE),
       autoapproveManual:
-        summaryManualRaw !== undefined
+        summaryManualRaw !== null
           ? parseFlag(summaryManualRaw)
           : env.GITHUB_EVENT_NAME?.trim() === "workflow_dispatch",
       reason: nonEmpty(env.SUMMARY_RUN_REASON),
@@ -248,13 +210,7 @@ export function buildDroidRunOutput({
       headSha: autoapproveHeadSha,
       baseSha: autoapproveBaseSha,
       cliVersion: nonEmpty(autoapproveResult?.droidCliVersion),
-      dryRun: parseFlag(
-        envWithFallback(
-          env,
-          "SUMMARY_AUTOAPPROVE_DRY_RUN",
-          "SUMMARY_RISK_DRY_RUN",
-        ),
-      ),
+      dryRun: parseFlag(env.SUMMARY_AUTOAPPROVE_DRY_RUN),
       status: result?.status ?? null,
       failureReason: failed?.reason ?? null,
       attemptCount: result?.attempts ? result.attempts.length : null,

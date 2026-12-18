@@ -206,35 +206,33 @@ describe("Command Parser", () => {
 
     // An autoapprove request in a description would repeat on every push, and
     // the description's author need not be able to write.
-    it.each(["@droid autoapprove", "@droid risk"])(
-      "reads %s in a PR or issue body as unknown, and in a comment as autoapprove",
-      (mention) => {
-        const body = createContext("pull_request", {
+    it("reads @droid autoapprove in a PR or issue body as unknown, and in a comment as autoapprove", () => {
+      const mention = "@droid autoapprove";
+      const body = createContext("pull_request", {
+        action: "opened",
+        pull_request: { body: mention, number: 1, title: "PR" },
+      } as unknown as PullRequestEvent);
+      expect(extractCommandFromContext(body)?.command).toBe("unknown");
+      const issue = createContext(
+        "issues",
+        {
           action: "opened",
-          pull_request: { body: mention, number: 1, title: "PR" },
-        } as unknown as PullRequestEvent);
-        expect(extractCommandFromContext(body)?.command).toBe("unknown");
-        const issue = createContext(
-          "issues",
-          {
-            action: "opened",
-            issue: { body: mention, title: "Issue", number: 1 },
-          } as unknown as IssuesEvent,
-          { isPR: false },
-        );
-        expect(extractCommandFromContext(issue)?.command).toBe("unknown");
-        const comment = createContext("issue_comment", {
-          action: "created",
-          comment: { body: mention, created_at: "2024-01-01T00:00:00Z" },
-          issue: { number: 1, pull_request: { url: "" } },
-        } as unknown as IssueCommentEvent);
-        expect(extractCommandFromContext(comment)).toMatchObject({
-          command: "autoapprove",
-          location: "comment",
-          raw: mention,
-        });
-      },
-    );
+          issue: { body: mention, title: "Issue", number: 1 },
+        } as unknown as IssuesEvent,
+        { isPR: false },
+      );
+      expect(extractCommandFromContext(issue)?.command).toBe("unknown");
+      const comment = createContext("issue_comment", {
+        action: "created",
+        comment: { body: mention, created_at: "2024-01-01T00:00:00Z" },
+        issue: { number: 1, pull_request: { url: "" } },
+      } as unknown as IssueCommentEvent);
+      expect(extractCommandFromContext(comment)).toMatchObject({
+        command: "autoapprove",
+        location: "comment",
+        raw: mention,
+      });
+    });
 
     it("should extract from issue body", () => {
       const context = createContext(

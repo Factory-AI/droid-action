@@ -20,7 +20,6 @@ import {
   type DroidRunOutputV2,
 } from "../core/run-output";
 import { autoapproveResultPath } from "../github/autoapprove/event";
-import { envWithFallback } from "../utils/env";
 
 function isMissingFileError(error: unknown): boolean {
   return (
@@ -69,13 +68,7 @@ export async function run(
 
   // Read the judge output file only when autoapprove_begin actually launched the
   // judge in this run, preventing stale files from an earlier step in the same job.
-  if (
-    envWithFallback(
-      env,
-      "SUMMARY_AUTOAPPROVE_BEGIN_ACTION",
-      "SUMMARY_RISK_BEGIN_ACTION",
-    ) === "judge"
-  ) {
+  if (env.SUMMARY_AUTOAPPROVE_BEGIN_ACTION?.trim() === "judge") {
     try {
       const resultPath = autoapproveResultPath(env);
       autoapproveResult = await readOptionalParsed(
