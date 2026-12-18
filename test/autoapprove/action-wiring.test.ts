@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { parse } from "yaml";
-import { parseAppTokenPermissions } from "../src/github/token-permissions";
+import { parseAppTokenPermissions } from "../../src/github/token-permissions";
 
 type Step = {
   id?: string;
@@ -19,7 +19,7 @@ type Step = {
 
 function load(relativePath: string): Step[] {
   const action: { runs: { steps: Step[] } } = parse(
-    readFileSync(join(import.meta.dir, "..", relativePath), "utf8"),
+    readFileSync(join(import.meta.dir, "../..", relativePath), "utf8"),
   );
   return action.runs.steps;
 }
@@ -661,7 +661,7 @@ describe("autoapprove inside the full action", () => {
     }
   });
 
-  // test/autoapprove-tail-runtime.test.ts runs the standalone action's tail
+  // test/autoapprove/tail-runtime.test.ts runs the standalone action's tail
   // scripts against real files; identical scripts here inherit that coverage.
   it("runs the same scripts after the judge as the standalone autoapprove action", () => {
     const standalone = load("autoapprove/action.yml");
@@ -692,7 +692,7 @@ describe("what the review read, passed between two steps", () => {
     outputs?: Record<string, { value?: string }>;
   };
   const declared = (relativePath: string): Declared =>
-    parse(readFileSync(join(import.meta.dir, "..", relativePath), "utf8"));
+    parse(readFileSync(join(import.meta.dir, "../..", relativePath), "utf8"));
   const root = declared("action.yml");
   const standalone = declared("autoapprove/action.yml");
 
@@ -728,7 +728,7 @@ describe("autoapprove settings", () => {
   const declared = (
     relativePath: string,
   ): { inputs?: Record<string, unknown> } =>
-    parse(readFileSync(join(import.meta.dir, "..", relativePath), "utf8"));
+    parse(readFileSync(join(import.meta.dir, "../..", relativePath), "utf8"));
 
   it.each([
     { file: "autoapprove/action.yml", prefix: "" },
@@ -759,7 +759,7 @@ describe("inputs and outputs that choose what runs", () => {
       { description?: string; required?: boolean; default?: string }
     >;
     outputs: Record<string, { description?: string; value?: string }>;
-  } = parse(readFileSync(join(import.meta.dir, "..", "action.yml"), "utf8"));
+  } = parse(readFileSync(join(import.meta.dir, "../..", "action.yml"), "utf8"));
   const { inputs, outputs } = rootManifest;
 
   it("declares optional autoapprove inputs and defaults run to auto", () => {

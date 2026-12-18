@@ -20,7 +20,7 @@ import {
   planFor,
   validVerdict,
   writeFakeDroid,
-} from "./core/autoapprove/fixtures";
+} from "../core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
@@ -42,7 +42,7 @@ type Received = {
   body: string;
 };
 
-const root = join(import.meta.dir, "..");
+const root = join(import.meta.dir, "../..");
 const exists = (path: string) =>
   access(path).then(
     () => true,

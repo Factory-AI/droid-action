@@ -8,11 +8,11 @@ import {
   type RunPlan,
   type RunPlanInput,
   type RunSelector,
-} from "../src/github/autoapprove/run-plan";
+} from "../../../src/github/autoapprove/run-plan";
 import {
   parseDroidCommand,
   type ParsedCommand,
-} from "../src/core/review/triggers/parse-command";
+} from "../../../src/core/review/triggers/parse-command";
 
 function command(text: string): ParsedCommand {
   const parsed = parseDroidCommand(text);

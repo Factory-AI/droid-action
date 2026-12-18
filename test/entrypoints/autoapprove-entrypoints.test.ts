@@ -35,7 +35,7 @@ import {
   main as settleStep,
   run as settle,
 } from "../../src/entrypoints/autoapprove-settle";
-import * as pullRequestAutoapprove from "../../src/github/data/autoapprove";
+import * as pullRequestAutoapprove from "../../src/github/autoapprove/pull-request";
 import {
   commit,
   createOriginAndCheckout,
