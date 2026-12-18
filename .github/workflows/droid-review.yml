@@ -1,3 +1,8 @@
+# Disabled: Factory-hosted Code Review runs on this repository's pull
+# requests instead (the Factory GitHub Code Review automation). Every job's
+# `if:` is `${{ false }}`, which is how Factory recognizes a turned-off Droid
+# workflow. Revert the change that added this comment to turn CI review back
+# on.
 name: Droid Auto Review
 
 on:
@@ -16,6 +21,7 @@ concurrency:
 
 jobs:
   droid-review:
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
