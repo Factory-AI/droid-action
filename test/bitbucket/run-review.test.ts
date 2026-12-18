@@ -7,6 +7,9 @@ import * as path from "path";
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const TOKEN = "bb-bot-token";
 const BASE_REF = "b".repeat(40);
+// A session user no real account uses, so the suite always runs the split-user
+// branch, whoever runs it; the runuser stub never switches to it.
+const SESSION_USER = "droid-session-stub";
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -131,7 +134,9 @@ function git(cwd: string, ...args: string[]) {
  * branch, and a clone of the target on main.
  */
 function machine() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-run-"));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "bb-run-")),
+  );
   dirs.push(root);
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
@@ -209,6 +214,7 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string | undefined> = {},
+    { closeStderr = false } = {},
   ) => {
     fs.writeFileSync(log, "");
     fs.rmSync(validatorEnv, { force: true });
@@ -246,9 +252,12 @@ function machine() {
       VALIDATE_RESULT: "succeeded",
       ...env,
     };
+    const script = path.join(action, "bitbucket/run-review.sh");
     const result = spawnSync(
       "bash",
-      [path.join(action, "bitbucket/run-review.sh"), part],
+      closeStderr
+        ? ["-c", 'exec 2>&-; exec bash "$0" "$1"', script, part]
+        : [script, part],
       {
         encoding: "utf8",
         cwd: checkout,
@@ -382,14 +391,14 @@ describe("bitbucket/run-review.sh before", () => {
 
   it("refuses a run directory the session user cannot enter, before opening a review", () => {
     const m = machine();
-    const sessionUser = { SESSION_USER: "nobody" };
+    const sessionUser = { SESSION_USER: SESSION_USER };
     const r = m.run("before", {
       ...sessionUser,
       STUB_SESSION_CANNOT_ENTER: "1",
     });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
-    expect(r.stderr).toContain("SESSION_USER nobody cannot enter");
+    expect(r.stderr).toContain(`SESSION_USER ${SESSION_USER} cannot enter`);
     expect(r.calls).toContain(`runuser test -x ${path.dirname(m.prompts)}\n`);
     // A run directory the session user can enter passes this check.
     expect(m.run("before", sessionUser).stderr).not.toContain("cannot enter");
@@ -401,7 +410,7 @@ describe("bitbucket/run-review.sh before", () => {
     const inside = path.join(m.checkout, "action");
     fs.renameSync(action, inside);
     fs.symlinkSync(inside, action);
-    const r = m.run("before", { SESSION_USER: "nobody" });
+    const r = m.run("before", { SESSION_USER: SESSION_USER });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
     expect(r.stderr).toContain(
@@ -409,24 +418,38 @@ describe("bitbucket/run-review.sh before", () => {
     );
   });
 
+  it("refuses droid-action inside the clone even when it cannot say why", () => {
+    const m = machine();
+    const action = path.join(m.root, "action");
+    const inside = path.join(m.checkout, "action");
+    fs.renameSync(action, inside);
+    fs.symlinkSync(inside, action);
+    const r = m.run("before", { SESSION_USER }, { closeStderr: true });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+  });
+
   it("refuses a run directory inside the clone it hands over, before opening a review", () => {
     const m = machine();
     const inside = path.join(fs.realpathSync(m.checkout), "runner-temp");
     fs.mkdirSync(inside);
-    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: inside });
+    const r = m.run("before", {
+      SESSION_USER: SESSION_USER,
+      RUNNER_TEMP: inside,
+    });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
     expect(r.stderr).toContain(`${inside} is inside the clone`);
     // Outside the clone, as machine() lays it out, passes this check.
-    expect(m.run("before", { SESSION_USER: "nobody" }).stderr).not.toContain(
-      "is inside the clone",
-    );
+    expect(
+      m.run("before", { SESSION_USER: SESSION_USER }).stderr,
+    ).not.toContain("is inside the clone");
   });
 
   it("refuses the clone itself as the run directory, before opening a review", () => {
     const m = machine();
     const top = fs.realpathSync(m.checkout);
-    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: top });
+    const r = m.run("before", { SESSION_USER: SESSION_USER, RUNNER_TEMP: top });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
     expect(r.stderr).toContain(`${top} is inside the clone`);
@@ -436,7 +459,10 @@ describe("bitbucket/run-review.sh before", () => {
     const m = machine();
     const sibling = `${fs.realpathSync(m.checkout)}x`;
     fs.mkdirSync(sibling);
-    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: sibling });
+    const r = m.run("before", {
+      SESSION_USER: SESSION_USER,
+      RUNNER_TEMP: sibling,
+    });
     expect(r.calls).toContain(`runuser test -x ${sibling}\n`);
     expect(r.stderr).not.toContain("is inside the clone");
   });

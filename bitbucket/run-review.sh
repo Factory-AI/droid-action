@@ -292,7 +292,11 @@ check_outside_clone() {
   top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
   for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP"; do
     case "$dir/" in "$top"/*)
-      echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2 && return 1 ;;
+      {
+        echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2
+        return 1
+      }
+      ;;
     esac
   done
 }
