@@ -205,6 +205,45 @@ describe("autoapprove action tail steps", () => {
     };
   }
 
+  it("starts standalone assess with only the allow-listed environment", async () => {
+    const step = stepNamed("Assess PR for autoapprove");
+    const bin = await mkdtemp(join(dir, "standalone-"));
+    const bun = join(bin, "bun");
+    await writeFile(bun, "#!/bin/sh\n/usr/bin/env | /usr/bin/cut -d= -f1\n", {
+      mode: 0o700,
+    });
+    const result = await runStep(
+      {
+        ...step,
+        run: step.run.replace(
+          "${{ github.action_path }}",
+          join(root, "autoapprove"),
+        ),
+      },
+      {
+        PATH: bin,
+        GITHUB_TOKEN: "workflow-token",
+        JOB_SECRET: "secret",
+        GH_TOKEN: "read-token",
+        FACTORY_API_KEY: "factory-key",
+        HOME: dir,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+      },
+    );
+    expect(result.exit).toBe(0);
+    const keys = result.stdout.split("\n");
+    expect(keys).toContain("GH_TOKEN");
+    expect(keys).toContain("FACTORY_API_KEY");
+    for (const key of [
+      "JOB_SECRET",
+      "GITHUB_TOKEN",
+      "HOME",
+      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    ]) {
+      expect(keys).not.toContain(key);
+    }
+  });
+
   it("settles through the frozen bundle and runtime, looking nothing up on PATH", async () => {
     answer = () => Response.json({ status: "published", outcome: "approve" });
     const { env, outputPath } = await settleEnv(settleBindings);

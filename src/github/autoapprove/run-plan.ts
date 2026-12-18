@@ -108,6 +108,10 @@ const SCORED_PR_ACTIONS = [
   "synchronize",
 ];
 
+export function isPullRequestEventName(eventName: string): boolean {
+  return eventName === "pull_request" || eventName === "pull_request_target";
+}
+
 /**
  * Decides once, from the event, which capabilities run (review, autoapprove, or both).
  * Only the review steps' existing trigger rules and the backend's begin
@@ -157,9 +161,7 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
       "workflow_dispatch with autoapprove_pr_number: autoapprove only, as a manual request",
     );
 
-  const prEvent =
-    input.eventName === "pull_request" ||
-    input.eventName === "pull_request_target";
+  const prEvent = isPullRequestEventName(input.eventName);
   const scored = prEvent && SCORED_PR_ACTIONS.includes(input.eventAction ?? "");
   const event = `${input.eventName}${input.eventAction ? ` ${input.eventAction}` : ""}${input.isDraft ? " (draft)" : ""}`;
 
@@ -189,7 +191,7 @@ export function resolveRunPlan(input: RunPlanInput): RunPlan {
       // an @droid review comment is assessed.
       const assessed = scored || command === "review" || command === "default";
       return makePlan(
-        "manual",
+        prEvent ? "auto" : "manual",
         assessed,
         false,
         `run: ${selectorLabel}, ${event}: ${assessed ? "review, then autoapprove" : "review, no autoapprove"}`,

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -512,12 +512,16 @@ describe("runAutoapproveJudge", () => {
       GH_REPO: "acme/app",
       DROID_EXEC_RUN_TYPE: "group-a",
     });
+    expect(session.HOME).toStartWith(`${evidenceRoot}/`);
+    expect(session.XDG_CONFIG_HOME).toBe(join(session.HOME!, ".config"));
+    expect(await readdir(session.XDG_CONFIG_HOME!)).toEqual([]);
     // The shell adds the last four itself.
     const allowed = new Set([
       "PATH",
       "HOME",
       "TMPDIR",
       "XDG_CONFIG_HOME",
+      "GIT_NO_REPLACE_OBJECTS",
       "FACTORY_API_KEY",
       "GH_TOKEN",
       "GH_REPO",
@@ -546,6 +550,7 @@ describe("buildJudgeEnvironment", () => {
         {
           PATH: "/usr/bin",
           HOME: "/home/runner",
+          XDG_CONFIG_HOME: "/home/runner/.config",
           FACTORY_API_KEY: "factory-key",
           GITHUB_TOKEN: "workflow-token",
           GH_TOKEN: "another-token",
@@ -558,7 +563,7 @@ describe("buildJudgeEnvironment", () => {
       ),
     ).toEqual({
       PATH: "/usr/bin",
-      HOME: "/home/runner",
+      GIT_NO_REPLACE_OBJECTS: "1",
       FACTORY_API_KEY: "factory-key",
       GH_TOKEN: "read-token",
       GH_REPO: "acme/app",

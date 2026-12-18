@@ -331,6 +331,11 @@ describe("full action autoapprove steps before the judge", () => {
     const result = await runStep(step("autoapprove_assess"), {
       ...env,
       GITHUB_WORKSPACE: dir,
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+      DROID_BIN: "/bin/bash",
+      DROID_BIN_SHA256: createHash("sha256")
+        .update(await readFile("/bin/bash"))
+        .digest("hex"),
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
     });
@@ -343,6 +348,40 @@ describe("full action autoapprove steps before the judge", () => {
     });
     expect(received).toEqual([]);
     expect(await exists(sentinel)).toBe(false);
+  });
+
+  it("does not pass job credentials or user configuration to the frozen assess process", async () => {
+    const { env } = await beginEnv(bindingsFor("autoapprove_assess"));
+    const probe = join(dir, "inspect-assess-env.mjs");
+    const source = "console.log(JSON.stringify(Object.keys(process.env)))";
+    await writeFile(probe, source);
+    const result = await runStep(step("autoapprove_assess"), {
+      ...env,
+      TRUSTED_TAIL_PATH: probe,
+      TRUSTED_TAIL_SHA256: createHash("sha256").update(source).digest("hex"),
+      GH_TOKEN: "synthetic-read-token",
+      JOB_SECRET: "job-secret",
+      HOME: dir,
+      XDG_CONFIG_HOME: dir,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+      GITHUB_ENV: "job-env",
+      GITHUB_PATH: "job-path",
+    });
+    expect(result.exit).toBe(0);
+    const keys = JSON.parse(result.stdout);
+    expect(keys).toContain("GH_TOKEN");
+    expect(keys).toContain("FACTORY_API_KEY");
+    for (const key of [
+      "JOB_SECRET",
+      "GITHUB_TOKEN",
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+      "GITHUB_ENV",
+      "GITHUB_PATH",
+    ]) {
+      expect(keys).not.toContain(key);
+    }
   });
 
   it("honors explicit manual false and defaults to manual on workflow dispatch", async () => {
@@ -573,9 +612,19 @@ describe("full action autoapprove steps before the judge", () => {
       await chmod(fakeDroid, 0o700);
       await mkdir(dirname(planPath), { recursive: true });
       await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
+      answer = () =>
+        Response.json({
+          title: "Example",
+          additions: 1,
+          deletions: 1,
+          changed_files: 1,
+          head: { sha: headSha, repo: { id: 1 } },
+          base: { sha: baseSha, repo: { id: 1 } },
+        });
 
       const result = await runStep(step("autoapprove_assess"), {
         ...env,
+        GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
         GITHUB_WORKSPACE: checkoutDir,
         GH_TOKEN: "synthetic-read-token",
         AUTOAPPROVE_JUDGE_API_BASE_URL: host,
@@ -588,6 +637,7 @@ describe("full action autoapprove steps before the judge", () => {
       });
 
       expect(result.exit).toBe(0);
+      expect(received[0]?.path).toBe("/repos/acme/app/pulls/123");
       expect(await exists(sentinel)).toBe(false);
       const judgePath = await readFile(observedPathFile, "utf8");
       expect(judgePath).toContain("/usr/bin");
