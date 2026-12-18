@@ -164,11 +164,11 @@ export type DroidOptions = {
    * of its own. Empty disables the cap.
    */
   maxTurns?: string;
-  singlePassOutput?: string;
   mcpTools?: string;
   systemPrompt?: string;
   appendSystemPrompt?: string;
   showFullOutput?: string;
+  singlePassOutput?: string;
   isolatedProfile?: { cwd: string; env: Record<string, string> };
 };
 
@@ -279,9 +279,48 @@ export function prepareRunConfig(
   // Parse and add user's custom Droid arguments
   if (options.droidArgs?.trim()) {
     const parsed = parseShellArgs(options.droidArgs);
-    const customArgs = parsed.filter(
-      (arg): arg is string => typeof arg === "string",
-    );
+    let customArgs: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string") {
+        customArgs.push(entry);
+      } else if (
+        entry &&
+        typeof entry === "object" &&
+        "op" in entry &&
+        entry.op === "glob" &&
+        typeof entry.pattern === "string"
+      ) {
+        customArgs.push(entry.pattern);
+      }
+    }
+    if (options.singlePassOutput) {
+      // Single-pass relies on stream-json result events to surface exit-0
+      // errors, so strip caller output-format overrides here as defense in
+      // depth alongside argument preparation.
+      const filtered: string[] = [];
+      for (let i = 0; i < customArgs.length; i++) {
+        const token = customArgs[i]!;
+        if (token === "-o" || token === "--output-format") {
+          if (
+            i + 1 < customArgs.length &&
+            !customArgs[i + 1]!.startsWith("-")
+          ) {
+            i += 1;
+          }
+          continue;
+        }
+        if (
+          token.startsWith("--output-format=") ||
+          (token.startsWith("-o") &&
+            token.length > 2 &&
+            !token.startsWith("--"))
+        ) {
+          continue;
+        }
+        filtered.push(token);
+      }
+      customArgs = filtered;
+    }
     droidArgs.push(...customArgs);
   }
 
@@ -474,9 +513,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
 
   const runDroidOnce = async (): Promise<number> => {
-    // A failed attempt can leave a valid-looking file for the same head.
-    if (options.singlePassOutput)
+    if (options.singlePassOutput) {
       await rm(options.singlePassOutput, { force: true });
+    }
     lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
@@ -664,7 +703,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         }
         if (
           options.singlePassOutput &&
-          (code === null || getLastResultEvent()?.is_error)
+          (code === null ||
+            getLastResultEvent()?.is_error ||
+            (!getLastResultEvent() &&
+              (getLastAgentLoopError() !== null || getLastCliError() !== null)))
         ) {
           resolve(code || 1);
           return;

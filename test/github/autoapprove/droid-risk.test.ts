@@ -267,14 +267,14 @@ describe("assertDroidInstalled", () => {
     "refuses to run droid risk when this run's install was %p",
     (outcome) => {
       expect(() =>
-        assertDroidInstalled({ RISK_DROID_INSTALL_OUTCOME: outcome }),
+        assertDroidInstalled({ AUTOAPPROVE_DROID_INSTALL_OUTCOME: outcome }),
       ).toThrow(expect.objectContaining({ reason: "droid_cli_unavailable" }));
     },
   );
 
   it("lets droid risk run after a successful install, or where no install ran", () => {
     expect(() =>
-      assertDroidInstalled({ RISK_DROID_INSTALL_OUTCOME: "success" }),
+      assertDroidInstalled({ AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success" }),
     ).not.toThrow();
     expect(() => assertDroidInstalled({})).not.toThrow();
   });

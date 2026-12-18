@@ -62,7 +62,6 @@ import {
   autoapproveResultPath,
 } from "../github/autoapprove/event";
 import { fetchPullRequestAutoapproveSummary } from "../github/data/autoapprove";
-import { envWithFallback } from "../utils/env";
 import { z } from "zod";
 
 const OFFLINE_USAGE =
@@ -92,11 +91,8 @@ type AssessInputs = {
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   assertDroidInstalled(env);
-  const judgeApiBaseUrl = envWithFallback(
-    env,
-    "AUTOAPPROVE_JUDGE_API_BASE_URL",
-    "RISK_JUDGE_API_BASE_URL",
-  );
+  const judgeApiBaseUrl =
+    env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined;
   const install = droidInstallOutcome(env);
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (

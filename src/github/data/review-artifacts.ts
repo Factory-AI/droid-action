@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import { readFileSync } from "fs";
 import { writeFile, mkdir, readFile } from "fs/promises";
 import { createHash } from "crypto";
 import type { Octokits } from "../api/client";
@@ -29,7 +30,7 @@ import {
 } from "../../core/review/validated/diff";
 import { record } from "../../core/review/validated/finding";
 import { prepareReviewBaseRef } from "../../core/review/base-ref";
-import { createGitRunner } from "../../utils/git";
+import { createGitRunner, type GitRunner } from "../../utils/git";
 import {
   collectCommentPages,
   createCommentTrust,
@@ -38,6 +39,66 @@ import {
 
 const DIFF_MAX_BUFFER = 50 * 1024 * 1024; // 50MB buffer for large diffs
 
+/**
+ * The PR head's merge base with `refs/remotes/origin/<baseRef>` when a shallow
+ * clone already holds it as the full history would, or undefined after
+ * logging why not. Git computes a merge base in a shallow clone over the
+ * history it has, so it is the full history's only when no shallow boundary
+ * sits between either side and that merge base: then a cut hides no newer
+ * common ancestor. The ref must also be at `baseSha`, the PR's base commit,
+ * since fetching the base branch would otherwise move it, and
+ * `incrementalBaseSha` must be present, since unshallowing would otherwise
+ * bring it. A clone that does not show all this, such as actions/checkout's
+ * depth-1 clone, takes the fetches as before.
+ */
+function shallowCloneMergeBase(
+  git: GitRunner,
+  headRevision: string,
+  baseRef: string,
+  {
+    baseSha,
+    incrementalBaseSha,
+  }: { baseSha?: string; incrementalBaseSha?: string },
+): string | undefined {
+  const run = (args: string[]) => {
+    const result = git(args);
+    if (result.status !== 0) {
+      throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
+    }
+    return result.stdout.trim();
+  };
+  const declined = (reason: string) => {
+    console.log(`The shallow clone may lack the merge base (${reason})`);
+    return undefined;
+  };
+  if (!baseSha) return declined("the PR's base commit is unknown");
+  try {
+    const base = `refs/remotes/origin/${baseRef}`;
+    const baseTip = run(["rev-parse", "--verify", `${base}^{commit}`]);
+    if (baseTip.toLowerCase() !== baseSha.toLowerCase()) {
+      return declined(`${base} is at ${baseTip}, not the PR's base ${baseSha}`);
+    }
+    if (
+      incrementalBaseSha &&
+      git(["cat-file", "-e", `${incrementalBaseSha}^{commit}`]).status !== 0
+    ) {
+      return declined("it lacks the previously reviewed commit");
+    }
+    const mergeBase = run(["merge-base", headRevision, base]);
+    const boundaries = new Set(
+      readFileSync(run(["rev-parse", "--git-path", "shallow"]), "utf8")
+        .split("\n")
+        .filter(Boolean),
+    );
+    const cut = run(["rev-list", headRevision, base, `^${mergeBase}`])
+      .split("\n")
+      .find((commit) => boundaries.has(commit));
+    if (cut) return declined(`a shallow boundary at ${cut} is above it`);
+    return mergeBase;
+  } catch (error) {
+    return declined(error instanceof Error ? error.message : String(error));
+  }
+}
 /**
  * Compute the PR diff and store it on disk.
  *
@@ -56,6 +117,8 @@ export async function computeAndStoreDiff(
     githubToken?: string;
     prNumber?: number;
     headRevision?: string | null;
+    /** The PR's base commit, which `refs/remotes/origin/<baseRef>` must be at for a shallow clone to skip the fetches. */
+    baseSha?: string;
     incrementalBaseSha?: string;
     onDiff?: (diff: string) => void;
     onRangeSelected?: (base: string, incremental: boolean) => void;
@@ -81,43 +144,65 @@ export async function computeAndStoreDiff(
           : process.env,
       });
 
-    // Unshallow the repo if it's a shallow clone (needed for merge-base)
-    try {
-      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
-        encoding: "utf8",
-        stdio: "pipe",
-      }).trim() === "true" && gitFetch(["fetch", "--unshallow"]);
-      console.log("Unshallowed repository");
-    } catch {
-      console.log("Repository already has full history");
-    }
+    const incrementalBaseSha =
+      options?.incrementalBaseSha &&
+      /^[a-f0-9]{7,64}$/i.test(options.incrementalBaseSha)
+        ? options.incrementalBaseSha
+        : undefined;
+    const localGit = createGitRunner(process.cwd(), {
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    });
+    const shallow =
+      localGit(["rev-parse", "--is-shallow-repository"]).stdout.trim() ===
+      "true";
+    const provenMergeBase = shallow
+      ? shallowCloneMergeBase(localGit, headRevision, baseRef, {
+          baseSha: options?.baseSha,
+          incrementalBaseSha,
+        })
+      : undefined;
+    if (provenMergeBase) {
+      console.log(
+        `The shallow clone already holds the merge base with ${baseRef}; skipping unshallow and the base branch fetch`,
+      );
+    } else {
+      // Unshallow the repo if it's a shallow clone (needed for merge-base)
+      try {
+        if (shallow) gitFetch(["fetch", "--unshallow"]);
+        console.log("Unshallowed repository");
+      } catch {
+        console.log("Repository already has full history");
+      }
 
-    // Fetch the base branch (it may not exist locally yet)
-    try {
-      // refs/heads/ keeps a branch name that starts with "-" from reading
-      // as an option.
-      gitFetch([
-        "fetch",
-        "origin",
-        `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
-      ]);
-      console.log(`Fetched base branch: ${baseRef}`);
-    } catch {
-      console.log(`Base branch fetch skipped (may already exist): ${baseRef}`);
+      // Fetch the base branch (it may not exist locally yet)
+      try {
+        // refs/heads/ keeps a branch name that starts with "-" from reading
+        // as an option.
+        gitFetch([
+          "fetch",
+          "origin",
+          `refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`,
+        ]);
+        console.log(`Fetched base branch: ${baseRef}`);
+      } catch {
+        console.log(
+          `Base branch fetch skipped (may already exist): ${baseRef}`,
+        );
+      }
     }
 
     let incrementalBase: string | undefined;
-    if (
-      options?.incrementalBaseSha &&
-      /^[a-f0-9]{7,64}$/i.test(options.incrementalBaseSha)
-    ) {
+    if (incrementalBaseSha) {
       try {
         execFileSync(
           "git",
-          ["cat-file", "-e", `${options.incrementalBaseSha}^{commit}`],
-          { encoding: "utf8", stdio: "pipe" },
+          ["cat-file", "-e", `${incrementalBaseSha}^{commit}`],
+          {
+            encoding: "utf8",
+            stdio: "pipe",
+          },
         );
-        incrementalBase = options.incrementalBaseSha;
+        incrementalBase = incrementalBaseSha;
       } catch {
         console.log(
           "The previous reviewed commit is unavailable; reviewing the full PR.",
@@ -126,6 +211,7 @@ export async function computeAndStoreDiff(
     }
     const mergeBase =
       incrementalBase ??
+      provenMergeBase ??
       execFileSync(
         "git",
         ["merge-base", headRevision, `refs/remotes/origin/${baseRef}`],
@@ -388,6 +474,7 @@ export async function computeReviewArtifacts(opts: {
       githubToken: opts.githubToken,
       prNumber: opts.prNumber,
       headRevision: opts.headRevision,
+      baseSha: opts.reviewBaseSha,
       incrementalBaseSha: opts.incrementalBaseSha,
       onDiff: (diff) => {
         originalDiff = diff;

@@ -20,7 +20,6 @@ const ACTIONS = [
   "review-guidelines/action.yml",
   "review-guidelines/publish/action.yml",
   "autoapprove/action.yml",
-  "risk/action.yml",
 ];
 
 // Workflow artifacts are downloadable by anyone who can read the repository's

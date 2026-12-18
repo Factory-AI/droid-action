@@ -8,50 +8,16 @@
  */
 
 import * as core from "@actions/core";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import {
-  AutoapproveResultFileSchema,
-  type AutoapproveResultFile,
-} from "../core/autoapprove/types";
+import { readAutoapproveResult } from "../core/autoapprove/plan";
+import type { AutoapproveResultFile } from "../core/autoapprove/types";
 import {
   buildDroidRunOutput,
   resolveRunOutputPath,
   type DroidRunOutputV2,
 } from "../core/run-output";
 import { autoapproveResultPath } from "../github/autoapprove/event";
-import { envWithFallback } from "../utils/env";
-
-function isMissingFileError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: string }).code === "ENOENT"
-  );
-}
-
-async function readOptionalParsed<T>(
-  path: string,
-  parse: (raw: unknown) => T,
-  label: string,
-): Promise<T | null> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (error) {
-    if (!isMissingFileError(error)) {
-      core.warning(`Run summary could not read ${label}: ${String(error)}`);
-    }
-    return null;
-  }
-  try {
-    return parse(JSON.parse(raw));
-  } catch {
-    core.warning(`Run summary ignored unreadable ${label}`);
-    return null;
-  }
-}
 
 export async function run(
   env: NodeJS.ProcessEnv = process.env,
@@ -69,20 +35,15 @@ export async function run(
 
   // Read the judge output file only when autoapprove_begin actually launched the
   // judge in this run, preventing stale files from an earlier step in the same job.
-  if (
-    envWithFallback(
-      env,
-      "SUMMARY_AUTOAPPROVE_BEGIN_ACTION",
-      "SUMMARY_RISK_BEGIN_ACTION",
-    ) === "judge"
-  ) {
+  if (env.SUMMARY_AUTOAPPROVE_BEGIN_ACTION?.trim() === "judge") {
     try {
-      const resultPath = autoapproveResultPath(env);
-      autoapproveResult = await readOptionalParsed(
-        resultPath,
-        (raw) => AutoapproveResultFileSchema.parse(raw),
-        "autoapprove result",
+      autoapproveResult = await readAutoapproveResult(
+        autoapproveResultPath(env),
       );
+      const { result } = autoapproveResult;
+      if (result.status === "failed" && result.reason === "result_unreadable") {
+        core.warning("Run summary ignored unreadable autoapprove result");
+      }
     } catch (error) {
       core.warning(
         `Run summary could not resolve autoapprove artifact paths: ${String(error)}`,

@@ -162,7 +162,7 @@ inputs:
 
 outputs:
   conclusion:
-    description: "Review conclusion (success/failure)"
+    description: "Review conclusion: success, failure, or skipped when the pull request's head moved past the reviewed commit. A newer review that takes over the same head before posting starts fails this run; one that takes over after posting starts leaves this run's result as it is."
     value: ${{ steps.post_review.outputs.conclusion || steps.validator.outputs.conclusion || steps.review.outputs.conclusion }}
 
 runs:
@@ -233,6 +233,7 @@ runs:
         REVIEW_MODEL: ${{ inputs.review_model }}
         REVIEW_TYPE: "code"
         REVIEW_CANDIDATES_PATH: ${{ inputs.review_candidates_path }}
+        REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REASONING_EFFORT: ${{ inputs.reasoning_effort }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}
         DROID_OUTPUT_FILE: ${{ inputs.output_file }}
@@ -289,6 +290,7 @@ runs:
         LD_PRELOAD: ""
         LD_LIBRARY_PATH: ""
         LD_AUDIT: ""
+        REVIEW_SINGLE_PASS_READY: ${{ steps.prompt.outputs.review_skipped != 'true' && steps.prompt.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
 
     - name: Review lifecycle candidates
       if: steps.prompt.outputs.review_skipped != 'true'
@@ -402,7 +404,7 @@ runs:
         REVIEW_HEAD_SHA: ${{ steps.prompt.outputs.review_head_sha }}
         GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
-        REVIEW_PHASE: candidates
+        REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'reviewing' || 'candidates' }}
 
     - name: Run Code Review
       id: review
@@ -424,16 +426,18 @@ runs:
         # The commit the CLI reads REVIEW.md from, not the checked-out change.
         # Without one, a SHA no repository holds, so the CLI skips REVIEW.md.
         FACTORY_REVIEW_BASE_REF: ${{ steps.prompt.outputs.review_base_sha || '0000000000000000000000000000000000000000' }}
-        INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
-        INPUT_DROID_ARGS: ${{ steps.prompt.outputs.droid_args }}
-        INPUT_MCP_TOOLS: ${{ steps.prompt.outputs.mcp_tools }}
+        INPUT_PROMPT_FILE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && format('{0}/droid-prompts/droid-prompt-single.txt', runner.temp) || format('{0}/droid-prompts/droid-prompt.txt', runner.temp) }}
+        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prompt.outputs.droid_args_single || steps.prompt.outputs.droid_args }}
+        INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || steps.prompt.outputs.mcp_tools }}
+        INPUT_PATH_TO_DROID_EXECUTABLE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.review_cli.outputs.review_cli_path || '' }}
         INPUT_MAX_TURNS: ${{ inputs.candidates_max_turns }}
+        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && inputs.review_validated_path || '' }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
-        GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
+        GITHUB_TOKEN: ${{ steps.review_cli.outputs.review_single_pass != 'true' && steps.token.outputs.github_token || '' }}
         DROID_OUTPUT_FILE: ${{ inputs.output_file }}
 
     - name: Review lifecycle validated
-      if: steps.prompt.outputs.review_skipped != 'true' && steps.review.outputs.conclusion == 'success'
+      if: steps.prompt.outputs.review_skipped != 'true' && steps.review_cli.outputs.review_single_pass != 'true' && steps.review.outputs.conclusion == 'success'
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -548,7 +552,7 @@ runs:
 
     - name: Prepare Validator
       id: prepare_validator
-      if: steps.prompt.outputs.review_skipped != 'true'
+      if: steps.prompt.outputs.review_skipped != 'true' && steps.review_cli.outputs.review_single_pass != 'true'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -655,7 +659,7 @@ runs:
 
     - name: Run Validator
       id: validator
-      if: steps.prepare_validator.outputs.validator_should_run != 'false' && steps.prompt.outputs.review_skipped != 'true'
+      if: steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.prompt.outputs.review_skipped != 'true'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -781,7 +785,7 @@ runs:
         # this narrows what a prompt injection can reach; it is not a boundary.
 
     - name: Review lifecycle posted
-      if: steps.prompt.outputs.review_skipped != 'true' && steps.validator.outputs.conclusion == 'success'
+      if: steps.prompt.outputs.review_skipped != 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && steps.validator.outputs.conclusion == 'success'))
       continue-on-error: true
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
@@ -892,11 +896,11 @@ runs:
         REVIEW_HEAD_SHA: ${{ steps.prompt.outputs.review_head_sha }}
         GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
-        REVIEW_PHASE: posted
+        REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'posting' || 'posted' }}
 
     - name: Post Review
       id: post_review
-      if: steps.prepare_validator.outputs.validator_should_run != 'false' && steps.prompt.outputs.review_skipped != 'true' && steps.validator.outputs.conclusion == 'success'
+      if: steps.prompt.outputs.review_skipped != 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.validator.outputs.conclusion == 'success'))
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -968,6 +972,7 @@ runs:
           REVIEW_MODEL="${REVIEW_MODEL:-}" \
           REASONING_EFFORT="${REASONING_EFFORT:-}" \
           MODEL_FALLBACK_NOTE="${MODEL_FALLBACK_NOTE:-}" \
+          REVIEW_SINGLE_PASS="${REVIEW_SINGLE_PASS:-}" \
           "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prompt.outputs.droid_exec_run_type }}
@@ -1017,6 +1022,7 @@ runs:
         REVIEW_VALIDATED_PATH: ${{ inputs.review_validated_path }}
         REVIEW_DIFF_PATH: ${{ runner.temp }}/droid-prompts/pr.diff
         REVIEW_POST_RESULTS_PATH: ${{ runner.temp }}/droid-prompts/review_post_results.json
+        REVIEW_SINGLE_PASS: ${{ steps.review_cli.outputs.review_single_pass }}
 
     - name: Update tracking comment
       if: always() && inputs.tracking_comment_id && steps.prompt.outputs.review_skipped != 'true'
@@ -1146,7 +1152,7 @@ runs:
         OUTPUT_FILE: ${{ inputs.output_file }}
         TRIGGER_USERNAME: ${{ github.event.pull_request.user.login || github.event.sender.login || github.triggering_actor || github.actor || '' }}
         PREPARE_SUCCESS: "true"
-        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
+        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')))) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
         DROID_ERROR_CODE: ${{ steps.review.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}
@@ -1276,7 +1282,7 @@ runs:
         GITHUB_TOKEN: ${{ steps.token.outputs.github_token }}
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: finalize
-        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')) }}
+        DROID_SUCCESS: ${{ steps.review.outputs.conclusion == 'success' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.post_review.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && (steps.prepare_validator.outputs.validator_should_run == 'false' || (steps.validator.outputs.conclusion == 'success' && steps.post_review.outputs.conclusion == 'success')))) }}
         DROID_ERROR_MESSAGE: ${{ steps.review.outputs.error_message || '' }}
         DROID_ERROR_CODE: ${{ steps.review.outputs.error_code || '' }}
         DROID_VALIDATOR_ERROR_MESSAGE: ${{ steps.validator.outputs.error_message || '' }}

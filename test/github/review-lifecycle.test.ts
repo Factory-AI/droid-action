@@ -21,6 +21,7 @@ import {
   encodeFindingMarker,
   encodeReviewState,
   SUMMARY_MARKER,
+  summaryMarker,
   type ReviewState,
 } from "../../src/core/review/markers";
 import { prepareDroidTrackingCommentBody } from "../../src/github/operations/comments/common";
@@ -123,7 +124,10 @@ describe("review lifecycle production boundaries", () => {
     Object.assign(process.env, savedEnv);
     await rm(directory, { recursive: true, force: true });
   });
-  function fixture(prior = [finding()]) {
+  function fixture(
+    prior = [finding()],
+    summaryAuthor?: { id?: number; login?: string; type?: string },
+  ) {
     let checkExternalId = "123:1";
     let checkStatus = "queued";
     let targetHead = HEAD;
@@ -157,7 +161,10 @@ describe("review lifecycle production boundaries", () => {
                 {
                   id: 40,
                   body,
-                  user: { id: 138933559, login: "factory-droid[bot]" },
+                  user: summaryAuthor ?? {
+                    id: 138933559,
+                    login: "factory-droid[bot]",
+                  },
                 },
               ],
             };
@@ -169,7 +176,7 @@ describe("review lifecycle production boundaries", () => {
                 id: 40,
                 body,
                 issue_url: "https://api.github.com/repos/o/r/issues/7",
-                user: { id: 138933559 },
+                user: summaryAuthor ?? { id: 138933559 },
               },
             };
           },
@@ -350,7 +357,6 @@ describe("review lifecycle production boundaries", () => {
       await writeFile(
         join(directory, "droid-prompts/review_validated.json"),
         JSON.stringify({
-          version: 1,
           meta: { headSha: targetHead },
           results,
           findingResolutions: resolutions,
@@ -442,59 +448,6 @@ describe("review lifecycle production boundaries", () => {
       },
     };
   }
-  it("publishes the same inline review in single pass without validator progress or duplicate finalization", async () => {
-    const results = [
-      { status: "approved", comment: finding({ suggestion: "fixed()" }) },
-    ];
-    const legacy = fixture([]);
-    await legacy.prepare();
-    await legacy.post(results);
-    const expected = legacy.calls.find(
-      (call) => call.method === "createReview",
-    )!.input;
-    expect(expected.comments).toHaveLength(1);
-
-    // A new job cannot see the previous publisher's step outputs.
-    outputs = {};
-    process.env.REVIEW_SINGLE_PASS = "true";
-    const f = fixture([]);
-    await f.prepare();
-    for (const phase of ["reviewing", "posting"]) {
-      process.env.REVIEW_PHASE = phase;
-      await lifecyclePhase({ octokit: f.octokit });
-    }
-    const names = (await readReviewLifecycle())?.steps.map((step) => step.name);
-    expect(names).toEqual([
-      "Gathered PR context",
-      "Reviewed",
-      "Posting review",
-    ]);
-    await f.post(results);
-    const completed = f.body();
-    process.env.REVIEW_PHASE = "finalize";
-    process.env.DROID_SUCCESS = "true";
-    await lifecyclePhase({ octokit: f.octokit });
-    expect(f.body()).toBe(completed);
-    expect(completed).toContain("droid-review-completed:v1");
-    expect(
-      f.calls
-        .filter((call) => call.method === "createReview")
-        .map((call) => call.input),
-    ).toEqual([expected]);
-  });
-
-  it("never posts a single-pass result superseded by a new head", async () => {
-    process.env.REVIEW_SINGLE_PASS = "true";
-    const f = fixture([]);
-    await f.prepare();
-    f.setSummary(f.body(), "d".repeat(40));
-    await expect(
-      f.post([{ status: "approved", comment: finding() }]),
-    ).rejects.toThrow("superseded");
-    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
-    expect(outputs.review_posted).not.toBe("true");
-  });
-
   describe("when the state no longer holds every closed finding", () => {
     const closedDroppedSummary = (closedDropped: boolean) =>
       `${SUMMARY_MARKER}\n${encodeReviewState({
@@ -859,7 +812,11 @@ describe("review lifecycle production boundaries", () => {
     expect(f.body()).not.toContain("hostile-effort");
   });
   it("QA75 4564 discovers custom-app stale reviews across pages without changing foreign or unmarked reviews", async () => {
-    const f = fixture([]);
+    const f = fixture([], {
+      id: 7,
+      login: "custom-reviewer[bot]",
+      type: "Bot",
+    });
     spyOn(f.octokit, "graphql").mockImplementation((async (query: string) => {
       if (query.includes("DroidViewer"))
         return { viewer: { login: "custom-reviewer[bot]" } };
@@ -958,6 +915,7 @@ describe("review lifecycle production boundaries", () => {
     const exactFirst = `${SUMMARY_MARKER}\n<!-- droid-review-active:v1 head=${HEAD} run=123 attempt=1 -->`;
     f.setSummary(exactFirst);
     await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
     expect(f.body()).toBe(exactFirst);
   });
   it("does not downgrade known attempt 2 when an optional identity omits its attempt", async () => {
@@ -969,6 +927,7 @@ describe("review lifecycle production boundaries", () => {
     await expect(f.post([], undefined, { runId: "123" })).rejects.toThrow(
       "superseded",
     );
+    expect(outputs.conclusion).toBeUndefined();
     expect(f.body()).toBe(legacy);
   });
   it("captures the attempt before preparation awaits and retains legacy attempt 1 compatibility", async () => {
@@ -1052,6 +1011,263 @@ describe("review lifecycle production boundaries", () => {
       );
     },
   );
+  it("ends a run superseded by a newer head as a skip, not a failure", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    f.setSummary(f.body(), "d".repeat(40));
+    const results = await f.post([{ status: "approved", comment: finding() }]);
+    expect(results.posted).toBe(0);
+    expect(results.failures).toEqual([]);
+    expect(outputs.conclusion).toBe("skipped");
+    expect(outputs.review_posted).toBe("false");
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+    const check = f.calls
+      .filter((call) => call.method === "checkUpdate")
+      .at(-1);
+    expect(check?.input).toMatchObject({
+      status: "completed",
+      conclusion: "neutral",
+    });
+  });
+  it("still fails a replay of its own completed review on the same head", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([]);
+    expect(outputs.conclusion).toBe("success");
+    delete outputs.conclusion;
+    const reviews = f.calls.filter((call) => call.method === "createReview");
+    await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
+    expect(f.calls.filter((call) => call.method === "createReview")).toEqual(
+      reviews,
+    );
+  });
+  it("still fails a run whose session was lost on the same head", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    f.setSummary(
+      `${SUMMARY_MARKER}\n${encodeReviewState({ head: OLD, findings: [] })}`,
+    );
+    await expect(f.post([])).rejects.toThrow("superseded");
+    expect(outputs.conclusion).toBeUndefined();
+  });
+  describe("with a supplied tracking comment and no own summary", () => {
+    const prepareWithTracking = (f: ReturnType<typeof fixture>) =>
+      prepareReviewLifecycle({
+        octokit: f.octokit,
+        context: f.context,
+        headSha: HEAD,
+        baseSha: BASE,
+        trackingCommentId: 40,
+      });
+    const firstWrite = (f: ReturnType<typeof fixture>) =>
+      f.calls.find(
+        (call) =>
+          call.method === "createComment" || call.method === "updateComment",
+      );
+    it("creates its own summary instead of editing another App's comment", async () => {
+      process.env.DROID_BOT_LOGIN = "factory-droid-dev[bot]";
+      const f = fixture([]);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
+    it("creates its own summary instead of editing another check's summary", async () => {
+      process.env.REVIEW_CHECK_NAME = "Droid Review (a)";
+      const f = fixture([]);
+      f.setSummary(summaryMarker("Droid Review (b)"));
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
+    it("retries a failed read of its own tracking comment before reusing it", async () => {
+      const f = fixture([]);
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      const read = f.octokit.rest.issues.getComment;
+      let attempts = 0;
+      spyOn(f.octokit.rest.issues, "getComment").mockImplementation((async (
+        input: any,
+      ) => {
+        if (++attempts === 1)
+          throw Object.assign(new Error("Server Error"), { status: 502 });
+        return read(input);
+      }) as any);
+      await prepareWithTracking(f);
+      expect(attempts).toBeGreaterThan(1);
+      expect(firstWrite(f)).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+    });
+    it("keeps the findings of its own summary when discovery failed", async () => {
+      const f = fixture();
+      spyOn(f.octokit.rest.issues, "listComments").mockRejectedValue(
+        Object.assign(new Error("Forbidden"), { status: 403 }),
+      );
+      const prepared = await prepareWithTracking(f);
+      expect(prepared.priorSummaryAuthor).toMatchObject({ id: 138933559 });
+      const write = firstWrite(f);
+      expect(write).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+      expect(decodeReviewState(write!.input.body)?.findings).toHaveLength(1);
+    });
+    it("reuses a tracking comment its own bot wrote", async () => {
+      const f = fixture([]);
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      expect(firstWrite(f)).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+    });
+    it("turns its own unmarked tracking comment into the summary", async () => {
+      const f = fixture([]);
+      f.setSummary("Droid is working on it…");
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [],
+      } as any);
+      await prepareWithTracking(f);
+      const write = firstWrite(f);
+      expect(write).toMatchObject({
+        method: "updateComment",
+        input: { comment_id: 40 },
+      });
+      expect(write!.input.body).toContain(SUMMARY_MARKER);
+    });
+    it("judges the tracking comment as the bot discovery saw", async () => {
+      const f = fixture([]);
+      const graphql = f.octokit.graphql;
+      let viewerQueries = 0;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) =>
+        query.includes("DroidViewer")
+          ? {
+              viewer: {
+                login:
+                  ++viewerQueries === 1
+                    ? "factory-droid-dev[bot]"
+                    : "factory-droid[bot]",
+              },
+            }
+          : graphql(query, input)) as typeof graphql);
+      await prepareWithTracking(f).catch(() => undefined);
+      expect(firstWrite(f)?.method).toBe("createComment");
+    });
+  });
+  it("still fails a run whose posting genuinely fails", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    await writeFile(
+      join(directory, "droid-prompts/review_validated.json"),
+      JSON.stringify({ meta: { headSha: OLD }, results: [] }),
+    );
+    await expect(
+      postReview({ context: f.context, octokit: f.octokit }),
+    ).rejects.toThrow("does not match the prepared immutable PR head");
+    expect(outputs.conclusion).toBeUndefined();
+  });
+  describe("when hosted and CI reviews post as different Droid Apps", () => {
+    const DEV_LOGIN = "factory-droid-dev[bot]";
+    const viewerAs = (f: ReturnType<typeof fixture>, login: string) => {
+      const graphql = f.octokit.graphql;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        input: any,
+      ) =>
+        query.includes("DroidViewer")
+          ? { viewer: { login } }
+          : graphql(query, input)) as typeof graphql);
+    };
+    const find = (f: ReturnType<typeof fixture>) =>
+      findReviewSummary({
+        octokit: f.octokit,
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+      });
+    it("recognizes its own summary when DROID_BOT_LOGIN differs only in case", async () => {
+      process.env.DROID_BOT_LOGIN = "Factory-Droid[bot]";
+      expect((await find(fixture([])))?.id).toBe(40);
+      process.env.DROID_BOT_LOGIN = "Factory-Droid-Dev[bot]";
+      expect(await find(fixture([]))).toBeUndefined();
+    });
+    it("does not find the prod App's summary for a run configured as another App", async () => {
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      expect(await find(fixture([]))).toBeUndefined();
+    });
+    it("does not find the prod App's summary for a run whose token is another App", async () => {
+      const f = fixture([]);
+      viewerAs(f, DEV_LOGIN);
+      expect(await find(f)).toBeUndefined();
+    });
+    it("still finds the prod App's summary for the prod App, and when the viewer is unknown", async () => {
+      const f = fixture([]);
+      expect((await find(f))?.id).toBe(40);
+      spyOn(f.octokit, "graphql").mockRejectedValue(
+        new Error("Viewer unavailable"),
+      );
+      expect((await find(f))?.id).toBe(40);
+    });
+    it.each([DEV_LOGIN, "Factory-Droid-Dev[bot]"])(
+      "finds its own summary when another App's comes first (DROID_BOT_LOGIN=%s)",
+      async (configured) => {
+        process.env.DROID_BOT_LOGIN = configured;
+        const f = fixture([]);
+        spyOn(f.octokit.rest.issues, "listComments").mockImplementation(
+          (async () => ({
+            data: [
+              {
+                id: 40,
+                body: SUMMARY_MARKER,
+                user: {
+                  id: 138933559,
+                  login: "factory-droid[bot]",
+                  type: "Bot",
+                },
+              },
+              {
+                id: 41,
+                body: SUMMARY_MARKER,
+                user: { id: 138730140, login: DEV_LOGIN, type: "Bot" },
+              },
+            ],
+          })) as typeof f.octokit.rest.issues.listComments,
+        );
+        expect((await find(f))?.id).toBe(41);
+      },
+    );
+    it("refuses a prepared summary comment the prod App wrote", async () => {
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      const f = fixture([]);
+      process.env.REVIEW_COMMENT_ID = "40";
+      await expect(loadBoundReviewLifecycle(f.octokit)).rejects.toThrow(
+        "not by factory-droid-dev[bot], the bot this run posts as",
+      );
+    });
+    it("does not take the prod App's review threads as its own", async () => {
+      const f = fixture([]);
+      f.setThreads(false);
+      const list = () =>
+        listDroidThreads({
+          octokit: f.octokit,
+          owner: "o",
+          repo: "r",
+          prNumber: 7,
+        });
+      expect(await list()).toHaveLength(1);
+      process.env.DROID_BOT_LOGIN = DEV_LOGIN;
+      expect(await list()).toHaveLength(0);
+    });
+  });
   it("does not infer this run completed from a competing active marker at the same head", async () => {
     const f = fixture([]);
     await f.prepare();

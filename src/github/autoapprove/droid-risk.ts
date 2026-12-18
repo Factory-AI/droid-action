@@ -52,9 +52,7 @@ const PASSED_HOST_VARIABLES = [
 export function droidInstallOutcome(
   env: NodeJS.ProcessEnv,
 ): string | undefined {
-  return (
-    env.AUTOAPPROVE_DROID_INSTALL_OUTCOME ?? env.RISK_DROID_INSTALL_OUTCOME
-  );
+  return env.AUTOAPPROVE_DROID_INSTALL_OUTCOME;
 }
 
 /**

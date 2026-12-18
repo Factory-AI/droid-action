@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import path from "node:path";
 import os from "node:os";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { parse as parseArgs } from "shell-quote";
-import { run as publishReview } from "../../src/entrypoints/github-post-review";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { prepareTagExecution } from "../../src/tag";
@@ -18,7 +16,7 @@ import * as reviewArtifactsModule from "../../src/github/data/review-artifacts";
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import * as childProcess from "node:child_process";
-import { isEntityContext, parseGitHubContext } from "../../src/github/context";
+import { parseGitHubContext } from "../../src/github/context";
 import { DroidRunType } from "../../src/run-type";
 import { parseSessionTagFromDroidArgs } from "../utils/session-tag-helpers";
 import * as lifecycle from "../../src/github/operations/review-lifecycle";
@@ -339,261 +337,6 @@ describe("review command integration", () => {
     expect(createCommentSpy).not.toHaveBeenCalled();
   }
 
-  const pilotSkill = `---
-name: review
-version: 2.6.0
----
-Run the parallel workers.
-
-## Output
-
-Interactive instructions
-
-## Language
-
-Use the author's language.`;
-
-  function pilotSetup(manual = false, skill: string | null = pilotSkill) {
-    const context = manual
-      ? createMockContext({
-          eventName: "issue_comment",
-          isPR: true,
-          entityNumber: 7,
-          payload: {
-            comment: {
-              id: 8,
-              body: "@droid review",
-              user: { login: "human-reviewer" },
-              created_at: "2024-02-02T00:00:00Z",
-            },
-            issue: { number: 7, pull_request: {} },
-          } as any,
-        })
-      : createAutomaticReviewContext(true, "true");
-    process.env.GITHUB_REPOSITORY = "Factory-AI/factory-mono";
-    context.repository = {
-      owner: "Factory-AI",
-      repo: "factory-mono",
-      full_name: process.env.GITHUB_REPOSITORY,
-    };
-    process.env.REVIEW_SINGLE_PASS_REVISION = "c".repeat(40);
-    process.env.REVIEW_VALIDATED_PATH = path.join(tmpDir, "review final.json");
-    const octokit = createAutomaticReviewOctokit(false);
-    const refs: string[] = [];
-    octokit.rest.repos = {
-      getContent: async ({ path, ref }: { path: string; ref: string }) => {
-        if (path.endsWith("SKILL.recall.md")) refs.push(ref);
-        const body = path.endsWith("SKILL.recall.md")
-          ? skill
-          : "Review guide for every worker";
-        if (!body) throw Object.assign(new Error("not found"), { status: 404 });
-        return {
-          data: {
-            type: "file",
-            encoding: "base64",
-            content: Buffer.from(body).toString("base64"),
-          },
-        };
-      },
-    };
-    return { context, octokit, refs };
-  }
-
-  it.each([false, true])(
-    "prepares the pinned, file-only review (manual: %s)",
-    async (manual) => {
-      const { context, octokit, refs } = pilotSetup(manual);
-      process.env.DROID_ARGS =
-        '--enabled-tools="github_pr___submit_review" --disabled-tools Task';
-      promptSpy.mockRestore();
-      const result = await prepare({ context, octokit, githubToken: "token" });
-      expect(result.skipped).toBeFalsy();
-      expect(refs).toEqual(["c".repeat(40)]);
-      expect(setOutputSpy).toHaveBeenCalledWith("review_single_pass", "true");
-      expect(mcpSpy).not.toHaveBeenCalled();
-      expect(candidatesSessionTag()).toMatchObject({
-        metadata: { pass: "single", securityReview: String(!manual) },
-      });
-      const droidArgs = setOutputSpy.mock.calls.find(
-        (call: unknown[]) => call[0] === "droid_args",
-      )?.[1];
-      const args = parseArgs(droidArgs);
-      expect(args.join(" ")).not.toContain("github_");
-      expect(args).not.toContain("--disabled-tools");
-      expect(args).toContain("--settings");
-      const settingsPath = String(args[args.indexOf("--settings") + 1]);
-      const pinned = JSON.parse(await readFile(settingsPath, "utf8")).skills
-        .review;
-      expect(pinned).toStartWith(pilotSkill.split("## Output")[0]!);
-      expect(pinned).toEndWith("Use the author's language.");
-      expect(pinned).not.toContain("Interactive instructions");
-      const promptFile = path.join(tmpDir, "droid-prompts/droid-prompt.txt");
-      const prompt = await readFile(promptFile, "utf8");
-      for (const term of [
-        "review final.json",
-        "reviewSummary",
-        "findingResolutions",
-        "below threshold",
-        "eligibleFixedIds",
-        "Review guide for every worker",
-        "each subagent",
-        HEAD,
-      ]) {
-        expect(prompt).toContain(term);
-      }
-      expect(prompt).not.toMatch(
-        /Pass [12]|Phase 2|review_candidates|Interactive instructions/,
-      );
-      expect(prompt.includes("security-reviewer")).toBe(!manual);
-      if (manual) return;
-
-      const executable = path.join(tmpDir, "record-review");
-      const artifact = {
-        version: 1,
-        meta: { headSha: HEAD },
-        reviewSummary: { body: "Review complete." },
-        results: [
-          {
-            status: "approved",
-            comment: {
-              id: "f-change",
-              title: "Change loses updates",
-              body: "Concurrent updates overwrite each other.",
-              severity: "P1",
-              verification: "Traced both writes.",
-              path: "a.ts",
-              line: 1,
-              side: "RIGHT",
-              commit_id: HEAD,
-            },
-          },
-          {
-            status: "rejected",
-            candidate: { path: "a.ts", severity: "P3" },
-            reason: "below threshold",
-          },
-        ],
-      };
-      await writeFile(
-        executable,
-        `#!/bin/bash
-set -eu
-echo "$*" >> "$HOME/calls"
-test "$1" = exec && test ! -e "$HOME/review final.json" || exit 1
-echo '${JSON.stringify(artifact)}' > "$HOME/review final.json"
-echo '{"type":"result","is_error":false,"session_id":"single-review","result":"ok"}'
-`,
-        { mode: 0o700 },
-      );
-      await writeFile(process.env.REVIEW_VALIDATED_PATH!, "stale");
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          path.join(import.meta.dir, "../../base-action/src/index.ts"),
-        ],
-        {
-          env: {
-            HOME: tmpDir,
-            PATH: process.env.PATH,
-            FACTORY_API_KEY: "test",
-            INPUT_PROMPT_FILE: promptFile,
-            INPUT_PATH_TO_DROID_EXECUTABLE: executable,
-            INPUT_DROID_ARGS: droidArgs,
-            INPUT_SINGLE_PASS_OUTPUT: process.env.REVIEW_VALIDATED_PATH,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const [exit, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
-      expect(stdout).toContain("single-review");
-      expect(
-        (await readFile(path.join(tmpDir, "calls"), "utf8")).trim().split("\n"),
-      ).toHaveLength(1);
-      expect(
-        await Bun.file(
-          path.join(tmpDir, "droid-prompts/review_candidates.json"),
-        ).exists(),
-      ).toBe(false);
-      await writeFile(
-        path.join(tmpDir, "droid-prompts/pr.diff"),
-        "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -0,0 +1 @@\n+change\n",
-      );
-      process.env.REVIEW_SINGLE_PASS = "true";
-      process.env.REVIEW_HEAD_SHA = HEAD;
-      const reviews: unknown[] = [];
-      if (!isEntityContext(context)) throw new Error("Expected PR context");
-      const posted = await publishReview({
-        context,
-        client: {
-          rest: {
-            pulls: {
-              createReview: async (review) => {
-                reviews.push(review);
-                return { data: { id: 42 } };
-              },
-            },
-          },
-        },
-      });
-      expect(posted).toMatchObject({ posted: 1, approved: 1, rejected: 1 });
-      expect(reviews).toHaveLength(1);
-      expect(reviews[0]).toMatchObject({
-        commit_id: HEAD,
-        comments: [
-          {
-            path: "a.ts",
-            line: 1,
-            body: expect.stringContaining("droid-finding:v1"),
-          },
-        ],
-      });
-    },
-  );
-
-  it.each([
-    ["existing override", '--settings "/tmp/other.json"', pilotSkill, false],
-    ["inline override", "--settings=other.json", pilotSkill, false],
-    ["missing pin", "", null, true],
-    ["unrecognized sections", "", "not a skill", true],
-  ] as const)(
-    "falls back before starting a review: %s",
-    async (_name, args, skill, fetched) => {
-      const { context, octokit, refs } = pilotSetup(false, skill);
-      process.env.DROID_ARGS = args;
-      await prepare({ context, octokit, githubToken: "token" });
-      expect(refs).toHaveLength(fetched ? 1 : 0);
-      expect(setOutputSpy).not.toHaveBeenCalledWith(
-        "review_single_pass",
-        "true",
-      );
-      expect(candidatesSessionTag()).toMatchObject({
-        metadata: { pass: "candidates" },
-      });
-      expect(mcpSpy).toHaveBeenCalled();
-    },
-  );
-
-  it("does not use the pilot on another repository, even with a revision present", async () => {
-    const { context, octokit, refs } = pilotSetup();
-    context.repository = {
-      owner: "other",
-      repo: "factory-mono",
-      full_name: "other/factory-mono",
-    };
-    process.env.GITHUB_REPOSITORY = context.repository.full_name;
-    await prepare({ context, octokit, githubToken: "token" });
-    expect(refs).toEqual([]);
-    expect(candidatesSessionTag()).toMatchObject({
-      metadata: { pass: "candidates" },
-    });
-  });
-
   it("prepares review flow end-to-end", async () => {
     const context = createMockContext({
       eventName: "issue_comment",
@@ -900,6 +643,21 @@ echo '{"type":"result","is_error":false,"session_id":"single-review","result":"o
       expect(setOutputSpy).toHaveBeenCalledWith("run_security_review", "false");
     },
   );
+
+  it("does not let another Droid App's security summary suppress this run's review", async () => {
+    process.env.DROID_BOT_LOGIN = "factory-droid-dev[bot]";
+    const context = createAutomaticReviewContext(false, "true");
+    const octokit = createAutomaticReviewOctokit(true);
+
+    const result = await prepareTagExecution({
+      context,
+      octokit,
+      githubToken: "token",
+    });
+
+    expect(result.skipped).toBeFalsy();
+    expect(setOutputSpy).toHaveBeenCalledWith("run_security_review", "true");
+  });
 
   it("does not let Claude's security summary suppress Droid's review", async () => {
     const context = createAutomaticReviewContext(false, "true");

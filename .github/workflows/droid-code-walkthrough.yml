@@ -1,4 +1,9 @@
 # factory-automation: b37d94fc-22f0-41c3-9359-931721c0351a
+# Disabled: Factory-hosted Code Walkthrough runs on this repository's pull
+# requests instead (the Factory GitHub Code Walkthrough automation). Every
+# job's `if:` is `${{ false }}`, which is how Factory recognizes a turned-off
+# Droid workflow. Revert the change that added this comment to turn the CI
+# walkthrough back on.
 name: Code Walkthrough
 "on":
   pull_request:
@@ -14,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   code-walkthrough:
-    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

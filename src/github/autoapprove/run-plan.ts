@@ -1,27 +1,7 @@
-import * as core from "@actions/core";
 import type { ParsedCommand } from "../../core/review/triggers/parse-command";
 
 export const RUN_CAPABILITIES = ["review", "autoapprove"] as const;
 export type RunCapability = (typeof RUN_CAPABILITIES)[number];
-
-const DEPRECATED_CAPABILITY_ALIASES: Record<string, RunCapability> = {
-  risk: "autoapprove",
-};
-
-/** Maps a normalized capability token (or deprecated alias) to its canonical capability. */
-export function resolveRunCapability(
-  token: string,
-): { capability: RunCapability; deprecatedAlias?: string } | undefined {
-  const direct = RUN_CAPABILITIES.find((candidate) => candidate === token);
-  if (direct) return { capability: direct };
-  if (Object.hasOwn(DEPRECATED_CAPABILITY_ALIASES, token)) {
-    return {
-      capability: DEPRECATED_CAPABILITY_ALIASES[token]!,
-      deprecatedAlias: token,
-    };
-  }
-  return undefined;
-}
 
 export type RunSelector =
   | { kind: "auto" }
@@ -32,8 +12,7 @@ const SUPPORTED_CAPABILITY_LIST = RUN_CAPABILITIES.join(", ");
 /**
  * Empty or `auto` keeps event-driven defaults; `all` selects every supported
  * capability; otherwise a comma-separated list of capabilities (case- and
- * order-insensitive, deduped, sorted canonically). The deprecated `risk`
- * alias is normalized to `autoapprove` with a warning. Anything else fails the run.
+ * order-insensitive, deduped, sorted canonically). Anything else fails the run.
  */
 export function parseRunMode(value: string | undefined): RunSelector {
   const normalized = (value ?? "").trim().toLowerCase();
@@ -44,24 +23,14 @@ export function parseRunMode(value: string | undefined): RunSelector {
 
   const parts = normalized.split(",").map((segment) => segment.trim());
   const seen = new Set<RunCapability>();
-  const warnedAliases = new Set<string>();
   for (const part of parts) {
-    const resolved = resolveRunCapability(part);
-    if (!resolved) {
+    const capability = RUN_CAPABILITIES.find((candidate) => candidate === part);
+    if (!capability) {
       throw new Error(
         `The run input must be auto, all, or a comma-separated list of ${SUPPORTED_CAPABILITY_LIST}, not ${JSON.stringify(value)}.`,
       );
     }
-    if (
-      resolved.deprecatedAlias &&
-      !warnedAliases.has(resolved.deprecatedAlias)
-    ) {
-      warnedAliases.add(resolved.deprecatedAlias);
-      core.warning(
-        `run: ${resolved.deprecatedAlias} is deprecated; use ${resolved.capability}`,
-      );
-    }
-    seen.add(resolved.capability);
+    seen.add(capability);
   }
 
   const capabilities = RUN_CAPABILITIES.filter((candidate) =>
@@ -91,7 +60,6 @@ export function formatRunSelector(selector: RunSelector): string {
 }
 
 export type RunPlanInput = {
-  /** Configured automatic_approve, or deprecated aliases automatic_risk_assessment / risk_assessment. */
   automaticApprove: boolean;
   run: RunSelector;
   eventName: string;
@@ -100,7 +68,7 @@ export type RunPlanInput = {
   isDraft: boolean;
   /** The parsed command of a comment event. */
   command?: ParsedCommand;
-  /** autoapprove_pr_number (or deprecated risk_pr_number), which makes a workflow_dispatch an autoapprove request. */
+  /** autoapprove_pr_number makes a workflow_dispatch an autoapprove request. */
   autoapprovePrNumber?: string;
 };
 

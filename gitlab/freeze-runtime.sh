@@ -58,7 +58,7 @@ droid_run_trusted() {
   fi
   droid_verify_file "$DROID_FROZEN_BUN" "$DROID_FROZEN_BUN_SHA" || return 1
   droid_verify_file "$DROID_FROZEN_DIR/$entry.js" "${DROID_FROZEN_SHA[$entry]}" || return 1
-  env -u BUN_OPTIONS -u NODE_OPTIONS "$DROID_FROZEN_BUN" --config=/dev/null --env-file=/dev/null run "$DROID_FROZEN_DIR/$entry.js"
+  env -u BUN_OPTIONS -u NODE_OPTIONS DROID_FROZEN_CLI="$DROID_FROZEN_CLI" "$DROID_FROZEN_BUN" --config=/dev/null --env-file=/dev/null run "$DROID_FROZEN_DIR/$entry.js"
 }
 
 droid_finalize() {

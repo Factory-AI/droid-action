@@ -47,15 +47,15 @@ export async function run(
     return;
   }
   const name = {
-    reviewing: "Reviewing",
-    posting: "Posting review",
     gathered: "Generating candidates",
     candidates: "Generating candidates",
     validated: "Validating candidates",
     posted: "Posting review",
+    reviewing: "Reviewing",
+    posting: "Posting review",
   }[phase];
   if (!name) throw new Error(`Unknown review lifecycle phase: ${phase}`);
-  let completedName = phase === "posting" ? "Reviewed" : undefined;
+  let completedName: string | undefined;
   try {
     if (phase === "validated") {
       const candidateFile =
@@ -87,6 +87,8 @@ export async function run(
         await readFile(validatedFile, "utf8"),
       );
       completedName = `Validated candidates, kept ${review.approvedCount}`;
+    } else if (phase === "posting") {
+      completedName = "Reviewed";
     }
   } catch {
     /* Counts are optional progress metadata; posting validates the actual file. */
