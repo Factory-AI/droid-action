@@ -134,6 +134,46 @@ describe("runAutoapproveJudge", () => {
     );
   });
 
+  const decline = { ...validVerdict, verdict: false };
+  const nested = JSON.stringify({ ...decline, example: validVerdict });
+  it.each([
+    ["bare", nested],
+    ["fenced", `\`\`\`json\n${nested}\n\`\`\``],
+    ["prose", `My answer: ${nested}`],
+    ["array", JSON.stringify([validVerdict])],
+  ])(
+    "retries an invalid %s answer instead of accepting a nested approval",
+    async (_format, answer) => {
+      const attempts: AutoapproveJudgeAttempt[] = [];
+      const verdict = await runAutoapproveJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        onAttempt: (attempt) => attempts.push(attempt),
+        executeDroid: async () =>
+          execSummary(attempts.length ? decline : answer),
+      });
+
+      expect(verdict).toEqual(decline);
+      expect(attempts.map((attempt) => attempt.valid)).toEqual([false, true]);
+    },
+  );
+
+  it("keeps the last fenced answer ahead of stray prose objects", async () => {
+    const answer = { ...decline, details: 'Quoted code: "}" and `[`.' };
+    const fenced = `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``;
+    const result = await runAutoapproveJudge(snapshot, {
+      judge,
+      evidence: evidenceAt(evidenceRoot),
+      env,
+      executeDroid: async () =>
+        execSummary(
+          `Result:\n${fenced}\nExample: ${JSON.stringify(validVerdict)}`,
+        ),
+    });
+    expect(result).toEqual(answer);
+  });
+
   it("asks a judge served without a verdict for none, and drops one it gives anyway", async () => {
     const { verdict: _omitted, ...answer } = validVerdict;
     const outputs = [{ ...answer, confidence: 5 }, validVerdict];
@@ -387,6 +427,21 @@ describe("runAutoapproveJudge", () => {
       "exit-1",
       "exit-1",
     ]);
+  });
+
+  it("rejects a success summary when the judge process exits nonzero", async () => {
+    const droidBinary = await standInDroid(
+      "failed-after-result",
+      `printf '%s' '${execSummary(validVerdict)}'\nexit 1`,
+    );
+    await expect(
+      runAutoapproveJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        droidBinary,
+      }),
+    ).rejects.toMatchObject({ reason: "judge_exec_failed" });
   });
 
   it("reports a process that dies without a summary by exit code only, never by what it printed", async () => {
