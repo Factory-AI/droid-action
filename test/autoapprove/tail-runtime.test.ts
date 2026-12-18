@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { judge, planFor, validVerdict } from "./core/autoapprove/fixtures";
+import { judge, planFor, validVerdict } from "../core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
@@ -36,7 +36,7 @@ type Received = {
   body: string;
 };
 
-const root = join(import.meta.dir, "..");
+const root = join(import.meta.dir, "../..");
 const exists = (path: string) =>
   access(path).then(
     () => true,
