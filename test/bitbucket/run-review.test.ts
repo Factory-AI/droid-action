@@ -87,6 +87,16 @@ fi
 exec /usr/bin/git "$@"
 `;
 
+// Runs the command as the current user. The session user's access to a
+// directory is STUB_SESSION_CANNOT_ENTER's to say, since the tests are not root.
+const RUNUSER_STUB = `#!/usr/bin/env bash
+. "__STUB_DIR__/stub.env"
+shift 3
+echo "runuser $*" >> "$STUB_LOG"
+if [ "$1" = test ] && [ -n "\${STUB_SESSION_CANNOT_ENTER:-}" ]; then exit 1; fi
+exec "$@"
+`;
+
 const DROID_STUB = `#!/usr/bin/env bash
 . "__STUB_DIR__/stub.env"
 env > "__STUB_DIR__/validator.env"
@@ -129,6 +139,7 @@ function machine() {
     bun: BUN_STUB,
     git: GIT_STUB,
     droid: DROID_STUB,
+    runuser: RUNUSER_STUB,
   }))
     fs.writeFileSync(
       path.join(bin, name),
@@ -367,6 +378,49 @@ describe("bitbucket/run-review.sh before", () => {
     );
     expect(m.run("before").status).toBe(0);
     expect(git(m.checkout, "config", "--list")).not.toContain("secret");
+  });
+
+  it("refuses a run directory the session user cannot enter, before opening a review", () => {
+    const m = machine();
+    const sessionUser = { SESSION_USER: "nobody" };
+    const r = m.run("before", {
+      ...sessionUser,
+      STUB_SESSION_CANNOT_ENTER: "1",
+    });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain("SESSION_USER nobody cannot enter");
+    expect(r.calls).toContain(`runuser test -x ${path.dirname(m.prompts)}\n`);
+    // A run directory the session user can enter passes this check.
+    expect(m.run("before", sessionUser).stderr).not.toContain("cannot enter");
+  });
+
+  it("refuses droid-action inside the clone it hands over, before opening a review", () => {
+    const m = machine();
+    const action = path.join(m.root, "action");
+    const inside = path.join(m.checkout, "action");
+    fs.renameSync(action, inside);
+    fs.symlinkSync(inside, action);
+    const r = m.run("before", { SESSION_USER: "nobody" });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(
+      `${fs.realpathSync(inside)} is inside the clone, which before hands over to SESSION_USER.`,
+    );
+  });
+
+  it("refuses a run directory inside the clone it hands over, before opening a review", () => {
+    const m = machine();
+    const inside = path.join(fs.realpathSync(m.checkout), "runner-temp");
+    fs.mkdirSync(inside);
+    const r = m.run("before", { SESSION_USER: "nobody", RUNNER_TEMP: inside });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain(`${inside} is inside the clone`);
+    // Outside the clone, as machine() lays it out, passes this check.
+    expect(m.run("before", { SESSION_USER: "nobody" }).stderr).not.toContain(
+      "is inside the clone",
+    );
   });
 
   it("refuses a clone whose remote URL holds credentials, before opening a review", () => {

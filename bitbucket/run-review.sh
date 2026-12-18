@@ -66,7 +66,8 @@
 # before prepared, with the pull request head checked out.
 #
 # Run before and after as root and the session and validate as SESSION_USER,
-# with droid-action and RUNNER_TEMP in directories only root can change.
+# with droid-action and RUNNER_TEMP in directories only root can change, and
+# RUNNER_TEMP one SESSION_USER can enter, both outside the clone.
 # before hands the clone and the prompts over to SESSION_USER after its git
 # work. after runs no git in the clone and reads what the session wrote as
 # SESSION_USER.
@@ -276,9 +277,30 @@ drop_credential_config() {
   done
 }
 
+# The session user must be able to enter $1 to read its prompts.
+check_searchable() {
+  if ! as_session_user test -x "$1"; then
+    echo "SESSION_USER $SESSION_USER cannot enter $1." >&2
+    return 1
+  fi
+}
+
+# before hands the clone over to SESSION_USER, so neither droid-action nor
+# RUNNER_TEMP may be inside it.
+check_outside_clone() {
+  local top dir
+  top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
+  for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP"; do
+    case "$dir/" in "$top"/*)
+      echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2 && return 1 ;;
+    esac
+  done
+}
+
 before() {
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
+      check_searchable "$RUNNER_TEMP" && check_outside_clone || exit 1
   fi
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
