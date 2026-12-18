@@ -40,6 +40,8 @@ type ReviewCommandOptions = {
   runType?: DroidRunType | null;
   fullReview?: boolean;
   focus?: string;
+  /** `@droid review --showme`: prose findings with an optional fix outline. */
+  showme?: boolean;
   commentTrust?: ReturnType<typeof createCommentTrust>;
 };
 
@@ -51,6 +53,7 @@ export async function prepareReviewMode({
   runType = DroidRunType.Review,
   fullReview,
   focus,
+  showme = false,
   commentTrust,
 }: ReviewCommandOptions): Promise<PrepareResult> {
   if (!isEntityContext(context)) {
@@ -92,6 +95,7 @@ export async function prepareReviewMode({
     headSha: prData.headRefOid,
     trackingCommentId,
     full: fullReview,
+    fixOutline: showme,
     skipReason: skipReason ?? undefined,
   });
   const commentId = lifecycle.commentId;
@@ -175,12 +179,12 @@ export async function prepareReviewMode({
     droidBranch: branchInfo.droidBranch,
     prBranchData: prBranchPromptData,
     generatePrompt: (prepared) =>
-      `${generateReviewCandidatesPrompt(prepared)}${focusSuffix}`,
+      `${generateReviewCandidatesPrompt(prepared, { fixOutline: showme })}${focusSuffix}`,
     additionalPrompts: [
       {
         fileName: "droid-prompt-single.txt",
         generatePrompt: (prepared) =>
-          `${generateSinglePassReviewPrompt(prepared)}${focusSuffix}`,
+          `${generateSinglePassReviewPrompt(prepared, { fixOutline: showme })}${focusSuffix}`,
       },
     ],
     reviewArtifacts,

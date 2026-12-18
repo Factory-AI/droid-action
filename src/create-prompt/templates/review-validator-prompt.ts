@@ -15,7 +15,30 @@ import { forkPrSourceNote } from "../fork-notice";
 import { GITHUB_TERMINOLOGY } from "../terminology";
 import type { PreparedContext } from "../types";
 
-function finalReviewContext(context: PreparedContext): ReviewPromptContext {
+export function generateReviewValidatorPrompt(
+  context: PreparedContext,
+  options: { fixOutline?: boolean } = {},
+): string {
+  return generateFinalReviewPrompt(
+    finalReviewContext(context, options.fixOutline),
+    "validator",
+  );
+}
+
+export function generateSinglePassReviewPrompt(
+  context: PreparedContext,
+  options: { fixOutline?: boolean } = {},
+): string {
+  return generateFinalReviewPrompt(
+    finalReviewContext(context, options.fixOutline),
+    "full",
+  );
+}
+
+function finalReviewContext(
+  context: PreparedContext,
+  fixOutline?: boolean,
+): ReviewPromptContext {
   const prNumber = context.eventData.isPR
     ? context.eventData.prNumber
     : context.githubContext && "entityNumber" in context.githubContext
@@ -53,17 +76,6 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
       context.eventData.baseBranch ?? "base",
     ),
     repoGuidelines: context.reviewGuidelines,
+    fixOutline,
   };
-}
-
-export function generateReviewValidatorPrompt(
-  context: PreparedContext,
-): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "validator");
-}
-
-export function generateSinglePassReviewPrompt(
-  context: PreparedContext,
-): string {
-  return generateFinalReviewPrompt(finalReviewContext(context), "full");
 }
