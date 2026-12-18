@@ -389,6 +389,26 @@ describe("run-summary entrypoint", () => {
     }
   });
 
+  it.each([
+    [undefined, "runner_died"],
+    ["{", "result_unreadable"],
+    ["{}", "result_unreadable"],
+  ])("reports a judge result of %p as %s", async (raw, failureReason) => {
+    workDir = await mkdtemp(join(tmpdir(), "run-summary-failure-"));
+    const path = join(workDir, "result.json");
+    if (raw !== undefined) await writeFile(path, raw);
+    const summary = await runSummary({
+      RUNNER_TEMP: workDir,
+      SUMMARY_AUTOAPPROVE_BEGIN_ACTION: "judge",
+      AUTOAPPROVE_RESULT_PATH: path,
+    });
+
+    expect(summary?.output.autoapprove).toMatchObject({
+      status: "failed",
+      failureReason,
+    });
+  });
+
   it("ignores stale autoapprove files on review-only or skipped-autoapprove runs", async () => {
     workDir = await mkdtemp(join(tmpdir(), "run-summary-stale-"));
     const resultPath = join(workDir, "pr-risk", "result.json");

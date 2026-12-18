@@ -58,18 +58,6 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await rm(autoapprovePlanPath(env), { force: true });
   await rm(autoapproveResultPath(env), { force: true });
 
-  const target = resolveTarget(
-    env.AUTOAPPROVE_PR_NUMBER,
-    await readEvent(env.GITHUB_EVENT_PATH),
-  );
-  if (!target) {
-    core.notice(
-      "No pull request is associated with this event; nothing to assess.",
-    );
-    core.setOutput("action", "skip");
-    return;
-  }
-
   const reviewOutcomeRaw = env.AUTOAPPROVE_REVIEW_OUTCOME?.trim();
   const reviewOutcome = parseReviewOutcome(reviewOutcomeRaw);
   if (reviewOutcomeRaw && !reviewOutcome) {
@@ -82,16 +70,25 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     env.AUTOAPPROVE_REVIEW_BASE_SHA,
     env.AUTOAPPROVE_REVIEW_HAS_RULES,
   );
+  const target = resolveTarget(
+    env.AUTOAPPROVE_PR_NUMBER,
+    await readEvent(env.GITHUB_EVENT_PATH),
+    { reviewOutcome, reviewConfig },
+  );
+  if (!target) {
+    core.notice(
+      "No pull request is associated with this event; nothing to assess.",
+    );
+    core.setOutput("action", "skip");
+    return;
+  }
+
   const autoapproveRun = buildAutoapproveRun(dryRun, env);
   const response = await beginAutoapprove(
     {
       repo,
-      pr: target.pr,
-      ...(target.eventHeadSha ? { eventHeadSha: target.eventHeadSha } : {}),
-      ...(target.eventDraft ? { eventDraft: true } : {}),
+      ...target,
       manual,
-      ...(reviewOutcome ? { reviewOutcome } : {}),
-      ...(reviewConfig ? { reviewConfig } : {}),
       capabilities: AUTOAPPROVE_CAPABILITIES,
       run: autoapproveRun,
     },
