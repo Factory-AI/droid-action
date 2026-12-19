@@ -296,3 +296,118 @@ describe("parsePullRequestUrl", () => {
     expect(parsePullRequestUrl("https://github.com/o/r/pull/1")).toBeNull();
   });
 });
+
+// What bitbucket/run-review.sh runs prepare with on a hosted run.
+const HOSTED_ENV = {
+  BITBUCKET_HOSTED: "true",
+  BITBUCKET_WORKSPACE: "acme",
+  BITBUCKET_REPO_SLUG: "web-app",
+  BITBUCKET_PR_ID: "42",
+  BITBUCKET_COMMIT: "a".repeat(40),
+  BITBUCKET_RUN_ID: "run-7",
+  REVIEW_STATUS_KEY: "factory-droid-review",
+  REVIEW_STATUS_NAME: "Droid Review",
+  REVIEW_JOB_URL: "https://app.factory.ai/automations/a1",
+};
+
+describe("parseBitbucketContext: hosted runs", () => {
+  it("reads the hosted variables, and no CI fallback", () => {
+    const ctx = parseBitbucketContext({
+      ...HOSTED_ENV,
+      // CI variables a hosted run must not pick up.
+      BITBUCKET_BUILD_NUMBER: "117",
+      BITBUCKET_GIT_HTTP_ORIGIN: "http://bitbucket.org/acme/web-app",
+      BITBUCKET_PIPELINE_UUID: "{pipe}",
+      DROID_BOT_LOGIN: "1234-abcd",
+      DROID_TRIGGER_COMMENT_ID: "555",
+      FACTORY_SKIP_FORK_STATUS: "true",
+    });
+    expect(ctx).toMatchObject({
+      variant: "cloud",
+      repoFullName: "acme/web-app",
+      prId: 42,
+      commitSha: "a".repeat(40),
+      runId: "run-7",
+      buildUrl: "https://app.factory.ai/automations/a1",
+      status: { key: "factory-droid-review", name: "Droid Review" },
+      hosted: {
+        headSha: "a".repeat(40),
+        botLogin: "{1234-abcd}",
+        triggerCommentId: "555",
+        skipForkStatus: true,
+      },
+    });
+    // A hosted run always reports a build status.
+    expect(ctx.inputs.buildStatus).toBe(true);
+  });
+
+  it("keeps a braced bot uuid and leaves optional settings unset", () => {
+    const ctx = parseBitbucketContext({
+      ...HOSTED_ENV,
+      DROID_BOT_LOGIN: "{1234-abcd}",
+    });
+    expect(ctx.hosted).toEqual({
+      headSha: "a".repeat(40),
+      botLogin: "{1234-abcd}",
+      triggerCommentId: null,
+      skipForkStatus: false,
+    });
+  });
+
+  it("lowercases an uppercase BITBUCKET_COMMIT, as Bitbucket reports heads", () => {
+    const ctx = parseBitbucketContext({
+      ...HOSTED_ENV,
+      BITBUCKET_COMMIT: "AB".repeat(20),
+    });
+    expect(ctx.commitSha).toBe("ab".repeat(20));
+    expect(ctx.hosted?.headSha).toBe("ab".repeat(20));
+  });
+
+  it.each([
+    "BITBUCKET_WORKSPACE",
+    "BITBUCKET_REPO_SLUG",
+    "BITBUCKET_PR_ID",
+    "BITBUCKET_COMMIT",
+    "BITBUCKET_RUN_ID",
+    "REVIEW_STATUS_KEY",
+    "REVIEW_STATUS_NAME",
+  ])("requires %s", (name) => {
+    const env: Record<string, string> = { ...HOSTED_ENV };
+    delete env[name];
+    expect(() => parseBitbucketContext(env)).toThrow(name);
+  });
+
+  it.each([
+    ["BITBUCKET_PR_ID", "PR-42"],
+    ["BITBUCKET_COMMIT", "abcdef123456"],
+  ])("refuses a malformed %s", (name, value) => {
+    expect(() =>
+      parseBitbucketContext({ ...HOSTED_ENV, [name]: value }),
+    ).toThrow(BitbucketContextError);
+  });
+
+  it("refuses CI's droid-review status key", () => {
+    expect(() =>
+      parseBitbucketContext({
+        ...HOSTED_ENV,
+        REVIEW_STATUS_KEY: "droid-review",
+      }),
+    ).toThrow("REVIEW_STATUS_KEY must differ");
+  });
+
+  it("gives a CI run CI's status and no hosted settings, whatever the hosted variables say", () => {
+    const { BITBUCKET_HOSTED: _, ...ciEnv } = HOSTED_ENV;
+    const ctx = parseBitbucketContext({
+      ...PIPELINES_PR_ENV,
+      ...ciEnv,
+      DROID_BOT_LOGIN: "1234-abcd",
+      DROID_TRIGGER_COMMENT_ID: "555",
+    });
+    expect(ctx.hosted).toBeNull();
+    expect(ctx.status).toEqual({
+      key: "droid-review",
+      name: "Droid code review",
+    });
+    expect(ctx.inputs.buildStatus).toBe(false);
+  });
+});

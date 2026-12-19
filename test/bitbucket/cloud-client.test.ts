@@ -52,6 +52,7 @@ const CLOUD_PR = {
   source: {
     branch: { name: "feature/c" },
     commit: { hash: "abcdef123456", type: "commit" },
+    repository: { full_name: "fork-ws/my-repo" },
   },
   destination: {
     branch: { name: "main" },
@@ -95,6 +96,7 @@ describe("BitbucketCloudClient", () => {
       headSha: FULL_HEAD,
       baseSha: FULL_BASE,
       webUrl: "https://bitbucket.org/my-ws/my-repo/pull-requests/7",
+      sourceRepoFullName: "fork-ws/my-repo",
     });
   });
 

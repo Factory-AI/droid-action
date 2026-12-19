@@ -7,7 +7,9 @@
  *
  * Env: DROID_SUCCESS ("false" on failure), DROID_ERROR_FILE (read only if
  * it is a regular file, capped and redacted),
- * DROID_PASS1_LOG / DROID_PASS2_LOG, plus the credentials.
+ * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (hosted runs only: a
+ * failure code the caller already knows, used over the one in the pass
+ * logs), plus the credentials.
  */
 
 import { createBitbucketClient } from "../bitbucket/api/client";
@@ -21,7 +23,16 @@ import { postResultsFilePath, readState } from "../bitbucket/state";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
-import { reportBuildStatus, resolvePostTarget } from "./bitbucket-prepare";
+import { parseReviewErrorCode } from "../core/review/render/error-codes";
+import {
+  botAccountId,
+  reportBuildStatus,
+  resolvePostTarget,
+} from "./bitbucket-prepare";
+import {
+  parseBitbucketContext,
+  type ParsedBitbucketContext,
+} from "../bitbucket/context";
 import type { BitbucketClient } from "../bitbucket/types";
 
 /**
@@ -32,11 +43,12 @@ import type { BitbucketClient } from "../bitbucket/types";
  */
 async function ownTrackingCommentId(
   client: BitbucketClient,
+  ctx: ParsedBitbucketContext,
   hintedId: number,
 ): Promise<number | null> {
   const [comments, currentUserId] = await Promise.all([
     client.listComments(),
-    client.getCurrentUserId(),
+    botAccountId(client, ctx),
   ]);
   const hinted = comments.find((c) => c.id === hintedId);
   if (
@@ -98,12 +110,20 @@ export async function run(
     );
   }
 
+  const ctx = parseBitbucketContext();
+  // A hosted run's after can link the session, which before could not.
+  const jobUrl = (ctx.hosted ? ctx.buildUrl : null) ?? state.buildUrl;
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",
     review,
-    pipelineUrl: state.buildUrl,
+    pipelineUrl: jobUrl,
     errorDetails,
-    errorCode: success ? null : telemetry.errorCode,
+    errorCode: success
+      ? null
+      : ((ctx.hosted
+          ? parseReviewErrorCode(process.env.DROID_ERROR_CODE)
+          : undefined) ?? telemetry.errorCode),
+    hosted: ctx.hosted !== null,
     securityReviewRan: state.securityReviewEnabled,
     diffTruncated: state.diffTruncated === true,
     telemetry: {
@@ -115,9 +135,13 @@ export async function run(
     },
   });
 
-  const target = resolvePostTarget(state);
+  const target = resolvePostTarget(state, ctx);
   const client = createBitbucketClient(target, resolveBitbucketAuth(), options);
-  const commentId = await ownTrackingCommentId(client, state.trackingCommentId);
+  const commentId = await ownTrackingCommentId(
+    client,
+    ctx,
+    state.trackingCommentId,
+  );
   if (commentId === null) {
     const created = await client.createComment(body);
     console.log(
@@ -133,11 +157,13 @@ export async function run(
   if (state.buildStatus) {
     await reportBuildStatus(
       client,
+      ctx.status,
       state.headSha,
-      state.buildUrl ?? state.prWebUrl,
+      jobUrl ?? state.prWebUrl,
       success ? "SUCCESSFUL" : "FAILED",
       success ? "Droid review finished" : "Droid review failed",
       state.sourceBranch,
+      ctx.hosted !== null,
     );
   }
 }

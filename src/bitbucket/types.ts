@@ -22,6 +22,11 @@ export type BitbucketPullRequest = {
    */
   baseSha: string | null;
   webUrl: string | null;
+  /**
+   * `workspace/repo` the source branch lives in, when the server says
+   * (Cloud only). It differs from the target repository for a fork.
+   */
+  sourceRepoFullName?: string | null;
 };
 
 export type BitbucketComment = {
@@ -80,6 +85,11 @@ export type BitbucketBuildStatus = {
   description?: string;
   /** Full name of the built ref, e.g. `refs/heads/feature`. Data Center only. */
   ref?: string;
+  /**
+   * The pull request's source branch, which links the status to the pull
+   * request. Cloud only.
+   */
+  refname?: string;
 };
 
 export interface BitbucketClient {

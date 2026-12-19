@@ -17,7 +17,7 @@ What you get, matching the GitLab and GitHub integrations:
 - Draft pull requests are skipped unless `REVIEW_DRAFTS=true`. A skipped draft gets no `droid-review` build status.
 - An optional `droid-review` commit build status for merge enforcement (`BUILD_STATUS=true`).
 
-`@droid` mentions in PR comments are not supported on Bitbucket.
+`@droid` mentions in PR comments are not supported in CI installs on Bitbucket (see [Factory-hosted reviews](#factory-hosted-reviews)).
 
 ## How it runs
 
@@ -169,6 +169,15 @@ Export the context variables from [Pull request context](#pull-request-context) 
 Run the review with `BUILD_STATUS=true` so it posts a build status with the fixed key `droid-review`, then add a **Required builds** merge check (Data Center 7.14+) for that key in repository or project settings. The `Minimum successful builds` merge check also works but counts any build. Enforcement proves the review ran successfully; it does not block on findings.
 
 Set `REVIEW_DRAFTS=true` when you enforce the review. A skipped draft posts no `droid-review` status, so Required builds stays unsatisfied when the draft is marked ready until the build runs again; with `Minimum successful builds`, the skipping build itself would count.
+
+## Factory-hosted reviews
+
+When Factory runs the review for you (Bitbucket Cloud only), no pipeline or CI configuration is needed. Factory's runner calls [`bitbucket/run-review.sh`](../bitbucket/run-review.sh) in three parts (`before`, `validate`, `after`); the script's header lists every variable it reads. Differences from a CI install:
+
+- Review settings Factory's automation sets apply; `.factory/review.yaml` on the target branch (a symlink there is refused) fills in the ones it leaves unset, and built-in defaults the rest. Of the file's settings, a hosted review applies `review_depth`, `review_drafts`, `automatic_review`, `automatic_security_review`, `review_ignore_paths` and `review_severity_threshold`; it accepts the others but does not apply them. `security_severity_threshold` has no effect yet, because the review reports security findings as `[P1] [security]` with no critical, high, medium or low level; `review_severity_threshold` filters them by their P-level.
+- The build status uses its own key, so it never overwrites a CI install's `droid-review` status. If Bitbucket refuses a build status, the run logs a warning and the review still completes.
+- A `@droid review` comment reviews the pull request even when automatic review is off.
+- A run whose pull request has moved on to a newer commit stops without reviewing; the run for the newer commit reviews it.
 
 ## Troubleshooting
 

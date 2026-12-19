@@ -395,14 +395,25 @@ export function friendlyReviewError(
   error: string,
   platform: ReviewErrorPlatform = "github",
   errorCode?: ReviewErrorCode,
+  options: { hostedBitbucket?: boolean } = {},
 ): {
   message: string;
   retry: string;
 } {
-  const resolved = errorCode ?? classifyLegacyReviewErrorCode(error);
+  // A hosted caller sends structured codes, and its error text can carry
+  // repository and branch names that the prose patterns would misread.
+  const resolved =
+    errorCode ??
+    (options.hostedBitbucket
+      ? undefined
+      : classifyLegacyReviewErrorCode(error));
   const unit = platform === "gitlab" ? "MR" : "PR";
-  // Bitbucket and Azure DevOps reviews run only from CI, with no comment trigger.
-  const ciOnly = platform === "bitbucket" || platform === "azure-devops";
+  // Bitbucket and Azure DevOps reviews from CI have no comment trigger. A
+  // Factory-hosted Bitbucket review has one and no pipeline.
+  const ciOnly =
+    (platform === "bitbucket" && !options.hostedBitbucket) ||
+    platform === "azure-devops";
+  const fullRetry = platform === "github" || platform === "gitlab";
   const retry = ciOnly ? "re-run the pipeline" : "comment `@droid review`";
   const retryFirst = ciOnly ? "Re-run the pipeline" : "Comment `@droid review`";
   const unexpected = {
@@ -458,9 +469,9 @@ export function friendlyReviewError(
       return {
         message: `The review summary is larger than ${PLATFORM_NAMES[platform]} allows in one comment.`,
         // The failed head can already count as reviewed, so a plain retry may be skipped.
-        retry: ciOnly
-          ? `${retryFirst} to retry.`
-          : "Comment `@droid review --full` to retry.",
+        retry: fullRetry
+          ? "Comment `@droid review --full` to retry."
+          : `${retryFirst} to retry.`,
       };
     case "diff_unavailable":
       return {

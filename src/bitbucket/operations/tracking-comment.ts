@@ -29,7 +29,11 @@ export const TRUNCATED_DIFF_NOTICE =
   "Note: Bitbucket truncated this pull request's diff, so the review covered only part of the changes.";
 
 export function buildTrackingCommentBody(
-  options: ReviewTrackingFields & { diffTruncated?: boolean },
+  options: ReviewTrackingFields & {
+    diffTruncated?: boolean;
+    /** A Factory-hosted run, retried by a comment rather than a pipeline. */
+    hosted?: boolean;
+  },
 ): string {
   const lines: string[] = [BITBUCKET_TRACKING_MARKER, ""];
   lines.push(STATE_HEADER[options.state]);
@@ -91,6 +95,7 @@ export function buildTrackingCommentBody(
       options.errorDetails ?? "",
       "bitbucket",
       options.errorCode ?? undefined,
+      { hostedBitbucket: options.hosted === true },
     );
     lines.push("");
     lines.push(`${friendly.message} ${friendly.retry}`);

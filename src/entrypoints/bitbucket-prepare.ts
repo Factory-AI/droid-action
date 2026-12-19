@@ -17,9 +17,20 @@ import { spawnSync } from "child_process";
 import * as fs from "fs/promises";
 import * as path from "path";
 import {
+  BitbucketContextError,
   parseBitbucketContext,
+  type BuildStatusIdentity,
   type ParsedBitbucketContext,
 } from "../bitbucket/context";
+import { BitbucketCloudClient } from "../bitbucket/api/cloud";
+import { loadBitbucketReviewConfig } from "../bitbucket/operations/review-config";
+import {
+  automaticReviewSkipReason,
+  ReviewConfigError,
+  reviewConfigEnvironment,
+  shouldIgnoreReviewPath,
+  type ReviewUxConfig,
+} from "../core/review/config";
 import {
   bitbucketGitAuthEnv,
   isUnexpandedReference,
@@ -48,9 +59,8 @@ import {
   type BitbucketReviewPromptContext,
 } from "../bitbucket/prompts";
 import {
-  BUILD_STATUS_KEY,
-  BUILD_STATUS_NAME,
   candidatesFilePath,
+  isBitbucketHosted,
   promptFilePath,
   promptsDir,
   resolvedEnvShimPath,
@@ -62,6 +72,7 @@ import type {
   BitbucketBuildStatus,
   BitbucketClient,
   BitbucketComment,
+  BitbucketDiff,
   BitbucketPullRequest,
 } from "../bitbucket/types";
 import { resolveReviewConfig } from "../utils/review-depth";
@@ -149,10 +160,10 @@ async function deleteStaleTrackingComments(
   }
 }
 
-export function resolvePostTarget(state: {
-  target: BitbucketTarget | null;
-}): BitbucketTarget {
-  const ctx = parseBitbucketContext();
+export function resolvePostTarget(
+  state: { target: BitbucketTarget | null },
+  ctx: ParsedBitbucketContext,
+): BitbucketTarget {
   if (ctx.prId === null) {
     throw new Error(
       "The CI environment names no pull request; refusing to post.",
@@ -181,14 +192,27 @@ export function resolveHeadSha(
   return prHead;
 }
 
-/** Posts the `droid-review` build status; never fails the step. */
+/**
+ * The identity these credentials post as. A Cloud access token cannot ask
+ * the server, so a hosted run takes it from DROID_BOT_LOGIN when set.
+ */
+export async function botAccountId(
+  client: BitbucketClient,
+  ctx: ParsedBitbucketContext,
+): Promise<string | null> {
+  return ctx.hosted?.botLogin ?? (await client.getCurrentUserId());
+}
+
+/** Posts the run's build status. Never fails the step; a refused status is only logged. */
 export async function reportBuildStatus(
   client: BitbucketClient,
+  identity: BuildStatusIdentity,
   sha: string | null,
   url: string | null,
   state: BitbucketBuildStatus["state"],
   description: string,
   sourceBranch: string | null,
+  hosted: boolean,
 ): Promise<void> {
   if (!sha || !url) {
     console.warn(
@@ -205,16 +229,17 @@ export async function reportBuildStatus(
   }
   try {
     await client.setBuildStatus(sha, {
-      key: BUILD_STATUS_KEY,
+      key: identity.key,
       state,
-      name: BUILD_STATUS_NAME,
+      name: identity.name,
       url,
       description,
       ...(sourceBranch ? { ref: `refs/heads/${sourceBranch}` } : {}),
+      ...(hosted && sourceBranch ? { refname: sourceBranch } : {}),
     });
   } catch (error) {
     console.warn(
-      `Could not post the ${BUILD_STATUS_KEY} build status: ${error instanceof Error ? error.message : String(error)}`,
+      `Could not post the ${identity.key} build status: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -249,7 +274,9 @@ function defaultDowngrade(model: string | undefined): string | undefined {
     const result = spawnSync("droid", ["exec", "--model", m, "--list-tools"], {
       encoding: "utf8",
       timeout: 60_000,
-      env: withoutBitbucketCredentials(process.env),
+      env: withoutBitbucketCredentials(process.env, {
+        dropGitConfig: isBitbucketHosted(),
+      }),
     });
     return `${result.stdout ?? ""}${result.stderr ?? ""}`;
   });
@@ -259,6 +286,9 @@ export async function run(
   deps: PrepareDeps = {},
 ): Promise<BitbucketPrepareState> {
   const ctx = parseBitbucketContext();
+  const hosted = ctx.hosted;
+  // A `@droid review` comment asks for this review; it is never automatic.
+  const manual = hosted !== null && hosted.triggerCommentId !== null;
 
   const base: BitbucketPrepareState = {
     shouldRunReview: false,
@@ -295,7 +325,8 @@ export async function run(
       "Not a pull request build; skipping Droid review.",
     );
   }
-  if (!ctx.inputs.automaticReview) {
+  // A hosted run decides once its settings are validated, below.
+  if (!hosted && !ctx.inputs.automaticReview) {
     return skip(
       "automatic-review-disabled",
       "AUTOMATIC_REVIEW is disabled; skipping Droid review.",
@@ -317,16 +348,55 @@ export async function run(
   base.baseSha = pr.baseSha;
   base.sourceBranch = pr.sourceBranch;
   base.targetBranch = pr.targetBranch;
+  const fork =
+    !!pr.sourceRepoFullName &&
+    pr.sourceRepoFullName.toLowerCase() !== ctx.repoFullName.toLowerCase();
 
+  let reviewDepth = ctx.inputs.reviewDepth;
+  let hostedConfig: ReviewUxConfig | null = null;
+  let draftSkip: string | null =
+    pr.draft && !ctx.inputs.reviewDrafts ? "draft" : null;
+  if (hosted) {
+    // Cloud abbreviates the head it reports; a newer run reviews a new head.
+    if (pr.headSha && !hosted.headSha.startsWith(pr.headSha)) {
+      return skip(
+        "head-moved",
+        `Pull request #${pr.id} moved on from ${hosted.headSha} to ${pr.headSha}; a newer run reviews it.`,
+      );
+    }
+    if (!(client instanceof BitbucketCloudClient)) {
+      throw new BitbucketContextError(
+        "Hosted Bitbucket runs support Bitbucket Cloud only.",
+      );
+    }
+    const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
+    hostedConfig = config;
+    if (!config.automatic_review && !manual) {
+      return skip(
+        "automatic-review-disabled",
+        "Automatic review is off for this repository; skipping Droid review.",
+      );
+    }
+    reviewDepth = config.review_depth;
+    base.securityReviewEnabled = config.automatic_security_review;
+    draftSkip = automaticReviewSkipReason({
+      config,
+      draft: pr.draft,
+      manual,
+    });
+  }
   // No build status for a skipped draft: marking it ready pushes no commit,
   // so a SUCCESSFUL status here would satisfy a required-builds check for a
   // pull request that was never reviewed.
-  if (pr.draft && !ctx.inputs.reviewDrafts) {
+  if (draftSkip) {
     return skip(
       "draft",
       `Pull request #${pr.id} is a draft; skipping Droid review.`,
     );
   }
+  // A fork's commit status may not reach the pull request (hosted only).
+  base.buildStatus =
+    ctx.inputs.buildStatus && !(hosted?.skipForkStatus && fork);
 
   const factoryApiKey = process.env.FACTORY_API_KEY?.trim();
   if (!factoryApiKey || isUnexpandedReference(factoryApiKey)) {
@@ -344,7 +414,22 @@ export async function run(
     );
   }
 
-  const securityReviewEnabled = ctx.inputs.automaticSecurityReview;
+  // The diff endpoint serves the pull request's head at the time of the
+  // request, which the checkout of the event's head must match. Checked
+  // before the tracking comment and status, so a moved head is skipped.
+  let hostedDiff: BitbucketDiff | undefined;
+  if (hosted) {
+    hostedDiff = await client.getDiff();
+    const now = (await client.getPullRequest()).headSha;
+    if (now && !hosted.headSha.startsWith(now)) {
+      return skip(
+        "head-moved",
+        `Pull request #${pr.id} moved on from ${hosted.headSha} to ${now} while its diff was fetched; a newer run reviews it.`,
+      );
+    }
+  }
+
+  const securityReviewEnabled = base.securityReviewEnabled;
   const runningBody = buildTrackingCommentBody({
     state: "running",
     pipelineUrl: ctx.buildUrl,
@@ -352,36 +437,45 @@ export async function run(
   });
 
   const comments = await client.listComments();
-  const currentUserId = await client.getCurrentUserId();
+  const currentUserId = await botAccountId(client, ctx);
   const existing = findOwnTrackingComment(comments, currentUserId);
   let trackingCommentId: number;
   let postingAccountId = currentUserId;
+  let created: BitbucketComment | null = null;
   if (existing) {
     await client.updateComment(existing.id, runningBody);
     trackingCommentId = existing.id;
     console.log(`Reused tracking comment ${trackingCommentId}`);
   } else {
-    const created = await client.createComment(runningBody);
+    created = await client.createComment(runningBody);
     trackingCommentId = created.id;
     postingAccountId = created.authorId ?? currentUserId;
     console.log(`Created tracking comment ${trackingCommentId}`);
-    if (!currentUserId) {
-      await deleteStaleTrackingComments(client, comments, created);
-    }
+  }
+  // A hosted run saves the new comment before the cleanup, so a run stopped
+  // during it can still close the comment; a CI run keeps its old order.
+  const cleanUp = created && !currentUserId ? created : null;
+  if (cleanUp && !hosted) {
+    await deleteStaleTrackingComments(client, comments, cleanUp);
   }
   // Recorded right away so the final step can report a failure that
   // happens anywhere after this point.
   base.trackingCommentId = trackingCommentId;
   await writeState({ ...base, reason: "prepare-incomplete" });
+  if (cleanUp && hosted) {
+    await deleteStaleTrackingComments(client, comments, cleanUp);
+  }
 
-  if (ctx.inputs.buildStatus) {
+  if (base.buildStatus) {
     await reportBuildStatus(
       client,
+      ctx.status,
       headSha,
       statusUrl,
       "INPROGRESS",
       "Droid is reviewing",
       pr.sourceBranch || null,
+      hosted !== null,
     );
   }
 
@@ -392,6 +486,10 @@ export async function run(
     comments,
     postingAccountId,
     outDir: promptsDir(),
+    ignorePath: hostedConfig
+      ? (filePath) => shouldIgnoreReviewPath(filePath, hostedConfig)
+      : undefined,
+    diff: hostedDiff,
   });
   if (artifacts.diffTruncated) {
     console.warn(
@@ -404,7 +502,7 @@ export async function run(
   const reviewConfig = resolveReviewConfig({
     reviewModel: ctx.inputs.reviewModel,
     reasoningEffort: ctx.inputs.reasoningEffort,
-    reviewDepth: ctx.inputs.reviewDepth,
+    reviewDepth,
   });
   const resolved = await applyModelPolicyFallback(
     {
@@ -414,7 +512,7 @@ export async function run(
     { flowLabel: "code review", modelInputName: "REVIEW_MODEL" },
   );
   console.log(
-    `Resolved review config: depth=${ctx.inputs.reviewDepth} => model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
+    `Resolved review config: depth=${reviewDepth} => model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
   );
   if (resolved.fallbackNote) console.warn(resolved.fallbackNote);
 
@@ -436,6 +534,15 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
+    // What run-review.sh fetches and the settings the post step applies.
+    ...(hostedConfig
+      ? {
+          DROID_PR_SOURCE_BRANCH: pr.sourceBranch,
+          DROID_PR_SOURCE_REPO: pr.sourceRepoFullName ?? ctx.repoFullName,
+          REVIEW_CONFIG_JSON:
+            reviewConfigEnvironment(hostedConfig).REVIEW_CONFIG_JSON,
+        }
+      : {}),
     // Jenkins and Bamboo clones keep no credentials, so the fetch of a base
     // commit that is not local needs the API credential.
     [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
@@ -498,12 +605,31 @@ export async function run(
   return state;
 }
 
+/**
+ * Why prepare failed, for the hosted caller to report. Only errors whose
+ * message is written for users: others can quote API responses.
+ */
+export async function writePrepareError(error: unknown): Promise<void> {
+  const file = isBitbucketHosted()
+    ? process.env.DROID_PREPARE_ERROR_FILE
+    : undefined;
+  if (!file) return;
+  const message =
+    error instanceof ReviewConfigError ||
+    error instanceof BitbucketContextError ||
+    error instanceof MissingFactoryApiKeyError
+      ? error.message
+      : "Preparing the review failed; see the run's log.";
+  await fs.writeFile(file, message + "\n").catch(() => {});
+}
+
 if (import.meta.main) {
-  run().catch((error) => {
+  run().catch(async (error) => {
     console.error(
       "bitbucket-prepare failed:",
       error instanceof Error ? error.message : error,
     );
+    await writePrepareError(error);
     process.exit(1);
   });
 }
