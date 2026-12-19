@@ -1876,6 +1876,7 @@ runs:
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
           AUTOAPPROVE_PR_NUMBER="${AUTOAPPROVE_PR_NUMBER:-}" AUTOAPPROVE_REVIEW_OUTCOME="${AUTOAPPROVE_REVIEW_OUTCOME:-}" \
+          AUTOAPPROVE_PREPARE_FAILED="${AUTOAPPROVE_PREPARE_FAILED:-}" \
           AUTOAPPROVE_DRY_RUN="${AUTOAPPROVE_DRY_RUN:-}" \
           AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}" \
           AUTOAPPROVE_REVIEW_BASE_SHA="${AUTOAPPROVE_REVIEW_BASE_SHA:-}" AUTOAPPROVE_REVIEW_HAS_RULES="${AUTOAPPROVE_REVIEW_HAS_RULES:-}" \
@@ -1905,6 +1906,7 @@ runs:
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
+        AUTOAPPROVE_PREPARE_FAILED: ${{ steps.prepare.outputs.prepare_failed == 'true' || steps.prepare.outcome == 'failure' }}
         # How the steps above ended. `skipped` when they reviewed nothing:
         # the plan turned the review off, nothing triggered it, or review
         # preparation skipped it (a draft, or an event not in
@@ -2113,10 +2115,13 @@ runs:
         elif [ -d /usr/local/bin ]; then
           trusted_path="$trusted_path:/usr/local/bin"
         fi
-        exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
-          -u TRUSTED_TAIL_PATH -u TRUSTED_TAIL_SHA256 -u TRUSTED_RUNTIME_PATH -u TRUSTED_RUNTIME_SHA256 \
-          -u DROID_BIN_SHA256 \
+        exec /usr/bin/env -i \
           PATH="$trusted_path" \
+          GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-}" \
+          FACTORY_API_KEY="${FACTORY_API_KEY:-}" GH_TOKEN="${GH_TOKEN:-}" \
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME="${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" DROID_BIN="${DROID_BIN:-}" \
+          AUTOAPPROVE_JUDGE_API_BASE_URL="${AUTOAPPROVE_JUDGE_API_BASE_URL:-}" \
+          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_path }}
@@ -2132,6 +2137,8 @@ runs:
         ENV: ""
         BASH_ENV: ""
         RUNNER_OS: ${{ runner.os }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        GITHUB_SERVER_URL: ${{ github.server_url }}
         FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.autoapprove_token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.autoapprove_droid.outcome }}

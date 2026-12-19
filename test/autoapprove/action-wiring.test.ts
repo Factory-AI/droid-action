@@ -114,12 +114,19 @@ describe.each(variants)(
         ?.split("\n")
         .filter((line) => /^\s*exec\s/.test(line));
       expect(launches).toHaveLength(1);
-      expect(launches?.[0]?.trimStart().startsWith("exec /usr/bin/env ")).toBe(
-        true,
-      );
-      for (const name of OIDC_AND_RUNTIME_CREDENTIALS) {
-        expect(assess.run).toContain(`-u ${name} `);
+      expect(launches?.[0]?.trimStart()).toBe("exec /usr/bin/env -i \\");
+      expect(assess.run).not.toContain("env -u");
+      for (const name of [
+        ...OIDC_AND_RUNTIME_CREDENTIALS,
+        "GITHUB_TOKEN",
+        "GITHUB_ENV",
+        "GITHUB_PATH",
+        "HOME",
+      ]) {
+        expect(assess.run).not.toContain(name);
       }
+      expect(assess.run).toContain('GH_TOKEN="${GH_TOKEN:-}"');
+      expect(assess.run).toContain('FACTORY_API_KEY="${FACTORY_API_KEY:-}"');
     });
 
     it("gives the judge step the minted read token and never a token of the caller's", () => {
@@ -261,7 +268,7 @@ describe.each(variants)(
         `\${{ steps.${p}droid.outputs.droid_sha256 }}`,
       );
       expect(assess.run).toContain('"$DROID_BIN_SHA256"');
-      expect(assess.run).toContain("-u DROID_BIN_SHA256");
+      expect(assess.run).not.toContain('DROID_BIN_SHA256="');
       expect(assess.run).toContain('PATH="$trusted_path"');
       expect(assess.run).toContain("droid_unavailable");
       expect(assess.env?.RUNNER_OS).toBe("${{ runner.os }}");
@@ -347,6 +354,15 @@ describe("autoapprove inside the full action", () => {
     );
     expect(JSON.stringify(autoapprove)).not.toContain(
       "inputs.automatic_approve",
+    );
+  });
+
+  it("tells the frozen begin step when prepare failed", () => {
+    expect(begin.env?.AUTOAPPROVE_PREPARE_FAILED).toBe(
+      "${{ steps.prepare.outputs.prepare_failed == 'true' || steps.prepare.outcome == 'failure' }}",
+    );
+    expect(begin.run).toContain(
+      'AUTOAPPROVE_PREPARE_FAILED="${AUTOAPPROVE_PREPARE_FAILED:-}"',
     );
   });
 

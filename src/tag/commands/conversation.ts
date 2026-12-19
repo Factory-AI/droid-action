@@ -7,6 +7,7 @@ import { isPullRequestReviewCommentEvent } from "../../github/context";
 import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
 import type { ParsedCommand } from "../../github/utils/command-parser";
+import { AUTOAPPROVE_UNAVAILABLE_REPLY } from "../../core/review/triggers/parse-command";
 import { reviewConfigFromEnvironment } from "../../core/review/config";
 import { decodeFindingMarker } from "../../core/review/markers";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../../core/review/fix";
@@ -38,9 +39,6 @@ import {
   trustedComments,
 } from "../../github/data/comment-trust";
 import { fetchAndStoreFillComments } from "../../github/data/review-artifacts";
-
-export const AUTOAPPROVE_UNAVAILABLE_REPLY =
-  "Autoapprove isn't available in this workflow.";
 
 export function renderCommandHelp(context: ParsedGitHubContext): string {
   const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();

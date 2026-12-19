@@ -267,9 +267,13 @@ runs:
         elif [ -d /usr/local/bin ]; then
           trusted_path="$trusted_path:/usr/local/bin"
         fi
-        exec /usr/bin/env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_RUNTIME_TOKEN \
-          -u DROID_BIN_SHA256 \
+        exec /usr/bin/env -i \
           PATH="$trusted_path" \
+          GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-}" \
+          FACTORY_API_KEY="${FACTORY_API_KEY:-}" GH_TOKEN="${GH_TOKEN:-}" \
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME="${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" DROID_BIN="${DROID_BIN:-}" \
+          AUTOAPPROVE_JUDGE_API_BASE_URL="${AUTOAPPROVE_JUDGE_API_BASE_URL:-}" \
+          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           "$bun_bin" --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-assess.ts
       env:
         LD_AUDIT: ""
@@ -281,6 +285,8 @@ runs:
         ENV: ""
         BASH_ENV: ""
         RUNNER_OS: ${{ runner.os }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        GITHUB_SERVER_URL: ${{ github.server_url }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         GH_TOKEN: ${{ steps.token.outputs.github_token }}
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: ${{ steps.droid.outcome }}

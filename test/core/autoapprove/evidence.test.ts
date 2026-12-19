@@ -933,7 +933,41 @@ describe("gitEnvironment", () => {
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_ATTR_NOSYSTEM: "1",
+      GIT_NO_REPLACE_OBJECTS: "1",
     });
+  });
+
+  it("does not run checkout filters, hooks or filesystem monitors from local config", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "autoapprove-git-config-"));
+    try {
+      const cwd = await createOriginAndCheckout(dir);
+      await writeFile(join(cwd, ".gitattributes"), "app.ts filter=custom\n");
+      await writeFile(join(cwd, "app.ts"), "original\n");
+      const head = await commit(cwd, "head");
+      const sentinel = join(dir, "called");
+      const hook = join(dir, "post-checkout");
+      await writeFile(hook, `#!/bin/sh\ntouch '${sentinel}'\n`, {
+        mode: 0o700,
+      });
+      await git(cwd, "config", "core.hooksPath", dir);
+      await git(cwd, "config", "core.fsmonitor", hook);
+      await git(
+        cwd,
+        "config",
+        "filter.custom.smudge",
+        "sed s/original/filtered/",
+      );
+      await git(cwd, "config", "filter.custom.required", "true");
+      const tree = join(dir, "head");
+      await evidenceGit(["worktree", "add", "--detach", tree, head], { cwd });
+      expect(await readFile(join(tree, "app.ts"), "utf8")).toBe("original\n");
+      await writeFile(join(tree, "app.ts"), "dirty\n");
+      await evidenceGit(["reset", "--hard", head], { cwd: tree });
+      expect(await readFile(join(tree, "app.ts"), "utf8")).toBe("original\n");
+      await expect(access(sentinel)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("ignores a fake git prepended to PATH even when carrying a GitHub token", async () => {

@@ -167,6 +167,29 @@ describe("rerunCitedChecks", () => {
     expect(runs.map((entry) => entry.exitCode)).toEqual([1, 1, 0]);
   });
 
+  it("ignores replacement refs during checkout, reset and Git reads by cited checks", async () => {
+    const work = await mkdtemp(join(repoDir, "replace-"));
+    const cwd = await createOriginAndCheckout(work);
+    await writeFile(join(cwd, "app.ts"), "original\n");
+    const head = await commit(cwd, "head");
+    await writeFile(join(cwd, "app.ts"), "replacement\n");
+    const replacement = await commit(cwd, "replacement");
+    await git(cwd, "replace", head, replacement);
+    expect(await git(cwd, "show", `${head}:app.ts`)).toBe("replacement");
+
+    const runs = await rerunCitedChecks({
+      repoDir: cwd,
+      headSha: head,
+      evidence: incrementalEvidence(["app.ts"]),
+      checks: [
+        "grep -qx original evidence/head/app.ts && echo dirty > evidence/head/app.ts",
+        "grep -qx original evidence/head/app.ts",
+        "git -C evidence/head show HEAD:app.ts | grep -qx original",
+      ].map((command) => ({ command, exitCode: 1, covers: [] })),
+    });
+    expect(runs.map((entry) => entry.exitCode)).toEqual([0, 0, 0]);
+  });
+
   it("starts each check from the clean workspace, whatever a failed one changed", async () => {
     const runs = await run([
       {

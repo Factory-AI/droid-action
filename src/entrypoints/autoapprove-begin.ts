@@ -36,6 +36,7 @@ import {
   readEvent,
   resolveTarget,
 } from "../github/autoapprove/event";
+import { isForkEvent } from "../github/autoapprove/pull-request";
 import { freezeReviewRuntime } from "../prepare/review-runtime";
 
 export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
@@ -48,6 +49,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
   const apiKey = requiredEnv("FACTORY_API_KEY", env);
   const dryRun = parseFlag(env.AUTOAPPROVE_DRY_RUN);
+  const prepareFailed = parseFlag(env.AUTOAPPROVE_PREPARE_FAILED);
   const manualRaw = env.AUTOAPPROVE_MANUAL?.trim();
   const manual = manualRaw
     ? parseFlag(manualRaw)
@@ -70,14 +72,22 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     env.AUTOAPPROVE_REVIEW_BASE_SHA,
     env.AUTOAPPROVE_REVIEW_HAS_RULES,
   );
-  const target = resolveTarget(
-    env.AUTOAPPROVE_PR_NUMBER,
-    await readEvent(env.GITHUB_EVENT_PATH),
-    { reviewOutcome, reviewConfig },
-  );
+  const event = await readEvent(env.GITHUB_EVENT_PATH);
+  const target = resolveTarget(env.AUTOAPPROVE_PR_NUMBER, event, {
+    reviewOutcome,
+    reviewConfig,
+  });
   if (!target) {
     core.notice(
       "No pull request is associated with this event; nothing to assess.",
+    );
+    core.setOutput("action", "skip");
+    return;
+  }
+
+  if (isForkEvent(event, target.pr, repo)) {
+    core.warning(
+      `Autoapprove skipped for #${target.pr}: refusing to judge a fork or deleted head.`,
     );
     core.setOutput("action", "skip");
     return;
@@ -88,7 +98,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     {
       repo,
       ...target,
-      manual,
+      manual: !prepareFailed && manual,
       capabilities: AUTOAPPROVE_CAPABILITIES,
       run: autoapproveRun,
     },
@@ -101,6 +111,13 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     },
   );
 
+  if (prepareFailed && response.action === "judge") {
+    core.warning(
+      `Autoapprove skipped for #${target.pr}: prepare failed, so the judge cannot run.`,
+    );
+    core.setOutput("action", "skip");
+    return;
+  }
   core.setOutput("action", response.action);
   if (response.action === "skip") {
     if (response.reason === AUTOAPPROVE_UNKNOWN_ACTION) {

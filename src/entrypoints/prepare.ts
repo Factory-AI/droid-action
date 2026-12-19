@@ -7,6 +7,7 @@
 
 import * as core from "@actions/core";
 import { setupGitHubToken } from "../github/token";
+import { isPullRequestEventName } from "../github/autoapprove/run-plan";
 import { appTokenPermissionsFor } from "../github/token-permissions";
 import { checkWritePermissions } from "../github/validation/permissions";
 import { checkHumanActor } from "../github/validation/actor";
@@ -142,17 +143,13 @@ export async function run() {
     }
     if (plan.review === "manual") {
       context.inputs.manualReview = true;
-      // run: all / review,autoapprove reviews a pull request event whatever
-      // automatic_review says. Running it as the automatic review gives it
-      // that review's trigger, run type and handling of a description's old
-      // commands.
-      if (
-        context.eventName === "pull_request" &&
-        !context.inputs.automaticReview &&
-        !context.inputs.automaticSecurityReview
-      ) {
-        context.inputs.automaticReview = true;
-      }
+    } else if (
+      autoapproveInputs.run.kind === "explicit" &&
+      autoapproveInputs.run.capabilities.includes("review") &&
+      isPullRequestEventName(context.eventName)
+    ) {
+      // Selecting review enables it, but does not override the PR's automatic gates.
+      context.inputs.automaticReview = true;
     }
 
     // Check trigger conditions
@@ -182,6 +179,7 @@ export async function run() {
       core.setOutput("mcp_tools", result.mcpTools);
     }
   } catch (error) {
+    core.setOutput("prepare_failed", "true");
     if (context && autoapproveInputs && !runPlanPublished) {
       // The autoapprove steps still run after a failed prepare, so Factory is
       // told the run failed and holds the assessment instead of leaving an
