@@ -1,3 +1,6 @@
+export const AUTOAPPROVE_UNAVAILABLE_REPLY =
+  "Autoapprove isn't available in this workflow.";
+
 /** Shared parser. Platform adapters decide whether free text is a thread question. */
 export type DroidCommand =
   | "fill"

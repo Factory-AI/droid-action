@@ -38,8 +38,8 @@ const PULL_REQUEST = {
   additions: 430,
   deletions: 90,
   changed_files: 7,
-  head: { sha: HEAD },
-  base: { sha: BASE },
+  head: { sha: HEAD, repo: { id: 1, full_name: "ACME/app" } },
+  base: { sha: BASE, repo: { id: 1, full_name: "acme/app" } },
 };
 const TARGET = { repository: { owner: "acme", repo: "app" }, prNumber: 12 };
 
@@ -91,6 +91,29 @@ describe("fetchPullRequestAutoapproveSummary", () => {
     ).toMatchObject({ headSha: HEAD });
     expect(requests).toHaveLength(2);
   }, 15000);
+
+  it.each([
+    { id: 2, full_name: "acme/app" },
+    { id: 1, full_name: "fork/app" },
+    { full_name: "fork/app" },
+    null,
+  ])("refuses a fork or deleted head: %j", async (repo) => {
+    const { octokits } = createStubOctokits([
+      { body: { ...PULL_REQUEST, head: { sha: HEAD, repo } } },
+    ]);
+    await expect(
+      fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
+    ).rejects.toMatchObject({ reason: "cross_repository_head" });
+  });
+
+  it("fails closed if GitHub cannot establish the head repository", async () => {
+    const { octokits } = createStubOctokits([
+      { body: { ...PULL_REQUEST, head: { sha: HEAD } } },
+    ]);
+    await expect(
+      fetchPullRequestAutoapproveSummary({ octokits, ...TARGET }),
+    ).rejects.toMatchObject({ reason: "pr_metadata_unavailable" });
+  });
 
   it("does not ask again for an answer that will not change, and labels the failure", async () => {
     const { octokits, requests } = createStubOctokits([

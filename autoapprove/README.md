@@ -11,6 +11,30 @@ and publishes it on the pull request. The action itself holds no judging rules:
 the judge's instructions, tools and settings arrive from Factory at run time
 and are never printed to the job log.
 
+## Security
+
+**Never use autoapprove with `pull_request_target`.** The judge can install
+dependencies, build and run tests with the Factory API key and a read-only
+GitHub token. Only enable it for authors you trust with those credentials.
+
+- The action refuses to judge cross-repository (fork) or deleted heads.
+  A maintainer's `@droid autoapprove` or `@droid review` comment runs in
+  the base repository's context, not the fork's. Running fork code there
+  would expose the base repository's credentials. Known forks are skipped
+  before begin. Before fetching code, the action verifies the assigned head
+  and repository with GitHub, including for comments and dispatches. If it
+  cannot verify them, it reports a failed assessment without running the judge.
+- Use a dedicated job on an ephemeral runner, preferably without passwordless
+  `sudo`. Do not run credentialed steps after this action in the same job.
+  Even without `GITHUB_ENV` or `GITHUB_PATH` in its environment, PR code can
+  modify files under `_runner_file_commands` that affect later steps, including
+  post-job hooks.
+- **The judge and checks are not sandboxed.** They run as the job's OS user.
+  A process that outlives them could read other processes' credentials or
+  change the plan or result before settlement. A fresh home and restricted
+  environment do not prevent this. Separate-user or sandbox isolation is a
+  follow-up, not a guarantee of this version.
+
 ## How a run goes
 
 1. **Begin.** The action installs the Droid CLI and, through
@@ -68,8 +92,8 @@ concern is resolved.
   where each mention of the judge's workspace names the clean one. Each
   check after the first starts from that layout again: the head tree is reset
   and cleaned (ignored files, such as installed dependencies, are kept) and
-  the saved files are copied afresh. A check gets only `PATH`, `HOME`, `LANG`, its own `TMPDIR` and
-  `CI=true`, none of the job's credentials, and at most 5 minutes (10 for all
+  the saved files are copied afresh. A check gets `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
+  `GIT_NO_REPLACE_OBJECTS=1` and `CI=true`, none of the job's credentials, and at most 5 minutes (10 for all
   of them). Its output is discarded. A command that names a file in the temp
   or home directory (a script the judge did not save), or a path built from
   a variable such as `$HOME/x`, is not run (`rejected`). The run stops at the first check that passes and covers a
@@ -161,8 +185,9 @@ token is revoked. The review's model session has run with the pull request
 checked out by then, so every autoapprove script runs from a copy bundled before
 the review started, with the Bun that bundled it, after checking that
 neither changed; nothing is run from the action's checkout or found on
-`PATH`. It still runs when the review failed, and Factory is told
-how the review ended: `success`, `failure`, or `skipped` when the step
+`PATH`. If prepare fails, the action can still ask Factory to withdraw an
+older approval, but accepts only `hold` or `skip`, never `judge`.
+Factory is told how the review ended: `success`, `failure`, or `skipped` when the step
 reviewed nothing, as on a `workflow_dispatch` that only asks for an
 assessment, a run with the review turned off, or a draft. A cancelled run assesses nothing and is reported to Factory as
 cancelled. On a comment left on a pull
@@ -234,8 +259,10 @@ that this version does not know is likewise a `skip` with a warning.
 The judge session runs commands from the pull request (installs, builds,
 tests), so the action limits what it is given:
 
-- Its environment is an allow-list: `PATH`, `HOME`, `TMPDIR`,
-  `XDG_CONFIG_HOME`, the Factory API key, and a GitHub token for `gh`.
+- Assess starts with an explicit environment rather than inheriting job secrets.
+  Every judge attempt gets a new `HOME` and `XDG_CONFIG_HOME` under the evidence
+  workspace, not the job user's Droid hooks, MCP settings or instructions.
+  The session receives the Factory API key and a GitHub token for `gh`.
 - That GitHub token is minted for this run with read access to contents,
   pull requests, issues, checks and statuses, and is revoked when the run
   ends. Neither the workflow token nor any token input reaches the session,
@@ -246,20 +273,14 @@ tests), so the action limits what it is given:
 - A token the checkout left in the repository's git configuration, as
   `actions/checkout` does unless it is given `persist-credentials: false`, is
   removed before the session starts: from the checkout, from any file its
-  configuration includes, and from its submodules. It is not put back, so a
-  later step in the same job that relies on it has to bring its own
-  credential. A checkout that keeps an SSH key is not judged, because the key
+  configuration includes, and from its submodules. It is not put back.
+  A checkout that keeps an SSH key is not judged, because the key
   file would stay readable; the run fails with
   `checkout_credentials_persisted`.
 - The two steps that run after the judge (revoking the token and reporting
   to Factory) do not run from the action's checkout or look anything up on
   `PATH`. Each runs a copy of its script bundled before the judge started,
   after checking that neither the copy nor the Bun binary changed.
-
-The session still runs as the job's user on the job's machine. Run this
-action only for pull requests whose authors you would let run code in that
-job, the same as for any workflow that builds a pull request with secrets
-present.
 
 ## Dry runs
 

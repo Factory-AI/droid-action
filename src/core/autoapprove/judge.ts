@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { pickEnv } from "../../utils/env";
@@ -83,13 +85,8 @@ export function buildJudgeEnvironment(
   source: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return {
-    ...pickEnv(source, [
-      "PATH",
-      "HOME",
-      "TMPDIR",
-      "XDG_CONFIG_HOME",
-      "FACTORY_API_KEY",
-    ]),
+    ...pickEnv(source, ["PATH", "TMPDIR", "FACTORY_API_KEY"]),
+    GIT_NO_REPLACE_OBJECTS: "1",
     ...(input.githubToken ? { GH_TOKEN: input.githubToken } : {}),
     GH_REPO: input.repo,
     ...(input.apiBaseUrl ? { FACTORY_API_BASE_URL: input.apiBaseUrl } : {}),
@@ -175,13 +172,17 @@ async function executeAutoapproveDroid(
       timeoutMs,
     });
   }
+  // A prior review or judge attempt may have left user-level hooks or MCP config.
+  const home = await mkdtemp(join(options.evidence.rootDir, "judge-home-"));
+  const config = join(home, ".config");
+  await mkdir(config, { mode: 0o700 });
   try {
     return (
       await execFileAsync(options.droidBinary ?? "droid", args, {
         cwd: options.evidence.rootDir,
         timeout: timeoutMs,
         maxBuffer: MAX_DROID_OUTPUT_BYTES,
-        env: options.env,
+        env: { ...options.env, HOME: home, XDG_CONFIG_HOME: config },
       })
     ).stdout;
   } catch (error) {

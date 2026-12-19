@@ -78,16 +78,36 @@ export function gitEnvironment(
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_ATTR_NOSYSTEM: "1",
+    GIT_NO_REPLACE_OBJECTS: "1",
   };
+}
+
+// Git has no wildcard switch for filter drivers. Discover their names (not
+// values) again before each checkout: a previous check can change the config.
+async function disableFilters(cwd: string): Promise<string[]> {
+  const keys = await git(
+    ["config", "--null", "--name-only", "--list"],
+    { cwd },
+    { raw: true },
+  );
+  const overrides = new Set<string>();
+  for (const key of keys.split("\0")) {
+    if (!/^filter\..+\.(clean|smudge|process|required)$/s.test(key)) continue;
+    if (key.includes("=")) {
+      throw new AutoapproveError(
+        "evidence_git_failed",
+        "Cannot safely override a Git filter name",
+      );
+    }
+    overrides.add(`${key}=${key.endsWith(".required") ? "false" : ""}`);
+  }
+  return [...overrides].flatMap((setting) => ["-c", setting]);
 }
 
 /**
  * Runs one git command against the repository and returns its trimmed stdout,
  * or all of it with `raw`: a NUL-delimited listing must keep a space that
- * begins or ends its first or last path. Only the repository's own
- * configuration applies: host-level config, attributes, and hooks cannot
- * change what a head checks out as, so the same commit yields the same
- * evidence on every machine.
+ * begins or ends its first or last path.
  */
 export async function git(
   args: readonly string[],
@@ -95,12 +115,40 @@ export async function git(
   options: { raw?: boolean } = {},
 ): Promise<string> {
   try {
+    const remote = args[0] === "fetch" || args[0] === "ls-remote";
+    const checkout =
+      args[0] === "reset" || (args[0] === "worktree" && args[1] === "add");
     const { stdout } = await execFileAsync(
       resolveTrustedGitBinary(),
-      ["-c", "core.hooksPath=/dev/null", ...args],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.external=",
+        "-c",
+        "submodule.recurse=false",
+        ...(remote
+          ? [
+              "-c",
+              "core.sshCommand=",
+              "-c",
+              "credential.helper=",
+              "-c",
+              "protocol.ext.allow=never",
+              "-c",
+              "fetch.recurseSubmodules=false",
+            ]
+          : []),
+        ...(checkout ? await disableFilters(repo.cwd) : []),
+        ...args,
+      ],
       {
         cwd: repo.cwd,
-        env: gitEnvironment(repo.githubToken),
+        env: gitEnvironment(remote ? repo.githubToken : undefined),
         maxBuffer: MAX_GIT_OUTPUT_BYTES,
         timeout: GIT_TIMEOUT_MS,
       },

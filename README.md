@@ -374,7 +374,9 @@ jobs:
 
 ## Autoapprove and run modes
 
-Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, except for a dry run (`autoapprove_dry_run: true`). Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+
+The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Read the [runner and job security requirements](autoapprove/README.md#security) before enabling it.
 
 Set `automatic_approve: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
 
@@ -391,12 +393,14 @@ Factory does not score drafts on an automatic run, whatever `review_drafts` says
 
 The `run` input accepts `auto`, `all`, or any comma-separated list of capabilities (`review`, `autoapprove`; case-insensitive, whitespace-trimmed, order-insensitive). Naming `autoapprove` explicitly (`autoapprove`, `review,autoapprove`, or `all`) enables autoapprove without also setting `automatic_approve: true`:
 
-| `run`                        | Review                                                          | Autoapprove                                                                                                                 |
-| ---------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `auto`                       | by the usual rules                                              | see the table above when `automatic_approve: true`; off otherwise                                                           |
-| `review`                     | by the usual rules                                              | never automatic (manual `@droid autoapprove` still works when `automatic_approve: true`)                                    |
-| `autoapprove`                | never                                                           | on opened, reopened, ready_for_review and synchronize (implies autoapprove enablement)                                      |
-| `all` / `review,autoapprove` | as a manual review, past the event allowlist and the draft gate | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` comment |
+| `run`                        | Review                                             | Autoapprove                                                                                                                             |
+| ---------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto`                       | by the usual rules                                 | see the table above when `automatic_approve: true`; off otherwise                                                                       |
+| `review`                     | automatic on PR events, subject to review settings | never automatic (manual `@droid autoapprove` still works when `automatic_approve: true`)                                                |
+| `autoapprove`                | never                                              | on opened, reopened, ready_for_review and synchronize (implies autoapprove enablement)                                                  |
+| `all` / `review,autoapprove` | automatic on PR events, subject to review settings | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` or `@droid` comment |
+
+Explicitly selecting `review` enables automatic review on PR events even if `automatic_review` is off. It still respects `review_auto_triggers`, `review_drafts`, `@droid pause`, and `review_max_auto_runs`. Review commands in PR comments remain manual.
 
 Without `automatic_approve: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
 

@@ -91,8 +91,13 @@ type AssessInputs = {
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   assertDroidInstalled(env);
-  const judgeApiBaseUrl =
+  // Checked before anything is fetched, so a refused host stops the step
+  // before the read token is used.
+  const judgeApiBaseUrlInput =
     env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined;
+  const judgeApiBaseUrl = judgeApiBaseUrlInput
+    ? assertFactoryApiBaseUrl(judgeApiBaseUrlInput)
+    : undefined;
   const install = droidInstallOutcome(env);
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (
@@ -104,18 +109,34 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       "The Droid CLI path from this run's install is missing",
     );
   }
+  const plan = await readAutoapprovePlan(autoapprovePlanPath(env));
+  // The workflow's GITHUB_TOKEN may write. Only use the minted read token,
+  // and verify the exact assigned head before fetching any PR code.
+  const githubToken = env.GH_TOKEN?.trim() || undefined;
+  if (githubToken) {
+    const [owner, repo, ...extra] = plan.repo.split("/");
+    if (!owner || !repo || extra.length) {
+      throw new AutoapproveError("plan_unreadable", "Invalid plan repository");
+    }
+    const live = await fetchPullRequestAutoapproveSummary({
+      octokits: createOctokit(githubToken),
+      repository: { owner, repo },
+      prNumber: plan.pr,
+    });
+    if (live.headSha !== plan.headSha) {
+      throw new AutoapproveError(
+        "stale_head",
+        "The assigned head is no longer the pull request head",
+      );
+    }
+  }
   return {
     options: {
-      plan: await readAutoapprovePlan(autoapprovePlanPath(env)),
+      plan,
       repoDir: requiredEnv("GITHUB_WORKSPACE", env),
-      // Only the token the action passes in. The judge is handed whatever is
-      // read here, and a `GITHUB_TOKEN` in the job's environment is the
-      // caller's, which may write.
-      githubToken: env.GH_TOKEN?.trim() || undefined,
+      githubToken,
       droidBinary,
-      judgeApiBaseUrl: judgeApiBaseUrl
-        ? assertFactoryApiBaseUrl(judgeApiBaseUrl)
-        : undefined,
+      judgeApiBaseUrl,
     },
     resultPath: autoapproveResultPath(env),
   };

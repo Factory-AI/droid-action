@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as core from "@actions/core";
+import * as github from "@actions/github";
 import * as contextModule from "../../src/github/context";
 import * as runtime from "../../src/prepare/review-runtime";
 import * as token from "../../src/github/token";
@@ -34,6 +35,7 @@ const ENV_KEYS = [
 
 // Read before any spy replaces them, for the tests that need the real ones.
 const realSetupGitHubToken = token.setupGitHubToken;
+const realParseGitHubContext = contextModule.parseGitHubContext;
 const realShouldTriggerTag = tag.shouldTriggerTag;
 
 const COMMENT_ID = 4242;
@@ -325,49 +327,80 @@ describe("prepare's run plan", () => {
     expect(reactions).toHaveLength(0);
   });
 
-  it("reviews as a manual request with run: all, past the event allowlist", async () => {
+  it("keeps run: all subject to the event allowlist and draft gate", async () => {
     process.env.RUN_MODE = "all";
     reviewInputs = { review_auto_triggers: "opened,reopened,ready_for_review" };
     context = pullRequest("synchronize");
     await run();
     expect(outputs).toMatchObject({
-      run_review: "manual",
+      run_review: "auto",
       run_autoapprove: "true",
       run_capabilities: "review,autoapprove",
     });
     expect(autoapproveFrozen()).toBe(true);
     const prepared = preparedContext!;
-    const skip = (manual: boolean) =>
+    const skip = (draft: boolean) =>
       automaticReviewSkipReason({
         config: prepared.inputs.reviewConfig!,
-        draft: false,
+        draft,
         eventAction: prepared.eventAction,
-        manual,
+        manual: isManualReviewRequest(prepared),
       });
     expect(skip(false)).toBe(
       "automatic reviews of new pushes are turned off for this repository",
     );
-    expect(skip(isManualReviewRequest(prepared))).toBeNull();
+    expect(skip(true)).toContain("draft PR");
   });
 
-  it("reviews a push with run: review,autoapprove where automatic_review and automatic_approve are off", async () => {
-    process.env.RUN_MODE = "autoapprove, review";
-    spies.push(
-      spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
-    );
-    context = pullRequest("synchronize");
-    await run();
-    expect(outputs).toMatchObject({
-      run_review: "manual",
-      run_autoapprove: "true",
-      run_capabilities: "review,autoapprove",
-      contains_trigger: "true",
-    });
-    expect(autoapproveFrozen()).toBe(true);
-    expect(preparedContext?.inputs.automaticReview).toBe(true);
-    expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
-    expect(isManualReviewRequest(preparedContext!)).toBe(true);
-  });
+  it.each([
+    ["pull_request", "autoapprove, review"],
+    ["pull_request_target", "all"],
+    ["pull_request", "review"],
+  ])(
+    "enables automatic review on %s for run: %s without automatic_review",
+    async (eventName, selector) => {
+      process.env.RUN_MODE = selector;
+      spies.push(
+        spyOn(tag, "shouldTriggerTag").mockImplementation(realShouldTriggerTag),
+      );
+      const { eventName: original, payload } = github.context;
+      try {
+        github.context.eventName = eventName;
+        github.context.payload = {
+          repository: { name: "app", owner: { login: "acme" } },
+          action: "synchronize",
+          pull_request: { number: 7, body: "" },
+        };
+        context = realParseGitHubContext();
+      } finally {
+        Object.assign(github.context, { eventName: original, payload });
+      }
+      await run();
+      const both = selector !== "review";
+      expect(outputs).toMatchObject({
+        run_review: "auto",
+        run_autoapprove: String(both),
+        run_capabilities: both ? "review,autoapprove" : "review",
+        contains_trigger: "true",
+      });
+      expect(autoapproveFrozen()).toBe(both);
+      expect(preparedContext?.inputs.automaticReview).toBe(true);
+      expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
+      expect(isManualReviewRequest(preparedContext!)).toBe(false);
+    },
+  );
+
+  it.each(["@droid", "@droid review"])(
+    "keeps %s comments manual with run: all",
+    async (body) => {
+      process.env.RUN_MODE = "all";
+      context = prComment(body);
+      await run();
+      expect(outputs.run_review).toBe("manual");
+      expect(preparedContext?.inputs.automaticReview).toBe(false);
+      expect(isManualReviewRequest(preparedContext!)).toBe(true);
+    },
+  );
 
   it("implies autoapprove enablement and freezes autoapprove runtime for run: autoapprove without automatic_approve", async () => {
     process.env.RUN_MODE = "autoapprove";
@@ -539,7 +572,7 @@ describe("prepare's run plan", () => {
     context = pullRequest("opened");
     await run();
     expect(outputs).toMatchObject({
-      run_review: "manual",
+      run_review: "auto",
       run_autoapprove: "false",
       run_capabilities: "review",
     });
@@ -681,7 +714,21 @@ describe("prepare's run plan", () => {
     expect(outputs).toMatchObject({
       run_autoapprove: "true",
       autoapprove_manual: "false",
+      prepare_failed: "true",
       prepare_error: "synthetic configuration failure",
     });
+  });
+
+  it("marks the fallback plan after a failed write check as withdrawal only", async () => {
+    hasWrite = false;
+    process.env.RUN_MODE = "all";
+    context = pullRequest("synchronize");
+    await run();
+    expect(outputs).toMatchObject({
+      run_autoapprove: "true",
+      prepare_failed: "true",
+      prepare_error_code: "permission_denied",
+    });
+    expect(events).not.toContain("tag");
   });
 });

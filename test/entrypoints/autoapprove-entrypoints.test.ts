@@ -163,8 +163,65 @@ describe("autoapprove action entrypoints", () => {
       judge,
     };
     const pullRequestEvent = {
-      pull_request: { number: 123, head: { sha: plan.headSha } },
+      pull_request: {
+        number: 123,
+        head: { sha: plan.headSha, repo: { id: 1, full_name: "Acme/App" } },
+        base: { repo: { id: 1, full_name: "acme/app" } },
+      },
     };
+
+    it.each([{ id: 2 }, { full_name: "other/app" }, null])(
+      "skips a fork or deleted head before begin (%j)",
+      async (repo) => {
+        const { received } = serve({ action: "judge", ...assignment });
+        await begin(
+          jobEnv({
+            GITHUB_EVENT_PATH: await eventFile({
+              pull_request: {
+                ...pullRequestEvent.pull_request,
+                head: { sha: plan.headSha, repo },
+              },
+            }),
+            TRUSTED_TAIL_PREFROZEN: "true",
+          }),
+        );
+        expect(received).toHaveLength(0);
+        expect(outputs).toEqual({ action: "skip" });
+        expect(await exists(planPath)).toBe(false);
+      },
+    );
+
+    it.each([
+      [
+        { action: "judge", ...assignment, leaseToken: "lease-1" },
+        { action: "skip" },
+      ],
+      [
+        { action: "hold", headSha: plan.headSha, reason: "review_failed" },
+        { action: "hold", head_sha: plan.headSha },
+      ],
+      [{ action: "skip", reason: "unavailable" }, { action: "skip" }],
+    ])(
+      "allows only hold or skip after a failed prepare: %j",
+      async (answer, expected) => {
+        const { received } = serve(answer);
+        await begin(
+          jobEnv({
+            GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+            AUTOAPPROVE_PREPARE_FAILED: "true",
+            AUTOAPPROVE_MANUAL: "true",
+            AUTOAPPROVE_REVIEW_OUTCOME: "failure",
+            TRUSTED_TAIL_PREFROZEN: "true",
+          }),
+        );
+        expect(received[0]?.body).toMatchObject({
+          manual: false,
+          reviewOutcome: "failure",
+        });
+        expect(outputs).toEqual(expected);
+        expect(await exists(planPath)).toBe(false);
+      },
+    );
 
     it("tells Factory about the run and keeps what it serves in an owner-only plan", async () => {
       const { received } = serve({ action: "judge", ...assignment });
