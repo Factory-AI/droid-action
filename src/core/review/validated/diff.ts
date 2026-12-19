@@ -157,7 +157,7 @@ export function pathsFromDiffHeader(line: string): {
 } {
   const value = line.slice("diff --git ".length);
   if (value.startsWith('"')) {
-    const quoted = /^("(?:\\.|[^"\\])*") (.+)$/.exec(value);
+    const quoted = /^("(?:\\.|[^"\\])*") ([^\r\n]+)$/.exec(value);
     return quoted
       ? {
           oldPath: normalizePatchPath(quoted[1]!),

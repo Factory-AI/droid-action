@@ -60,3 +60,21 @@ describe("withoutAzureDevopsTokens", () => {
     ).toEqual({ FACTORY_API_KEY: "k" });
   });
 });
+
+describe("setupAzureDevopsAuth in hosted mode", () => {
+  it("uses the bot's AZURE_DEVOPS_PAT and never a job token", () => {
+    expect(
+      setupAzureDevopsAuth({
+        AZURE_DEVOPS_HOSTED: "true",
+        SYSTEM_ACCESSTOKEN: "job",
+        AZURE_DEVOPS_PAT: "bot",
+      }),
+    ).toEqual({ kind: "pat", token: "bot" });
+    expect(() =>
+      setupAzureDevopsAuth({
+        AZURE_DEVOPS_HOSTED: "true",
+        SYSTEM_ACCESSTOKEN: "job",
+      }),
+    ).toThrow("Missing AZURE_DEVOPS_PAT");
+  });
+});

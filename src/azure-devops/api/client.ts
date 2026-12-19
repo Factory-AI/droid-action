@@ -12,11 +12,14 @@ import type {
   AdoCreateThreadRequest,
   AdoComment,
   AdoConnectionData,
+  AdoGitItem,
+  AdoGitRef,
   AdoIteration,
   AdoIterationChange,
   AdoIterationChangesPage,
   AdoListResponse,
   AdoPullRequest,
+  AdoPullRequestStatusRequest,
   AdoThread,
 } from "../types";
 import { authenticatedUserId, verifiedPostingAccountId } from "../identity";
@@ -90,6 +93,7 @@ type RequestOptions = {
   json?: unknown;
   query?: Record<string, string | number | undefined>;
   withApiVersion?: boolean;
+  apiVersion?: string;
 };
 
 type RawResponse<T> = { data: T; headers: Headers };
@@ -157,16 +161,17 @@ export class AzureDevopsClient {
     return `${this.repositoryApiUrl()}/pullRequests/${pullRequestId}`;
   }
 
-  private buildUrl(
-    base: string,
-    query: RequestOptions["query"] = {},
-    withApiVersion = true,
-  ): string {
+  private buildUrl(base: string, options: RequestOptions): string {
     const url = new URL(base);
-    for (const [key, value] of Object.entries(query)) {
+    for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    if (withApiVersion) url.searchParams.set("api-version", this.apiVersion);
+    if (options.withApiVersion ?? true) {
+      url.searchParams.set(
+        "api-version",
+        options.apiVersion ?? this.apiVersion,
+      );
+    }
     return url.toString();
   }
 
@@ -179,11 +184,7 @@ export class AzureDevopsClient {
     options: RequestOptions = {},
   ): Promise<RawResponse<T>> {
     const method = options.method ?? "GET";
-    const url = this.buildUrl(
-      base,
-      options.query,
-      options.withApiVersion ?? true,
-    );
+    const url = this.buildUrl(base, options);
     const secrets = this.secrets();
     const headers: Record<string, string> = {
       Authorization: authorizationHeader(this.auth),
@@ -293,25 +294,73 @@ export class AzureDevopsClient {
     filePath: string,
     branch: string,
   ): Promise<string | null> {
+    const item = await this.getItem(filePath, {
+      versionType: "branch",
+      version: branch,
+    });
+    return item?.content ?? null;
+  }
+
+  /** A file's entry and content at a commit, or null when it is not there. */
+  getItemAtCommit(
+    filePath: string,
+    commitId: string,
+  ): Promise<AdoGitItem | null> {
+    return this.getItem(
+      filePath,
+      { versionType: "commit", version: commitId },
+      { $format: "json" },
+    );
+  }
+
+  private async getItem(
+    filePath: string,
+    descriptor: { versionType: "branch" | "commit"; version: string },
+    extraQuery: Record<string, string> = {},
+  ): Promise<AdoGitItem | null> {
     try {
-      const item = await this.request<{ content?: string }>(
+      return await this.request<AdoGitItem>(
         `${this.repositoryApiUrl()}/items`,
         {
           query: {
             path: `/${filePath}`,
-            "versionDescriptor.versionType": "branch",
-            "versionDescriptor.version": branch,
+            "versionDescriptor.versionType": descriptor.versionType,
+            "versionDescriptor.version": descriptor.version,
             includeContent: "true",
+            ...extraQuery,
           },
         },
       );
-      return item?.content ?? null;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
         return null;
       }
       throw error;
     }
+  }
+
+  /** The commit `branch` points at, or null when the branch does not exist. */
+  async getBranchCommitId(branch: string): Promise<string | null> {
+    const name = `refs/heads/${branch}`;
+    const refs = await this.listAll<AdoGitRef>(
+      `${this.repositoryApiUrl()}/refs`,
+      { filter: `heads/${branch}` },
+    );
+    return refs.find((ref) => ref.name === name)?.objectId ?? null;
+  }
+
+  /** Pull request statuses are a preview API at every api-version. */
+  createPullRequestStatus(
+    pullRequestId: number,
+    status: AdoPullRequestStatusRequest,
+  ): Promise<unknown> {
+    return this.request(`${this.pullRequestUrl(pullRequestId)}/statuses`, {
+      method: "POST",
+      json: status,
+      apiVersion: this.apiVersion.includes("-preview")
+        ? this.apiVersion
+        : `${this.apiVersion}-preview.1`,
+    });
   }
 
   listIterations(pullRequestId: number): Promise<AdoIteration[]> {

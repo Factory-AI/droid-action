@@ -7,14 +7,16 @@
  *      build, a draft (unless REVIEW_DRAFTS), or an inactive PR.
  *   2. Create or reuse the sticky tracking thread.
  *   3. Pick the PR iteration this build was queued for, check out its
- *      source commit, and write the diff / existing comments / description
- *      artifacts.
+ *      source commit (hosted runs fetch it; before checks it out), and
+ *      write the diff / existing comments / description artifacts.
  *   4. Resolve review depth into model + effort and write the Pass-1 prompt,
  *      a sourceable env shim, and the state file the later steps read.
  */
 
 import { spawnSync } from "child_process";
+import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
+import * as os from "os";
 import * as path from "path";
 import {
   parseAzureDevopsContext,
@@ -22,24 +24,45 @@ import {
   shortRefName,
 } from "../azure-devops/context";
 import {
+  authorizationHeader,
+  azureDevopsSecretValues,
   setupAzureDevopsAuth,
   withoutAzureDevopsTokens,
 } from "../azure-devops/token";
+import {
+  automaticReviewSkipReason,
+  shouldIgnoreReviewPath,
+  type ReviewUxConfig,
+} from "../core/review/config";
+import { loadAzureDevopsReviewConfig } from "../azure-devops/operations/review-config";
+import { postReviewStatus } from "../azure-devops/operations/review-status";
+import { normalizeAzureIdentityId } from "../azure-devops/identity";
+import type { AdoIteration } from "../azure-devops/types";
 import { AzureDevopsClient } from "../azure-devops/api/client";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   buildTrackingCommentBody,
   resolvePrepareIdentities,
+  trackingRunMarker,
   upsertTrackingThread,
 } from "../azure-devops/operations/tracking-thread";
 import {
+  filterDiffFiles,
   resolveDiffRange,
   selectIteration,
   writeAzureDevopsReviewArtifacts,
 } from "../azure-devops/data/review-artifacts";
-import { checkoutDetached } from "../azure-devops/git";
+import {
+  bareGitRunner,
+  checkoutDetached,
+  diffCommits,
+  fetchAuthEnvironment,
+  fetchReviewCommits,
+  repositoryFetchUrl,
+} from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
+import { redactSecrets } from "../utils/redact-credentials";
 import {
   prepareReviewBaseRef,
   REVIEW_BASE_REF_ENV,
@@ -54,6 +77,7 @@ import {
   promptsDir,
   resolvedEnvShimPath,
   validatedFilePath,
+  writeHostedErrorFile,
   writeState,
   type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
@@ -86,16 +110,28 @@ async function writeResolvedEnvShim(
   await fs.writeFile(filePath, lines.join("\n") + "\n");
 }
 
-/** `droid exec --list-tools` probe that never sees Azure DevOps credentials. */
-function probeModel(model: string): string {
+/**
+ * `droid exec --list-tools` probe that never sees Azure DevOps credentials.
+ * droid starts the MCP servers its working directory's project names, and
+ * this process still holds the token, so a hosted run, whose clone is
+ * `clone`, probes from its own temporary directory with nothing in the
+ * environment naming the clone.
+ */
+function probeModel(model: string, clone?: string): string {
+  const env = { ...withoutAzureDevopsTokens(process.env) };
+  const cwd = clone ? os.tmpdir() : undefined;
+  if (clone) {
+    const inClone = (part: string) =>
+      part === clone || part.startsWith(`${clone}/`);
+    for (const [name, value] of Object.entries(env)) {
+      if (value?.split(":").some(inClone)) delete env[name];
+    }
+    env.PWD = cwd;
+  }
   const result = spawnSync(
     "droid",
     ["exec", "--model", model, "--list-tools"],
-    {
-      encoding: "utf8",
-      timeout: 60_000,
-      env: withoutAzureDevopsTokens(process.env),
-    },
+    { encoding: "utf8", timeout: 60_000, cwd, env },
   );
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
 }
@@ -110,14 +146,26 @@ export type PrepareDeps = {
     reasoningEffort?: string;
   }) => Promise<{ model?: string; reasoningEffort?: string }>;
   setupSettings?: (settings: string | undefined) => Promise<void>;
+  /** Git in the new bare repository `dir`, the one given the token (hosted runs). */
+  fetchGit?: (dir: string, env: NodeJS.ProcessEnv) => GitRunner;
+  /** Waits between attempts to fetch the pull request head (hosted runs). */
+  sleep?: (ms: number) => Promise<void>;
 };
 
-async function defaultResolveModel(cfg: {
-  model?: string;
-  reasoningEffort?: string;
-}) {
+async function defaultResolveModel(
+  cfg: {
+    model?: string;
+    reasoningEffort?: string;
+  },
+  clone?: string,
+) {
   const resolved = await applyModelPolicyFallback(
-    { ...cfg, model: downgradeUnsupportedTierAlias(cfg.model, probeModel) },
+    {
+      ...cfg,
+      model: downgradeUnsupportedTierAlias(cfg.model, (m) =>
+        probeModel(m, clone),
+      ),
+    },
     { flowLabel: "code review", modelInputName: "review_model" },
   );
   if (resolved.fallbackNote) console.warn(resolved.fallbackNote);
@@ -129,7 +177,7 @@ export async function run(
 ): Promise<AzureDevopsPrepareState> {
   const env = deps.env ?? process.env;
   const ctx = parseAzureDevopsContext(env);
-  const repository = `${ctx.project.name}/${ctx.repository.name}`;
+  let repository = `${ctx.project.name}/${ctx.repository.name}`;
 
   let state: AzureDevopsPrepareState = {
     shouldRunReview: false,
@@ -169,6 +217,8 @@ export async function run(
   const skipReason = reviewSkipReason(ctx);
   if (skipReason) return skip(skipReason);
   const pullRequestId = ctx.pullRequest!.id;
+  // Hosted runs start in before's work directory, never the clone.
+  const cloneDir = ctx.hosted ? env.DROID_CLONE_DIR : undefined;
 
   const auth = setupAzureDevopsAuth(env);
   console.log(
@@ -176,12 +226,15 @@ export async function run(
       `with ${auth.kind === "pat" ? "AZURE_DEVOPS_PAT" : "System.AccessToken"}.`,
   );
 
-  try {
-    await (deps.setupSettings ?? setupDroidSettings)(
-      ctx.inputs.settings || undefined,
-    );
-  } catch (error) {
-    console.warn("Failed to set up droid settings; using defaults:", error);
+  // A hosted session's droid settings are the caller's, in its own directory.
+  if (!ctx.hosted) {
+    try {
+      await (deps.setupSettings ?? setupDroidSettings)(
+        ctx.inputs.settings || undefined,
+      );
+    } catch (error) {
+      console.warn("Failed to set up droid settings; using defaults:", error);
+    }
   }
 
   const client = new AzureDevopsClient({
@@ -194,28 +247,181 @@ export async function run(
   });
 
   const pr = await client.getPullRequest(pullRequestId);
-  // Publishing a draft does not re-run build policies, so under a blocking
-  // policy a skipped draft run would let the PR merge unreviewed.
-  if (pr.isDraft && !ctx.inputs.reviewDrafts) {
+  const hosted = ctx.hosted;
+  let reviewUx: ReviewUxConfig | null = null;
+  if (hosted) {
+    // The hosted variables name the project and repository by id only.
+    if (pr.repository?.project) {
+      repository = `${pr.repository.project.name}/${pr.repository.name}`;
+      state = { ...state, repository };
+    }
+    // A finished pull request needs no config, and its target may be gone.
+    if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
+    // Read before the draft check, which the file's review_drafts decides.
+    reviewUx = await loadAzureDevopsReviewConfig(client, pr, env);
+    const reason = automaticReviewSkipReason({
+      config: reviewUx,
+      draft: pr.isDraft === true,
+      manual: hosted.triggerCommentId !== null,
+    });
+    if (reason) return skip(reason);
+  } else if (pr.isDraft && !ctx.inputs.reviewDrafts) {
+    // Publishing a draft does not re-run build policies, so under a blocking
+    // policy a skipped draft run would let the PR merge unreviewed.
     return skip("draft-pull-request");
   }
   if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
+  const securityReview =
+    reviewUx?.automatic_security_review ?? ctx.inputs.automaticSecurityReview;
+  const reviewDepth = reviewUx?.review_depth ?? ctx.inputs.reviewDepth;
+  state = { ...state, securityReviewEnabled: securityReview };
+
+  let identities: Awaited<ReturnType<typeof resolvePrepareIdentities>> | null =
+    null;
+  let hostedReview: {
+    git: GitRunner;
+    iteration: AdoIteration;
+    range: { base: string; head: string };
+    diff: string;
+  } | null = null;
+  if (hosted && reviewUx) {
+    const headSha = ctx.pullRequest!.sourceCommitId!;
+    const [ids, iterations] = await Promise.all([
+      resolvePrepareIdentities(client),
+      client.listIterations(pullRequestId),
+    ]);
+    identities = ids;
+    const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
+    if (hosted.botId && (!botId || botId !== identities.postingAccountId)) {
+      throw new Error(
+        `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
+      );
+    }
+    const iteration = selectIteration(iterations, headSha);
+    // A push adds an iteration at once, while lastMergeSourceCommit waits
+    // for the merge, so only a later iteration shows the head is stale.
+    const latest = iterations
+      .reduce((a, b) => (b.id > a.id ? b : a))
+      .sourceRefCommit?.commitId?.toLowerCase();
+    if (latest && latest !== headSha) {
+      return skip(
+        `pull request head moved on to ${latest}; a newer run reviews it`,
+      );
+    }
+    // One git process gets the token: a fetch into a new bare repository
+    // that reads no config but its own. The diff and the review's rules
+    // are read there too. The clone, whose config the caller and earlier
+    // sessions can shape, is only read here: before indexes the pack of
+    // what it lacks into it, and checks the head out, as the session user.
+    const packFile = env.DROID_REVIEW_PACK;
+    if (!packFile || !cloneDir) {
+      throw new Error(
+        "DROID_REVIEW_PACK and DROID_CLONE_DIR must name the file to write the pull request's commits to and the clone.",
+      );
+    }
+    const secrets = azureDevopsSecretValues(env);
+    // GIT_TRACE or GIT_CURL_VERBOSE in the caller's environment print the
+    // header, and git's errors end up in logs and the status.
+    const redacted =
+      (runner: GitRunner): GitRunner =>
+      (args, extraEnv) => {
+        const result = runner(args, extraEnv);
+        return { ...result, stderr: redactSecrets(result.stderr, secrets) };
+      };
+    const clone = redacted(
+      deps.git ??
+        createGitRunner(cloneDir, {
+          // The clone's config could name a pager program, and its replace
+          // refs could change what HEAD^{commit} peels to.
+          args: ["--no-pager", "--no-replace-objects"],
+          baseEnv: withoutAzureDevopsTokens(process.env),
+        }),
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
+    const git = redacted((deps.fetchGit ?? bareGitRunner)(dir, env));
+    await fetchReviewCommits({
+      clone,
+      bare: git,
+      dir,
+      url: repositoryFetchUrl(
+        ctx.collectionUri,
+        pr.repository?.project?.name,
+        pr.repository?.name,
+      ),
+      authEnv: fetchAuthEnvironment(
+        ctx.collectionUri,
+        authorizationHeader(auth),
+      ),
+      packFile,
+      pullRequestId,
+      headSha,
+      cloneHead: env.DROID_CLONE_HEAD,
+      // The target commit is also where the review's rules are read from.
+      others: [iteration.commonRefCommit, iteration.targetRefCommit].flatMap(
+        (commit) => (commit ? [commit.commitId] : []),
+      ),
+      sleep: deps.sleep,
+    });
+    const range = resolveDiffRange(git, iteration);
+    const files = filterDiffFiles(
+      diffCommits(git, range.base, range.head),
+      (p) => shouldIgnoreReviewPath(p, reviewUx),
+    );
+    if (files.ignored) {
+      console.log(
+        `Leaving ${files.ignored} file(s) matched by review_ignore_paths out of the review.`,
+      );
+    }
+    if (!files.reviewed) {
+      return skip(
+        files.ignored
+          ? "all changed files are excluded by review_ignore_paths"
+          : "pull request has no changed files",
+      );
+    }
+    hostedReview = { git, iteration, range, diff: files.diff };
+    // Saved before the status is set, so after can end a pending status even
+    // when prepare stops while setting it.
+    state = {
+      ...state,
+      iterationId: iteration.id,
+      reviewConfig: reviewUx,
+      reviewStatusName: hosted.statusName,
+    };
+    await writeState(state, env);
+    await postReviewStatus(
+      client,
+      pullRequestId,
+      {
+        name: hosted.statusName,
+        iterationId: iteration.id,
+        targetUrl: ctx.build.url,
+      },
+      "pending",
+    );
+  }
 
   const threads = await client.listThreads(pullRequestId);
   const { trackingOwnerId, postingAccountId } =
-    await resolvePrepareIdentities(client);
+    identities ?? (await resolvePrepareIdentities(client));
+  const running = buildTrackingCommentBody({
+    state: "running",
+    pipelineUrl: ctx.build.url,
+    jobUrl: ctx.build.jobUrl,
+    triggerUsername: ctx.user.name,
+    securityReviewRan: securityReview,
+  });
+  // Hosted runs mark the one tracking thread as theirs, so a run that ends
+  // after a newer one started leaves the thread to the newer run.
+  const trackingRunId = hosted ? randomUUID() : null;
   const tracking = await upsertTrackingThread({
     client,
     pullRequestId,
     threads,
     ownerId: trackingOwnerId,
-    body: buildTrackingCommentBody({
-      state: "running",
-      pipelineUrl: ctx.build.url,
-      jobUrl: ctx.build.jobUrl,
-      triggerUsername: ctx.user.name,
-      securityReviewRan: ctx.inputs.automaticSecurityReview,
-    }),
+    body: trackingRunId
+      ? `${running}${trackingRunMarker(trackingRunId)}\n`
+      : running,
   });
   console.log(
     `${tracking.created ? "Created" : "Reused"} tracking thread ${tracking.threadId}`,
@@ -228,20 +434,25 @@ export async function run(
     shouldRunReview: true,
     trackingThreadId: tracking.threadId,
     trackingCommentId: tracking.commentId,
+    ...(trackingRunId ? { trackingRunId } : {}),
     sourceBranch: shortRefName(pr.sourceRefName),
     targetBranch: shortRefName(pr.targetRefName),
   };
   await writeState(state, env);
 
-  const iterations = await client.listIterations(pullRequestId);
-  const iteration = selectIteration(
-    iterations,
-    ctx.pullRequest!.sourceCommitId,
-  );
-  const git =
-    deps.git ?? createGitRunner(ctx.build.sourcesDirectory ?? process.cwd());
-  const range = resolveDiffRange(git, iteration);
-  checkoutDetached(git, range.head);
+  let git: GitRunner;
+  let iteration: AdoIteration;
+  let range: { base: string; head: string };
+  if (hostedReview) {
+    ({ git, iteration, range } = hostedReview);
+  } else {
+    const iterations = await client.listIterations(pullRequestId);
+    iteration = selectIteration(iterations, ctx.pullRequest!.sourceCommitId);
+    git =
+      deps.git ?? createGitRunner(ctx.build.sourcesDirectory ?? process.cwd());
+    range = resolveDiffRange(git, iteration);
+    checkoutDetached(git, range.head);
+  }
   console.log(
     `Reviewing iteration ${iteration.id}: ${range.base.slice(0, 12)}..${range.head.slice(0, 12)}`,
   );
@@ -254,24 +465,25 @@ export async function run(
     postingAccountId,
     range,
     outDir,
+    diff: hostedReview?.diff,
   });
 
   const reviewConfig = resolveReviewConfig({
     reviewModel: ctx.inputs.reviewModel,
     reasoningEffort: ctx.inputs.reasoningEffort,
-    reviewDepth: ctx.inputs.reviewDepth,
+    reviewDepth,
   });
-  const resolved = await (deps.resolveModel ?? defaultResolveModel)(
-    reviewConfig,
-  );
+  const resolved = await (
+    deps.resolveModel ?? ((cfg) => defaultResolveModel(cfg, cloneDir))
+  )(reviewConfig);
   console.log(
-    `Resolved review config: depth=${ctx.inputs.reviewDepth} => ` +
+    `Resolved review config: depth=${reviewDepth} => ` +
       `model=${resolved.model ?? "(org default)"} effort=${resolved.reasoningEffort ?? "(none)"}`,
   );
 
   const actionSha = actionCheckoutSha(
     env.DROID_ACTION_DIR,
-    env.BUILD_SOURCESDIRECTORY,
+    ctx.hosted ? cloneDir : env.BUILD_SOURCESDIRECTORY,
   );
   const sessionTag = (pass: ReviewPass) =>
     JSON.stringify(
@@ -281,7 +493,7 @@ export async function run(
         platform: "azure-devops",
         repo: repository,
         pr: pullRequestId,
-        securityReview: ctx.inputs.automaticSecurityReview,
+        securityReview,
         runId: ctx.build.id,
         runAttempt: ctx.build.jobAttempt,
         actionSha,
@@ -322,7 +534,7 @@ export async function run(
     candidatesPath: candidatesFilePath(env),
     validatedPath: validatedFilePath(env),
     includeSuggestions: ctx.inputs.includeSuggestions,
-    securityReviewEnabled: ctx.inputs.automaticSecurityReview,
+    securityReviewEnabled: securityReview,
     repoGuidelines: reviewGuidelines,
   };
 
@@ -355,8 +567,9 @@ export async function run(
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  run().catch(async (error) => {
     console.error("azure-devops-prepare failed:", error);
+    await writeHostedErrorFile(error);
     process.exit(1);
   });
 }

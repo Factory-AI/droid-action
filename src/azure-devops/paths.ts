@@ -1,6 +1,9 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
+import type { ReviewUxConfig } from "../core/review/config";
+import { redactSecrets } from "../utils/redact-credentials";
+import { azureDevopsSecretValues, isAzureDevopsHosted } from "./token";
 
 /**
  * Files shared by the Azure DevOps review steps. Each step is its own
@@ -37,6 +40,19 @@ export function candidatesFilePath(
     env.REVIEW_CANDIDATES_PATH ||
     path.join(promptsDir(env), "review_candidates.json")
   );
+}
+
+/** The `comments` array of the candidates file Pass 1 wrote. */
+export async function readCandidateComments(file: string): Promise<unknown[]> {
+  const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+  const comments =
+    parsed && typeof parsed === "object"
+      ? (parsed as { comments?: unknown }).comments
+      : undefined;
+  if (!Array.isArray(comments)) {
+    throw new Error("Missing or invalid 'comments' array in candidates");
+  }
+  return comments;
 }
 
 export function validatedFilePath(
@@ -103,6 +119,12 @@ export type AzureDevopsPrepareState = {
   reviewGuidelines?: StoredReviewGuidelines | null;
   /** Set when Pass 1 left no usable candidates, so Pass 2 never really ran. */
   validatorSkippedReason?: string;
+  /** Hosted runs: the resolved `.factory/review.yaml` settings. */
+  reviewConfig?: ReviewUxConfig | null;
+  /** Hosted runs: the name of the pull request status prepare set to pending. */
+  reviewStatusName?: string | null;
+  /** Hosted runs: the random id this run marks the tracking comment with. */
+  trackingRunId?: string | null;
 };
 
 export async function writeState(
@@ -111,7 +133,28 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+  // Replaced whole, so a step stopped mid-write never leaves a truncated file.
+  const partial = `${filePath}.${process.pid}.partial`;
+  await fs.writeFile(partial, JSON.stringify(state, null, 2));
+  await fs.rename(partial, filePath);
+}
+
+/**
+ * Hosted runs report why a step failed through the file DROID_ERROR_FILE
+ * names, which the final step shows on the tracking thread.
+ */
+export async function writeHostedErrorFile(
+  error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (!isAzureDevopsHosted(env) || !env.DROID_ERROR_FILE) return;
+  const message = error instanceof Error ? error.message : String(error);
+  await fs
+    .writeFile(
+      env.DROID_ERROR_FILE,
+      `${redactSecrets(message, azureDevopsSecretValues(env))}\n`,
+    )
+    .catch(() => {});
 }
 
 export async function readState(

@@ -46,10 +46,27 @@ export function isUnexpandedMacro(value: string | undefined | null): boolean {
   return typeof value === "string" && UNEXPANDED_MACRO.test(value.trim());
 }
 
+/** Factory runs the review outside Azure Pipelines. */
+export function isAzureDevopsHosted(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.AZURE_DEVOPS_HOSTED === "true";
+}
+
 export function setupAzureDevopsAuth(
   env: NodeJS.ProcessEnv = process.env,
 ): AzureDevopsAuth {
   const pat = env.AZURE_DEVOPS_PAT?.trim();
+  // Factory's hosted runs post as the bot account only; a job token left in
+  // the runner's environment must never pick the author.
+  if (isAzureDevopsHosted(env)) {
+    if (!pat) {
+      throw new Error(
+        "Missing AZURE_DEVOPS_PAT: hosted Azure DevOps reviews need the bot account's token.",
+      );
+    }
+    return { kind: "pat", token: pat };
+  }
   // The shipped pipeline always maps AZURE_DEVOPS_PAT, so an unexpanded
   // macro just means the optional variable was never defined.
   if (pat && !isUnexpandedMacro(pat)) {
