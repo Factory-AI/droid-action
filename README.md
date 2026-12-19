@@ -273,6 +273,7 @@ Pull requests from forks are reviewed without checking out their code. The actio
 | `@droid resolve`                              | Resolve open Droid threads as dismissed, without claiming the code was fixed.                    |
 | `@droid pause`, `@droid resume`               | Pause automatic reviews; resume resets the automatic-run budget.                                 |
 | `@droid fill`                                 | Replace only Droid's marked description block, preserving author text.                           |
+| `@droid autoapprove`                          | Assess the PR for auto-approval, where the workflow runs autoapprove (see Run modes below).      |
 | `@droid <question>` in a Droid finding thread | Answer in that thread, without starting a review.                                                |
 
 Unknown top-level commands show help. Mentions inside fenced or inline code do not trigger commands.
@@ -370,6 +371,49 @@ jobs:
           security_scan_schedule: true
           security_scan_days: 7
 ```
+
+## Autoapprove and run modes
+
+Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+
+The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Read the [runner and job security requirements](autoapprove/README.md#security) before enabling it.
+
+Set `automatic_approve: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
+
+| Event                                                                           | Review (`run: auto`, `automatic_approve: true`)     | Autoapprove           |
+| ------------------------------------------------------------------------------- | --------------------------------------------------- | --------------------- |
+| `pull_request` opened, reopened, ready_for_review, synchronize                  | by the usual rules (`review_auto_triggers`, drafts) | yes                   |
+| a draft pull request, on any of those actions                                   | no, unless `review_drafts` is on                    | yes                   |
+| `pull_request` closed, edited or another action                                 | by the usual rules                                  | no                    |
+| `@droid review` or `@droid` comment on a pull request                           | yes, as a manual review                             | yes, after the review |
+| other `@droid` comments (`fix`, `pause`, questions, ...)                        | the usual command handling                          | no                    |
+| `workflow_dispatch` without `autoapprove_pr_number`, `schedule`, `workflow_run` | by the usual rules                                  | no                    |
+
+Factory does not score drafts on an automatic run, whatever `review_drafts` says, but assessing a draft lets it withdraw approvals of older commits.
+
+The `run` input accepts `auto`, `all`, or any comma-separated list of capabilities (`review`, `autoapprove`; case-insensitive, whitespace-trimmed, order-insensitive). Naming `autoapprove` explicitly (`autoapprove`, `review,autoapprove`, or `all`) enables autoapprove without also setting `automatic_approve: true`:
+
+| `run`                        | Review                                             | Autoapprove                                                                                                                             |
+| ---------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto`                       | by the usual rules                                 | see the table above when `automatic_approve: true`; off otherwise                                                                       |
+| `review`                     | automatic on PR events, subject to review settings | never automatic (manual `@droid autoapprove` still works when `automatic_approve: true`)                                                |
+| `autoapprove`                | never                                              | on opened, reopened, ready_for_review and synchronize (implies autoapprove enablement)                                                  |
+| `all` / `review,autoapprove` | automatic on PR events, subject to review settings | after the review, on opened, reopened, ready_for_review and synchronize (drafts included) and on an `@droid review` or `@droid` comment |
+
+Explicitly selecting `review` enables automatic review on PR events even if `automatic_review` is off. It still respects `review_auto_triggers`, `review_drafts`, `@droid pause`, and `review_max_auto_runs`. Review commands in PR comments remain manual.
+
+Without `automatic_approve: true` and with the default `run: auto`, the step reviews as before and does not run autoapprove on its own.
+
+**Manual requests.** Two requests run autoapprove and nothing else, whatever `run` says:
+
+- an `@droid autoapprove` comment on a pull request, from someone with write access, where `automatic_approve` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
+- a `workflow_dispatch` that sets `autoapprove_pr_number`, whatever `automatic_approve` says.
+
+Factory treats both as explicit requests to assess. `@droid autoapprove` in a pull request description is not a request.
+
+**Use `run`, not `if:`.** Don't put an `if:` on the step that skips pushes or drafts, such as `github.event.action != 'synchronize'` or `github.event.pull_request.draft == false`. It stops autoapprove too, and approvals of older commits are then not withdrawn after a push. Set `run` instead (for example `run: ${{ github.event.action == 'synchronize' && 'autoapprove' || 'auto' }}`).
+
+The step's outputs report what was planned and what Factory decided: `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`, and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). [`autoapprove/README.md`](autoapprove/README.md) describes the assessment itself and its standalone sub-action.
 
 ## Authentication
 

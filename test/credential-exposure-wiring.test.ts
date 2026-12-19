@@ -19,6 +19,7 @@ const ACTIONS = [
   "base-action/action.yml",
   "review-guidelines/action.yml",
   "review-guidelines/publish/action.yml",
+  "autoapprove/action.yml",
 ];
 
 // Workflow artifacts are downloadable by anyone who can read the repository's
@@ -88,7 +89,13 @@ describe("credential exposure wiring", () => {
   ]) {
     it(`revokes the minted App token as the last step of ${relativePath}`, () => {
       const action = loadAction(relativePath);
-      const last = action.runs.steps.at(-1);
+      // The full action's autoapprove steps follow the revocation.
+      const autoapproveStart = action.runs.steps.findIndex(
+        (candidate: { id?: string }) => candidate.id === "autoapprove_begin",
+      );
+      const last = action.runs.steps.at(
+        autoapproveStart === -1 ? -1 : autoapproveStart - 1,
+      );
       expect(last.name).toBe("Revoke GitHub App token");
       expect(last.if).toContain("always()");
       expect(last.if).toContain("inputs.github_token == ''");
