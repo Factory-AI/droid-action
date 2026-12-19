@@ -841,6 +841,7 @@ describe("autoapprove action entrypoints", () => {
       async function judgeOffline(
         droidBinary: string,
         path = process.env.PATH,
+        overrides: Record<string, string> = {},
       ): Promise<unknown> {
         spyOn(
           pullRequestAutoapprove,
@@ -858,6 +859,7 @@ describe("autoapprove action entrypoints", () => {
           "repo-dir": checkoutDir,
           out,
           "droid-binary": droidBinary,
+          ...overrides,
         };
         await assess(
           Object.entries(options).flatMap(([name, value]) => [
@@ -880,6 +882,82 @@ describe("autoapprove action entrypoints", () => {
         droidCliVersion: "9.9.9",
         result: { status: "judged" },
       };
+
+      it("rejects a malformed prior level even if a boolean verdict is present", async () => {
+        const prior = join(dir, "prior.json");
+        await writeFile(
+          prior,
+          JSON.stringify({
+            baseSha,
+            headSha: baseSha,
+            verdict: false,
+            level: "hgh",
+            brief: "Prior",
+            details: "Evidence",
+          }),
+        );
+
+        await expect(
+          judgeOffline(droidPath, process.env.PATH, { prior }),
+        ).rejects.toMatchObject({
+          reason: "prior_file_invalid",
+        });
+      });
+
+      it("shows a prior direct level and verifies cited checks even with a stray false verdict", async () => {
+        const prior = join(dir, "prior.json");
+        const direct = join(dir, "judge.json");
+        await writeFile(
+          direct,
+          JSON.stringify({ ...judge, verdictField: "omitted", scores: {} }),
+        );
+        await writeFile(
+          prior,
+          JSON.stringify({
+            baseSha,
+            headSha: baseSha,
+            level: "high",
+            brief: "- Missing test.",
+            details: "Needs coverage.",
+            concerns: [{ id: "c1", text: "Missing test." }],
+          }),
+        );
+        const verdict = {
+          level: "low",
+          brief: "- Checked.",
+          details: "See app.ts.",
+          resolvedConcerns: [{ concern: "c1", evidence: "Checked app.ts." }],
+          checks: [
+            {
+              command: "grep -q never evidence/head/app.ts",
+              exitCode: 0,
+              covers: ["app.ts"],
+            },
+          ],
+        };
+        const droid = join(dir, "droid");
+        await writeFile(
+          droid,
+          [
+            "#!/bin/sh",
+            'if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi',
+            `grep -q '"level": "high"' .factory/skills/pr-risk-judge/SKILL.md || exit 2`,
+            `printf '%s' '${execSummary({ ...verdict, verdict: false })}'`,
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+
+        expect(
+          await judgeOffline(droid, process.env.PATH, { judge: direct, prior }),
+        ).toMatchObject({
+          result: {
+            status: "judged",
+            mode: "incremental",
+            verdict,
+            checkRuns: [{ index: 0, outcome: "ran", exitCode: 1 }],
+          },
+        });
+      }, 30_000);
 
       it("finds a judge binary given relative to where the command was run, though the judge runs elsewhere", async () => {
         const relativePath = relative(process.cwd(), droidPath);
@@ -977,6 +1055,29 @@ describe("autoapprove action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    it("hands Factory a direct risk level without a boolean or scores", async () => {
+      const { received } = serve({
+        status: "published",
+        outcome: "doNotApprove",
+      });
+      const verdict = {
+        level: "high",
+        brief: "- Changes behavior.",
+        details: "Review needed.",
+      };
+      await writeFile(
+        resultPath,
+        JSON.stringify({ ...judged, result: { ...judged.result, verdict } }),
+      );
+
+      await settle(jobEnv());
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.path).toBe("/api/internal/pr-risk/settle");
+      const sent = (received[0]?.body as { result: { verdict: unknown } })
+        .result.verdict;
+      expect(sent).toStrictEqual(verdict);
+    });
     it("hands back the lease token begin passed on", async () => {
       const { received } = serve({ status: "published", outcome: "approve" });
       await writeFile(resultPath, JSON.stringify(judged));

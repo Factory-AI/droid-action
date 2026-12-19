@@ -52,12 +52,13 @@ GitHub token. Only enable it for authors you trust with those credentials.
    changed-file list and its counts are computed from the same two commits
    as the diff; it names at most 3,000 files and counts the rest.
 3. **Settle.** Through `droid risk settle`, the action reports the judged head and the judge's answer to
-   Factory. The answer is JSON with `verdict`, `brief`, `details`, and the
-   judge's declared `scores`; a judge Factory serves with
-   `"verdictField": "omitted"` is decided by risk level alone, so its
-   answer carries no `verdict`. A run that produced no answer is reported too, with a short
-   reason, so the head is marked unavailable instead of keeping a stale
-   result.
+   Factory. The answer includes `brief`, `details`, any declared `scores`
+   and a boolean `verdict` unless the judge sets `"verdictField": "omitted"`.
+   With that setting and `"scores": {}`, the answer is `level`, `brief`
+   and `details`. The level must be `minimal`, `low`, `medium`, `high`
+   or `critical`. With declared scores, Factory derives the level instead.
+   A run that produced no answer is reported too, with a short reason, so
+   the head is marked unavailable instead of keeping a stale result.
 
 ### Re-checking an earlier verdict
 
@@ -84,7 +85,8 @@ covers a path that changed since the prior head and, after a decline, every
 concern is resolved.
 
 - `mode: "enforce"`: the judge re-checks the prior verdict, and its answer is
-  the result. When that answer approves, the action runs each check it cited
+  the result. Unless the answer explicitly declines (`verdict: false`),
+  the action runs each check it cited
   again before settling, and Factory takes the exit codes from that run
   (`checkRuns`), never from the verdict. Each check runs from the root of a
   clean workspace laid out like the judge's: a fresh worktree of the head at
@@ -334,5 +336,6 @@ was produced. `--droid-binary` selects a Droid CLI other than the one on
 `--head <sha> --base <sha>` judge an earlier revision of the pull request
 instead of its live head; both commits must already be in the clone.
 `--prior <file>` makes the run an enforced re-check of an earlier verdict:
-the file is JSON with `headSha`, `baseSha`, `verdict`, `brief` and `details`,
-and optionally `scores` and `reason`.
+the file is JSON with `headSha`, `baseSha`, `brief`, `details` and either
+a boolean `verdict` or a risk `level`. It can also include `outcome`,
+`concerns` and `reason`.

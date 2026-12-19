@@ -41,6 +41,13 @@ export const CommitShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const AUTOAPPROVE_VERDICT_FIELD_MODES = ["required", "omitted"] as const;
+export const AutoapproveRiskLevelSchema = z.enum([
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
 
 const VALID_DROID_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -164,13 +171,19 @@ export const AutoapproveIncrementalSchema = z.object({
   priorAssessmentId: z.string().min(1).optional(),
   priorBaseSha: CommitShaSchema,
   judgeSha256: Sha256Schema.optional(),
-  prior: z.object({
-    verdict: z.boolean(),
-    outcome: z.string().optional(),
-    brief: z.string(),
-    details: z.string(),
-    concerns: z.array(AutoapprovePriorConcernSchema).optional(),
-  }),
+  prior: z
+    .object({
+      verdict: z.boolean().optional(),
+      level: AutoapproveRiskLevelSchema.optional(),
+      outcome: z.string().optional(),
+      brief: z.string(),
+      details: z.string(),
+      concerns: z.array(AutoapprovePriorConcernSchema).optional(),
+    })
+    .refine(
+      ({ verdict, level }) => verdict !== undefined || level !== undefined,
+      "A prior must include a verdict or risk level",
+    ),
 });
 export type AutoapproveIncremental = z.infer<
   typeof AutoapproveIncrementalSchema

@@ -19,7 +19,9 @@ import { parse } from "yaml";
 import {
   commit,
   createOriginAndCheckout,
+  execSummary,
   git as fixtureGit,
+  judge,
   planFor,
   writeFakeDroid,
 } from "../core/autoapprove/fixtures";
@@ -568,6 +570,80 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
+  async function createPullRequest(work: string) {
+    const repoDir = join(work, "repo");
+    await mkdir(repoDir, { recursive: true });
+    const checkoutDir = await createOriginAndCheckout(repoDir);
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
+    const baseSha = await commit(checkoutDir, "base");
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
+    const headSha = await commit(checkoutDir, "head");
+    await fixtureGit(
+      checkoutDir,
+      "push",
+      "-q",
+      "origin",
+      `${baseSha}:refs/heads/dev`,
+      `${headSha}:refs/pull/123/head`,
+    );
+    return { baseSha, headSha, checkoutDir };
+  }
+
+  // The frozen begin and settle refuse the local stand-in, which is not a
+  // Factory host, so the plan is written here and the result settle sends is
+  // read from the file; settle's request is covered in-process by
+  // autoapprove-entrypoints.test.ts.
+  it("leaves a direct risk level from the frozen judge step for settle, without a boolean or scores", async () => {
+    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
+    const { baseSha, headSha, checkoutDir } = await createPullRequest(
+      env.RUNNER_TEMP,
+    );
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(
+      planPath,
+      JSON.stringify(
+        planFor({
+          baseSha,
+          headSha,
+          judge: { ...judge, verdictField: "omitted", scores: {} },
+        }),
+      ),
+    );
+    answer = () =>
+      Response.json({
+        title: "Example",
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        head: { sha: headSha, repo: { id: 1 } },
+        base: { sha: baseSha, repo: { id: 1 } },
+      });
+
+    const verdict = {
+      level: "high",
+      brief: "- Changes behavior.",
+      details: "Review needed.",
+    };
+    const droid = join(env.RUNNER_TEMP, "fake-droid");
+    const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
+    await writeFile(droid, source, { mode: 0o700 });
+    const assessed = await runStep(step("autoapprove_assess"), {
+      ...env,
+      GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
+      GITHUB_WORKSPACE: checkoutDir,
+      GH_TOKEN: "synthetic-read-token",
+      DROID_BIN: droid,
+      DROID_BIN_SHA256: createHash("sha256").update(source).digest("hex"),
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+    });
+    expect(assessed.exit).toBe(0);
+
+    const { result } = JSON.parse(
+      await readFile(env.AUTOAPPROVE_RESULT_PATH, "utf8"),
+    );
+    expect(result.status).toBe("judged");
+    expect(result.verdict).toStrictEqual(verdict);
+  });
   it.each([
     ["", "UNSET"],
     ["https://judge.factory.ai", "https://judge.factory.ai"],
@@ -578,21 +654,7 @@ describe("full action autoapprove steps before the judge", () => {
         bindingsFor("autoapprove_assess"),
       );
       const work = dirname(dirname(planPath));
-      const repoDir = join(work, "repo");
-      await mkdir(repoDir, { recursive: true });
-      const checkoutDir = await createOriginAndCheckout(repoDir);
-      await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
-      const baseSha = await commit(checkoutDir, "base");
-      await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
-      const headSha = await commit(checkoutDir, "head");
-      await fixtureGit(
-        checkoutDir,
-        "push",
-        "-q",
-        "origin",
-        `${baseSha}:refs/heads/dev`,
-        `${headSha}:refs/pull/123/head`,
-      );
+      const { baseSha, headSha, checkoutDir } = await createPullRequest(work);
 
       const observedPathFile = join(work, "judge-path.txt");
       const observedHostFile = join(work, "judge-api-url.txt");

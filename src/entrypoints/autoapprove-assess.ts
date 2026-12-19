@@ -17,7 +17,7 @@
  * `--head` and `--base` judge an earlier revision of the pull request
  * instead of its live head; both commits must already be in the checkout.
  * `--prior` makes it an incremental judgment against an earlier verdict, a
- * JSON file with `headSha`, `baseSha`, `verdict`, `brief`, `details`, and
+ * JSON file with `headSha`, `baseSha`, `verdict` or `level`, `brief`, `details`, and
  * optionally `outcome`, `concerns` (`[{ id, text }]`, after a decline) and
  * `reason`.
  *
@@ -67,11 +67,13 @@ import { z } from "zod";
 const OFFLINE_USAGE =
   "Usage: autoapprove-assess.ts --judge <file> --repo <owner/name> --pr <number> --repo-dir <checkout> [--out <dir>] [--droid-binary <path>] [--head <sha> --base <sha>] [--prior <file>]";
 
-const OfflinePriorSchema = AutoapproveIncrementalSchema.shape.prior.extend({
-  headSha: CommitShaSchema,
-  baseSha: CommitShaSchema,
-  reason: z.string().default("local"),
-});
+const OfflinePriorSchema = AutoapproveIncrementalSchema.shape.prior.and(
+  z.object({
+    headSha: CommitShaSchema,
+    baseSha: CommitShaSchema,
+    reason: z.string().default("local"),
+  }),
+);
 const OFFLINE_RESULT_FILE = "autoapprove-result.json";
 const OFFLINE_TIMEOUT_SECONDS = 1800;
 
@@ -220,7 +222,7 @@ async function offlineInputs(
     } catch {
       throw new AutoapproveError(
         "prior_file_invalid",
-        "The prior file must be JSON with headSha, baseSha, verdict, brief and details",
+        "The prior file must be JSON with headSha, baseSha, brief, details and either verdict or level",
       );
     }
   }

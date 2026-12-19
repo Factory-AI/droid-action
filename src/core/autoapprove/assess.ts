@@ -195,7 +195,7 @@ async function finishJudgment(
       }
       // Only an enforced run that may be approved is published on the strength
       // of its checks (an explicit decline is not; an omitted verdict is
-      // decided by Factory from scores, so its checks must still be verified).
+      // decided by Factory from scores or a level, so verify its checks).
       const checkRuns =
         incremental?.mode === "enforce" &&
         evidence.incremental &&
