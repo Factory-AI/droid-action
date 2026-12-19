@@ -44,7 +44,7 @@ import {
 } from "./gitlab-prepare";
 import {
   normalizeFinding,
-  severityDropReason,
+  SECURITY_SEVERITY_RANK,
 } from "../core/review/validated/finding";
 import {
   renderInlineComment,
@@ -69,10 +69,7 @@ import { buildDiffContent } from "../gitlab/data/review-artifacts";
 import { enrichReviewSummary } from "../core/review/validated/metadata";
 import { isMissingFile } from "../gitlab/operations/review-ux";
 import { publishGitlabSecurityReport } from "../gitlab/operations/security-report";
-import {
-  reviewConfigForRun,
-  shouldIgnoreReviewPath,
-} from "../core/review/config";
+import { shouldIgnoreReviewPath } from "../core/review/config";
 import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import { decodeReviewState, encodeReviewState } from "../core/review/markers";
 import { fitInlineOutput } from "../core/review/render/budget";
@@ -553,16 +550,9 @@ async function run(): Promise<void> {
     throw new Error(
       "MR head changed after preparation; refusing to post a stale review",
     );
-  const baseConfig = await loadGitlabReviewConfig(client, projectId, mr);
+  const config = await loadGitlabReviewConfig(client, projectId, mr);
   const memory = await loadReviewMemory(client, projectId, mrIid);
   let previous = memory.state ?? { head: "", findings: [] };
-  // Only a command dispatched from the CI trigger note can request a manual
-  // or full review. The review passes can edit state.automatic and state.fullReview.
-  const automatic = !process.env.DROID_TRIGGER_NOTE_ID;
-  const config = reviewConfigForRun(baseConfig, {
-    automatic,
-    previousHead: previous.head,
-  });
   let resolved: ReviewFinding[] = [];
   const fullChanges = await client.getMrChanges(projectId, mrIid);
   let actualChanges = fullChanges;
@@ -672,33 +662,47 @@ async function run(): Promise<void> {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   const dropped = [...parsed.dropped];
-  const findings = parsed.findings.flatMap((finding, index) => {
-    const known = previous.findings.find(
-      (f) =>
-        f.id === finding.id ||
-        (f.path === finding.path &&
-          f.title &&
-          normalizedTitle(f.title) === normalizedTitle(finding.title)),
-    );
-    let reason = severityDropReason(
-      finding,
-      config,
-      automatic && !!previous.head && !!known,
-    );
-    if (shouldIgnoreReviewPath(finding.path, config))
-      reason = "Ignored path (generated, lock file, or configured exclusion)";
-    else if (process.env.DROID_SECURITY_ONLY === "true" && !finding.security)
-      reason = "Not a security finding in a security-only review";
-    if (reason) {
-      dropped.push({ index, path: finding.path, title: finding.title, reason });
-      return [];
-    }
-    return known ? { ...finding, id: known.id } : finding;
-  });
+  const findings = parsed.findings
+    .filter((finding, index) => {
+      const reason = shouldIgnoreReviewPath(finding.path, config)
+        ? "Ignored path (generated, lock file, or configured exclusion)"
+        : process.env.DROID_SECURITY_ONLY === "true" && !finding.security
+          ? "Not a security finding in a security-only review"
+          : !finding.security &&
+              Number(finding.severity.slice(1)) >
+                Number(config.review_severity_threshold.slice(1))
+            ? `Below report priority threshold ${config.review_severity_threshold}`
+            : finding.security &&
+                finding.securitySeverity &&
+                SECURITY_SEVERITY_RANK[finding.securitySeverity] >
+                  SECURITY_SEVERITY_RANK[config.security_severity_threshold]
+              ? `Below security threshold ${config.security_severity_threshold}`
+              : null;
+      if (reason)
+        dropped.push({
+          index,
+          path: finding.path,
+          title: finding.title,
+          reason,
+        });
+      return !reason;
+    })
+    .map((finding) => {
+      const known = previous.findings.find(
+        (f) =>
+          f.id === finding.id ||
+          (f.path === finding.path &&
+            f.title &&
+            normalizedTitle(f.title) === normalizedTitle(finding.title)),
+      );
+      return known ? { ...finding, id: known.id } : finding;
+    });
   const reconciled = reconcileFindings({
     previous: previous.findings.map(findingFromState),
     current: findings,
     head: mr.diff_refs.head_sha,
+    // The review passes can edit state.automatic, but not the CI trigger.
+    automaticFollowUp: !!previous.head && !process.env.DROID_TRIGGER_NOTE_ID,
     incremental:
       Boolean(previous.head) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),

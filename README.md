@@ -466,8 +466,6 @@ These are **effective defaults**. Config-enabled action inputs use an empty-stri
 | `review_suggest_reviewers`  | `false`                                        | Suggest reviewers from base-branch CODEOWNERS, never assign them.                    |
 | `review_pre_merge_checks`   | None                                           | Opt-in `title,description,linked_issue` checks.                                      |
 
-After a completed review, automatic GitHub and GitLab reviews report new code findings at P1 or higher, even with `review_incremental: false`. A configured P0 threshold stays P0. Initial reviews and manual `@droid review` requests use `review_severity_threshold` as configured. Earlier open P2 findings stay in the summary, and security findings use `security_severity_threshold`.
-
 ### Base-branch repository configuration
 
 Precedence is built-in defaults, then `.factory/review.yaml` fetched at an immutable **base-branch** SHA, then explicit nonempty action/component inputs. A PR cannot weaken its own review by changing the head checkout's configuration. Invalid configuration fails explicitly instead of silently loading head-branch files.

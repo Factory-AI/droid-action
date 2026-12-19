@@ -2882,96 +2882,25 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     });
 
   for (const manual of [false, true]) {
-    it(`uses the reviewed head and authenticated trigger for P2s (manual=${manual})`, async () => {
-      const t = setup({
-        yaml: "review_incremental: false\nsecurity_severity_threshold: high",
-        command: "@droid review",
-      });
-      const prior = { ...finding, severity: "P2" as const };
-      t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
-        head: BASE,
-        findings: [stateFinding(prior)],
-      })}`;
+    it(`filters new P2s with incremental review off, manual=${manual}`, async () => {
+      setup({ yaml: "review_incremental: false", command: "@droid review" });
       await environment(async (directory) => {
         if (manual) process.env.DROID_TRIGGER_NOTE_ID = "20";
         await prepareRun();
-        const statePath = path.join(directory, "state.json");
-        const prepared = JSON.parse(await fs.readFile(statePath, "utf8"));
-        const threshold = manual ? "P2" : "P1";
-        const checkPrompt = async () => {
-          const prompt = await fs.readFile(prepared.promptPath, "utf8");
-          expect(prompt).toContain(`"severityThreshold": "${threshold}"`);
-          expect(prompt).toContain(
-            `"review_severity_threshold":"${threshold}"`,
-          );
-          expect(prompt).toContain('"securitySeverityThreshold": "high"');
-        };
-        await checkPrompt();
-        const shim = await fs.readFile(
-          path.join(directory, "resolved-env.sh"),
-          "utf8",
-        );
-        expect(shim).toContain(
-          `export REVIEW_CONFIG_JSON='${JSON.stringify(prepared.reviewConfig)}'`,
-        );
+        const comment = { ...finding, id: "new", title: "New", severity: "P2" };
+        const results = [{ status: "approved", comment }];
         await fs.writeFile(
-          statePath,
-          JSON.stringify({
-            ...prepared,
-            automatic: manual,
-            fullReview: !manual,
-            previousReviewState: null,
-            reviewConfig: config(),
-          }),
-        );
-        await fs.writeFile(
-          prepared.candidatesPath,
-          JSON.stringify({ comments: [] }),
-        );
-        await validatorPrepareRun();
-        await checkPrompt();
-        delete process.env.REVIEW_SEVERITY_THRESHOLD;
-        const candidates = [
-          { ...prior, id: "new", title: "New issue" },
-          {
-            ...prior,
-            id: "critical",
-            title: "Critical issue",
-            security: true,
-            securitySeverity: "critical",
-          },
-          {
-            ...prior,
-            id: "low",
-            title: "Low issue",
-            security: true,
-            securitySeverity: "low",
-          },
-        ];
-        await fs.writeFile(
-          prepared.validatedPath,
-          JSON.stringify({
-            meta: { headSha: HEAD },
-            results: candidates.map((comment) => ({
-              status: "approved",
-              comment,
-            })),
-          }),
+          path.join(directory, "validated.json"),
+          JSON.stringify({ meta: { headSha: HEAD }, results }),
         );
         await postRun();
-        const result = JSON.parse(
+        const { posted, renderInput } = JSON.parse(
           await fs.readFile(path.join(directory, "results.json"), "utf8"),
         );
-        expect(result.posted).toBe(manual ? 2 : 1);
-        expect(result.renderInput.blocked).toBe(true);
-        expect(
-          result.renderInput.reviewState.findings.map(
-            (item: ReviewFinding) => item.id,
-          ),
-        ).toEqual(
-          manual ? [prior.id, "new", "critical"] : [prior.id, "critical"],
+        expect(posted).toBe(manual ? 1 : 0);
+        expect(renderInput.findings.map((f: ReviewFinding) => f.id)).toEqual(
+          manual ? [finding.id, "new"] : [finding.id],
         );
-        expect(renderGitlabSummary(result.renderInput)).toContain(prior.title);
       });
     });
   }
@@ -2993,7 +2922,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         }),
       );
       const candidates = [
-        finding,
+        {
+          ...finding,
+          severity: "P2",
+          security: true,
+          securitySeverity: "high",
+        },
         { ...finding, id: "ignored", path: "package-lock.json" },
         { ...finding, id: "priority", severity: "P2" },
         {

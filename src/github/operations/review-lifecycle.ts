@@ -49,7 +49,6 @@ import {
 import {
   reviewCheckNameFromEnvironment,
   reviewConfigFromEnvironment,
-  reviewConfigForRun,
 } from "../../core/review/config";
 import { fitReviewOutput } from "../../core/review/render/budget";
 import {
@@ -978,24 +977,12 @@ export async function prepareReviewLifecycle(options: {
     head: "",
     findings: [],
   };
-  const baseConfig =
+  const config =
     options.context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
   const automatic = !isManualReviewRequest(
     options.context,
     options.securityOnly ? "security" : "code",
   );
-  const config = reviewConfigForRun(baseConfig, {
-    automatic,
-    previousHead: state.head,
-    full: options.full,
-  });
-  // Bind the same policy for the prompts generated here and the isolated
-  // validator and publisher, which cannot trust the lifecycle cache.
-  if (config !== baseConfig) {
-    const json = JSON.stringify(config);
-    core.exportVariable("REVIEW_CONFIG_JSON", json);
-    core.setOutput("review_config_json", json);
-  }
   const plan = planIncrementalReview({
     state,
     head: options.headSha,

@@ -60,7 +60,6 @@ import { setupDroidSettings } from "../../base-action/src/setup-droid-settings";
 import {
   automaticReviewSkipReason,
   reviewConfigEnvironment,
-  reviewConfigForRun,
   shouldIgnoreReviewPath,
   type ReviewUxConfig,
 } from "../core/review/config";
@@ -347,7 +346,7 @@ async function run(): Promise<void> {
     client.getMrChanges(projectId, mrIid),
   ]);
   const existing = memory.note;
-  const baseConfig = await loadGitlabReviewConfig(client, projectId, mr);
+  const config = await loadGitlabReviewConfig(client, projectId, mr);
   const triggerNoteId = process.env.DROID_TRIGGER_NOTE_ID;
   let command: Awaited<ReturnType<typeof dispatchGitlabCommand>> | undefined;
   if (triggerNoteId) {
@@ -359,7 +358,7 @@ async function run(): Promise<void> {
       client,
       projectId,
       mr,
-      config: baseConfig,
+      config,
       noteId: Number(triggerNoteId),
       noteTrust,
     });
@@ -367,11 +366,13 @@ async function run(): Promise<void> {
       await writeState({
         ...baseState,
         reason: "command-handled",
-        reviewConfig: baseConfig,
+        reviewConfig: config,
       });
       return;
     }
   }
+  Object.assign(process.env, reviewConfigEnvironment(config));
+  context.inputs.reviewDepth = config.review_depth;
   let previous = memory.state;
   if (previous) {
     try {
@@ -388,13 +389,6 @@ async function run(): Promise<void> {
   const fullReview = Boolean(
     command?.securityFull || command?.command?.fullReview,
   );
-  const config = reviewConfigForRun(baseConfig, {
-    automatic,
-    full: fullReview,
-    previousHead: previous?.head,
-  });
-  Object.assign(process.env, reviewConfigEnvironment(config));
-  context.inputs.reviewDepth = config.review_depth;
   const plan = planIncrementalReview({
     state: previous,
     head: mr.diff_refs.head_sha,
@@ -748,7 +742,6 @@ async function run(): Promise<void> {
         DROID_SECURITY_FULL: command?.securityFull ? "true" : "false",
         DROID_SECURITY_ONLY: command?.security ? "true" : "false",
         DROID_REVIEW_HEAD_SHA: mr.diff_refs.head_sha,
-        REVIEW_CONFIG_JSON: JSON.stringify(config),
         DROID_LIFECYCLE_AWARD_CONTEXT: JSON.stringify(lifecycleAward),
         // start_sha is the target branch's head for this diff version.
         [REVIEW_BASE_REF_ENV]: prepareReviewBaseRef(
