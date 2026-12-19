@@ -292,11 +292,11 @@ inputs:
     required: false
     default: ""
   autoapprove_api_base_url:
-    description: "Factory API host that answers the autoapprove begin and settle requests. Defaults to https://app.factory.ai."
+    description: "Factory API host that answers the autoapprove begin and settle requests. Defaults to https://app.factory.ai. Must be https on factory.ai or a subdomain of it; any other URL is refused and nothing is sent."
     required: false
     default: ""
   autoapprove_judge_api_base_url:
-    description: "Factory API host for the autoapprove judge session only. Empty uses the Droid CLI's default."
+    description: "Factory API host for the autoapprove judge session only. Empty uses the Droid CLI's default. Must be https on factory.ai or a subdomain of it; any other URL is refused and nothing is sent."
     required: false
     default: ""
   autoapprove_dry_run:
