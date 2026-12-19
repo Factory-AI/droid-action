@@ -32,6 +32,7 @@ import {
   judge,
   planFor,
   validVerdict,
+  writeFakeDroid,
 } from "../core/autoapprove/fixtures";
 
 type Received = { path: string; body: Record<string, unknown> };
@@ -45,6 +46,7 @@ describe("autoapprove steps, begin to settle", () => {
   let checkoutDir = "";
   let droidPath = "";
   let brokenDroidPath = "";
+  let riskDroidPath = "";
   let baseSha = "";
   let headSha = "";
 
@@ -93,6 +95,9 @@ describe("autoapprove steps, begin to settle", () => {
       `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\ncat <<'JSON'\n${execSummary(validVerdict)}\nJSON\n`,
       { mode: 0o755 },
     );
+    // Sends begin and settle as `droid risk` does, to FACTORY_API_BASE_URL.
+    await mkdir(join(work, "risk-bin"));
+    riskDroidPath = await writeFakeDroid(join(work, "risk-bin"));
     brokenDroidPath = join(work, "bin", "droid-broken");
     await writeFile(
       brokenDroidPath,
@@ -186,7 +191,8 @@ describe("autoapprove steps, begin to settle", () => {
       GITHUB_RUN_ATTEMPT: "2",
       GITHUB_WORKSPACE: checkoutDir,
       FACTORY_API_KEY: "factory-key",
-      AUTOAPPROVE_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+      FACTORY_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+      AUTOAPPROVE_DROID_BIN: riskDroidPath,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_PR_NUMBER: "123",
       AUTOAPPROVE_PLAN_PATH: join(dir, "pr-risk", "plan.json"),

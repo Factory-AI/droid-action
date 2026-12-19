@@ -22,10 +22,10 @@
 # judge needs GH_TOKEN (a token that reads the plan's repository, its pull
 # requests, issues, checks and statuses, and nothing else: the judge session
 # is given it) and FACTORY_API_KEY, and runs the droid on its PATH.
-# AUTOAPPROVE_JUDGE_API_BASE_URL
-# points the judge session at another Factory API host. It fetches the commits
-# it judges into an empty repository of its own, so no checkout is needed, and
-# exits 0 whenever it wrote a result.
+# AUTOAPPROVE_JUDGE_API_BASE_URL points the judge session at another Factory
+# API host, which must be https on factory.ai or a subdomain of it. It fetches
+# the commits it judges into an empty repository of its own, so no checkout is
+# needed, and exits 0 whenever it wrote a result.
 set -uo pipefail
 
 PART="${1:-}"

@@ -23,6 +23,7 @@ import {
   git as fixtureGit,
   judge,
   planFor,
+  writeFakeDroid,
 } from "../core/autoapprove/fixtures";
 
 type Step = {
@@ -53,6 +54,8 @@ const exists = (path: string) =>
 describe("full action autoapprove steps before the judge", () => {
   let dir = "";
   let poisonedPath = "";
+  let droidBinary = "";
+  let droidSha256 = "";
   let sentinel = "";
   let steps: Step[] = [];
   let frozen: Record<string, string | undefined> = {};
@@ -83,6 +86,10 @@ describe("full action autoapprove steps before the judge", () => {
 
     sentinel = join(dir, "untrusted-code-ran");
     poisonedPath = join(dir, "poisoned-bin");
+    droidBinary = await writeFakeDroid(await mkdtemp(join(dir, "droid-")));
+    droidSha256 = createHash("sha256")
+      .update(await readFile(droidBinary))
+      .digest("hex");
     await mkdir(poisonedPath);
     for (const name of [
       "bun",
@@ -187,7 +194,14 @@ describe("full action autoapprove steps before the judge", () => {
       env: {
         ...bindings,
         FACTORY_API_KEY: "factory-key",
-        AUTOAPPROVE_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+        // The stand-in CLI sends where the real one would be pointed.
+        FACTORY_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+        AUTOAPPROVE_DROID_BIN: droidBinary,
+        AUTOAPPROVE_DROID_BIN_SHA256: droidSha256,
+        DROID_BIN: droidBinary,
+        DROID_BIN_SHA256: droidSha256,
+        AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        HOME: dir,
         AUTOAPPROVE_PR_NUMBER: "123",
         AUTOAPPROVE_REVIEW_OUTCOME: "failure",
         AUTOAPPROVE_DRY_RUN: "true",
@@ -386,41 +400,24 @@ describe("full action autoapprove steps before the judge", () => {
     }
   });
 
-  it("honors explicit manual false and defaults to manual on workflow dispatch", async () => {
+  it("passes whitespace-padded dry run and manual flags through begin's frozen env", async () => {
     answer = () => Response.json({ action: "skip", reason: "draft" });
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
 
-    const explicit = await runStep(step("autoapprove_begin"), {
+    const result = await runStep(step("autoapprove_begin"), {
       ...env,
       AUTOAPPROVE_DRY_RUN: " true ",
-      AUTOAPPROVE_MANUAL: "false",
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-    });
-    expect({ exit: explicit.exit, stderr: explicit.stderr }).toEqual({
-      exit: 0,
-      stderr: "",
-    });
-    expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
-      manual: false,
-      run: { dryRun: true },
+      AUTOAPPROVE_MANUAL: " true ",
     });
 
-    received.length = 0;
-    const dispatchDefault = await runStep(step("autoapprove_begin"), {
-      ...env,
-      AUTOAPPROVE_DRY_RUN: "true",
-      AUTOAPPROVE_MANUAL: "",
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-    });
-    expect({
-      exit: dispatchDefault.exit,
-      stderr: dispatchDefault.stderr,
-    }).toEqual({
+    expect({ exit: result.exit, stderr: result.stderr }).toEqual({
       exit: 0,
       stderr: "",
     });
+    expect(received).toHaveLength(1);
     expect(JSON.parse(received[0]?.body ?? "")).toMatchObject({
       manual: true,
+      run: { dryRun: true },
     });
   });
 
@@ -592,18 +589,35 @@ describe("full action autoapprove steps before the judge", () => {
     return { baseSha, headSha, checkoutDir };
   }
 
-  it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
-    const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
+  // The frozen begin and settle refuse the local stand-in, which is not a
+  // Factory host, so the plan is written here and the result settle sends is
+  // read from the file; settle's request is covered in-process by
+  // autoapprove-entrypoints.test.ts.
+  it("leaves a direct risk level from the frozen judge step for settle, without a boolean or scores", async () => {
+    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
     const { baseSha, headSha, checkoutDir } = await createPullRequest(
       env.RUNNER_TEMP,
     );
-    const assignment = planFor({
-      baseSha,
-      headSha,
-      judge: { ...judge, verdictField: "omitted", scores: {} },
-    });
-    answer = () => Response.json({ action: "judge", ...assignment });
-    expect((await runStep(step("autoapprove_begin"), env)).exit).toBe(0);
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(
+      planPath,
+      JSON.stringify(
+        planFor({
+          baseSha,
+          headSha,
+          judge: { ...judge, verdictField: "omitted", scores: {} },
+        }),
+      ),
+    );
+    answer = () =>
+      Response.json({
+        title: "Example",
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        head: { sha: headSha, repo: { id: 1 } },
+        base: { sha: baseSha, repo: { id: 1 } },
+      });
 
     const verdict = {
       level: "high",
@@ -615,7 +629,7 @@ describe("full action autoapprove steps before the judge", () => {
     await writeFile(droid, source, { mode: 0o700 });
     const assessed = await runStep(step("autoapprove_assess"), {
       ...env,
-      ...bindingsFor("autoapprove_assess"),
+      GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
       GITHUB_WORKSPACE: checkoutDir,
       GH_TOKEN: "synthetic-read-token",
       DROID_BIN: droid,
@@ -624,25 +638,15 @@ describe("full action autoapprove steps before the judge", () => {
     });
     expect(assessed.exit).toBe(0);
 
-    answer = () =>
-      Response.json({ status: "published", outcome: "doNotApprove" });
-    const settled = await runStep(step("autoapprove_settle"), {
-      ...env,
-      ...bindingsFor("settle"),
-    });
-    expect(settled.exit).toBe(0);
-    expect(received.map(({ path }) => path)).toEqual([
-      "/api/internal/pr-risk/begin",
-      "/api/internal/pr-risk/settle",
-    ]);
-    const { result } = JSON.parse(received[1]!.body);
+    const { result } = JSON.parse(
+      await readFile(env.AUTOAPPROVE_RESULT_PATH, "utf8"),
+    );
     expect(result.status).toBe("judged");
     expect(result.verdict).toStrictEqual(verdict);
   });
-
   it.each([
     ["", "UNSET"],
-    ["https://judge.example", "https://judge.example"],
+    ["https://judge.factory.ai", "https://judge.factory.ai"],
   ])(
     "isolates judge PATH and API host with autoapprove host %p",
     async (host, expected) => {

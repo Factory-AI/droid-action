@@ -13,13 +13,17 @@ import {
   settleAutoapprove,
 } from "../github/autoapprove/client";
 import {
+  assertDroidInstalled,
+  trustedDroidBinary,
+  droidRiskCall,
+} from "../github/autoapprove/droid-risk";
+import {
   buildSettleRequest,
   describeFailure,
   readAutoapprovePlan,
   readAutoapproveResult,
   requiredEnv,
 } from "../core/autoapprove/plan";
-import { AUTOAPPROVE_DEFAULT_API_BASE_URL } from "../core/autoapprove/types";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
@@ -30,6 +34,7 @@ export const AUTOAPPROVE_UNREPORTED_WARNING_TITLE =
   "Autoapprove failed: the result could not be reported";
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  assertDroidInstalled(env);
   const plan = await readAutoapprovePlan(autoapprovePlanPath(env));
   // A cancelled run never reports a verdict, even one the judge finished
   // before the cancellation: the run was told to stop, so it cannot approve.
@@ -43,9 +48,11 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     env.AUTOAPPROVE_LEASE_TOKEN?.trim(),
   );
   const response = await settleAutoapprove(request, {
-    baseUrl:
-      env.AUTOAPPROVE_API_BASE_URL?.trim() || AUTOAPPROVE_DEFAULT_API_BASE_URL,
-    apiKey: requiredEnv("FACTORY_API_KEY", env),
+    call: droidRiskCall({
+      droidBinary: await trustedDroidBinary(env),
+      apiKey: requiredEnv("FACTORY_API_KEY", env),
+      env,
+    }),
     getOidcToken: () => getAutoapproveOidcToken(plan.run.dryRun, env),
   });
 

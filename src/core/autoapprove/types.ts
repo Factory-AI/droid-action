@@ -1,17 +1,13 @@
 import { z } from "zod";
 
 // Backend wire contract (updated in Part 2b after factory-mono dual-serves)
-export const AUTOAPPROVE_BEGIN_PATH = "/api/internal/pr-risk/begin";
-export const AUTOAPPROVE_SETTLE_PATH = "/api/internal/pr-risk/settle";
 export const AUTOAPPROVE_OIDC_AUDIENCE = "factory-pr-risk";
-export const AUTOAPPROVE_OIDC_HEADER = "x-github-oidc-token";
 export const AUTOAPPROVE_JUDGE_SKILL_NAME = "pr-risk-judge";
 export const AUTOAPPROVE_SESSION_TAG = "riskAssessment";
 export const AUTOAPPROVE_GUIDELINES_REPO_PATH =
   ".factory/pr-risk/guidelines.md";
 
 export const AUTOAPPROVE_RUNNER = "droid-action";
-export const AUTOAPPROVE_DEFAULT_API_BASE_URL = "https://app.factory.ai";
 export const AUTOAPPROVE_WORKFLOW_NOT_TRUSTED = "workflow_not_trusted";
 export const AUTOAPPROVE_UNKNOWN_ACTION = "unknown_action";
 export const AUTOAPPROVE_SNAPSHOT_PLACEHOLDER = "{{PR_SNAPSHOT_JSON}}";
@@ -22,12 +18,6 @@ export const MAX_CITED_CHECKS = 20;
 export const AUTOAPPROVE_CAPABILITIES = ["incremental"];
 
 const FAILURE_REASON = /^[a-z][a-z0-9_]{0,63}$/;
-
-/** The part of `fetch` these modules use, so a test can stand in for it. */
-export type AutoapproveFetch = (
-  url: string,
-  init: RequestInit,
-) => Promise<Response>;
 
 /** A failure with the short machine label a failed run is settled under. */
 export class AutoapproveError extends Error {

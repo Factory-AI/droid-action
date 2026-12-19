@@ -52,6 +52,11 @@ import {
   type AutoapproveResultFile,
 } from "../core/autoapprove/types";
 import { createOctokit } from "../github/api/client";
+import { assertFactoryApiBaseUrl } from "../github/autoapprove/client";
+import {
+  assertDroidInstalled,
+  droidInstallOutcome,
+} from "../github/autoapprove/droid-risk";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
@@ -87,15 +92,15 @@ type AssessInputs = {
 };
 
 async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
-  // Without this run's own install, the `droid` on PATH may be one an earlier
-  // session of the job could have replaced. It is never given the key.
-  const install = env.AUTOAPPROVE_DROID_INSTALL_OUTCOME;
-  if (install !== undefined && install !== "success") {
-    throw new AutoapproveError(
-      "droid_cli_unavailable",
-      "The Droid CLI for the judge could not be installed",
-    );
-  }
+  assertDroidInstalled(env);
+  // Checked before anything is fetched, so a refused host stops the step
+  // before the read token is used.
+  const judgeApiBaseUrlInput =
+    env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined;
+  const judgeApiBaseUrl = judgeApiBaseUrlInput
+    ? assertFactoryApiBaseUrl(judgeApiBaseUrlInput)
+    : undefined;
+  const install = droidInstallOutcome(env);
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (
     (install === "success" && !droidBinary) ||
@@ -133,7 +138,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       repoDir: requiredEnv("GITHUB_WORKSPACE", env),
       githubToken,
       droidBinary,
-      judgeApiBaseUrl: env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined,
+      judgeApiBaseUrl,
     },
     resultPath: autoapproveResultPath(env),
   };
