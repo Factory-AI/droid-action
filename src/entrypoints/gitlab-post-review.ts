@@ -668,8 +668,9 @@ async function run(): Promise<void> {
         ? "Ignored path (generated, lock file, or configured exclusion)"
         : process.env.DROID_SECURITY_ONLY === "true" && !finding.security
           ? "Not a security finding in a security-only review"
-          : Number(finding.severity.slice(1)) >
-              Number(config.review_severity_threshold.slice(1))
+          : !finding.security &&
+              Number(finding.severity.slice(1)) >
+                Number(config.review_severity_threshold.slice(1))
             ? `Below report priority threshold ${config.review_severity_threshold}`
             : finding.security &&
                 finding.securitySeverity &&
@@ -700,6 +701,8 @@ async function run(): Promise<void> {
     previous: previous.findings.map(findingFromState),
     current: findings,
     head: mr.diff_refs.head_sha,
+    // The review passes can edit state.automatic, but not the CI trigger.
+    automaticFollowUp: !!previous.head && !process.env.DROID_TRIGGER_NOTE_ID,
     incremental:
       Boolean(previous.head) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),

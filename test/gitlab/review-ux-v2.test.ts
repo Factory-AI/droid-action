@@ -2881,6 +2881,29 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  for (const manual of [false, true]) {
+    it(`filters new P2s with incremental review off, manual=${manual}`, async () => {
+      setup({ yaml: "review_incremental: false", command: "@droid review" });
+      await environment(async (directory) => {
+        if (manual) process.env.DROID_TRIGGER_NOTE_ID = "20";
+        await prepareRun();
+        const comment = { ...finding, id: "new", title: "New", severity: "P2" };
+        const results = [{ status: "approved", comment }];
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({ meta: { headSha: HEAD }, results }),
+        );
+        await postRun();
+        const { posted, renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(posted).toBe(manual ? 1 : 0);
+        expect(renderInput.findings.map((f: ReviewFinding) => f.id)).toEqual(
+          manual ? [finding.id, "new"] : [finding.id],
+        );
+      });
+    });
+  }
   it("reports effective security blocking flags and all configured-filter drop reasons", async () => {
     const t = setup({
       noState: true,
@@ -2899,7 +2922,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         }),
       );
       const candidates = [
-        finding,
+        {
+          ...finding,
+          severity: "P2",
+          security: true,
+          securitySeverity: "high",
+        },
         { ...finding, id: "ignored", path: "package-lock.json" },
         { ...finding, id: "priority", severity: "P2" },
         {

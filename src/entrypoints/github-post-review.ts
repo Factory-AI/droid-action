@@ -509,7 +509,9 @@ async function postReview(
   const excluded = findings.filter(
     (finding) =>
       shouldIgnoreReviewPath(finding.path, config) ||
-      priority[finding.severity] > priority[config.review_severity_threshold] ||
+      (!finding.security &&
+        priority[finding.severity] >
+          priority[config.review_severity_threshold]) ||
       (finding.security &&
         finding.securitySeverity &&
         SECURITY_SEVERITY_RANK[finding.securitySeverity] >
@@ -651,6 +653,7 @@ async function postReview(
       eligibleFixedIds,
       fixedIds: parsed.fixedFindings.map((finding) => finding.id),
       head: commitId || lifecycle.head,
+      automaticFollowUp: lifecycle.automatic && !!lifecycle.state.head,
       incremental: !!lifecycle.incrementalBaseSha,
       changedPaths: new Set(changedReviewLines(priorDiff ?? diff).keys()),
     });

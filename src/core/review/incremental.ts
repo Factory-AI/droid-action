@@ -133,6 +133,7 @@ export function reconcileFindings(options: {
   fixedIds?: string[];
   eligibleFixedIds?: string[];
   head: string;
+  automaticFollowUp?: boolean;
   incremental?: boolean;
   changedPaths?: Set<string>;
 }): {
@@ -243,9 +244,14 @@ export function reconcileFindings(options: {
       unchangedSuggestions++;
       continue;
     }
-    const knownThread = options.threads?.some(
-      (thread) => thread.findingId === finding.id,
-    );
+    const knownThread = knownThreads.has(finding.id);
+    if (
+      options.automaticFollowUp &&
+      !knownThread &&
+      !finding.security &&
+      finding.severity === "P2"
+    )
+      continue;
     const next: ReviewFinding = {
       ...finding,
       state: "open",
