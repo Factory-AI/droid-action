@@ -19,7 +19,9 @@ import { parse } from "yaml";
 import {
   commit,
   createOriginAndCheckout,
+  execSummary,
   git as fixtureGit,
+  judge,
   planFor,
 } from "../core/autoapprove/fixtures";
 
@@ -540,6 +542,73 @@ describe("full action autoapprove steps before the judge", () => {
     expect(await exists(sentinel)).toBe(false);
   });
 
+  async function createPullRequest(work: string) {
+    const repoDir = join(work, "repo");
+    await mkdir(repoDir, { recursive: true });
+    const checkoutDir = await createOriginAndCheckout(repoDir);
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
+    const baseSha = await commit(checkoutDir, "base");
+    await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
+    const headSha = await commit(checkoutDir, "head");
+    await fixtureGit(
+      checkoutDir,
+      "push",
+      "-q",
+      "origin",
+      `${baseSha}:refs/heads/dev`,
+      `${headSha}:refs/pull/123/head`,
+    );
+    return { baseSha, headSha, checkoutDir };
+  }
+
+  it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
+    const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
+    const { baseSha, headSha, checkoutDir } = await createPullRequest(
+      env.RUNNER_TEMP,
+    );
+    const assignment = planFor({
+      baseSha,
+      headSha,
+      judge: { ...judge, verdictField: "omitted", scores: {} },
+    });
+    answer = () => Response.json({ action: "judge", ...assignment });
+    expect((await runStep(step("autoapprove_begin"), env)).exit).toBe(0);
+
+    const verdict = {
+      level: "high",
+      brief: "- Changes behavior.",
+      details: "Review needed.",
+    };
+    const droid = join(env.RUNNER_TEMP, "fake-droid");
+    const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
+    await writeFile(droid, source, { mode: 0o700 });
+    const assessed = await runStep(step("autoapprove_assess"), {
+      ...env,
+      ...bindingsFor("autoapprove_assess"),
+      GITHUB_WORKSPACE: checkoutDir,
+      GH_TOKEN: "synthetic-read-token",
+      DROID_BIN: droid,
+      DROID_BIN_SHA256: createHash("sha256").update(source).digest("hex"),
+      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+    });
+    expect(assessed.exit).toBe(0);
+
+    answer = () =>
+      Response.json({ status: "published", outcome: "doNotApprove" });
+    const settled = await runStep(step("autoapprove_settle"), {
+      ...env,
+      ...bindingsFor("settle"),
+    });
+    expect(settled.exit).toBe(0);
+    expect(received.map(({ path }) => path)).toEqual([
+      "/api/internal/pr-risk/begin",
+      "/api/internal/pr-risk/settle",
+    ]);
+    const { result } = JSON.parse(received[1]!.body);
+    expect(result.status).toBe("judged");
+    expect(result.verdict).toStrictEqual(verdict);
+  });
+
   it.each([
     ["", "UNSET"],
     ["https://judge.factory.ai", "https://judge.factory.ai"],
@@ -550,21 +619,7 @@ describe("full action autoapprove steps before the judge", () => {
         bindingsFor("autoapprove_assess"),
       );
       const work = dirname(dirname(planPath));
-      const repoDir = join(work, "repo");
-      await mkdir(repoDir, { recursive: true });
-      const checkoutDir = await createOriginAndCheckout(repoDir);
-      await writeFile(join(checkoutDir, "app.ts"), "export const v = 1;\n");
-      const baseSha = await commit(checkoutDir, "base");
-      await writeFile(join(checkoutDir, "app.ts"), "export const v = 2;\n");
-      const headSha = await commit(checkoutDir, "head");
-      await fixtureGit(
-        checkoutDir,
-        "push",
-        "-q",
-        "origin",
-        `${baseSha}:refs/heads/dev`,
-        `${headSha}:refs/pull/123/head`,
-      );
+      const { baseSha, headSha, checkoutDir } = await createPullRequest(work);
 
       const observedPathFile = join(work, "judge-path.txt");
       const observedHostFile = join(work, "judge-api-url.txt");

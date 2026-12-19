@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  AutoapproveRiskLevelSchema,
   MAX_CITED_CHECKS,
   type AutoapproveVerdictField,
   type RiskScoreRanges,
@@ -30,19 +31,28 @@ function truncatedMarkdown(max: number) {
 /**
  * A validated judge answer. `brief` is the short text shown under the
  * headline and `details` the longer body beneath it. `scores` is present only
- * when the judge declares any. An incremental re-check adds the `checks` it
+ * when the judge declares any. Without scores or a boolean verdict the
+ * judge returns `level` directly. An incremental re-check adds the `checks` it
  * ran and, after a decline, `resolvedConcerns`: for a served concern id, the
  * code at this head that resolves it. Factory decides from both. `verdict`
  * is absent only for a judge served with `verdictField: "omitted"`.
  */
 export type AutoapproveVerdict = {
   verdict?: boolean;
+  level?: z.infer<typeof AutoapproveRiskLevelSchema>;
   brief: string;
   details: string;
   scores?: Record<string, number>;
   resolvedConcerns?: { concern: string; evidence: string }[];
   checks?: { command: string; exitCode: number; covers: string[] }[];
 };
+
+function expectsDirectLevel(
+  verdictField: AutoapproveVerdictField,
+  scoreCount: number,
+): boolean {
+  return verdictField === "omitted" && scoreCount === 0;
+}
 
 const RECHECK_KEYS = {
   resolvedConcerns: z
@@ -67,8 +77,8 @@ const RECHECK_KEYS = {
 };
 
 /**
- * The JSON contract a judge must answer: `verdict`, `brief`, `details`,
- * every declared score within its range, and, for an incremental re-check
+ * The JSON contract a judge must answer: `brief`, `details`, the configured
+ * verdict or risk level, every declared score, and, for an incremental re-check
  * only, optionally `resolvedConcerns` and `checks`; nothing else. Strict so
  * a drifting answer is a retry, never a silently narrowed verdict; only the
  * length of prose is forgiven, by truncation, and an extra key inside one
@@ -85,7 +95,8 @@ export function compileAutoapproveVerdictSchema(
     verdictField = "required",
   }: { incremental?: boolean; verdictField?: AutoapproveVerdictField } = {},
 ): z.ZodType<AutoapproveVerdict, z.ZodTypeDef, unknown> {
-  const full = z.object({
+  const entries = Object.entries(scores);
+  const base = z.object({
     verdict:
       verdictField === "omitted"
         ? z.unknown().transform(() => undefined)
@@ -93,8 +104,10 @@ export function compileAutoapproveVerdictSchema(
     brief: truncatedMarkdown(BRIEF_MAX_CHARS),
     details: truncatedMarkdown(DETAILS_MAX_CHARS),
   });
+  const full = expectsDirectLevel(verdictField, entries.length)
+    ? base.extend({ level: AutoapproveRiskLevelSchema })
+    : base;
   const core = incremental ? full.extend(RECHECK_KEYS) : full;
-  const entries = Object.entries(scores);
   const answer =
     entries.length === 0
       ? core.strict()
@@ -127,6 +140,11 @@ export function describeAutoapproveContract(
   const names = Object.entries(scores);
   return [
     ...(verdictField === "omitted" ? [] : ["verdict (boolean)"]),
+    ...(expectsDirectLevel(verdictField, names.length)
+      ? [
+          `level (string; one of ${AutoapproveRiskLevelSchema.options.join(", ")})`,
+        ]
+      : []),
     `brief (string; one to three Markdown bullets shown under the headline, cut at ${BRIEF_MAX_CHARS} characters)`,
     `details (string; the Markdown body of the "Why this decision" drawer, cut at ${DETAILS_MAX_CHARS} characters)`,
     ...(names.length > 0
