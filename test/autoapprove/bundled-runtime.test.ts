@@ -561,18 +561,35 @@ describe("full action autoapprove steps before the judge", () => {
     return { baseSha, headSha, checkoutDir };
   }
 
-  it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
-    const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
+  // The frozen begin and settle refuse the local stand-in, which is not a
+  // Factory host, so the plan is written here and the result settle sends is
+  // read from the file; settle's request is covered in-process by
+  // autoapprove-entrypoints.test.ts.
+  it("leaves a direct risk level from the frozen judge step for settle, without a boolean or scores", async () => {
+    const { env, planPath } = await beginEnv(bindingsFor("autoapprove_assess"));
     const { baseSha, headSha, checkoutDir } = await createPullRequest(
       env.RUNNER_TEMP,
     );
-    const assignment = planFor({
-      baseSha,
-      headSha,
-      judge: { ...judge, verdictField: "omitted", scores: {} },
-    });
-    answer = () => Response.json({ action: "judge", ...assignment });
-    expect((await runStep(step("autoapprove_begin"), env)).exit).toBe(0);
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(
+      planPath,
+      JSON.stringify(
+        planFor({
+          baseSha,
+          headSha,
+          judge: { ...judge, verdictField: "omitted", scores: {} },
+        }),
+      ),
+    );
+    answer = () =>
+      Response.json({
+        title: "Example",
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        head: { sha: headSha, repo: { id: 1 } },
+        base: { sha: baseSha, repo: { id: 1 } },
+      });
 
     const verdict = {
       level: "high",
@@ -584,7 +601,7 @@ describe("full action autoapprove steps before the judge", () => {
     await writeFile(droid, source, { mode: 0o700 });
     const assessed = await runStep(step("autoapprove_assess"), {
       ...env,
-      ...bindingsFor("autoapprove_assess"),
+      GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
       GITHUB_WORKSPACE: checkoutDir,
       GH_TOKEN: "synthetic-read-token",
       DROID_BIN: droid,
@@ -593,22 +610,12 @@ describe("full action autoapprove steps before the judge", () => {
     });
     expect(assessed.exit).toBe(0);
 
-    answer = () =>
-      Response.json({ status: "published", outcome: "doNotApprove" });
-    const settled = await runStep(step("autoapprove_settle"), {
-      ...env,
-      ...bindingsFor("settle"),
-    });
-    expect(settled.exit).toBe(0);
-    expect(received.map(({ path }) => path)).toEqual([
-      "/api/internal/pr-risk/begin",
-      "/api/internal/pr-risk/settle",
-    ]);
-    const { result } = JSON.parse(received[1]!.body);
+    const { result } = JSON.parse(
+      await readFile(env.AUTOAPPROVE_RESULT_PATH, "utf8"),
+    );
     expect(result.status).toBe("judged");
     expect(result.verdict).toStrictEqual(verdict);
   });
-
   it.each([
     ["", "UNSET"],
     ["https://judge.factory.ai", "https://judge.factory.ai"],

@@ -1021,6 +1021,29 @@ describe("autoapprove action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    it("hands Factory a direct risk level without a boolean or scores", async () => {
+      const { received } = serve({
+        status: "published",
+        outcome: "doNotApprove",
+      });
+      const verdict = {
+        level: "high",
+        brief: "- Changes behavior.",
+        details: "Review needed.",
+      };
+      await writeFile(
+        resultPath,
+        JSON.stringify({ ...judged, result: { ...judged.result, verdict } }),
+      );
+
+      await settle(jobEnv());
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.path).toBe("/api/internal/pr-risk/settle");
+      const sent = (received[0]?.body as { result: { verdict: unknown } })
+        .result.verdict;
+      expect(sent).toStrictEqual(verdict);
+    });
     it("hands back the lease token begin passed on", async () => {
       const { received } = serve({ status: "published", outcome: "approve" });
       await writeFile(resultPath, JSON.stringify(judged));
