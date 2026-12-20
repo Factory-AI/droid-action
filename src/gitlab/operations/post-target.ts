@@ -12,6 +12,7 @@ import type { GitlabClient } from "../api/client";
 import type { GitlabNote } from "../types";
 import { DROID_TRACKING_MARKER } from "./tracking-note";
 import { hasSummaryMarker } from "../../core/review/markers";
+import { gitlabVariable } from "../context";
 
 export type PostTarget = {
   projectId: string;
@@ -42,13 +43,13 @@ export function resolvePostTarget(
   state: { projectId?: unknown; mrIid?: unknown },
   env: NodeJS.ProcessEnv = process.env,
 ): PostTarget {
-  const projectId = env.CI_PROJECT_ID?.trim();
+  const projectId = gitlabVariable("CI_PROJECT_ID", env)?.trim();
   if (!projectId) {
     throw new PostTargetMismatchError(
       "CI_PROJECT_ID is not set; refusing to post without GitLab's own project ID.",
     );
   }
-  const mrIid = parsePositiveInt(env.CI_MERGE_REQUEST_IID);
+  const mrIid = parsePositiveInt(gitlabVariable("CI_MERGE_REQUEST_IID", env));
   if (mrIid === null) {
     throw new PostTargetMismatchError(
       "CI_MERGE_REQUEST_IID is not set; refusing to post outside a merge request pipeline.",
