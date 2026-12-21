@@ -1280,6 +1280,25 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     );
   });
 
+  it("ignores the passwd home and its broken Git config in same-user mode", () => {
+    const m = machine();
+    const other = path.join(m.root, "other-home");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, ".gitconfig"), "[broken\n");
+    fs.writeFileSync(
+      path.join(m.bin, "getent"),
+      `#!/bin/sh\necho 'user:x:1000:1000::${other}:/bin/sh'\n`,
+      { mode: 0o755 },
+    );
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(run.calls).not.toContain(` HOME=${other} `);
+    expect(run.calls).toContain(` HOME=${m.home} git `);
+    expect(
+      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+    ).toBe(m.head);
+  });
+
   it("checks out with the runner's HOME when the same user has no passwd entry", () => {
     const m = machine();
     fs.writeFileSync(path.join(m.root, "bin/getent"), "#!/bin/sh\nexit 2\n", {

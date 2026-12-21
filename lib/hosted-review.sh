@@ -174,14 +174,14 @@ check_hosted_clone() {
 checkout_head() {
   local home made_home='' key driver status
   local -A seen=()
-  home="$(getent passwd "$SESSION_USER" | cut -d: -f6)"
-  if [ -z "$home" ]; then
-    if [ "$SPLIT_USERS" = true ]; then
+  if [ "$SPLIT_USERS" = true ]; then
+    home="$(getent passwd "$SESSION_USER" | cut -d: -f6)"
+    if [ -z "$home" ]; then
       # Never root's.
       home="$(mktemp -d -p "$STATE_DIR")" && made_home="$home" && chmod 755 "$home" || return 1
-    else
-      home="$HOME"
     fi
+  else
+    home="$HOME"
   fi
   local ref="$4"
   # No pager: the clone's config could name a program for it, and before's
