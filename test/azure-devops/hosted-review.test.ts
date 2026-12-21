@@ -848,6 +848,43 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   const header = `AUTHORIZATION: Basic ${BASIC}`;
   const gitIn = (dir: string, ...args: string[]) =>
     spawnSync("git", ["-C", dir, ...args]);
+
+  it.each([
+    `\u00a0${PAT}\u00a0`,
+    ` ${PAT}\n`,
+    ` ${PAT}`,
+    `${PAT} `,
+    `\ufeff${PAT}`,
+    `${PAT}\u202f`,
+    `${PAT}\tcontrol`,
+    `${PAT}\u007fcontrol`,
+    `${PAT}\u0085control`,
+  ])(
+    "refuses a noncanonical hosted PAT before inspecting Git config (%#)",
+    (value) => {
+      const m = machine();
+      expect(
+        gitIn(m.checkout, "config", "http.extraheader", header).status,
+      ).toBe(0);
+      const invoked = path.join(m.root, "git-invoked");
+      fs.writeFileSync(
+        path.join(m.bin, "git"),
+        `#!/bin/sh\n: > '${invoked}'\nexec ${GIT} "$@"\n`,
+        { mode: 0o755 },
+      );
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, { LC_ALL: "C.UTF-8", AZURE_DEVOPS_PAT: value });
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("AZURE_DEVOPS_PAT must");
+        expect(run.stdout + run.stderr + run.calls).not.toContain(PAT);
+        expect(run.stdout + run.stderr + run.calls).not.toContain(BASIC);
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(invoked)).toBe(false);
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
   // How a caller could leave the token where the session reads it; each
   // returns the environment before runs with.
   const tokenPlaces: Array<
@@ -936,13 +973,6 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
           included,
         );
         return {};
-      },
-    ],
-    [
-      "only the Basic form, with the token passed padded",
-      (m) => {
-        gitIn(m.checkout, "config", "http.extraheader", header);
-        return { AZURE_DEVOPS_PAT: ` ${PAT}\n` };
       },
     ],
     [

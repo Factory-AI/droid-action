@@ -26,7 +26,8 @@
 # Every part needs RUNNER_TEMP, an absolute path outside the clone that only
 # this run uses, the same in each; droid-action must be outside the clone
 # too. RUNNER_TEMP and its ancestors must be traversable by SESSION_USER.
-# before and after also need AZURE_DEVOPS_PAT, the bot account's token, AZURE_DEVOPS_ORG_URL (https), AZURE_DEVOPS_PROJECT_ID,
+# before and after also need AZURE_DEVOPS_PAT, the bot account's token
+# (printable ASCII without surrounding spaces), AZURE_DEVOPS_ORG_URL (https), AZURE_DEVOPS_PROJECT_ID,
 # AZURE_DEVOPS_REPOSITORY_ID, AZURE_DEVOPS_PR_ID and AZURE_DEVOPS_HEAD_SHA
 # (exactly the id and the full SHA, with nothing around them),
 # and take AZURE_DEVOPS_RUN_ID and REVIEW_JOB_URL. before also takes
@@ -137,9 +138,20 @@ DROID_ACTION_DIR="$(cd -P -- "$DROID_ACTION_DIR/.." && pwd -P)" || exit 1
   exit 1
 }
 
+# Azure PATs are ASCII. The shell's locale-dependent whitespace class and
+# JavaScript's trim() must not produce different tokens for the same input.
+check_hosted_pat() {
+  local LC_ALL=C
+  case "$AZURE_DEVOPS_PAT" in
+    ' '* | *' ' | *[![:print:]]*)
+      hosted_refuse "AZURE_DEVOPS_PAT must be printable ASCII without surrounding whitespace." ;;
+  esac
+}
+
 check_hosted_environment
 if [ "$PART" != validate ]; then
   : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
+  check_hosted_pat
   check_hosted_paths
 fi
 if [ "$PART" = before ]; then
