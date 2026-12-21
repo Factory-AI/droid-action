@@ -1,5 +1,37 @@
 import type { AzureDevopsClient } from "../api/client";
-import type { AdoPullRequestStatusState } from "../types";
+import { selectIteration } from "../data/review-artifacts";
+import type {
+  AdoIteration,
+  AdoPullRequest,
+  AdoPullRequestStatusState,
+} from "../types";
+
+export function reviewHead(pr: AdoPullRequest, iterations: AdoIteration[]) {
+  // lastMergeSourceCommit can lag a push. Without iteration tracking,
+  // however, iterations need not follow pushes at all.
+  if (
+    pr.supportsIterations !== false &&
+    iterations.some((it) => it.sourceRefCommit?.commitId)
+  ) {
+    return selectIteration(
+      iterations,
+      null,
+    ).sourceRefCommit?.commitId?.toLowerCase();
+  }
+  return pr.lastMergeSourceCommit?.commitId?.toLowerCase();
+}
+
+export async function readReviewHead(
+  client: AzureDevopsClient,
+  pullRequestId: number,
+) {
+  const pr = await client.getPullRequest(pullRequestId);
+  const iterations =
+    pr.supportsIterations === false
+      ? []
+      : await client.listIterations(pullRequestId);
+  return reviewHead(pr, iterations);
+}
 
 const DESCRIPTIONS: Record<AdoPullRequestStatusState, string> = {
   pending: "Droid is reviewing this pull request.",

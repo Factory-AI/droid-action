@@ -13,11 +13,13 @@ import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import { setupAzureDevopsAuth } from "../azure-devops/token";
 import { postReview } from "../azure-devops/operations/post-review";
 import { resolvePostTarget } from "../azure-devops/operations/post-target";
+import { readReviewHead } from "../azure-devops/operations/review-status";
 import {
   candidatesFilePath,
   postResultsFilePath,
   readCandidateComments,
   readState,
+  writeState,
   validatedFilePath,
 } from "../azure-devops/paths";
 import type { AdoIterationChange } from "../azure-devops/types";
@@ -188,6 +190,24 @@ export async function run(
     }
   }
 
+  if (hosted) {
+    const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
+    if (
+      state.headSha?.toLowerCase() !== head ||
+      (await readReviewHead(client, pullRequestId)) !== head
+    ) {
+      // A skipped post must not look like a successful review to the
+      // finalizer, even if the branch moves back to the admitted head.
+      const reason = "could not confirm the reviewed head";
+      await writeState(
+        { ...state, shouldRunReview: false, reviewStatusName: null, reason },
+        env,
+      );
+      console.log(`Skipping review threads: ${reason}.`);
+      return null;
+    }
+  }
+
   const result = await postReview({
     client,
     pullRequestId,
@@ -198,6 +218,7 @@ export async function run(
   });
 
   const results: ReviewPostResults = {
+    ...(hosted && state.headSha && { headSha: state.headSha }),
     posted: result.posted,
     fallbackPosted: result.fallbackPosted,
     approved: parsed.approvedCount,

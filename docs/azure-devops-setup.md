@@ -308,11 +308,16 @@ pipeline:
 - `DROID_BOT_LOGIN`, when set, must be the identity the token acts as, or
   `before` fails. `ALLOWED_BOTS` is not read.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
-  `Droid Review`) to pending; `after` sets it to succeeded or failed.
+  `Droid Review`) to pending only after rechecking the head after fetch.
+  `after` checks again before submitting review threads and independently
+  before setting the final status. It posts only
+  when the prepared head and the current pull request head match
+  `AZURE_DEVOPS_HEAD_SHA`. If a posting result exists, it must also name
+  that head. A push can still race the status request.
 - `before` exits 78 when there is nothing to review, including a head the
   pull request has moved on from; skip the session then. After any other
   failure, still run `after`: once `before` has saved the status name, `after`
-  sets that status to failed, even if the pending request failed. `after`
+  tries to mark that head failed, even if the pending request failed. `after`
   exits non-zero when it closes a failed review or cannot update the tracking
   thread or the status. When `before` failed before saving a status, `after`
   has nothing to close and exits 0, so take that run's outcome from `before`'s

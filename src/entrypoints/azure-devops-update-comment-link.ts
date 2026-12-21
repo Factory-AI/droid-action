@@ -33,7 +33,10 @@ import {
   resolvePostTarget,
   type AzureDevopsPostTarget,
 } from "../azure-devops/operations/post-target";
-import { postReviewStatus } from "../azure-devops/operations/review-status";
+import {
+  postReviewStatus,
+  readReviewHead,
+} from "../azure-devops/operations/review-status";
 
 import { redactSecrets } from "../utils/redact-credentials";
 import {
@@ -48,6 +51,7 @@ import {
 } from "../azure-devops/paths";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
+import type { ReviewPostOutcome } from "../core/review/tracking/types";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import * as path from "path";
 
@@ -84,6 +88,17 @@ export async function run(
     fetch: deps.fetch,
   });
 
+  let review: ReviewPostOutcome | null | undefined;
+  try {
+    review = await readReviewPostOutcome(postResultsFilePath(env));
+  } catch (error) {
+    // Still finish tracking, but an unreadable result cannot authorize a status.
+    console.warn(
+      "Ignoring unreadable review_post_results.json:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+
   let body: string | null = null;
   let trackingError: unknown = null;
   if (hasTrackingThread) {
@@ -91,6 +106,7 @@ export async function run(
       body = await updateTrackingThread(env, state, target, client, {
         success,
         jobUrl,
+        review: review ?? null,
       });
     } catch (error) {
       // The status still has to leave pending.
@@ -99,18 +115,31 @@ export async function run(
     }
   }
   if (statusName) {
-    const outcome = success ? "succeeded" : "failed";
-    await postReviewStatus(
-      client,
-      target.pullRequestId,
-      {
-        name: statusName,
-        iterationId: state.iterationId,
-        targetUrl: jobUrl,
-      },
-      outcome,
-    );
-    console.log(`Set pull request status ${statusName} to ${outcome}.`);
+    // resolvePostTarget validates the hosted SHA. A failure before posting
+    // has no results file; a present file must identify the reviewed commit.
+    const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
+    if (
+      state.headSha?.toLowerCase() === head &&
+      (review === null || review?.headSha?.toLowerCase() === head) &&
+      (await readReviewHead(client, target.pullRequestId)) === head
+    ) {
+      const outcome = success ? "succeeded" : "failed";
+      await postReviewStatus(
+        client,
+        target.pullRequestId,
+        {
+          name: statusName,
+          iterationId: state.iterationId,
+          targetUrl: jobUrl,
+        },
+        outcome,
+      );
+      console.log(`Set pull request status ${statusName} to ${outcome}.`);
+    } else {
+      console.log(
+        "Skipping review status: could not confirm the reviewed head.",
+      );
+    }
   }
   if (trackingError) throw trackingError;
   return body;
@@ -121,7 +150,15 @@ async function updateTrackingThread(
   state: AzureDevopsPrepareState,
   target: AzureDevopsPostTarget,
   client: AzureDevopsClient,
-  { success, jobUrl }: { success: boolean; jobUrl: string | null },
+  {
+    success,
+    jobUrl,
+    review,
+  }: {
+    success: boolean;
+    jobUrl: string | null;
+    review: ReviewPostOutcome | null;
+  },
 ): Promise<string | null> {
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
@@ -129,17 +166,6 @@ async function updateTrackingThread(
     pass2LogPath:
       env.DROID_PASS2_LOG || path.join(promptsDir(env), "pass2-output.jsonl"),
   });
-
-  let review: Awaited<ReturnType<typeof readReviewPostOutcome>> = null;
-  try {
-    review = await readReviewPostOutcome(postResultsFilePath(env));
-  } catch (error) {
-    // Finalizing the thread matters more than the posting counts.
-    console.warn(
-      "Ignoring unreadable review_post_results.json:",
-      error instanceof Error ? error.message : error,
-    );
-  }
 
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",

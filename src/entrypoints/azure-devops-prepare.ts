@@ -35,7 +35,11 @@ import {
   type ReviewUxConfig,
 } from "../core/review/config";
 import { loadAzureDevopsReviewConfig } from "../azure-devops/operations/review-config";
-import { postReviewStatus } from "../azure-devops/operations/review-status";
+import {
+  postReviewStatus,
+  readReviewHead,
+  reviewHead,
+} from "../azure-devops/operations/review-status";
 import { normalizeAzureIdentityId } from "../azure-devops/identity";
 import type { AdoIteration } from "../azure-devops/types";
 import { AzureDevopsClient } from "../azure-devops/api/client";
@@ -298,12 +302,9 @@ export async function run(
       );
     }
     const iteration = selectIteration(iterations, headSha);
-    // A push adds an iteration at once, while lastMergeSourceCommit waits
-    // for the merge, so only a later iteration shows the head is stale.
-    const latest = iterations
-      .reduce((a, b) => (b.id > a.id ? b : a))
-      .sourceRefCommit?.commitId?.toLowerCase();
-    if (latest && latest !== headSha) {
+    const latest = reviewHead(pr, iterations);
+    if (!latest) return skip("could not confirm the pull request head");
+    if (latest !== headSha) {
       return skip(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
@@ -378,6 +379,10 @@ export async function run(
           ? "all changed files are excluded by review_ignore_paths"
           : "pull request has no changed files",
       );
+    }
+    // Fetching a fork can take several attempts while the PR keeps moving.
+    if ((await readReviewHead(client, pullRequestId)) !== headSha) {
+      return skip("could not confirm the pull request head after fetching");
     }
     hostedReview = { git, iteration, range, diff: files.diff };
     // Saved before the status is set, so after can end a pending status even

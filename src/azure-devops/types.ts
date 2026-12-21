@@ -23,6 +23,7 @@ export type AdoPullRequest = {
   pullRequestId: number;
   status: AdoPullRequestStatus;
   isDraft?: boolean;
+  supportsIterations?: boolean;
   title: string;
   description?: string;
   sourceRefName: string;

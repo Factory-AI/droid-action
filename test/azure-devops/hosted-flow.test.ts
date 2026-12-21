@@ -8,6 +8,7 @@ import { run as postReview } from "../../src/entrypoints/azure-devops-post-revie
 import { run as updateTracking } from "../../src/entrypoints/azure-devops-update-comment-link";
 import {
   candidatesFilePath,
+  postResultsFilePath,
   validatedFilePath,
   writeState,
   type AzureDevopsPrepareState,
@@ -733,6 +734,53 @@ describe("azure-devops-prepare in hosted mode", () => {
     });
     const state = await prepare(deps(fx, hostedEnv(fx), fake));
     expect(state.shouldRunReview).toBe(true);
+    expect(statuses(fake).map((s) => s.state)).toEqual(["pending"]);
+  });
+
+  it("skips a moved pull request before pending when iterations do not track pushes", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      pr: {
+        supportsIterations: false,
+        lastMergeSourceCommit: { commitId: fx.target },
+      },
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(statuses(fake)).toEqual([]);
+    expect(state.shouldRunReview).toBe(false);
+  });
+
+  it("fails before pending if refreshing the iteration after fetch fails", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    const options = deps(fx, env, fake);
+    const fetch = (url: string, init: RequestInit) =>
+      url.includes("/iterations?") && fs.existsSync(env.DROID_REVIEW_PACK!)
+        ? Promise.resolve(json({ message: "iteration read failed" }, 400))
+        : fake.fetch(url, init);
+    await expect(prepare({ ...options, fetch })).rejects.toThrow(
+      "iteration read failed",
+    );
+    expect(statuses(fake)).toEqual([]);
+  });
+
+  it("rechecks the unchanged untracked PR after fetch and sets pending", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { pr: { supportsIterations: false } });
+    const env = hostedEnv(fx);
+    let refreshed = false;
+    const fetch = (url: string, init: RequestInit) => {
+      if (
+        new URL(url).pathname.endsWith(PR_PATH) &&
+        fs.existsSync(env.DROID_REVIEW_PACK!)
+      ) {
+        refreshed = true;
+      }
+      return fake.fetch(url, init);
+    };
+    await prepare({ ...deps(fx, env, fake), fetch });
+    expect(refreshed).toBe(true);
     expect(statuses(fake).map((s) => s.state)).toEqual(["pending"]);
   });
 
@@ -1462,6 +1510,58 @@ async function postHosted(
 }
 
 describe("azure-devops-post-review in hosted mode", () => {
+  it.each(["moved", "unreadable", "unchanged"])(
+    "checks the head just before posting threads: %s",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+      fake.requests.length = 0;
+      let readAfterChanges = false;
+      const fetch = (url: string, init: RequestInit) => {
+        const endpoint = new URL(url).pathname;
+        if (endpoint.endsWith("/changes") && scenario === "moved") {
+          iteration.sourceRefCommit.commitId = fx.target;
+        }
+        if (endpoint.endsWith("/iterations")) {
+          readAfterChanges = fake.requests.some((r) =>
+            r.url.includes("/changes?"),
+          );
+          if (scenario === "unreadable") {
+            return Promise.resolve(
+              json({ message: "iteration read failed" }, 400),
+            );
+          }
+        }
+        return fake.fetch(url, init);
+      };
+      const post = postHosted({ env, fetch });
+      if (scenario === "unreadable") {
+        await expect(post).rejects.toThrow("iteration read failed");
+      } else {
+        await post;
+        // A later push back to the admitted SHA cannot turn a skipped post
+        // into a successful review.
+        if (scenario === "moved")
+          iteration.sourceRefCommit.commitId = fx.source;
+        await updateTracking({ env, fetch: fake.fetch });
+      }
+      if (scenario === "unchanged") {
+        expect(posts(fake, "/threads")).toHaveLength(1);
+        expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
+      } else {
+        expect(posts(fake, "/threads")).toEqual([]);
+        expect(fake.requests.some((r) => r.method === "PATCH")).toBe(false);
+        expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+        expect(statuses(fake)).toEqual([]);
+      }
+      expect(readAfterChanges).toBe(true);
+    },
+  );
+
   it.each([
     [[{ path: "app.ts" }], [], "the validator answered 0 of 1 candidates"],
     [
@@ -1809,6 +1909,127 @@ describe("azure-devops-prepare-validator in hosted mode", () => {
 });
 
 describe("azure-devops-update-comment-link in hosted mode", () => {
+  it("can replace a newer comment run's status on the same head, but not after a push", async () => {
+    const fx = createHostedRepo();
+    const iteration = { sourceRefCommit: { commitId: fx.source } };
+    const fake = hostedAdo(fx, { iteration });
+    const first = hostedEnv(fx, {
+      DROID_TRIGGER_COMMENT_ID: "91",
+      DROID_SUCCESS: "false",
+    });
+    const second = hostedEnv(fx, {
+      DROID_TRIGGER_COMMENT_ID: "92",
+      AZURE_DEVOPS_RUN_ID: "run-2",
+    });
+    await prepare(deps(fx, first, fake));
+    await prepare(deps(fx, second, fake));
+    fake.requests.length = 0;
+    await updateTracking({ env: second, fetch: fake.fetch });
+    await updateTracking({ env: first, fetch: fake.fetch });
+    iteration.sourceRefCommit.commitId = fx.target;
+    await updateTracking({ env: first, fetch: fake.fetch });
+    expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded", "failed"]);
+  });
+
+  it.each(["true", "false"])(
+    "rechecks the latest iteration after tracking with DROID_SUCCESS=%s",
+    async (success) => {
+      const fx = createHostedRepo();
+      const iterations = [
+        {
+          id: 2,
+          sourceRefCommit: { commitId: fx.source },
+          targetRefCommit: { commitId: fx.target },
+          commonRefCommit: { commitId: fx.common },
+        },
+      ];
+      const fake = hostedAdo(fx, { iterations });
+      const env = hostedEnv(fx, { DROID_SUCCESS: success });
+      await prepare(deps(fx, env, fake));
+      fake.requests.length = 0;
+      const fetch = (url: string, init: RequestInit) => {
+        if (init.method === "PATCH") {
+          iterations.unshift({
+            ...iterations[0]!,
+            id: 3,
+            sourceRefCommit: { commitId: fx.target },
+          });
+        }
+        return fake.fetch(url, init);
+      };
+      await updateTracking({ env, fetch });
+      expect(patches(fake)).toHaveLength(1);
+      expect(statuses(fake)).toEqual([]);
+    },
+  );
+
+  it.each(["true", "false"])(
+    "checks posted results against the admitted head with DROID_SUCCESS=%s",
+    async (success) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx, { DROID_SUCCESS: success });
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+      await postHosted({ env, fetch: fake.fetch });
+      const file = postResultsFilePath(env);
+      const results = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(results.headSha).toBe(fx.source);
+      fake.requests.length = 0;
+      for (const headSha of [fx.target, undefined]) {
+        fs.writeFileSync(file, JSON.stringify({ ...results, headSha }));
+        await updateTracking({ env, fetch: fake.fetch });
+        expect(statuses(fake)).toEqual([]);
+      }
+      fs.writeFileSync(file, JSON.stringify(results));
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(statuses(fake).map((s) => s.state)).toEqual([
+        success === "true" ? "succeeded" : "failed",
+      ]);
+    },
+  );
+
+  it("never substitutes a prepared or live head for the trusted head", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    delete env.AZURE_DEVOPS_HEAD_SHA;
+    await expect(updateTracking({ env, fetch: fake.fetch })).rejects.toThrow(
+      "AZURE_DEVOPS_HEAD_SHA",
+    );
+    env.AZURE_DEVOPS_HEAD_SHA = fx.target;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(statuses(fake)).toEqual([]);
+  });
+
+  it("uses the live PR when iterations do not track pushes, even on tracking failure", async () => {
+    const fx = createHostedRepo();
+    const pr = {
+      supportsIterations: false,
+      lastMergeSourceCommit: { commitId: fx.source },
+    };
+    const fake = hostedAdo(fx, { pr });
+    const env = hostedEnv(fx, { DROID_SUCCESS: "false" });
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    const fetch = (url: string, init: RequestInit) =>
+      init.method === "PATCH"
+        ? Promise.resolve(json({ message: "tracking failed" }, 400))
+        : fake.fetch(url, init);
+    pr.lastMergeSourceCommit.commitId = fx.target;
+    await expect(updateTracking({ env, fetch })).rejects.toThrow(
+      "tracking failed",
+    );
+    expect(statuses(fake)).toEqual([]);
+    pr.lastMergeSourceCommit.commitId = fx.source;
+    await expect(updateTracking({ env, fetch })).rejects.toThrow(
+      "tracking failed",
+    );
+    expect(statuses(fake).map((s) => s.state)).toEqual(["failed"]);
+  });
+
   it.each([
     ["true", "succeeded", "Droid finished reviewing this pull request."],
     ["false", "failed", "Droid could not finish reviewing this pull request."],
@@ -1916,6 +2137,8 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       json({ message: "down" }, 400),
     );
     failing.on("POST", `${PR_PATH}/statuses`, () => json({ id: 2 }));
+    failing.on("GET", PR_PATH, () => json(pullRequest(fx)));
+    failing.on("GET", `${PR_PATH}/iterations`, () => json({ value: [] }));
     await expect(
       updateTracking({ env, fetch: failing.fetch }),
     ).rejects.toThrow();
