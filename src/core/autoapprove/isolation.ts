@@ -431,12 +431,14 @@ export async function isolate<T>(
           `test "$(id -u)" != 0 && test "$(id -G)" = "$(id -g)"`,
         ]);
         const sudo = Bun.which("sudo", { PATH: SYSTEM_PATH });
+        // Any failure is a refusal: sudo exits 1 here, and sudo-rs panics
+        // with 101 where it cannot change user.
         if (sudo)
           await checked([
             ...drop,
             "/bin/sh",
             "-c",
-            '"$@" ; test "$?" = 1',
+            '! "$@"',
             "sh",
             sudo,
             "-n",

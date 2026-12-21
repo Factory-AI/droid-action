@@ -96,6 +96,20 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
     expect(result).toMatchObject({ reason: "isolation_unavailable" });
     expect(calls.flat()).not.toContain("/usr/bin/python3");
   });
+  it("takes sudo failing with any status as the account having no sudo", async () => {
+    const { calls } = await simulate();
+    const check = calls.find((args) => args.includes("/usr/bin/sudo"))!;
+    const shell = check.slice(
+      check.indexOf("/bin/sh"),
+      check.indexOf("/usr/bin/sudo"),
+    );
+    const passes = (sudo: string) =>
+      spawnSync(shell[0]!, [...shell.slice(1), "/bin/sh", "-c", sudo])
+        .status === 0;
+    // sudo exits 1 on a refusal; sudo-rs panics with 101.
+    expect([passes("exit 1"), passes("exit 101")]).toEqual([true, true]);
+    expect(passes("exit 0")).toBe(false);
+  });
   it("discards output on verification failure", async () => {
     expect((await simulate("/usr/bin/pgrep")).result).toMatchObject({
       reason: "isolation_unavailable",
