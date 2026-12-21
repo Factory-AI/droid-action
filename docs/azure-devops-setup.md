@@ -309,6 +309,11 @@ pipeline:
   `automatic_review` only sets the default for `automatic_security_review`.
 - `DROID_BOT_LOGIN`, when set, must be the identity the token acts as, or
   `before` fails. `ALLOWED_BOTS` is not read.
+- Each candidate needs an explicit `approved` or `rejected` result. An
+  approval must have a usable path, body and line; outside-diff approvals
+  are unsupported. If supplied, `meta.headSha` and `comment.commit_id`
+  must identify the admitted commit. Invalid validator output fails `after`
+  before any thread or status write, so an earlier pending status can remain.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
   `Droid Review`) to pending only after rechecking the head after fetch.
   `after` checks again before submitting review threads and independently

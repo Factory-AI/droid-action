@@ -27,7 +27,11 @@ import {
   buildUnifiedDiffIndex,
   type FileLineIndex,
 } from "../core/review/validated/diff";
-import { parseValidatedReview } from "../core/review/validated/parse";
+import { parseHostedValidatedReview } from "../core/review/validated/hosted";
+import {
+  InvalidValidatedReviewError,
+  parseValidatedReview,
+} from "../core/review/validated/parse";
 import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
@@ -94,41 +98,12 @@ export async function run(
         "refusing to report a successful review with no posted findings.",
     );
   }
-  const parsed = parseValidatedReview(raw);
-  // The session writes the result; it may name only the head prepared.
-  if (
-    hosted &&
-    (parsed.conflictingCommitIds ||
-      (parsed.commitId && parsed.commitId !== state.headSha?.toLowerCase()))
-  ) {
-    throw new Error(
-      "azure-devops-post-review: the validated review names a commit other than the prepared head; refusing to post it.",
-    );
-  }
-  if (hosted) {
-    // The validator answers each candidate once. Fewer results leave some
-    // unvalidated, which the review would report as found nothing; more are
-    // findings no candidate proposed.
-    const candidates = await candidateCount(candidatesFilePath(env));
-    const { results } = JSON.parse(raw) as {
-      results: Array<{ status?: unknown } | null>;
-    };
-    if (results.length > candidates) {
-      throw new Error(
-        `azure-devops-post-review: the validator returned ${results.length} results for ${candidates} candidates; refusing to post findings no candidate proposed.`,
-      );
-    }
-    // Approved comments with unusable anchors are handled at posting time.
-    const unanswered = parsed.skipped.filter(
-      ({ index }) => results[index]?.status !== "approved",
-    );
-    const answered = results.length - unanswered.length;
-    if (answered < candidates) {
-      throw new Error(
-        `azure-devops-post-review: the validator answered ${answered} of ${candidates} candidates; refusing to report the review complete.`,
-      );
-    }
-  }
+  const parsed = hosted
+    ? parseHostedValidatedReview(raw, {
+        candidateCount: await candidateCount(candidatesFilePath(env)),
+        headSha: env.AZURE_DEVOPS_HEAD_SHA!,
+      })
+    : parseValidatedReview(raw);
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +
       `${parsed.rejectedCount} rejected, ${parsed.skipped.length} unusable.`,
@@ -243,14 +218,6 @@ export async function run(
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
   }
-  // Approved findings the parser could not use, such as one with no line.
-  const unusable =
-    parsed.approvedCount - parsed.approved.length - parsed.outsideDiff.length;
-  if (unusable > 0 && hosted) {
-    throw new Error(
-      `azure-devops-post-review: ${unusable} approved finding(s) had no usable path, body or line and could not be posted.`,
-    );
-  }
   if (results.failed > 0) {
     // Some findings reached the PR, so the review is not a failure, but the
     // build should say it is incomplete so someone re-queues it.
@@ -265,6 +232,15 @@ export async function run(
 
 if (import.meta.main) {
   run().catch((error) => {
+    if (
+      isAzureDevopsHosted(process.env) &&
+      error instanceof InvalidValidatedReviewError
+    ) {
+      console.error(
+        "azure-devops-post-review failed: invalid hosted validator output.",
+      );
+      process.exit(65);
+    }
     console.error("azure-devops-post-review failed:", error);
     process.exit(1);
   });

@@ -73,7 +73,7 @@ case "$*" in
     ;;
   *azure-devops-post-review.ts)
     echo "post pat=\${AZURE_DEVOPS_PAT:+set} validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH") git_dir=$GIT_DIR" >> "$STUB_LOG"
-    [ -z "\${STUB_POST_FAIL:-}" ] || exit 1
+    [ -z "\${STUB_POST_FAIL:-}" ] || exit "$STUB_POST_FAIL"
     ;;
   *azure-devops-update-comment-link.ts)
     echo "finish success=$DROID_SUCCESS error=[$(cat "$DROID_ERROR_FILE")] code=[\${DROID_ERROR_CODE:-}]" >> "$STUB_LOG"
@@ -1584,6 +1584,17 @@ exec "$@"
         );
     },
   );
+
+  it("stops after invalid hosted output without running the provider finalizer", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    expect(m.run("validate").status).toBe(0);
+    const run = m.run("after", { STUB_POST_FAIL: "65" });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-post-review.ts",
+    ]);
+  });
 
   it("posts the session's validated findings and the diff before kept", () => {
     const m = machine();
