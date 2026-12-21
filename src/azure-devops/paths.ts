@@ -140,6 +140,26 @@ export async function writeState(
   await fs.rename(partial, filePath);
 }
 
+/** A later finalizer must not resume a skipped run even if the head moves back. */
+export async function skipMovedReview(
+  state: AzureDevopsPrepareState,
+  env: NodeJS.ProcessEnv,
+) {
+  await writeState(
+    {
+      ...state,
+      shouldRunReview: false,
+      reviewStatusName: null,
+      trackingThreadId: null,
+      trackingCommentId: null,
+      trackingRunId: null,
+      reason: "could not confirm the reviewed head",
+    },
+    env,
+  );
+  console.log("Skipping review writes: could not confirm the reviewed head.");
+}
+
 /**
  * Hosted runs report why a step failed through the file DROID_ERROR_FILE
  * names, which the final step shows on the tracking thread.

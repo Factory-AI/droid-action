@@ -92,15 +92,14 @@ export type AzureDevopsClientOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-type TrackingEdit = {
-  skipped: boolean;
-  stillOwned: () => Promise<boolean>;
-};
-
 type RequestOptions = (
   | { method?: "GET" }
   | { method: "POST"; pullRequestId: number }
-  | { method: "PATCH"; pullRequestId: number; tracking?: TrackingEdit }
+  | {
+      method: "PATCH";
+      pullRequestId: number;
+      stillOwned?: () => Promise<boolean>;
+    }
 ) & {
   json?: unknown;
   query?: Record<string, string | number | undefined>;
@@ -240,15 +239,13 @@ export class AzureDevopsClient {
 
     const sendAttempt = async () => {
       if ("pullRequestId" in options) {
-        const tracking =
-          options.method === "PATCH" ? options.tracking : undefined;
-        // Only marker-owned cleanup of a skipped review may outlive its head.
-        if (tracking && !(await tracking.stillOwned()))
-          throw new TrackingOwnershipLost();
         if (
-          !tracking?.skipped &&
-          !(await this.isReviewCurrent(options.pullRequestId))
-        ) {
+          options.method === "PATCH" &&
+          options.stillOwned &&
+          !(await options.stillOwned())
+        )
+          throw new TrackingOwnershipLost();
+        if (!(await this.isReviewCurrent(options.pullRequestId))) {
           throw new ReviewHeadCheckError(true);
         }
       }
@@ -517,11 +514,11 @@ export class AzureDevopsClient {
     threadId: number,
     commentId: number,
     content: string,
-    tracking?: TrackingEdit,
+    stillOwned?: () => Promise<boolean>,
   ): Promise<AdoComment> {
     return this.request<AdoComment>(
       `${this.pullRequestUrl(pullRequestId)}/threads/${threadId}/comments/${commentId}`,
-      { method: "PATCH", json: { content }, pullRequestId, tracking },
+      { method: "PATCH", json: { content }, pullRequestId, stillOwned },
     );
   }
 }

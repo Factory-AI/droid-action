@@ -51,6 +51,7 @@ import {
   postResultsFilePath,
   promptsDir,
   readState,
+  skipMovedReview,
   type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
@@ -70,10 +71,7 @@ export async function run(
   // Set only on hosted runs, once prepare put the status at pending.
   const statusName = isAzureDevopsHosted(env) ? state?.reviewStatusName : null;
   const hasTrackingThread = Boolean(
-    (state?.shouldRunReview ||
-      (isAzureDevopsHosted(env) && state?.trackingRunId)) &&
-      state.trackingThreadId &&
-      state.trackingCommentId,
+    state?.shouldRunReview && state.trackingThreadId && state.trackingCommentId,
   );
   if (!state || !state.pullRequestId || (!hasTrackingThread && !statusName)) {
     console.log("No tracking thread to update.");
@@ -134,7 +132,10 @@ export async function run(
       });
     } catch (error) {
       if (error instanceof ReviewHeadCheckError) {
-        if (error.stale) return null;
+        if (error.stale) {
+          await skipMovedReview(state, env);
+          return null;
+        }
         throw error;
       }
       // The status still has to leave pending.
@@ -156,6 +157,7 @@ export async function run(
     );
     if (posted)
       console.log(`Set pull request status ${statusName} to ${outcome}.`);
+    else await skipMovedReview(state, env);
   }
   if (trackingError) throw trackingError;
   return body;
@@ -183,14 +185,10 @@ async function updateTrackingThread(
       env.DROID_PASS2_LOG || path.join(promptsDir(env), "pass2-output.jsonl"),
   });
 
-  const outcome = !state.shouldRunReview
-    ? "skipped"
-    : success
-      ? "success"
-      : "failure";
+  const outcome = success ? "success" : "failure";
   const body = buildTrackingCommentBody({
     state: outcome,
-    review: outcome === "skipped" ? null : review,
+    review,
     pipelineUrl: jobUrl,
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
@@ -237,7 +235,7 @@ async function updateTrackingThread(
         state.trackingThreadId!,
         state.trackingCommentId!,
         marked,
-        { skipped: outcome === "skipped", stillOwned },
+        stillOwned,
       );
     } catch (error) {
       if (!(error instanceof TrackingOwnershipLost)) throw error;

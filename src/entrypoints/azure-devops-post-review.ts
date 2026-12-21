@@ -19,7 +19,7 @@ import {
   postResultsFilePath,
   readCandidateComments,
   readState,
-  writeState,
+  skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";
 import type { AdoIterationChange } from "../azure-devops/types";
@@ -204,14 +204,7 @@ export async function run(
     result.stale ||
     (!comments.length && !(await client.isReviewCurrent(pullRequestId)))
   ) {
-    // A skipped post must not look like a successful review to the
-    // finalizer, even if the branch moves back to the admitted head.
-    const reason = "could not confirm the reviewed head";
-    await writeState(
-      { ...state, shouldRunReview: false, reviewStatusName: null, reason },
-      env,
-    );
-    console.log(`Skipping review threads: ${reason}.`);
+    await skipMovedReview(state, env);
     return null;
   }
 
