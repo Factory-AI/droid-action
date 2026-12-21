@@ -37,9 +37,13 @@ const env = {
 };
 
 describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
+  // What the supervisor is asked to do for the account: check, run or kill.
+  const asked = (args: string[]) =>
+    args[0] === "/usr/bin/python3" ? args[6] : undefined;
+
   async function simulate(fail?: string) {
     const calls: string[][] = [];
-    let remaining = 1;
+    let taken = fail === "first id in use" ? 1 : fail === "ids in use" ? 99 : 0;
     const runner: Runner = async (args, input) => {
       calls.push(args);
       const command = args[0];
@@ -52,9 +56,14 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
         throw new Error("unavailable");
       if (args.includes("/usr/bin/sudo"))
         return { code: fail === "sudoers" ? 1 : 0, stdout: "" };
-      if (args[2]?.includes("exit 42"))
+      if (asked(args) === "check")
         return {
-          code: fail === "/usr/bin/pgrep" ? 1 : remaining-- > 0 ? 42 : 0,
+          code: fail === "id check" ? 42 : taken-- > 0 ? 43 : 0,
+          stdout: "",
+        };
+      if (asked(args) === "kill")
+        return {
+          code: fail === "process left" ? 42 : fail === "no answer" ? 1 : 0,
           stdout: "",
         };
       if (input) expect(JSON.parse(input).env).toEqual(env);
@@ -71,22 +80,37 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
       await rm(root, { recursive: true, force: true });
     }
   }
-  it("passes the exact environment off argv and verifies after each kill before returning", async () => {
+  it("passes the exact environment off argv and confirms nothing of the account runs before returning", async () => {
     const { calls, result } = await simulate();
     expect(JSON.stringify(calls)).not.toContain("test-key");
     expect(JSON.stringify(calls)).not.toContain("test-token");
     expect(result).toMatchObject({ stdout: "summary" });
-    expect(
-      calls.filter((a) => a[2]?.startsWith('"$@"')).map((a) => a[4]),
-    ).toEqual([
-      "/usr/bin/pkill",
-      "/usr/bin/pgrep",
-      "/usr/bin/pkill",
-      "/usr/bin/pgrep",
+    expect(calls.map(asked).filter(Boolean)).toEqual(["check", "run", "kill"]);
+  });
+  it("runs the session, and kills what it leaves, as the id it checked and created", async () => {
+    const { calls, result } = await simulate("first id in use");
+    expect(result).toMatchObject({ stdout: "summary" });
+    expect(calls.map(asked).filter(Boolean)).toEqual([
+      "check",
+      "check",
+      "run",
+      "kill",
     ]);
+    const [, id = "", ...later] = calls
+      .filter(asked)
+      .map((args) => args[5] ?? "");
+    expect(id).toMatch(/^[2-5]\d{4}$/);
+    expect(later).toEqual([id, id]);
+    const useradd = calls.find((args) => args[0] === "/usr/sbin/useradd")!;
+    expect(useradd[useradd.indexOf("-u") + 1]).toBe(id);
+    const session = calls.find((args) => asked(args) === "run")!;
+    expect(session).toContain(`--reuid=${id}`);
+    expect(session).toContain(`--regid=${id}`);
   });
   it.each([
     "/usr/bin/true",
+    "id check",
+    "ids in use",
     "/usr/sbin/useradd",
     "/usr/bin/setpriv",
     "sudoers",
@@ -94,7 +118,7 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
   ])("never launches on %s failure", async (failure) => {
     const { calls, result } = await simulate(failure);
     expect(result).toMatchObject({ reason: "isolation_unavailable" });
-    expect(calls.flat()).not.toContain("/usr/bin/python3");
+    expect(calls.map(asked)).not.toContain("run");
   });
   it("takes sudo failing with any status as the account having no sudo", async () => {
     const { calls } = await simulate();
@@ -110,11 +134,14 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
     expect([passes("exit 1"), passes("exit 101")]).toEqual([true, true]);
     expect(passes("exit 0")).toBe(false);
   });
-  it("discards output on verification failure", async () => {
-    expect((await simulate("/usr/bin/pgrep")).result).toMatchObject({
-      reason: "isolation_unavailable",
-    });
-  });
+  it.each(["process left", "no answer"])(
+    "discards output on %s from the last kill",
+    async (failure) => {
+      expect((await simulate(failure)).result).toMatchObject({
+        reason: "isolation_unavailable",
+      });
+    },
+  );
   describe("a session with files to hand back", () => {
     // Every privileged command succeeds, and no process is ever left.
     function recorded() {
@@ -122,7 +149,7 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
       const runner: Runner = async (args) => {
         if (args[0] === "/usr/bin/rm")
           await rm(args.at(-1)!, { recursive: true, force: true });
-        if (args[2]?.includes("exit 42")) order.push("no process left");
+        if (args.at(-1) === "kill") order.push("no process left");
         if (args[0] === "/usr/bin/chown")
           order.push(args[2]!.startsWith("aa-") ? "given" : "taken back");
         if (args[0] === "/usr/sbin/userdel") order.push("account removed");

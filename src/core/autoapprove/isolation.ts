@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { constants } from "node:fs";
 import {
   access,
@@ -79,38 +79,134 @@ const run: Runner = async (args, input, timeoutMs = 30000) => {
 function unavailable(stage: string) {
   return new AutoapproveError(
     "isolation_unavailable",
-    `Autoapprove isolation unavailable (${stage}). Use Linux with root or passwordless sudo, useradd/userdel, procps, setpriv, Python 3 and bubblewrap with PID and mount namespaces.`,
+    `Autoapprove isolation unavailable (${stage}). Use Linux with root or passwordless sudo, useradd/userdel, setpriv, Python 3 and bubblewrap with PID and mount namespaces.`,
   );
 }
 
-async function reap(user: string, runner: Runner) {
-  for (let i = 0; i < 10; i++) {
-    // Translate "no matches" inside sudo: sudo itself can exit 1 on failure.
-    const killed = await runner([
-      "/bin/sh",
-      "-c",
-      '"$@" || test "$?" = 1',
-      "sh",
-      "/usr/bin/pkill",
-      "-KILL",
-      "-u",
-      user,
-    ]);
-    const left = await runner([
-      "/bin/sh",
-      "-c",
-      '"$@" && exit 42; test "$?" = 1',
-      "sh",
-      "/usr/bin/pgrep",
-      "-u",
-      user,
-    ]);
-    if (killed.code !== 0 || ![0, 42].includes(left.code))
-      throw unavailable("process verification");
-    if (left.code === 0) return;
-    await Bun.sleep(50);
+// Run as root for one account, by its user id, in one of three ways.
+// "check" passes if nothing on this machine uses the id and a process given
+// it can be seen and killed. "run" starts a command and, when it exits or
+// this process is told to stop, kills everything the account still runs:
+// processes the session detached would otherwise hold its output open.
+// "kill" does only that, and passes once nothing is left.
+//
+// A process counts as gone once it is a zombie with no thread left: it holds
+// no file or memory and cannot run again, and only its parent can clear it,
+// which pid 1 of a container may never do. A zombie whose threads live on
+// (its first thread exited alone) still counts.
+const SUPERVISE = `import os,signal,sys,time
+uid=int(sys.argv[1])
+if uid<1000: sys.exit(64)
+def live():
+    found=[]
+    for name in os.listdir("/proc"):
+        if not name.isdigit(): continue
+        try:
+            with open("/proc/"+name+"/status") as f: lines=f.read().splitlines()
+        except OSError: continue
+        fields=dict(line.split(":",1) for line in lines if ":" in line)
+        gone=fields.get("State","").split()[:1] in (["Z"],["X"]) and fields.get("Threads","").strip()=="1"
+        if str(uid) in fields.get("Uid","").split() and not gone: found.append(int(name))
+    return found
+def become():
+    os.setgroups([])
+    os.setresgid(uid,uid,uid)
+    os.setresuid(uid,uid,uid)
+    if os.getresuid()!=(uid,uid,uid): os._exit(1)
+def kill_all():
+    for attempt in range(300):
+        for pid in live():
+            try: os.kill(pid,signal.SIGKILL)
+            except OSError: pass
+        helper=os.fork()
+        if helper==0:
+            try:
+                become()
+                os.kill(-1,signal.SIGKILL)
+            finally: os._exit(0)
+        os.waitpid(helper,0)
+        try:
+            while os.waitpid(-1,os.WNOHANG)[0]: pass
+        except ChildProcessError: pass
+        if not live(): return True
+        time.sleep(0.01)
+    return False
+def check():
+    import pwd
+    try:
+        pwd.getpwuid(uid)
+        return 43
+    except KeyError: pass
+    if live(): return 43
+    r,w=os.pipe()
+    probe=os.fork()
+    if probe==0:
+        try:
+            os.close(r)
+            become()
+            os.write(w,b"x")
+            signal.pause()
+        finally: os._exit(1)
+    os.close(w)
+    seen=os.read(r,1)==b"x" and probe in live()
+    return 0 if kill_all() and seen else 42
+def run(argv):
+    import ctypes
+    prctl=ctypes.CDLL(None,use_errno=True).prctl
+    for option,value in ((36,1),(1,signal.SIGTERM)):
+        prctl(ctypes.c_int(option),ctypes.c_ulong(value),ctypes.c_ulong(0),ctypes.c_ulong(0),ctypes.c_ulong(0))
+    stops={signal.SIGTERM,signal.SIGINT,signal.SIGHUP}
+    old=signal.pthread_sigmask(signal.SIG_BLOCK,stops|{signal.SIGCHLD})
+    child=os.fork()
+    if child==0:
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK,old)
+            os.execv(argv[0],argv)
+        finally: os._exit(127)
+    code=None
+    while code is None:
+        sig=signal.sigwait(stops|{signal.SIGCHLD})
+        if sig!=signal.SIGCHLD:
+            code=128+sig
+            break
+        while True:
+            try: pid,status=os.waitpid(-1,os.WNOHANG)
+            except ChildProcessError: break
+            if pid==0: break
+            if pid==child: code=os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128+os.WTERMSIG(status)
+    kill_all()
+    return code
+mode=sys.argv[2]
+if mode=="check": sys.exit(check())
+if mode=="run": sys.exit(run(sys.argv[3:]))
+sys.exit(0 if kill_all() else 42)`;
+
+const supervise = (uid: number, ...mode: string[]) => [
+  "/usr/bin/python3",
+  "-I",
+  "-S",
+  "-c",
+  SUPERVISE,
+  String(uid),
+  ...mode,
+];
+
+// An id of the account's own. useradd would take the next free one, which a
+// container job's image can share with the files of the job's checkout.
+async function freeUid(runner: Runner) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const uid = randomInt(20000, 60000);
+    const { code } = await runner(supervise(uid, "check"));
+    if (code === 0) return uid;
+    if (code !== 43) break;
   }
-  throw unavailable("processes remain");
+  throw unavailable("no free user id");
+}
+
+async function reap(uid: number, runner: Runner) {
+  const { code } = await runner(supervise(uid, "kill"));
+  if (code === 42) throw unavailable("processes remain");
+  if (code !== 0) throw unavailable("process verification");
 }
 
 export type CopyLimits = {
@@ -401,10 +497,13 @@ export async function isolate<T>(
               mount.to,
             ],
       );
+      const uid = await freeUid(runner);
       await checked([
         "/usr/sbin/useradd",
         "-M",
         "-U",
+        "-u",
+        String(uid),
         "-s",
         "/usr/sbin/nologin",
         "-d",
@@ -417,10 +516,20 @@ export async function isolate<T>(
       let result: T | undefined;
       let failure: SessionFailure | undefined;
       try {
+        // Its group must have the same id: a group that already had it would
+        // otherwise lend the session its files.
+        await checked([
+          "/bin/sh",
+          "-c",
+          'test "$(id -u "$1")" = "$2" && test "$(id -g "$1")" = "$2" && test "$(id -G "$1")" = "$2"',
+          "sh",
+          user,
+          String(uid),
+        ]);
         const drop = [
           "/usr/bin/setpriv",
-          `--reuid=${user}`,
-          `--regid=${user}`,
+          `--reuid=${uid}`,
+          `--regid=${uid}`,
           "--clear-groups",
           "--bounding-set=-all",
         ];
@@ -428,7 +537,9 @@ export async function isolate<T>(
           ...drop,
           "/bin/sh",
           "-c",
-          `test "$(id -u)" != 0 && test "$(id -G)" = "$(id -g)"`,
+          'test "$(id -u)" = "$1" && test "$(id -G)" = "$1"',
+          "sh",
+          String(uid),
         ]);
         const sudo = Bun.which("sudo", { PATH: SYSTEM_PATH });
         // Any failure is a refusal: sudo exits 1 here, and sudo-rs panics
@@ -444,15 +555,7 @@ export async function isolate<T>(
             "-n",
             "/usr/bin/true",
           ]);
-        await checked([
-          "/bin/sh",
-          "-c",
-          'for tool do test -x "$tool" || exit 1; done',
-          "sh",
-          "/usr/bin/pkill",
-          "/usr/bin/pgrep",
-          "/usr/sbin/userdel",
-        ]);
+        await checked(["/usr/bin/test", "-x", "/usr/sbin/userdel"]);
         await checked(["/usr/bin/chown", "-Rh", `${user}:${user}`, work]);
         const cwd = options.cwd ?? WORK;
         // PID namespace teardown closes pipes even for setsid descendants.
@@ -498,13 +601,21 @@ export async function isolate<T>(
         try {
           result = await session({
             work,
-            command: [...sandbox, "/usr/bin/python3", "-I", "-S", "-c", EXEC],
+            command: [
+              ...supervise(uid, "run"),
+              ...sandbox,
+              "/usr/bin/python3",
+              "-I",
+              "-S",
+              "-c",
+              EXEC,
+            ],
           });
         } catch (error) {
           failure = new SessionFailure(error);
         }
       } finally {
-        await reap(user, runner);
+        await reap(uid, runner);
       }
       if (options.collect) {
         if (process.getuid?.() !== 0)
