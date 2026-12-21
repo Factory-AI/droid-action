@@ -2,7 +2,7 @@
 
 import * as core from "@actions/core";
 import { preparePrompt } from "./prepare-prompt";
-import { IsolatedDroidError, runDroid } from "./run-droid";
+import { IsolatedDroidError, ReviewTermination, runDroid } from "./run-droid";
 import { setupDroidSettings } from "./setup-droid-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { createCommandProfile, type CommandProfile } from "./command-profile";
@@ -12,6 +12,14 @@ import { resolve } from "path";
 
 async function run() {
   let profile: CommandProfile | undefined;
+  const cancellation = new AbortController();
+  const stop = (signal: NodeJS.Signals) => {
+    if (cancellation.signal.aborted) return;
+    // Give the SDK and MCP a bounded chance to shut down before propagating
+    // the original OS signal. Never turn job cancellation into step output.
+    setTimeout(() => process.kill(process.pid, signal), 5000).unref();
+    cancellation.abort(new ReviewTermination(signal));
+  };
   try {
     validateEnvironmentVariables();
 
@@ -34,7 +42,14 @@ async function run() {
       promptFile: process.env.INPUT_PROMPT_FILE || "",
     });
 
+    const review = !profile && process.argv[2] === "root-action";
+    if (review) {
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    }
     await runDroid(resolve(promptConfig.path), {
+      reviewPass: review ? (process.env.INPUT_REVIEW_PASS ?? "") : undefined,
+      signal: review ? cancellation.signal : undefined,
       droidArgs: profile?.args ?? process.env.INPUT_DROID_ARGS,
       reasoningEffort: profile ? undefined : process.env.INPUT_REASONING_EFFORT,
       allowedTools: profile ? undefined : process.env.INPUT_ALLOWED_TOOLS,
@@ -53,6 +68,7 @@ async function run() {
       isolatedProfile: profile,
     });
   } catch (error) {
+    if (cancellation.signal.aborted) return;
     const errorCode =
       error && typeof error === "object" && "errorCode" in error
         ? parseDroidErrorCode((error as { errorCode?: unknown }).errorCode)
@@ -69,6 +85,10 @@ async function run() {
       process.exit(1);
     }
   } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    if (cancellation.signal.aborted)
+      process.kill(process.pid, cancellation.signal.reason.signal);
     await profile?.cleanup();
   }
 }

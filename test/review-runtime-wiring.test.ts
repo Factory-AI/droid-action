@@ -29,7 +29,7 @@ describe("frozen review executable workflow boundary", () => {
       const capture = join(directory, "captured.json");
       const publisher = join(directory, "publisher.mjs");
       const source = Buffer.from(
-        `import {writeFileSync} from "fs";writeFileSync(${JSON.stringify(capture)},JSON.stringify(process.env));`,
+        `import {writeFileSync} from "fs";writeFileSync(${JSON.stringify(capture)},JSON.stringify({...process.env,entry:process.argv[2]}));`,
       );
       await writeFile(publisher, source);
       const cli = join(directory, "fake-droid");
@@ -60,6 +60,8 @@ describe("frozen review executable workflow boundary", () => {
                 Object.entries(step.env).filter(([, value]) => value === ""),
               ),
               GITHUB_TOKEN: "synthetic-only",
+              INPUT_REVIEW_ENTRY: "root-action",
+              INPUT_REVIEW_PASS: '{"pass":"validator"}',
               REVIEW_PUBLISHER_PATH: publisher,
               REVIEW_PUBLISHER_SHA256: digest(source),
               REVIEW_RUNTIME_PATH: runtime.review_cli_path,
@@ -84,6 +86,15 @@ describe("frozen review executable workflow boundary", () => {
       expect(env.GITHUB_TOKEN).toBe("synthetic-only");
       expect(env.HTTPS_PROXY).toBeUndefined();
       expect(env.NODE_EXTRA_CA_CERTS).toBeUndefined();
+      await rm(capture);
+      expect(validator.env.INPUT_REVIEW_PASS).toContain(
+        "steps.prepare_validator.outputs.review_pass",
+      );
+      expect((await execute(validator)).exit).toBe(0);
+      const isolated = JSON.parse(await readFile(capture, "utf8"));
+      expect(isolated.entry).toBe("root-action");
+      expect(isolated.INPUT_REVIEW_PASS).toBe('{"pass":"validator"}');
+      expect(isolated.GITHUB_TOKEN).toBeUndefined();
       await rm(capture);
       await writeFile(cli, "altered cli");
       const denied = await execute(validator);

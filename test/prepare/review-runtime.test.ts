@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "crypto";
-import { mkdtemp, readFile, rm } from "fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
@@ -97,6 +97,53 @@ describe("trusted review publisher artifacts", () => {
             .update(await readFile(outputs.review_runtime_path!))
             .digest("hex"),
         ).toBe(outputs.review_runtime_sha256!);
+
+        // A fresh directory, empty cache and --no-install force the frozen
+        // runner to reach SDK preflight without a neighboring SDK package.
+        const isolated = join(fixture, "runner.mjs");
+        await copyFile(outputs.review_runner_publisher_path!, isolated);
+        const wrapper = join(fixture, "droid");
+        await writeFile(wrapper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        const prompt = join(fixture, "prompt");
+        await writeFile(prompt, "validate");
+        const tag = {
+          name: "code-review",
+          metadata: {
+            platform: "github",
+            reviewType: "code",
+            pass: "validator",
+          },
+        };
+        const run = Bun.spawnSync(
+          [
+            outputs.review_runtime_path!,
+            "--no-install",
+            "--config=/dev/null",
+            "--env-file=/dev/null",
+            isolated,
+            "root-action",
+          ],
+          {
+            cwd: fixture,
+            stderr: "pipe",
+            env: {
+              ...(await privateStartupEnvironment(fixture)),
+              PATH: "/usr/bin:/bin",
+              FACTORY_API_KEY: "synthetic-only",
+              INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
+              INPUT_PROMPT_FILE: prompt,
+              INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
+              INPUT_REVIEW_PASS: JSON.stringify({
+                pass: "validator",
+                tag,
+                tools: ["Read"],
+                extraArgs: "",
+              }),
+            },
+          },
+        );
+        expect(run.exitCode).toBe(1);
+        expect(run.stderr.toString()).toContain("native droid executable");
       } finally {
         await rm(directory, { recursive: true, force: true });
         await rm(summaryDirectory, { recursive: true, force: true });

@@ -152,7 +152,7 @@ export function formatReviewSessionTagArg(tag: ReviewSessionTag): string {
  * variable the prompt templates read, and it reaches the validator step
  * through GITHUB_ENV, so both passes of a run agree with the prompt.
  */
-export function githubReviewSessionTagArg(input: {
+function githubReviewSessionTag(input: {
   pass: ReviewPass;
   runType: DroidRunType | null | undefined;
   context: {
@@ -160,20 +160,59 @@ export function githubReviewSessionTagArg(input: {
     repository: { owner: string; repo: string };
     entityNumber: number;
   };
-}): string {
-  return formatReviewSessionTagArg(
-    buildReviewSessionTag({
-      pass: input.pass,
-      reviewType: reviewTypeForRunType(input.runType),
-      platform: "github",
-      repo: `${input.context.repository.owner}/${input.context.repository.repo}`,
-      pr: input.context.entityNumber,
-      securityReview: process.env.SECURITY_REVIEW_ENABLED === "true",
-      runId: input.context.runId,
-      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      // The composite supplies its own requested ref. GitHub documents full
-      // commit pins; its mutable selectors do not identify the archive commit.
-      actionSha: process.env.DROID_GITHUB_ACTION_REF,
+}): ReviewSessionTag {
+  return buildReviewSessionTag({
+    pass: input.pass,
+    reviewType: reviewTypeForRunType(input.runType),
+    platform: "github",
+    repo: `${input.context.repository.owner}/${input.context.repository.repo}`,
+    pr: input.context.entityNumber,
+    securityReview: process.env.SECURITY_REVIEW_ENABLED === "true",
+    runId: input.context.runId,
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    // The composite supplies its own requested ref. GitHub documents full
+    // commit pins; its mutable selectors do not identify the archive commit.
+    actionSha: process.env.DROID_GITHUB_ACTION_REF,
+  });
+}
+
+export function githubReviewSessionTagArg(
+  input: Parameters<typeof githubReviewSessionTag>[0],
+) {
+  return formatReviewSessionTagArg(githubReviewSessionTag(input));
+}
+
+export function prepareGitHubReviewPass({
+  pass,
+  runType,
+  context,
+  tools,
+  model,
+  reasoningEffort,
+  extraArgs,
+}: Parameters<typeof githubReviewSessionTag>[0] & {
+  tools: string[];
+  model?: string;
+  reasoningEffort?: string;
+  extraArgs: string;
+}) {
+  const tag = githubReviewSessionTag({ pass, runType, context });
+  const args = [
+    `--enabled-tools "${tools.join(",")}"`,
+    formatReviewSessionTagArg(tag),
+  ];
+  if (model) args.push(`--model "${model}"`);
+  if (reasoningEffort) args.push(`--reasoning-effort "${reasoningEffort}"`);
+  if (extraArgs) args.push(extraArgs);
+  return {
+    args: args.join(" ").trim(),
+    input: JSON.stringify({
+      pass,
+      tools,
+      tag,
+      model,
+      reasoningEffort,
+      extraArgs,
     }),
-  );
+  };
 }

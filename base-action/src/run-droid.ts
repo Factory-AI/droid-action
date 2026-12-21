@@ -3,7 +3,7 @@ import { exec, spawn } from "child_process";
 import { promisify } from "util";
 import { rm, stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
-import { retryWithBackoff } from "./utils/retry";
+import { retryWithBackoff, type RetryOptions } from "./utils/retry";
 import {
   condenseInvalidModelError,
   describeModelFallback,
@@ -153,6 +153,8 @@ function sanitizeJsonOutput(
 }
 
 export type DroidOptions = {
+  reviewPass?: string;
+  signal?: AbortSignal;
   droidArgs?: string;
   reasoningEffort?: string;
   pathToDroidExecutable?: string;
@@ -265,6 +267,20 @@ export class UsageLimitError extends Error {
   }
 }
 
+export class ReviewTermination extends Error {
+  constructor(readonly signal: NodeJS.Signals) {
+    super("Review cancelled");
+  }
+}
+
+function parseDroidArgs(args: string): string[] {
+  return parseShellArgs(args).flatMap((entry) => {
+    if (typeof entry === "string") return [entry];
+    if ("op" in entry && entry.op === "glob") return [entry.pattern];
+    return [];
+  });
+}
+
 export function prepareRunConfig(
   promptPath: string,
   options: DroidOptions,
@@ -278,21 +294,7 @@ export function prepareRunConfig(
 
   // Parse and add user's custom Droid arguments
   if (options.droidArgs?.trim()) {
-    const parsed = parseShellArgs(options.droidArgs);
-    let customArgs: string[] = [];
-    for (const entry of parsed) {
-      if (typeof entry === "string") {
-        customArgs.push(entry);
-      } else if (
-        entry &&
-        typeof entry === "object" &&
-        "op" in entry &&
-        entry.op === "glob" &&
-        typeof entry.pattern === "string"
-      ) {
-        customArgs.push(entry.pattern);
-      }
-    }
+    let customArgs = parseDroidArgs(options.droidArgs);
     if (options.singlePassOutput) {
       // Single-pass relies on stream-json result events to surface exit-0
       // errors, so strip caller output-format overrides here as defense in
@@ -339,7 +341,40 @@ export function prepareRunConfig(
   };
 }
 
+function retryUntilCancelled(
+  operation: () => Promise<void>,
+  options: RetryOptions,
+  signal?: AbortSignal,
+) {
+  if (!signal) return retryWithBackoff(operation, options);
+  signal.throwIfAborted();
+  // Interrupt only retry delays. An in-flight add or SDK attempt must settle
+  // before cleanup, and a delayed retry must never start more work.
+  const backoff = Promise.withResolvers<never>();
+  const cancel = () => backoff.reject(signal.reason);
+  const disarm = () => signal.removeEventListener("abort", cancel);
+  const attempts = retryWithBackoff(
+    async () => {
+      disarm();
+      signal.throwIfAborted();
+      await operation();
+    },
+    {
+      ...options,
+      shouldRetry(error) {
+        if (signal.aborted || options.shouldRetry?.(error) === false)
+          return false;
+        signal.addEventListener("abort", cancel, { once: true });
+        return true;
+      },
+    },
+  );
+  return Promise.race([attempts, backoff.promise]).finally(disarm);
+}
+
 export async function runDroid(promptPath: string, options: DroidOptions) {
+  const config = prepareRunConfig(promptPath, options);
+  const maxTurns = parseMaxTurns(options.maxTurns);
   const registeredMcpServers: string[] = [];
   // If MCP tools config is provided, register servers via `droid mcp add` before running exec
   if (options.mcpTools && options.mcpTools.trim()) {
@@ -366,7 +401,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const addCmd = `droid mcp add ${name} "${cmd}" ${envFlags}`.trim();
 
           try {
-            await retryWithBackoff(
+            await retryUntilCancelled(
               async () => {
                 // Remove existing server if present (ignore errors) before each attempt
                 try {
@@ -374,6 +409,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
                 } catch (_) {
                   // Ignore - server might not exist
                 }
+                options.signal?.throwIfAborted();
                 try {
                   await execAsync(addCmd, { env: { ...process.env } });
                 } catch (err) {
@@ -384,6 +420,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
                 }
               },
               { maxAttempts: 3, initialDelayMs: 2000, maxDelayMs: 10000 },
+              options.signal,
             );
             registeredMcpServers.push(name);
             console.log(`  ✓ Registered MCP server: ${name}`);
@@ -405,8 +442,6 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     }
   }
 
-  const config = prepareRunConfig(promptPath, options);
-
   // Log prompt file size
   let promptSize = "unknown";
   try {
@@ -427,7 +462,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   }
 
   // Log custom arguments if any
-  if (options.droidArgs && options.droidArgs.trim() !== "") {
+  if (options.reviewPass === undefined && options.droidArgs?.trim()) {
     console.log(`Custom Droid arguments: ${options.droidArgs}`);
 
     // Check for deprecated MCP tool naming
@@ -448,7 +483,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
   // Output to console
   console.log(`Running Droid Exec with prompt from file: ${config.promptPath}`);
-  console.log(`Full command: droid ${config.droidArgs.join(" ")}`);
+  if (options.reviewPass === undefined)
+    console.log(`Full command: droid ${config.droidArgs.join(" ")}`);
 
   // Use custom executable path if provided, otherwise default to "droid"
   const droidExecutable = options.pathToDroidExecutable || "droid";
@@ -468,7 +504,6 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     );
   }
 
-  const maxTurns = parseMaxTurns(options.maxTurns);
   if (maxTurns !== null) {
     console.log(`Turn limit: ${maxTurns}`);
   }
@@ -477,6 +512,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // retryWithBackoff so backoff timing lives in one place (3 total attempts,
   // 5s then 10s delays).
   let lastExitCode = 1;
+  let stopReview = false;
   let currentDroidArgs = config.droidArgs;
   const requestedModel = getModelArg(config.droidArgs);
   let modelArgsStripped = false;
@@ -524,6 +560,65 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     lastCliError = null;
     lastErrorCode = undefined;
     const turns = createTurnCounter();
+    if (options.reviewPass !== undefined) {
+      const { runReviewSdkAttempt } = await import("./run-droid-sdk");
+      const { result, message, code, cleanupFailed } =
+        await runReviewSdkAttempt({
+          pass: options.reviewPass,
+          full: !!options.singlePassOutput,
+          args: currentDroidArgs.slice(BASE_ARGS.length, -2),
+          originalArgs: config.droidArgs.slice(BASE_ARGS.length, -2),
+          parseArgs: parseDroidArgs,
+          executable: droidExecutable,
+          promptPath,
+          env: buildDroidEnv(process.env, config.env),
+          signal: options.signal ?? new AbortController().signal,
+          onAssistant:
+            maxTurns === null
+              ? undefined
+              : (id) =>
+                  turns.observe({ type: "message", role: "assistant", id }) >
+                  maxTurns
+                    ? new MaxTurnsExceededError(maxTurns)
+                    : undefined,
+          onOutput: showFullOutput
+            ? (event) => console.log(sanitizeJsonOutput(event, true))
+            : undefined,
+        });
+      stopReview =
+        cleanupFailed ||
+        !!result?.interrupted ||
+        result?.completionReason === "process_exit";
+      lastErrorCode = code;
+      // Exec reports a prompt veto as a CLI diagnostic, not an agent-loop usage error.
+      lastAgentLoopError =
+        result?.completionReason === "prompt_rejected"
+          ? null
+          : (message ?? null);
+      const failed = !result?.success || cleanupFailed;
+      lastResultEvent = {
+        is_error: failed,
+        result:
+          message ??
+          (cleanupFailed ? "Droid SDK cleanup unconfirmed" : undefined),
+      };
+      if (result)
+        console.log(
+          sanitizeJsonOutput(
+            {
+              ...lastResultEvent,
+              type: "result",
+              subtype: result.subtype,
+              duration_ms: result.durationMs,
+              num_turns: result.turnCount,
+              error_code: code,
+              ...(showFullOutput && { result: message ?? result.text }),
+            },
+            showFullOutput,
+          ),
+        );
+      return failed ? 1 : 0;
+    }
     let turnLimitHit = false;
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -727,7 +822,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getUsageLimitError = (): UsageLimitError | null => usageLimitError;
 
   try {
-    await retryWithBackoff(
+    await retryUntilCancelled(
       async () => {
         try {
           lastExitCode = await runDroidOnce();
@@ -739,7 +834,12 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const tierErrorCode = getLastErrorCode();
           const tierInvalidModel =
             tierErrorCode === "invalid_model" || getInvalidModelSeen();
-          if (lastExitCode !== 0 && legacyModel && tierInvalidModel) {
+          if (
+            !stopReview &&
+            lastExitCode !== 0 &&
+            legacyModel &&
+            tierInvalidModel
+          ) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
@@ -747,6 +847,17 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             lastExitCode = await runDroidOnce();
           }
         } catch (error) {
+          if (options.reviewPass !== undefined) {
+            // Only a settled SDK result or model refusal can be retried.
+            stopReview = true;
+            lastExitCode = 1;
+            lastCliError = redactCredentials(
+              error instanceof Error ? error.message : String(error),
+            ).slice(0, 1500);
+            if (options.signal?.aborted) lastErrorCode = "aborted";
+            if (!(error instanceof MaxTurnsExceededError))
+              throw new Error(lastCliError);
+          }
           if (error instanceof MaxTurnsExceededError) {
             turnCapError = error;
             lastExitCode = 1;
@@ -784,6 +895,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const invalidModel =
             errorCode === "invalid_model" || getInvalidModelSeen();
           if (
+            !stopReview &&
             !modelArgsStripped &&
             (policyBlocked || invalidModel) &&
             currentDroidArgs.some(
@@ -816,23 +928,20 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         // backoff window either.
         shouldRetry: (error) =>
           !(
+            stopReview ||
             error instanceof MaxTurnsExceededError ||
             error instanceof UsageLimitError
           ),
       },
+      options.signal,
     );
-    await unregisterMcpServers(registeredMcpServers);
-    const finalSessionId = getLastSessionId();
-    if (finalSessionId) {
-      core.setOutput("session_id", finalSessionId);
-    }
-    core.setOutput("conclusion", "success");
-    return;
   } catch (_) {
     await unregisterMcpServers(registeredMcpServers);
+    if (options.signal?.reason instanceof ReviewTermination)
+      throw options.signal.reason;
     const capError = getTurnCapError();
     const limitError = getUsageLimitError();
-    if (!capError && !limitError) {
+    if (!stopReview && !capError && !limitError) {
       // All retry attempts exhausted
       console.error(
         `Droid Exec failed after 3 total attempts (exit code: ${lastExitCode})`,
@@ -878,4 +987,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       throw new IsolatedDroidError(errorMessage, lastExitCode, finalErrorCode);
     process.exit(lastExitCode);
   }
+  await unregisterMcpServers(registeredMcpServers);
+  options.signal?.throwIfAborted();
+  const finalSessionId = getLastSessionId();
+  if (finalSessionId) {
+    core.setOutput("session_id", finalSessionId);
+  }
+  core.setOutput("conclusion", "success");
 }
