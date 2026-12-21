@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { isAbsolute, join, resolve } from "path";
+import { quoteLiteralArg } from "./utils/shell-args";
 
 export type CommandProfile = {
   cwd: string;
@@ -94,7 +95,7 @@ export async function createCommandProfile(
       // All arguments come from code, never user settings or droid_args. The
       // documented hooksDisabled + --settings override also blocks managed hooks.
       // Literal quoting also preserves $ and backticks through shell-quote.parse.
-      args: argv.map((arg) => `'${arg.replace(/'/g, "'\\''")}'`).join(" "),
+      args: argv.map(quoteLiteralArg).join(" "),
       argv,
       cleanup,
     };

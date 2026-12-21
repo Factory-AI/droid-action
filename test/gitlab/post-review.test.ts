@@ -16,9 +16,9 @@ import type { GitlabClient } from "../../src/gitlab/api/client";
 import type { GitlabMrDiff } from "../../src/gitlab/types";
 
 const DIFF_REFS = {
-  base_sha: "base-sha",
-  head_sha: "head-sha",
-  start_sha: "start-sha",
+  base_sha: "1111111111111111111111111111111111111111",
+  head_sha: "2222222222222222222222222222222222222222",
+  start_sha: "3333333333333333333333333333333333333333",
 };
 
 const mrDiff = (overrides: Partial<GitlabMrDiff>): GitlabMrDiff => ({
@@ -575,6 +575,7 @@ describe("gitlab-post-review entrypoint", () => {
         shouldRunReview: true,
         projectId: "4242",
         mrIid: 7,
+        headSha: DIFF_REFS.head_sha,
         validatedPath: path.join(tmpDir, "review_validated.json"),
         ...overrides,
       }),
@@ -582,9 +583,20 @@ describe("gitlab-post-review entrypoint", () => {
     process.env.DROID_STATE_FILE = statePath;
   }
 
+  let findingCounter = 0;
   const approved = (overrides: Record<string, unknown> = {}) => ({
     status: "approved",
-    comment: { path: "src/x.ts", body: "[P1] Finding", line: 10, ...overrides },
+    comment: {
+      id: `f-test-${++findingCounter}`,
+      title: "Test finding",
+      severity: "P1",
+      verification: "Verified on diff",
+      commit_id: DIFF_REFS.head_sha,
+      path: "src/x.ts",
+      body: "[P1] Finding",
+      line: 10,
+      ...overrides,
+    },
   });
 
   async function writeValidated(results: unknown[], reviewSummary?: unknown) {
@@ -592,8 +604,9 @@ describe("gitlab-post-review entrypoint", () => {
       path.join(tmpDir, "review_validated.json"),
       JSON.stringify({
         version: 1,
+        meta: { headSha: DIFF_REFS.head_sha },
         results,
-        ...(reviewSummary ? { reviewSummary } : {}),
+        reviewSummary: reviewSummary ?? { body: "Review complete." },
       }),
     );
   }
@@ -638,7 +651,11 @@ describe("gitlab-post-review entrypoint", () => {
         // the diff at all, so it must degrade to a plain note.
         approved(),
         approved({ path: "gone.ts", line: 99 }),
-        { status: "rejected", comment: { path: "z.ts", body: "no", line: 1 } },
+        {
+          status: "rejected",
+          comment: { path: "z.ts", body: "no", line: 1 },
+          reason: "Not a bug",
+        },
       ],
       { body: "## Review summary" },
     );
@@ -751,10 +768,9 @@ describe("gitlab-post-review entrypoint", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("enforces strict single-pass validation and headSha match when DROID_SINGLE_PASS=true", async () => {
+  it("enforces strict single-pass validation and headSha match for standard code reviews", async () => {
     const EXPECTED_HEAD = "0123456789abcdef0123456789abcdef01234567";
     const STALE_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
-    process.env.DROID_SINGLE_PASS = "true";
     process.env.DROID_REVIEW_HEAD_SHA = EXPECTED_HEAD;
     await writeState({ headSha: EXPECTED_HEAD, singlePass: true });
     await fs.writeFile(

@@ -16,7 +16,7 @@ import { GITHUB_TERMINOLOGY } from "../terminology";
 import type { PreparedContext } from "../types";
 
 function finalReviewContext(context: PreparedContext): ReviewPromptContext {
-  const prNumber = context.eventData.isPR
+  const prNumber = context.eventData?.isPR
     ? context.eventData.prNumber
     : context.githubContext && "entityNumber" in context.githubContext
       ? String(context.githubContext.entityNumber)
@@ -29,7 +29,7 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
     repoOrProject: context.repository,
     headRef: context.prBranchData?.headRefName ?? "unknown",
     headSha: context.prBranchData?.headRefOid ?? "unknown",
-    baseRef: context.eventData.baseBranch ?? "unknown",
+    baseRef: context.eventData?.baseBranch ?? "unknown",
     diffPath:
       context.reviewArtifacts?.diffPath ?? "$RUNNER_TEMP/droid-prompts/pr.diff",
     commentsPath:
@@ -50,7 +50,7 @@ function finalReviewContext(context: PreparedContext): ReviewPromptContext {
     priorFindingsPath: process.env.REVIEW_PRIOR_FINDINGS_PATH,
     sourceNote: forkPrSourceNote(
       context.prBranchData,
-      context.eventData.baseBranch ?? "base",
+      context.eventData?.baseBranch ?? "base",
     ),
     repoGuidelines: context.reviewGuidelines,
   };

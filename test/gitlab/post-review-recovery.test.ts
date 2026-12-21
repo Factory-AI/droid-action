@@ -24,14 +24,18 @@ const BASE = "b".repeat(40);
 const DROID = 1;
 const HUMAN = 5;
 const WEB = "https://gitlab.com/group/repo/-/merge_requests/7";
-const finding = normalizeFinding({
-  id: "f-retry",
-  title: "Requests stop retrying",
-  severity: "P1",
-  path: "src/x.ts",
-  line: 10,
-  body: "A dropped connection remains unusable.",
-});
+const finding = {
+  ...normalizeFinding({
+    id: "f-retry",
+    title: "Requests stop retrying",
+    severity: "P1",
+    path: "src/x.ts",
+    line: 10,
+    body: "A dropped connection remains unusable.",
+  }),
+  verification: "Verified on src/x.ts:10",
+  commit_id: HEAD,
+};
 const note = (
   id: number,
   body: string,
@@ -192,13 +196,19 @@ async function post(results: unknown[]) {
         shouldRunReview: true,
         projectId: "42",
         mrIid: 7,
+        headSha: HEAD,
         reviewConfig: resolveReviewUxConfig(),
         validatedPath: path.join(directory, "validated.json"),
       }),
     );
     await fs.writeFile(
       path.join(directory, "validated.json"),
-      JSON.stringify({ meta: { headSha: HEAD }, results }),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD },
+        results,
+        reviewSummary: { body: "Review complete." },
+      }),
     );
     await postRun();
     const result = JSON.parse(

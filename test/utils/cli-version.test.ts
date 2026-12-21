@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
   MIN_SINGLE_PASS_CLI_VERSION,
+  OUTDATED_GITLAB_TEMPLATE_ERROR,
   compareSemver,
   evaluateSinglePassCliVersion,
+  formatUnsupportedCliVersionError,
   isCliVersionAtLeast,
   parseCliVersion,
 } from "../../src/utils/cli-version";
@@ -156,5 +158,47 @@ describe("evaluateSinglePassCliVersion", () => {
     expect(badMin.supported).toBe(false);
     expect(badMin.version).toBeNull();
     expect(badMin.reason).toContain("Invalid minimum CLI version");
+  });
+});
+
+describe("formatUnsupportedCliVersionError", () => {
+  it("names the detected version, minimum version, and GitHub remediation", () => {
+    const msg = formatUnsupportedCliVersionError(
+      evaluateSinglePassCliVersion("1.35.0"),
+      { platform: "github" },
+    );
+    expect(msg).toContain("Unsupported Droid CLI version 1.35.0");
+    expect(msg).toContain(">= 1.36.0");
+    expect(msg).toContain("path_to_droid_executable");
+    expect(msg).toContain("cached Droid CLI binary");
+  });
+
+  it("names the detection failure reason when CLI version could not be read", () => {
+    const msg = formatUnsupportedCliVersionError(
+      evaluateSinglePassCliVersion(undefined),
+      { platform: "github" },
+    );
+    expect(msg).toContain("Could not verify Droid CLI version");
+    expect(msg).toContain("could not be determined");
+    expect(msg).toContain(">= 1.36.0");
+    expect(msg).toContain("path_to_droid_executable");
+  });
+
+  it("uses GitLab remediation wording when platform is gitlab", () => {
+    const msg = formatUnsupportedCliVersionError(
+      evaluateSinglePassCliVersion("0.251.0"),
+      { platform: "gitlab" },
+    );
+    expect(msg).toContain("Unsupported Droid CLI version 0.251.0");
+    expect(msg).toContain(">= 1.36.0");
+    expect(msg).toContain("pinned or cached Droid CLI binary");
+    expect(msg).not.toContain("path_to_droid_executable");
+  });
+
+  it("exports an actionable outdated GitLab template message", () => {
+    expect(OUTDATED_GITLAB_TEMPLATE_ERROR).toContain(
+      "DROID_SINGLE_PASS_TEMPLATE=true",
+    );
+    expect(OUTDATED_GITLAB_TEMPLATE_ERROR).toContain(".gitlab-ci.yml");
   });
 });

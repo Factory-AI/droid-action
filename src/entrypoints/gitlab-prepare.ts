@@ -53,8 +53,13 @@ import { createGitRunner } from "../utils/git";
 import { generateGitlabReviewCandidatesPrompt } from "../gitlab/prompts/candidates";
 import { generateGitlabSinglePassReviewPrompt } from "../gitlab/prompts/validator";
 import type { GitlabReviewPromptContext } from "../gitlab/prompts/types";
-import { evaluateSinglePassCliVersion } from "../utils/cli-version";
+import {
+  OUTDATED_GITLAB_TEMPLATE_ERROR,
+  evaluateSinglePassCliVersion,
+  formatUnsupportedCliVersionError,
+} from "../utils/cli-version";
 import { readDroidCliVersion } from "../utils/droid-cli";
+import type { ReviewErrorCode } from "../core/review/render";
 import { resolveReviewConfig } from "../utils/review-depth";
 import { applyModelPolicyFallback } from "../utils/model-policy";
 import {
@@ -96,6 +101,16 @@ import {
   getLegacyTierAliasModel,
   isInvalidModelError,
 } from "../../base-action/src/utils/model-policy-error";
+
+class PrepareFailureError extends Error {
+  readonly errorCode: ReviewErrorCode;
+
+  constructor(message: string, errorCode: ReviewErrorCode) {
+    super(message);
+    this.name = "PrepareFailureError";
+    this.errorCode = errorCode;
+  }
+}
 
 /**
  * `droid exec` runs in the untrusted MR checkout and starts project MCP
@@ -668,7 +683,7 @@ async function run(): Promise<void> {
 
     await writeState({
       ...baseState,
-      shouldRunReview: !skipReason,
+      shouldRunReview: false,
       trackingNoteId,
       headSha: mr.diff_refs.head_sha,
       reviewConfig: config,
@@ -717,6 +732,33 @@ async function run(): Promise<void> {
       mr,
     );
     if (inProgressId !== null) statusAccepted = true;
+
+    const isSecurityOnlyOrFull =
+      Boolean(command?.security) || Boolean(command?.securityFull);
+    const singlePass = !isSecurityOnlyOrFull;
+    if (singlePass) {
+      if (process.env.DROID_SINGLE_PASS_TEMPLATE !== "true") {
+        throw new PrepareFailureError(
+          OUTDATED_GITLAB_TEMPLATE_ERROR,
+          "gitlab_template_outdated",
+        );
+      }
+      const cliProbe = evaluateSinglePassCliVersion(
+        await readDroidCliVersion(
+          process.env.DROID_FROZEN_CLI || "droid",
+          process.env,
+        ),
+      );
+      if (!cliProbe.supported) {
+        throw new PrepareFailureError(
+          formatUnsupportedCliVersionError(cliProbe, { platform: "gitlab" }),
+          "cli_version_unsupported",
+        );
+      }
+      console.log(
+        `Droid CLI ${cliProbe.version} supports single-pass code review.`,
+      );
+    }
 
     console.log("Computing review artifacts (diff, notes, description)...");
     const artifacts = await computeReviewArtifacts({
@@ -814,43 +856,6 @@ async function run(): Promise<void> {
           actionSha,
         }),
       );
-
-    const isSecurityOnlyOrFull =
-      Boolean(command?.security) || Boolean(command?.securityFull);
-    const templateSupportsSinglePass =
-      process.env.DROID_SINGLE_PASS_TEMPLATE === "true";
-    const cliProbe = isSecurityOnlyOrFull
-      ? {
-          supported: false,
-          version: null,
-          reason:
-            "Security-only and full security scans use the two-pass pipeline",
-        }
-      : !templateSupportsSinglePass
-        ? {
-            supported: false,
-            version: null,
-            reason:
-              "GitLab CI template did not opt in to single-pass review (DROID_SINGLE_PASS_TEMPLATE != true)",
-          }
-        : evaluateSinglePassCliVersion(
-            await readDroidCliVersion(
-              process.env.DROID_FROZEN_CLI || "droid",
-              process.env,
-            ),
-          );
-    const singlePass = cliProbe.supported;
-    if (!isSecurityOnlyOrFull) {
-      if (singlePass) {
-        console.log(
-          `Droid CLI ${cliProbe.version} supports single-pass code review.`,
-        );
-      } else {
-        console.log(
-          `${cliProbe.reason ?? "Droid CLI does not support single-pass code review"}; falling back to two-pass review.`,
-        );
-      }
-    }
 
     await writeResolvedEnvShim(
       resolved.model ?? null,
@@ -966,7 +971,13 @@ async function run(): Promise<void> {
         const failed = {
           ...renderInput,
           state: "failed" as const,
-          error: "Review preparation failed. Inspect the job log and retry.",
+          error:
+            error instanceof PrepareFailureError
+              ? error.message
+              : "Review preparation failed. Inspect the job log and retry.",
+          ...(error instanceof PrepareFailureError
+            ? { errorCode: error.errorCode }
+            : {}),
         };
         const attempt = async (
           capability: string,

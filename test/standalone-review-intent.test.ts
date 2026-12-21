@@ -15,7 +15,7 @@ import * as checkout from "../src/github/data/pr-checkout";
 import * as guidelines from "../src/github/data/review-guidelines";
 import * as artifacts from "../src/github/data/review-artifacts";
 import * as prompt from "../src/create-prompt";
-import * as candidates from "../src/create-prompt/templates/review-candidates-prompt";
+import * as validatorPrompt from "../src/create-prompt/templates/review-validator-prompt";
 import * as mcp from "../src/mcp/install-mcp-server";
 import * as lifecycle from "../src/github/operations/review-lifecycle";
 import * as config from "../src/prepare/review-config";
@@ -90,7 +90,7 @@ beforeEach(() => {
   );
   spyOn(lifecycle, "readReviewLifecycle").mockResolvedValue(null);
   promptSpy = spyOn(prompt, "createPrompt").mockResolvedValue();
-  spyOn(candidates, "generateReviewCandidatesPrompt").mockReturnValue(
+  spyOn(validatorPrompt, "generateSinglePassReviewPrompt").mockReturnValue(
     "BASE CANDIDATE",
   );
   spyOn(mcp, "prepareMcpTools").mockResolvedValue("{}");
