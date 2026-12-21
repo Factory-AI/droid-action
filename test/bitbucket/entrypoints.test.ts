@@ -2544,17 +2544,12 @@ describe("Bitbucket hosted review steps", () => {
     const f = useHosted({
       reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
     });
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        securityReviewEnabled: true,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=shallow",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      securityReviewEnabled: true,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-fast'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT=''");
     expect(reqs(f, "GET", CONFIG).map((r) => r.path)).toEqual([
       `${CONFIG}?format=meta`,
       CONFIG,
@@ -2566,33 +2561,23 @@ describe("Bitbucket hosted review steps", () => {
       reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
       env: { REVIEW_DEPTH: "deep", AUTOMATIC_SECURITY_REVIEW: "false" },
     });
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        securityReviewEnabled: false,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=deep",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      securityReviewEnabled: false,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT='medium'");
   });
 
   it("uses the defaults without a file", async () => {
     useHosted();
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        shouldRunReview: true,
-        securityReviewEnabled: false,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=deep",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: true,
+      securityReviewEnabled: false,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT='medium'");
   });
 
   it("finds its tracking comment by DROID_BOT_LOGIN when the token cannot say who it is", async () => {
