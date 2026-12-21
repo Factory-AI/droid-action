@@ -494,6 +494,31 @@ describeLinux("bitbucket/run-review.sh search paths", () => {
 });
 
 describeLinux("bitbucket/run-review.sh before", () => {
+  it.each(["7s", "9223372036854775808"])(
+    "refuses a fetch wait of %s before installing anything",
+    (wait) => {
+      const r = machine().run("before", {
+        BITBUCKET_PR_REF_WAIT_SECONDS: wait,
+      });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(
+        "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds.",
+      );
+      expect(r.calls).toBe("");
+    },
+  );
+
+  it.each(["0", "007", "60", "00999999999999999999"])(
+    "accepts a decimal fetch wait of %s",
+    (wait) => {
+      const r = machine().run("before", {
+        BITBUCKET_PR_REF_WAIT_SECONDS: wait,
+      });
+      expect(r.status).toBe(0);
+      expect(r.fetches).toHaveLength(1);
+    },
+  );
+
   it("prepares a hosted review and checks the pull request head out in the target clone", () => {
     const m = machine();
     const r = m.run("before");
