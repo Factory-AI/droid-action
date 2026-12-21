@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,7 @@ import {
   judge,
   pullRequest,
   validVerdict,
+  canIsolate,
 } from "./fixtures";
 
 const snapshot = buildAutoapproveSnapshot(pullRequest, [
@@ -418,160 +419,179 @@ describe("runAutoapproveJudge", () => {
     ]);
   });
 
-  it("reports a judge that runs out of time as a timeout rather than an unexpected failure", async () => {
-    // Like droid exec, the stand-in handles SIGTERM itself and exits 143, so
-    // the kill is reported with an exit code rather than a signal.
-    const slowDroid = await standInDroid(
-      "slow-droid",
-      'sleep 30 &\nchild=$!\ntrap \'kill "$child"; exit 143\' TERM\nwait "$child"',
-    );
-    const attempts: AutoapproveJudgeAttempt[] = [];
+  it.skipIf(!canIsolate)(
+    "reports a judge that runs out of time as a timeout rather than an unexpected failure",
+    async () => {
+      // Like droid exec, the stand-in handles SIGTERM itself and exits 143, so
+      // the kill is reported with an exit code rather than a signal.
+      const slowDroid = await standInDroid(
+        "slow-droid",
+        'sleep 30 &\nchild=$!\ntrap \'kill "$child"; exit 143\' TERM\nwait "$child"',
+      );
+      const attempts: AutoapproveJudgeAttempt[] = [];
 
-    await expect(
-      runAutoapproveJudge(snapshot, {
-        judge,
-        evidence: evidenceAt(evidenceRoot),
-        env,
-        droidBinary: slowDroid,
-        onAttempt: (attempt) => attempts.push(attempt),
-      }),
-    ).rejects.toMatchObject({
-      message: "Autoapprove judge timed out",
-      reason: "judge_timeout",
-    });
-
-    expect(attempts).toEqual([]);
-  });
-
-  it("reads the failure summary a session prints before exiting non-zero", async () => {
-    const failingDroid = await standInDroid(
-      "failing-droid",
-      `printf '%s' '${JSON.stringify({ is_error: true, result: "boom", session_id: "exit-1" })}'\nexit 1`,
-    );
-    const attempts: AutoapproveJudgeAttempt[] = [];
-
-    await expect(
-      runAutoapproveJudge(snapshot, {
-        judge,
-        evidence: evidenceAt(evidenceRoot),
-        env,
-        droidBinary: failingDroid,
-        onAttempt: (attempt) => attempts.push(attempt),
-      }),
-    ).rejects.toMatchObject({ reason: "invalid_pr_risk_verdict" });
-
-    expect(attempts.map((attempt) => attempt.sessionId)).toEqual([
-      "exit-1",
-      "exit-1",
-    ]);
-  });
-
-  it("rejects a success summary when the judge process exits nonzero", async () => {
-    const droidBinary = await standInDroid(
-      "failed-after-result",
-      `printf '%s' '${execSummary(validVerdict)}'\nexit 1`,
-    );
-    await expect(
-      runAutoapproveJudge(snapshot, {
-        judge,
-        evidence: evidenceAt(evidenceRoot),
-        env,
-        droidBinary,
-      }),
-    ).rejects.toMatchObject({ reason: "judge_exec_failed" });
-  });
-
-  it("reports a process that dies without a summary by exit code only, never by what it printed", async () => {
-    const brokenDroid = await standInDroid(
-      "broken-droid",
-      'echo "the judge was shown: SECRET-EVIDENCE" >&2\nexit 7',
-    );
-
-    const failure = await runAutoapproveJudge(snapshot, {
-      judge,
-      evidence: evidenceAt(evidenceRoot),
-      env,
-      droidBinary: brokenDroid,
-    }).catch((error: unknown) => error);
-
-    expect(failure).toMatchObject({
-      reason: "judge_exec_failed",
-      message: "Autoapprove judge process failed (7)",
-    });
-    expect(String(failure)).not.toContain("SECRET-EVIDENCE");
-  });
-
-  it("starts the session with only the environment it is given", async () => {
-    const recordingDroid = await standInDroid(
-      "recording-droid",
-      `env > droid-env.txt\nprintf '%s' '${execSummary(validVerdict)}'`,
-    );
-    const job = {
-      FACTORY_API_KEY: "factory-key",
-      GITHUB_TOKEN: "workflow-token",
-      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
-      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example",
-      ACTIONS_RUNTIME_TOKEN: "runtime-token",
-    };
-    const saved = Object.fromEntries(
-      Object.keys(job).map((name) => [name, process.env[name]]),
-    );
-    Object.assign(process.env, job);
-    try {
-      await runAutoapproveJudge(snapshot, {
-        judge,
-        evidence: evidenceAt(evidenceRoot),
-        env: buildJudgeEnvironment(
-          { group: judge.group, repo: "acme/app", githubToken: "read-token" },
-          process.env,
-        ),
-        droidBinary: recordingDroid,
+      await expect(
+        runAutoapproveJudge(snapshot, {
+          judge,
+          evidence: evidenceAt(evidenceRoot),
+          env,
+          droidBinary: slowDroid,
+          onAttempt: (attempt) => attempts.push(attempt),
+        }),
+      ).rejects.toMatchObject({
+        message: "Autoapprove judge timed out",
+        reason: "judge_timeout",
       });
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
 
-    const session = Object.fromEntries(
-      (await readFile(join(evidenceRoot, "droid-env.txt"), "utf8"))
-        .split("\n")
-        .filter((line) => line.includes("="))
-        .map((line) => [
-          line.slice(0, line.indexOf("=")),
-          line.slice(line.indexOf("=") + 1),
-        ]),
-    );
-    expect(session).toMatchObject({
-      FACTORY_API_KEY: "factory-key",
-      GH_TOKEN: "read-token",
-      GH_REPO: "acme/app",
-      DROID_EXEC_RUN_TYPE: "group-a",
-    });
-    expect(session.HOME).toStartWith(`${evidenceRoot}/`);
-    expect(session.XDG_CONFIG_HOME).toBe(join(session.HOME!, ".config"));
-    expect(await readdir(session.XDG_CONFIG_HOME!)).toEqual([]);
-    // The shell adds the last four itself.
-    const allowed = new Set([
-      "PATH",
-      "HOME",
-      "TMPDIR",
-      "XDG_CONFIG_HOME",
-      "GIT_NO_REPLACE_OBJECTS",
-      "FACTORY_API_KEY",
-      "GH_TOKEN",
-      "GH_REPO",
-      "DROID_EXEC_RUN_TYPE",
-      "PWD",
-      "OLDPWD",
-      "SHLVL",
-      "_",
-    ]);
-    expect(Object.keys(session).filter((name) => !allowed.has(name))).toEqual(
-      [],
-    );
-  });
+      expect(attempts).toEqual([]);
+    },
+  );
+
+  it.skipIf(!canIsolate)(
+    "reads the failure summary a session prints before exiting non-zero",
+    async () => {
+      const failingDroid = await standInDroid(
+        "failing-droid",
+        `printf '%s' '${JSON.stringify({ is_error: true, result: "boom", session_id: "exit-1" })}'\nexit 1`,
+      );
+      const attempts: AutoapproveJudgeAttempt[] = [];
+
+      await expect(
+        runAutoapproveJudge(snapshot, {
+          judge,
+          evidence: evidenceAt(evidenceRoot),
+          env,
+          droidBinary: failingDroid,
+          onAttempt: (attempt) => attempts.push(attempt),
+        }),
+      ).rejects.toMatchObject({ reason: "invalid_pr_risk_verdict" });
+
+      expect(attempts.map((attempt) => attempt.sessionId)).toEqual([
+        "exit-1",
+        "exit-1",
+      ]);
+    },
+  );
+
+  it.skipIf(!canIsolate)(
+    "rejects a success summary when the judge process exits nonzero",
+    async () => {
+      const droidBinary = await standInDroid(
+        "failed-after-result",
+        `printf '%s' '${execSummary(validVerdict)}'\nexit 1`,
+      );
+      await expect(
+        runAutoapproveJudge(snapshot, {
+          judge,
+          evidence: evidenceAt(evidenceRoot),
+          env,
+          droidBinary,
+        }),
+      ).rejects.toMatchObject({ reason: "judge_exec_failed" });
+    },
+  );
+
+  it.skipIf(!canIsolate)(
+    "reports a process that dies without a summary by exit code only, never by what it printed",
+    async () => {
+      const brokenDroid = await standInDroid(
+        "broken-droid",
+        'echo "the judge was shown: SECRET-EVIDENCE" >&2\nexit 7',
+      );
+
+      const failure = await runAutoapproveJudge(snapshot, {
+        judge,
+        evidence: evidenceAt(evidenceRoot),
+        env,
+        droidBinary: brokenDroid,
+      }).catch((error: unknown) => error);
+
+      expect(failure).toMatchObject({
+        reason: "judge_exec_failed",
+        message: "Autoapprove judge process failed (7)",
+      });
+      expect(String(failure)).not.toContain("SECRET-EVIDENCE");
+    },
+  );
+
+  it.skipIf(!canIsolate)(
+    "starts the session with only the environment it is given",
+    async () => {
+      const recordingDroid = await standInDroid(
+        "recording-droid",
+        `test -d "$XDG_CONFIG_HOME" || exit 2\nprintf '{"is_error":false,"result":%s,"session_id":"%s"}' '${JSON.stringify(JSON.stringify(validVerdict))}' "$(env | base64 -w0)"`,
+      );
+      let recorded = "";
+      const job = {
+        FACTORY_API_KEY: "factory-key",
+        GITHUB_TOKEN: "workflow-token",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example",
+        ACTIONS_RUNTIME_TOKEN: "runtime-token",
+      };
+      const saved = Object.fromEntries(
+        Object.keys(job).map((name) => [name, process.env[name]]),
+      );
+      Object.assign(process.env, job);
+      try {
+        await runAutoapproveJudge(snapshot, {
+          judge,
+          evidence: evidenceAt(evidenceRoot),
+          env: buildJudgeEnvironment(
+            { group: judge.group, repo: "acme/app", githubToken: "read-token" },
+            process.env,
+          ),
+          droidBinary: recordingDroid,
+          onAttempt: ({ sessionId }) => {
+            recorded = sessionId ?? "";
+          },
+        });
+      } finally {
+        for (const [name, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+
+      const session = Object.fromEntries(
+        Buffer.from(recorded, "base64")
+          .toString()
+          .split("\n")
+          .filter((line) => line.includes("="))
+          .map((line) => [
+            line.slice(0, line.indexOf("=")),
+            line.slice(line.indexOf("=") + 1),
+          ]),
+      );
+      expect(session).toMatchObject({
+        FACTORY_API_KEY: "factory-key",
+        GH_TOKEN: "read-token",
+        GH_REPO: "acme/app",
+        DROID_EXEC_RUN_TYPE: "group-a",
+      });
+      expect(session.HOME).toBe("/work/home");
+      expect(session.XDG_CONFIG_HOME).toBe(join(session.HOME!, ".config"));
+      // The shell adds the last four itself.
+      const allowed = new Set([
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "GIT_NO_REPLACE_OBJECTS",
+        "FACTORY_API_KEY",
+        "GH_TOKEN",
+        "GH_REPO",
+        "DROID_EXEC_RUN_TYPE",
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+      ]);
+      expect(Object.keys(session).filter((name) => !allowed.has(name))).toEqual(
+        [],
+      );
+    },
+  );
 });
 
 describe("buildJudgeEnvironment", () => {

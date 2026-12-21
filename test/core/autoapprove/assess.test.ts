@@ -12,6 +12,7 @@ import {
   judge,
   planFor,
   validVerdict,
+  canIsolate,
 } from "./fixtures";
 
 describe("assessPullRequest", () => {
@@ -260,9 +261,9 @@ describe("assessPullRequest", () => {
       await unset("core.sshCommand");
     });
 
-    it("removes the checkout's token before the judge runs anything", async () => {
+    it("leaves the job checkout unchanged and never copies its credentials", async () => {
       await git(checkoutDir, "config", tokenKey, header);
-      const seen: string[] = [];
+      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
 
       const { result } = await assessPullRequest({
         plan: planFor({ baseSha, headSha }),
@@ -270,59 +271,15 @@ describe("assessPullRequest", () => {
         githubToken: "read-token",
         env,
         executeDroid: async ({ cwd }) => {
-          // What a command from the pull request could read, from the head
-          // worktree and from the job's checkout.
-          for (const dir of [join(cwd, "evidence", "head"), checkoutDir]) {
-            seen.push(await git(dir, "config", "--list"));
-          }
+          const config = await git(
+            join(cwd, "evidence", "head"),
+            "config",
+            "--list",
+          );
+          expect(config).not.toContain(header);
+          expect(config).not.toContain("ssh -i");
           return execSummary(validVerdict);
         },
-      });
-
-      expect(result).toMatchObject({ status: "judged" });
-      expect(seen).toHaveLength(2);
-      for (const config of seen) expect(config).not.toContain("extraheader");
-    });
-
-    it("fails without asking the judge when the checkout keeps an SSH key, and removes the workspace", async () => {
-      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
-      let asked = false;
-
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        env,
-        executeDroid: async () => {
-          asked = true;
-          return execSummary(validVerdict);
-        },
-      });
-
-      expect(result).toEqual({
-        status: "failed",
-        reason: "checkout_credentials_persisted",
-        durationMs: expect.any(Number),
-      });
-      expect(asked).toBe(false);
-      expect(
-        (await git(checkoutDir, "worktree", "list", "--porcelain")).match(
-          /^worktree /gm,
-        ),
-      ).toHaveLength(1);
-    });
-
-    it("leaves them alone in a clone that is the caller's own", async () => {
-      await git(checkoutDir, "config", tokenKey, header);
-      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
-
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        keepCheckoutCredentials: true,
-        env,
-        executeDroid: async () => execSummary(validVerdict),
       });
 
       expect(result).toMatchObject({ status: "judged" });
@@ -409,103 +366,109 @@ describe("assessPullRequest", () => {
     expect(skill).not.toContain('"incremental"');
     expect(skill).not.toContain("Prior details.");
   });
-  it("runs an enforced approval's cited checks again and reports the runner's exit codes, not the judge's", async () => {
-    const checks = [
-      {
-        command: "grep -q never evidence/head/app.ts",
-        exitCode: 0,
-        covers: ["app.ts"],
-      },
-      {
-        command: "grep -q next evidence/head/app.ts",
-        exitCode: 0,
-        covers: ["app.ts"],
-      },
-    ];
-    const assess = (verdict: boolean, mode: "enforce" | "shadow") =>
-      assessPullRequest({
-        plan: planFor({
-          baseSha,
-          headSha,
-          incremental: {
-            mode,
-            reason: "eligible",
-            priorHeadSha: baseSha,
-            priorBaseSha: baseSha,
-            prior: { verdict: true, brief: "- Prior.", details: "Prior." },
-          },
-        }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        env,
-        executeDroid: async () =>
-          execSummary({ ...validVerdict, verdict, checks }),
+  it.skipIf(!canIsolate)(
+    "runs an enforced approval's cited checks again and reports the runner's exit codes, not the judge's",
+    async () => {
+      const checks = [
+        {
+          command: "grep -q never evidence/head/app.ts",
+          exitCode: 0,
+          covers: ["app.ts"],
+        },
+        {
+          command: "grep -q next evidence/head/app.ts",
+          exitCode: 0,
+          covers: ["app.ts"],
+        },
+      ];
+      const assess = (verdict: boolean, mode: "enforce" | "shadow") =>
+        assessPullRequest({
+          plan: planFor({
+            baseSha,
+            headSha,
+            incremental: {
+              mode,
+              reason: "eligible",
+              priorHeadSha: baseSha,
+              priorBaseSha: baseSha,
+              prior: { verdict: true, brief: "- Prior.", details: "Prior." },
+            },
+          }),
+          repoDir: checkoutDir,
+          githubToken: "read-token",
+          env,
+          executeDroid: async () =>
+            execSummary({ ...validVerdict, verdict, checks }),
+        });
+
+      const { result: approved } = await assess(true, "enforce");
+      expect(approved).toMatchObject({
+        status: "judged",
+        mode: "incremental",
+        checkRuns: [
+          { index: 0, outcome: "ran", exitCode: 1 },
+          { index: 1, outcome: "ran", exitCode: 0 },
+        ],
       });
+      const { result: declined } = await assess(false, "enforce");
+      expect(declined).not.toHaveProperty("checkRuns");
+      const { shadow } = await assess(true, "shadow");
+      expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
+      expect(shadow).not.toHaveProperty("checkRuns");
+    },
+  );
 
-    const { result: approved } = await assess(true, "enforce");
-    expect(approved).toMatchObject({
-      status: "judged",
-      mode: "incremental",
-      checkRuns: [
-        { index: 0, outcome: "ran", exitCode: 1 },
-        { index: 1, outcome: "ran", exitCode: 0 },
-      ],
-    });
-    const { result: declined } = await assess(false, "enforce");
-    expect(declined).not.toHaveProperty("checkRuns");
-    const { shadow } = await assess(true, "shadow");
-    expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
-    expect(shadow).not.toHaveProperty("checkRuns");
-  });
+  it.skipIf(!canIsolate)(
+    "runs cited checks again for an enforced judge whose verdictField is omitted",
+    async () => {
+      const checks = [
+        {
+          command: "grep -q never evidence/head/app.ts",
+          exitCode: 0,
+          covers: ["app.ts"],
+        },
+        {
+          command: "grep -q next evidence/head/app.ts",
+          exitCode: 0,
+          covers: ["app.ts"],
+        },
+      ];
+      const { verdict: _dropped, ...verdictWithoutBool } = validVerdict;
+      const assess = (mode: "enforce" | "shadow") =>
+        assessPullRequest({
+          plan: planFor({
+            baseSha,
+            headSha,
+            judge: { ...judge, verdictField: "omitted" },
+            incremental: {
+              mode,
+              reason: "eligible",
+              priorHeadSha: baseSha,
+              priorBaseSha: baseSha,
+              prior: { verdict: true, brief: "- Prior.", details: "Prior." },
+            },
+          }),
+          repoDir: checkoutDir,
+          githubToken: "read-token",
+          env,
+          executeDroid: async () =>
+            execSummary({ ...verdictWithoutBool, checks }),
+        });
 
-  it("runs cited checks again for an enforced judge whose verdictField is omitted", async () => {
-    const checks = [
-      {
-        command: "grep -q never evidence/head/app.ts",
-        exitCode: 0,
-        covers: ["app.ts"],
-      },
-      {
-        command: "grep -q next evidence/head/app.ts",
-        exitCode: 0,
-        covers: ["app.ts"],
-      },
-    ];
-    const { verdict: _dropped, ...verdictWithoutBool } = validVerdict;
-    const assess = (mode: "enforce" | "shadow") =>
-      assessPullRequest({
-        plan: planFor({
-          baseSha,
-          headSha,
-          judge: { ...judge, verdictField: "omitted" },
-          incremental: {
-            mode,
-            reason: "eligible",
-            priorHeadSha: baseSha,
-            priorBaseSha: baseSha,
-            prior: { verdict: true, brief: "- Prior.", details: "Prior." },
-          },
-        }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        env,
-        executeDroid: async () =>
-          execSummary({ ...verdictWithoutBool, checks }),
+      const { result: enforced } = await assess("enforce");
+      expect(enforced).toMatchObject({
+        status: "judged",
+        mode: "incremental",
+        checkRuns: [
+          { index: 0, outcome: "ran", exitCode: 1 },
+          { index: 1, outcome: "ran", exitCode: 0 },
+        ],
       });
-
-    const { result: enforced } = await assess("enforce");
-    expect(enforced).toMatchObject({
-      status: "judged",
-      mode: "incremental",
-      checkRuns: [
-        { index: 0, outcome: "ran", exitCode: 1 },
-        { index: 1, outcome: "ran", exitCode: 0 },
-      ],
-    });
-    const { shadow } = await assess("shadow");
-    expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
-    expect(shadow).not.toHaveProperty("checkRuns");
-  });
+      const { shadow } = await assess("shadow");
+      expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
+      expect(shadow).not.toHaveProperty("checkRuns");
+    },
+  );
 
   it("judges a shadowed plan afresh and runs the re-check alongside in its own workspace", async () => {
     const skills: string[] = [];

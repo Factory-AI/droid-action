@@ -26,6 +26,7 @@ import { run as assess } from "../../src/entrypoints/autoapprove-assess";
 import { run as begin } from "../../src/entrypoints/autoapprove-begin";
 import { run as settle } from "../../src/entrypoints/autoapprove-settle";
 import {
+  canIsolate,
   commit,
   execSummary,
   git,
@@ -210,70 +211,78 @@ describe("autoapprove steps, begin to settle", () => {
     });
   }
 
-  it("judges the head Factory assigned and reports the verdict with the lease it was given", async () => {
-    beginAnswer = { action: "judge", ...assignment(), leaseToken: "lease-1" };
+  it.skipIf(!canIsolate)(
+    "judges the head Factory assigned and reports the verdict with the lease it was given",
+    async () => {
+      beginAnswer = { action: "judge", ...assignment(), leaseToken: "lease-1" };
 
-    await runSteps(jobEnv());
+      await runSteps(jobEnv());
 
-    expect(received.map(({ path }) => path)).toEqual([
-      "/api/internal/pr-risk/begin",
-      "/api/internal/pr-risk/settle",
-    ]);
-    expect(received[1]?.body).toEqual({
-      repo: "acme/app",
-      pr: 123,
-      headSha,
-      leaseToken: "lease-1",
-      run: {
-        runner: "droid-action",
-        trigger: "pull_request",
-        runId: "77",
-        runAttempt: 2,
-        dryRun: true,
-        droidCliVersion: "9.9.9",
-      },
-      result: {
-        status: "judged",
-        baseSha,
-        judgeSha256: judge.sha256,
-        snapshotHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-        guidelinesBlobSha: null,
-        listedFiles: 1,
-        attempts: [
-          {
-            sessionId: "session-1",
-            valid: true,
-            durationMs: expect.any(Number),
-          },
-        ],
-        durationMs: expect.any(Number),
-        verdict: validVerdict,
-      },
-    });
-    expect(outputs).toEqual({
-      action: "judge",
-      pr_number: "123",
-      head_sha: headSha,
-      base_sha: baseSha,
-      lease_token: "lease-1",
-      outcome: "approve",
-    });
-    expect(failed).toEqual([]);
-  }, 30_000);
+      expect(received.map(({ path }) => path)).toEqual([
+        "/api/internal/pr-risk/begin",
+        "/api/internal/pr-risk/settle",
+      ]);
+      expect(received[1]?.body).toEqual({
+        repo: "acme/app",
+        pr: 123,
+        headSha,
+        leaseToken: "lease-1",
+        run: {
+          runner: "droid-action",
+          trigger: "pull_request",
+          runId: "77",
+          runAttempt: 2,
+          dryRun: true,
+          droidCliVersion: "9.9.9",
+        },
+        result: {
+          status: "judged",
+          baseSha,
+          judgeSha256: judge.sha256,
+          snapshotHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+          guidelinesBlobSha: null,
+          listedFiles: 1,
+          attempts: [
+            {
+              sessionId: "session-1",
+              valid: true,
+              durationMs: expect.any(Number),
+            },
+          ],
+          durationMs: expect.any(Number),
+          verdict: validVerdict,
+        },
+      });
+      expect(outputs).toEqual({
+        action: "judge",
+        pr_number: "123",
+        head_sha: headSha,
+        base_sha: baseSha,
+        lease_token: "lease-1",
+        outcome: "approve",
+      });
+      expect(failed).toEqual([]);
+    },
+    30_000,
+  );
 
-  it("reports a judge that gave no answer as a failed run, so the head is not left looking unassessed", async () => {
-    beginAnswer = { action: "judge", ...assignment() };
-    settleAnswer = { status: "published", outcome: "unavailable" };
+  it.skipIf(!canIsolate)(
+    "reports a judge that gave no answer as a failed run, so the head is not left looking unassessed",
+    async () => {
+      beginAnswer = { action: "judge", ...assignment() };
+      settleAnswer = { status: "published", outcome: "unavailable" };
 
-    await runSteps(jobEnv({ DROID_BIN: brokenDroidPath }));
+      await runSteps(jobEnv({ DROID_BIN: brokenDroidPath }));
 
-    expect(received[1]?.body).toMatchObject({
-      headSha,
-      result: { status: "failed", reason: expect.any(String) },
-    });
-    expect(outputs.outcome).toBe("unavailable");
-    expect(failed).toEqual([]);
-  }, 30_000);
+      expect(received[1]?.body).toMatchObject({
+        headSha,
+        result: { status: "failed", reason: expect.any(String) },
+      });
+      expect(outputs.outcome).toBe("unavailable");
+      expect(failed).toEqual([]);
+    },
+    30_000,
+  );
 
   it.each([
     ["issue_comment", { full_name: "fork/app" }, "cross_repository_head"],

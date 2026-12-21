@@ -376,7 +376,7 @@ jobs:
 
 Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
-The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Read the [runner and job security requirements](autoapprove/README.md#security) before enabling it.
+Autoapprove requires Linux and root or passwordless `sudo` to create a throwaway user for each judge attempt and cited check. The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Read the [runner and job security requirements](autoapprove/README.md#security) before enabling it.
 
 Set `automatic_approve: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
 

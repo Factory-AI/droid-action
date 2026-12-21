@@ -44,6 +44,7 @@ import {
   judge,
   planFor,
   validVerdict,
+  canIsolate,
 } from "../core/autoapprove/fixtures";
 
 type Received = { path: string; headers: Headers; body: unknown };
@@ -232,7 +233,7 @@ describe("autoapprove action entrypoints", () => {
         eventHeadSha: plan.headSha,
         manual: false,
         reviewOutcome: "success",
-        capabilities: ["incremental"],
+        capabilities: ["incremental", "isolated"],
         invocationId: expect.stringMatching(UUID),
         run: plan.run,
       });
@@ -569,7 +570,7 @@ describe("autoapprove action entrypoints", () => {
         repo: "acme/app",
         pr: 456,
         manual: true,
-        capabilities: ["incremental"],
+        capabilities: ["incremental", "isolated"],
         invocationId: expect.stringMatching(UUID),
         run: { ...plan.run, trigger: "workflow_dispatch" },
       });
@@ -818,91 +819,110 @@ describe("autoapprove action entrypoints", () => {
         });
       });
 
-      it("shows a prior direct level and verifies cited checks even with a stray false verdict", async () => {
-        const prior = join(dir, "prior.json");
-        const direct = join(dir, "judge.json");
-        await writeFile(
-          direct,
-          JSON.stringify({ ...judge, verdictField: "omitted", scores: {} }),
-        );
-        await writeFile(
-          prior,
-          JSON.stringify({
-            baseSha,
-            headSha: baseSha,
-            level: "high",
-            brief: "- Missing test.",
-            details: "Needs coverage.",
-            concerns: [{ id: "c1", text: "Missing test." }],
-          }),
-        );
-        const verdict = {
-          level: "low",
-          brief: "- Checked.",
-          details: "See app.ts.",
-          resolvedConcerns: [{ concern: "c1", evidence: "Checked app.ts." }],
-          checks: [
-            {
-              command: "grep -q never evidence/head/app.ts",
-              exitCode: 0,
-              covers: ["app.ts"],
-            },
-          ],
-        };
-        const droid = join(dir, "droid");
-        await writeFile(
-          droid,
-          [
-            "#!/bin/sh",
-            'if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi',
-            `grep -q '"level": "high"' .factory/skills/pr-risk-judge/SKILL.md || exit 2`,
-            `printf '%s' '${execSummary({ ...verdict, verdict: false })}'`,
-          ].join("\n"),
-          { mode: 0o755 },
-        );
-
-        expect(
-          await judgeOffline(droid, process.env.PATH, { judge: direct, prior }),
-        ).toMatchObject({
-          result: {
-            status: "judged",
-            mode: "incremental",
-            verdict,
-            checkRuns: [{ index: 0, outcome: "ran", exitCode: 1 }],
-          },
-        });
-      }, 30_000);
-
-      it("finds a judge binary given relative to where the command was run, though the judge runs elsewhere", async () => {
-        const relativePath = relative(process.cwd(), droidPath);
-        expect(isAbsolute(relativePath)).toBe(false);
-
-        expect(await judgeOffline(relativePath)).toMatchObject(judged);
-      }, 30_000);
-
-      it("runs an absolute judge binary as given, and leaves a bare name to PATH", async () => {
-        expect(await judgeOffline(droidPath)).toMatchObject(judged);
-        expect(
-          await judgeOffline(
-            "droid-stub",
-            `${join(work, "bin")}:${process.env.PATH}`,
-          ),
-        ).toMatchObject(judged);
-      }, 30_000);
-      it("leaves the git configuration of the clone it judges as it found it", async () => {
-        const key = "http.https://github.com/.extraheader";
-        const header = "AUTHORIZATION: basic bWluZQ==";
-        await git(checkoutDir, "config", key, header);
-        try {
-          expect(await judgeOffline(droidPath)).toMatchObject(judged);
-
-          expect(await git(checkoutDir, "config", key)).toBe(header);
-        } finally {
-          await git(checkoutDir, "config", "--unset-all", key).catch(
-            () => undefined,
+      it.skipIf(!canIsolate)(
+        "shows a prior direct level and verifies cited checks even with a stray false verdict",
+        async () => {
+          const prior = join(dir, "prior.json");
+          const direct = join(dir, "judge.json");
+          await writeFile(
+            direct,
+            JSON.stringify({ ...judge, verdictField: "omitted", scores: {} }),
           );
-        }
-      }, 30_000);
+          await writeFile(
+            prior,
+            JSON.stringify({
+              baseSha,
+              headSha: baseSha,
+              level: "high",
+              brief: "- Missing test.",
+              details: "Needs coverage.",
+              concerns: [{ id: "c1", text: "Missing test." }],
+            }),
+          );
+          const verdict = {
+            level: "low",
+            brief: "- Checked.",
+            details: "See app.ts.",
+            resolvedConcerns: [{ concern: "c1", evidence: "Checked app.ts." }],
+            checks: [
+              {
+                command: "grep -q never evidence/head/app.ts",
+                exitCode: 0,
+                covers: ["app.ts"],
+              },
+            ],
+          };
+          const droid = join(dir, "droid");
+          await writeFile(
+            droid,
+            [
+              "#!/bin/sh",
+              'if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi',
+              `grep -q '"level": "high"' .factory/skills/pr-risk-judge/SKILL.md || exit 2`,
+              `printf '%s' '${execSummary({ ...verdict, verdict: false })}'`,
+            ].join("\n"),
+            { mode: 0o755 },
+          );
+
+          expect(
+            await judgeOffline(droid, process.env.PATH, {
+              judge: direct,
+              prior,
+            }),
+          ).toMatchObject({
+            result: {
+              status: "judged",
+              mode: "incremental",
+              verdict,
+              checkRuns: [{ index: 0, outcome: "ran", exitCode: 1 }],
+            },
+          });
+        },
+        30_000,
+      );
+
+      it.skipIf(!canIsolate)(
+        "finds a judge binary given relative to where the command was run, though the judge runs elsewhere",
+        async () => {
+          const relativePath = relative(process.cwd(), droidPath);
+          expect(isAbsolute(relativePath)).toBe(false);
+
+          expect(await judgeOffline(relativePath)).toMatchObject(judged);
+        },
+        30_000,
+      );
+
+      it.skipIf(!canIsolate)(
+        "runs an absolute judge binary as given, and leaves a bare name to PATH",
+        async () => {
+          expect(await judgeOffline(droidPath)).toMatchObject(judged);
+          expect(
+            await judgeOffline(
+              "droid-stub",
+              `${join(work, "bin")}:${process.env.PATH}`,
+            ),
+          ).toMatchObject(judged);
+        },
+        30_000,
+      );
+      it.skipIf(!canIsolate)(
+        "leaves the git configuration of the clone it judges as it found it",
+        async () => {
+          const key = "http.https://github.com/.extraheader";
+          const header = "AUTHORIZATION: basic bWluZQ==";
+          await git(checkoutDir, "config", key, header);
+          try {
+            expect(await judgeOffline(droidPath)).toMatchObject(judged);
+
+            expect(await git(checkoutDir, "config", key)).toBe(header);
+          } finally {
+            await git(checkoutDir, "config", "--unset-all", key).catch(
+              () => undefined,
+            );
+          }
+        },
+        30_000,
+      );
     });
 
     it("rejects an offline run that does not say what to judge", async () => {

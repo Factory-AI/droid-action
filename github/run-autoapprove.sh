@@ -12,12 +12,8 @@
 # $RUNNER_TEMP/pr-risk-judge/result.json, also when no verdict was produced;
 # a judge that was killed, or could not start, leaves none.
 #
-# prepare installs droid-action's dependencies. To keep the judge, which runs
-# pull request code, away from the plan's directory and from droid-action, run
-# prepare as root with SESSION_USER set to the user judge runs as, and
-# droid-action and RUNNER_TEMP in directories only root can change: the plan
-# then stays root's, readable by SESSION_USER's group, and SESSION_USER owns
-# only $RUNNER_TEMP/pr-risk-judge.
+# Run both parts as the trusted runner (root or passwordless sudo).
+# SESSION_USER is ignored: assess creates a fresh account for each command.
 #
 # judge needs GH_TOKEN (a token that reads the plan's repository, its pull
 # requests, issues, checks and statuses, and nothing else: the judge session
@@ -49,29 +45,15 @@ prepare() {
     echo "No plan at $PLAN_DIR/plan.json." >&2
     exit 1
   }
-  if [ "$SPLIT_USERS" = true ]; then
-    # The plan too, with every directory above it: a plan SESSION_USER could
-    # replace would be the judge's to choose.
-    check_owned "$DROID_ACTION_DIR" && check_owned "$PLAN_DIR/plan.json" || exit 1
-    # The plan holds the judge Factory served: SESSION_USER reads it, and
-    # nobody else on the machine does.
-    chgrp -R -- "$(id -gn "$SESSION_USER")" "$PLAN_DIR" &&
-      chmod 750 "$PLAN_DIR" && chmod 640 "$PLAN_DIR/plan.json" || exit 1
-  fi
+  check_owned "$DROID_ACTION_DIR" && check_owned "$PLAN_DIR/plan.json" || exit 1
+  chmod 700 "$PLAN_DIR" && chmod 600 "$PLAN_DIR/plan.json" || exit 1
   mkdir -m 700 "$JUDGE_DIR" || exit 1
   install_bun "$JUDGE_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   rm -f "$JUDGE_DIR/bun.zip"
-  if [ "$SPLIT_USERS" = true ]; then
-    chown "$SESSION_USER:" "$JUDGE_DIR" || exit 1
-  fi
-  as_session_user test -w "$JUDGE_DIR" -a -r "$PLAN_DIR/plan.json" \
-    -a -r "$DROID_ACTION_DIR/src/entrypoints/autoapprove-assess.ts" || {
-    echo "$SESSION_USER cannot reach $JUDGE_DIR, the plan or droid-action." >&2
-    exit 1
-  }
 }
 
 judge() {
+  check_owned "$DROID_ACTION_DIR" && check_owned "$PLAN_DIR/plan.json" && check_owned "$JUDGE_DIR" || exit 1
   : "${GH_TOKEN:?is required}" "${FACTORY_API_KEY:?is required}"
   # An allow-list, as in autoapprove/action.yml: the judge session is handed
   # only what autoapprove-assess.ts picks from it. Dropped here, ahead of git,

@@ -2,7 +2,6 @@ import {
   redactDeep,
   secretValuesFromEnv,
 } from "../../utils/redact-credentials";
-import { removeCheckoutCredentials } from "./evidence/credentials";
 import {
   createAutoapproveEvidenceWorkspace,
   removeAutoapproveEvidenceWorkspace,
@@ -27,16 +26,11 @@ import {
 
 export type AssessPullRequestOptions = {
   plan: AutoapprovePlan;
-  /** A checkout of the repository; the exact base and head are fetched into it. */
+  /** The local clone for offline origin discovery. */
   repoDir: string;
   /** Read-only token for the fetch and the judge's `gh`. */
   githubToken: string | undefined;
-  /**
-   * Leaves the git credentials `repoDir` is configured with where they are.
-   * Only for a clone that belongs to whoever runs the judge; a job's checkout
-   * always has them removed before the judge starts.
-   */
-  keepCheckoutCredentials?: boolean;
+  remoteUrl?: string;
   /** Overrides the API host of the judge session only. */
   judgeApiBaseUrl?: string;
   droidBinary?: string;
@@ -67,7 +61,6 @@ export async function assessPullRequest(
     plan.incremental?.mode === "shadow" ? plan.incremental : undefined;
   const primaryIncremental = shadowed ? undefined : plan.incremental;
   const primary = await prepareJudgment(options, primaryIncremental);
-  // Prepared one after the other: both fetch into the same checkout.
   const shadow =
     shadowed && "prepared" in primary
       ? await prepareJudgment(options, shadowed)
@@ -115,22 +108,12 @@ async function prepareJudgment(
       },
       {
         repoDir: options.repoDir,
+        remoteUrl: options.remoteUrl,
         githubToken: token,
         priorDeclines: plan.priorDeclines,
         incremental,
       },
     );
-    if (!options.keepCheckoutCredentials) {
-      try {
-        await removeCheckoutCredentials(
-          options.repoDir,
-          built.evidence.headTreeDir,
-        );
-      } catch (error) {
-        await removeWorkspace(built.evidence);
-        throw error;
-      }
-    }
     return { startedAt, prepared: { ...built, token, incremental } };
   } catch (failure) {
     return { startedAt, failure };
@@ -202,7 +185,7 @@ async function finishJudgment(
         verdict.verdict !== false &&
         verdict.checks?.length
           ? await rerunCitedChecks({
-              repoDir: options.repoDir,
+              repoDir: evidence.headTreeDir,
               headSha: plan.headSha,
               evidence,
               checks: verdict.checks,

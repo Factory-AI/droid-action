@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -10,6 +10,11 @@ import type {
 } from "../../../src/core/autoapprove/types";
 
 const execFileAsync = promisify(execFile);
+
+export const canIsolate =
+  process.platform === "linux" &&
+  (process.getuid?.() === 0 ||
+    spawnSync("/usr/bin/sudo", ["-n", "/usr/bin/true"]).status === 0);
 
 export const pullRequest: PullRequestAutoapproveInput = {
   repo: "acme/app",

@@ -1872,7 +1872,9 @@ runs:
           actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
           [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        /usr/bin/env -i \
+        # Use shell builtins: env NAME=value exposes credentials in /proc/*/cmdline.
+        while IFS= read -r name; do export -n "$name"; done < <(compgen -e)
+        export \
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
           AUTOAPPROVE_PR_NUMBER="${AUTOAPPROVE_PR_NUMBER:-}" AUTOAPPROVE_REVIEW_OUTCOME="${AUTOAPPROVE_REVIEW_OUTCOME:-}" \
@@ -1886,8 +1888,8 @@ runs:
           GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
           GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" RUNNER_TEMP="${RUNNER_TEMP:-}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
-          GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
+        "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_begin_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_autoapprove_begin_publisher_sha256 }}
@@ -1985,26 +1987,27 @@ runs:
         missing=()
         PATH="$check_path" command -v gh > /dev/null 2>&1 || missing+=(gh)
         PATH="$check_path" command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
+        [ -x /usr/bin/bwrap ] || missing+=(bubblewrap)
         if [ "${#missing[@]}" -eq 0 ]; then
           exit 0
         fi
         if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
-          echo "::warning::Not installed on this runner: ${missing[*]}. The judge runs without them."
+          echo "::warning::Not installed on this runner: ${missing[*]}. Assess will verify isolation before judging."
           exit 0
         fi
         apt_prefix=()
         if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
           if [ ! -x /usr/bin/sudo ]; then
-            echo "::warning::Could not install ${missing[*]}. The judge runs without them."
+            echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
             exit 0
           fi
-          apt_prefix=(/usr/bin/sudo)
+          apt_prefix=(/usr/bin/sudo -n)
         fi
         if ! {
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq "${missing[@]}"
         }; then
-          echo "::warning::Could not install ${missing[*]}. The judge runs without them."
+          echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
         fi
       env:
         LD_AUDIT: ""
@@ -2041,12 +2044,14 @@ runs:
           actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
           [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        /usr/bin/env -i \
+        # Use shell builtins: env NAME=value exposes credentials in /proc/*/cmdline.
+        while IFS= read -r name; do export -n "$name"; done < <(compgen -e)
+        export \
           PATH=/usr/bin:/bin \
           APP_TOKEN_PERMISSIONS="${APP_TOKEN_PERMISSIONS:-}" TRUSTED_TAIL_PREFROZEN=true \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
-          GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
+          GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
+        "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH" \
           || echo "::warning title=Autoapprove: no read token::The judge's read-only GitHub token could not be minted."
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_token_publisher_path }}
@@ -2115,14 +2120,16 @@ runs:
         elif [ -d /usr/local/bin ]; then
           trusted_path="$trusted_path:/usr/local/bin"
         fi
-        exec /usr/bin/env -i \
+        # Use shell builtins: env NAME=value exposes credentials in /proc/*/cmdline.
+        while IFS= read -r name; do export -n "$name"; done < <(compgen -e)
+        export \
           PATH="$trusted_path" \
           GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-}" \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" GH_TOKEN="${GH_TOKEN:-}" \
           AUTOAPPROVE_DROID_INSTALL_OUTCOME="${AUTOAPPROVE_DROID_INSTALL_OUTCOME:-}" DROID_BIN="${DROID_BIN:-}" \
           AUTOAPPROVE_JUDGE_API_BASE_URL="${AUTOAPPROVE_JUDGE_API_BASE_URL:-}" \
-          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}"
+        exec "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_autoapprove_assess_publisher_sha256 }}
@@ -2170,10 +2177,12 @@ runs:
           actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
           [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        /usr/bin/env -i \
+        # Use shell builtins: env NAME=value exposes credentials in /proc/*/cmdline.
+        while IFS= read -r name; do export -n "$name"; done < <(compgen -e)
+        export \
           PATH=/usr/bin:/bin \
-          GITHUB_TOKEN="${GITHUB_TOKEN:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          GITHUB_TOKEN="${GITHUB_TOKEN:-}" GITHUB_API_URL="${GITHUB_API_URL:-}"
+        "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_revoke_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_revoke_publisher_sha256 }}
@@ -2214,14 +2223,16 @@ runs:
           actual=$(/usr/bin/env -i PATH=/usr/bin:/bin "${digest[@]}" "$path")
           [ "${actual%% *}" = "$expected" ] || refuse "the script or runtime changed; refusing to execute"
         done
-        /usr/bin/env -i \
+        # Use shell builtins: env NAME=value exposes credentials in /proc/*/cmdline.
+        while IFS= read -r name; do export -n "$name"; done < <(compgen -e)
+        export \
           PATH=/usr/bin:/bin \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}" \
           AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           AUTOAPPROVE_LEASE_TOKEN="${AUTOAPPROVE_LEASE_TOKEN:-}" AUTOAPPROVE_JOB_STATUS="${AUTOAPPROVE_JOB_STATUS:-}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
-          GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" \
-          "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
+          GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
+        "$TRUSTED_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$TRUSTED_TAIL_PATH"
       env:
         TRUSTED_TAIL_PATH: ${{ steps.prepare.outputs.review_settle_publisher_path }}
         TRUSTED_TAIL_SHA256: ${{ steps.prepare.outputs.review_settle_publisher_sha256 }}

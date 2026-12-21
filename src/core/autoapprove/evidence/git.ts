@@ -83,7 +83,7 @@ export function gitEnvironment(
 }
 
 // Git has no wildcard switch for filter drivers. Discover their names (not
-// values) again before each checkout: a previous check can change the config.
+// values) before checkout.
 async function disableFilters(cwd: string): Promise<string[]> {
   const keys = await git(
     ["config", "--null", "--name-only", "--list"],
@@ -117,7 +117,9 @@ export async function git(
   try {
     const remote = args[0] === "fetch" || args[0] === "ls-remote";
     const checkout =
-      args[0] === "reset" || (args[0] === "worktree" && args[1] === "add");
+      args[0] === "checkout" ||
+      args[0] === "reset" ||
+      (args[0] === "worktree" && args[1] === "add");
     const { stdout } = await execFileAsync(
       resolveTrustedGitBinary(),
       [

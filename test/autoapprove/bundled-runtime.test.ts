@@ -17,6 +17,8 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import {
+  canIsolate,
+  validVerdict,
   commit,
   createOriginAndCheckout,
   execSummary,
@@ -589,84 +591,34 @@ describe("full action autoapprove steps before the judge", () => {
       `${baseSha}:refs/heads/dev`,
       `${headSha}:refs/pull/123/head`,
     );
+    await mkdir(join(work, "acme"));
+    await symlink(join(repoDir, "origin.git"), join(work, "acme", "app.git"));
     return { baseSha, headSha, checkoutDir };
   }
 
-  it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
-    const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
-    const { baseSha, headSha, checkoutDir } = await createPullRequest(
-      env.RUNNER_TEMP,
-    );
-    const assignment = planFor({
-      baseSha,
-      headSha,
-      judge: { ...judge, verdictField: "omitted", scores: {} },
-    });
-    answer = () => Response.json({ action: "judge", ...assignment });
-    expect((await runStep(step("autoapprove_begin"), env)).exit).toBe(0);
-
-    const verdict = {
-      level: "high",
-      brief: "- Changes behavior.",
-      details: "Review needed.",
-    };
-    const droid = join(env.RUNNER_TEMP, "fake-droid");
-    const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
-    await writeFile(droid, source, { mode: 0o700 });
-    const assessed = await runStep(step("autoapprove_assess"), {
-      ...env,
-      ...bindingsFor("autoapprove_assess"),
-      GITHUB_WORKSPACE: checkoutDir,
-      GH_TOKEN: "synthetic-read-token",
-      DROID_BIN: droid,
-      DROID_BIN_SHA256: createHash("sha256").update(source).digest("hex"),
-      AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
-    });
-    expect(assessed.exit).toBe(0);
-
-    answer = () =>
-      Response.json({ status: "published", outcome: "doNotApprove" });
-    const settled = await runStep(step("autoapprove_settle"), {
-      ...env,
-      ...bindingsFor("settle"),
-    });
-    expect(settled.exit).toBe(0);
-    expect(received.map(({ path }) => path)).toEqual([
-      "/api/internal/pr-risk/begin",
-      "/api/internal/pr-risk/settle",
-    ]);
-    const { result } = JSON.parse(received[1]!.body);
-    expect(result.status).toBe("judged");
-    expect(result.verdict).toStrictEqual(verdict);
-  });
-
-  it.each([
-    ["", "UNSET"],
-    ["https://judge.example", "https://judge.example"],
-  ])(
-    "isolates judge PATH and API host with autoapprove host %p",
-    async (host, expected) => {
-      const { env, planPath } = await beginEnv(
-        bindingsFor("autoapprove_assess"),
+  it.skipIf(!canIsolate)(
+    "passes a direct risk level from the frozen judge step to settle without a boolean or scores",
+    async () => {
+      const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
+      const { baseSha, headSha, checkoutDir } = await createPullRequest(
+        env.RUNNER_TEMP,
       );
-      const work = dirname(dirname(planPath));
-      const { baseSha, headSha, checkoutDir } = await createPullRequest(work);
+      const assignment = planFor({
+        baseSha,
+        headSha,
+        judge: { ...judge, verdictField: "omitted", scores: {} },
+      });
+      answer = () => Response.json({ action: "judge", ...assignment });
+      expect((await runStep(step("autoapprove_begin"), env)).exit).toBe(0);
 
-      const observedPathFile = join(work, "judge-path.txt");
-      const observedHostFile = join(work, "judge-api-url.txt");
-      const fakeDroid = join(work, "fake-droid");
-      const fakeDroidSource = [
-        "#!/bin/sh",
-        'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
-        'case " $* " in *" exec "*) ;; *) exit 2 ;; esac',
-        `printf '%s' "$PATH" > '${observedPathFile}'`,
-        `printf '%s' "\${FACTORY_API_BASE_URL-UNSET}" > '${observedHostFile}'`,
-        "exit 1",
-      ].join("\n");
-      await writeFile(fakeDroid, fakeDroidSource);
-      await chmod(fakeDroid, 0o700);
-      await mkdir(dirname(planPath), { recursive: true });
-      await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
+      const verdict = {
+        level: "high",
+        brief: "- Changes behavior.",
+        details: "Review needed.",
+      };
+      const droid = join(env.RUNNER_TEMP, "fake-droid");
+      const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
+      await writeFile(droid, source, { mode: 0o700 });
       answer = () =>
         Response.json({
           title: "Example",
@@ -676,31 +628,101 @@ describe("full action autoapprove steps before the judge", () => {
           head: { sha: headSha, repo: { id: 1 } },
           base: { sha: baseSha, repo: { id: 1 } },
         });
-
-      const result = await runStep(step("autoapprove_assess"), {
+      const assessed = await runStep(step("autoapprove_assess"), {
         ...env,
         GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
+        GITHUB_SERVER_URL: pathToFileURL(env.RUNNER_TEMP).href,
+        ...bindingsFor("autoapprove_assess"),
         GITHUB_WORKSPACE: checkoutDir,
         GH_TOKEN: "synthetic-read-token",
-        AUTOAPPROVE_JUDGE_API_BASE_URL: host,
-        FACTORY_API_BASE_URL: "https://evil.invalid",
-        DROID_BIN: fakeDroid,
-        DROID_BIN_SHA256: createHash("sha256")
-          .update(fakeDroidSource)
-          .digest("hex"),
+        DROID_BIN: droid,
+        DROID_BIN_SHA256: createHash("sha256").update(source).digest("hex"),
         AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
       });
+      expect(assessed.exit).toBe(0);
 
-      expect(result.exit).toBe(0);
-      expect(received[0]?.path).toBe("/repos/acme/app/pulls/123");
-      expect(await exists(sentinel)).toBe(false);
-      const judgePath = await readFile(observedPathFile, "utf8");
-      expect(judgePath).toContain("/usr/bin");
-      expect(judgePath).not.toContain(poisonedPath);
-      expect(await readFile(observedHostFile, "utf8")).toBe(expected);
+      answer = () =>
+        Response.json({ status: "published", outcome: "doNotApprove" });
+      const settled = await runStep(step("autoapprove_settle"), {
+        ...env,
+        ...bindingsFor("settle"),
+      });
+      expect(settled.exit).toBe(0);
+      expect(received.map(({ path }) => path)).toEqual([
+        "/api/internal/pr-risk/begin",
+        "/repos/acme/app/pulls/123",
+        "/api/internal/pr-risk/settle",
+      ]);
+      const { result } = JSON.parse(received[2]!.body);
+      expect(result.status).toBe("judged");
+      expect(result.verdict).toStrictEqual(verdict);
     },
   );
 
+  describe.skipIf(!canIsolate)("isolated environment", () => {
+    it.each([
+      ["", "UNSET"],
+      ["https://judge.example", "https://judge.example"],
+    ])(
+      "isolates judge PATH and API host with autoapprove host %p",
+      async (host, expected) => {
+        const { env, planPath } = await beginEnv(
+          bindingsFor("autoapprove_assess"),
+        );
+        const work = dirname(dirname(planPath));
+        const { baseSha, headSha, checkoutDir } = await createPullRequest(work);
+
+        const fakeDroid = join(work, "fake-droid");
+        const fakeDroidSource = [
+          "#!/bin/sh",
+          'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
+          'case " $* " in *" exec "*) ;; *) exit 2 ;; esac',
+          'test "$PATH" = "/tools:/usr/bin:/bin" || exit 3',
+          `test "\${FACTORY_API_BASE_URL-UNSET}" = '${expected}' || exit 4`,
+          `printf '%s' '${execSummary(validVerdict)}'`,
+        ].join("\n");
+        await writeFile(fakeDroid, fakeDroidSource);
+        await chmod(fakeDroid, 0o700);
+        await mkdir(dirname(planPath), { recursive: true });
+        await writeFile(
+          planPath,
+          JSON.stringify(planFor({ baseSha, headSha })),
+        );
+        answer = () =>
+          Response.json({
+            title: "Example",
+            additions: 1,
+            deletions: 1,
+            changed_files: 1,
+            head: { sha: headSha, repo: { id: 1 } },
+            base: { sha: baseSha, repo: { id: 1 } },
+          });
+
+        const result = await runStep(step("autoapprove_assess"), {
+          ...env,
+          GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
+          GITHUB_WORKSPACE: checkoutDir,
+          GITHUB_SERVER_URL: pathToFileURL(work).href,
+          GH_TOKEN: "synthetic-read-token",
+          AUTOAPPROVE_JUDGE_API_BASE_URL: host,
+          FACTORY_API_BASE_URL: "https://evil.invalid",
+          DROID_BIN: fakeDroid,
+          DROID_BIN_SHA256: createHash("sha256")
+            .update(fakeDroidSource)
+            .digest("hex"),
+          AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        });
+
+        expect(result.exit).toBe(0);
+        expect(received[0]?.path).toBe("/repos/acme/app/pulls/123");
+        expect(await exists(sentinel)).toBe(false);
+        expect(
+          JSON.parse(await readFile(env.AUTOAPPROVE_RESULT_PATH, "utf8"))
+            .result,
+        ).toMatchObject({ status: "judged", verdict: validVerdict });
+      },
+    );
+  });
   it("runs Install judge tools without touching poisoned PATH binaries or keeping OIDC credentials", async () => {
     const work = await mkdtemp(join(dir, "tools-work-"));
     const bashEnvTrap = join(work, "bash-env-trap.sh");

@@ -51,6 +51,7 @@ import {
   type AutoapproveIncremental,
   type AutoapproveResultFile,
 } from "../core/autoapprove/types";
+import { GITHUB_SERVER_URL } from "../github/api/config";
 import { createOctokit } from "../github/api/client";
 import {
   autoapprovePlanPath,
@@ -131,6 +132,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
     options: {
       plan,
       repoDir: requiredEnv("GITHUB_WORKSPACE", env),
+      remoteUrl: `${env.GITHUB_SERVER_URL || GITHUB_SERVER_URL}/${plan.repo}.git`,
       githubToken,
       droidBinary,
       judgeApiBaseUrl: env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined,
@@ -245,8 +247,6 @@ async function offlineInputs(
       },
       repoDir: resolve(repoDir),
       githubToken: token,
-      // The clone is the caller's own, not a job's checkout to be cleaned.
-      keepCheckoutCredentials: true,
       // The judge runs from its evidence workspace, so a path is pinned to the
       // directory this command was run in. A bare name is left for PATH.
       droidBinary: droidBinary?.includes("/")

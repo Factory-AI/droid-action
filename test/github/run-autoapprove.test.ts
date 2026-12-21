@@ -65,8 +65,11 @@ describe("github/run-autoapprove.sh", () => {
 
   it("prepare installs dependencies and makes the judge's directory", () => {
     const { run, read, runnerTemp } = setup();
-    const result = run("prepare");
+    const result = run("prepare", { SESSION_USER: "unused-autoapprove-user" });
     expect(result.status).toBe(0);
+    expect(fs.statSync(path.join(runnerTemp, "pr-risk")).mode & 0o777).toBe(
+      0o700,
+    );
     expect(read("bun.args")).toBe("install --frozen-lockfile\n");
     const mode = fs.statSync(path.join(runnerTemp, "pr-risk-judge")).mode;
     expect(mode & 0o777).toBe(0o700);

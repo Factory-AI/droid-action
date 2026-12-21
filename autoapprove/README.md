@@ -24,16 +24,13 @@ GitHub token. Only enable it for authors you trust with those credentials.
   before begin. Before fetching code, the action verifies the assigned head
   and repository with GitHub, including for comments and dispatches. If it
   cannot verify them, it reports a failed assessment without running the judge.
-- Use a dedicated job on an ephemeral runner, preferably without passwordless
-  `sudo`. Do not run credentialed steps after this action in the same job.
-  Even without `GITHUB_ENV` or `GITHUB_PATH` in its environment, PR code can
-  modify files under `_runner_file_commands` that affect later steps, including
-  post-job hooks.
-- **The judge and checks are not sandboxed.** They run as the job's OS user.
-  A process that outlives them could read other processes' credentials or
-  change the plan or result before settlement. A fresh home and restricted
-  environment do not prevent this. Separate-user or sandbox isolation is a
-  follow-up, not a guarantee of this version.
+- Use a dedicated ephemeral Linux runner with root or passwordless `sudo`
+  for the trusted steps only. The judge and each cited check run as a new
+  unprivileged user with private process and filesystem views. The runner
+  kills and verifies that user's processes are gone before using its output.
+  Missing isolation fails the assessment (`isolation_unavailable`).
+- This does not restrict network access, prevent resource exhaustion, protect
+  credentials deliberately given to the judge, or isolate earlier review steps.
 
 ## How a run goes
 
@@ -41,10 +38,10 @@ GitHub token. Only enable it for authors you trust with those credentials.
    Factory answers `skip`, `hold` or `judge`. For `skip` and `hold` the
    action stops there and succeeds.
 2. **Judge.** For `judge`, the action installs the Droid CLI, mints a
-   read-only GitHub token, fetches the exact base and head commits into the
-   job's checkout, and runs one `droid exec` session over a temporary
+   read-only GitHub token, fetches the exact base and head commits into a
+   private repository, and runs one `droid exec` session over a temporary
    workspace that holds the diff, the changed-file list, the head checked out
-   as a detached worktree, and the default branch's
+   at a detached HEAD, and the default branch's
    `.factory/pr-risk/guidelines.md` when the repository has one. The
    changed-file list and its counts are computed from the same two commits
    as the diff; it names at most 3,000 files and counts the rest.
@@ -60,7 +57,7 @@ GitHub token. Only enable it for authors you trust with those credentials.
 ### Re-checking an earlier verdict
 
 Every begin request says the action can re-check an earlier verdict
-(`capabilities: ["incremental"]`). Factory may then answer `judge` with an
+(`capabilities: ["incremental", "isolated"]`). Factory may then answer `judge` with an
 `incremental` block naming the prior head, its base and the prior verdict.
 Next to the full evidence, the workspace then holds the pull request's own
 diff as it stood at the prior head, the head-tree changes since the prior
@@ -86,12 +83,12 @@ concern is resolved.
   the action runs each check it cited
   again before settling, and Factory takes the exit codes from that run
   (`checkRuns`), never from the verdict. Each check runs from the root of a
-  clean workspace laid out like the judge's: a fresh worktree of the head at
+  clean workspace laid out like the judge's: a fresh copy of the head at
   `evidence/head`, and the scripts the judge saved under `evidence/checks/`,
   where each mention of the judge's workspace names the clean one. Each
-  check after the first starts from that layout again: the head tree is reset
-  and cleaned (ignored files, such as installed dependencies, are kept) and
-  the saved files are copied afresh. A check gets `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
+  check starts from the same pristine repository and saved files; no
+  installed dependencies or other edits carry over. A check gets a fixed
+  `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
   `GIT_NO_REPLACE_OBJECTS=1` and `CI=true`, none of the job's credentials, and at most 5 minutes (10 for all
   of them). Its output is discarded. A command that names a file in the temp
   or home directory (a script the judge did not save), or a path built from
@@ -128,19 +125,11 @@ jobs:
   autoapprove:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: Factory-AI/droid-action/autoapprove@main
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           pr_number: ${{ inputs.pr_number }}
 ```
-
-`persist-credentials: false` keeps the workflow token out of the checkout's
-git configuration. The action does not use it, and removes it before the
-judge runs when it finds it there (see
-[What the judge can reach](#what-the-judge-can-reach)).
 
 When the action runs after a review step in the same job, pass that step's
 conclusion so Factory can tell whether the pull request is ready to assess:
@@ -245,13 +234,10 @@ that this version does not know is likewise a `skip` with a warning.
 
 - `id-token: write`. The job's OIDC token proves to Factory which workflow is
   asking, and is exchanged for the read-only GitHub token the judge uses.
-- `contents: read`, and a checkout of the repository earlier in the job, made
-  over HTTPS and not with an SSH key. Any fetch depth works: the action
-  fetches the commits it needs and deepens a shallow checkout itself.
-- The Factory Droid GitHub App installed on the repository.
-- A Linux or macOS runner with `bash` and `git`. `gh` and `ripgrep` are used
-  by the judge when present; on Linux the action installs whichever is
-  missing.
+- `contents: read` and the Factory Droid GitHub App installed on the repository.
+- Linux with `bash`, Git, Python 3, `useradd`/`userdel`, `setpriv`, procps and
+  Bubblewrap with mount and PID namespaces. The action tries to install
+  missing `bubblewrap`, `gh` and `ripgrep` on apt-based runners.
 
 ## What the judge can reach
 
@@ -269,13 +255,10 @@ tests), so the action limits what it is given:
   read.
 - The OIDC request credentials are removed from the step before the session
   starts.
-- A token the checkout left in the repository's git configuration, as
-  `actions/checkout` does unless it is given `persist-credentials: false`, is
-  removed before the session starts: from the checkout, from any file its
-  configuration includes, and from its submodules. It is not put back.
-  A checkout that keeps an SSH key is not judged, because the key
-  file would stay readable; the run fails with
-  `checkout_credentials_persisted`.
+- The job checkout, action sources, plan, result and runner home are not
+  mounted. The session sees read-only system tools, Bun and Droid, its own
+  workspace and temporary storage. The checkout's Git config is never changed.
+
 - The two steps that run after the judge (revoking the token and reporting
   to Factory) do not run from the action's checkout or look anything up on
   `PATH`. Each runs a copy of its script bundled before the judge started,
@@ -295,7 +278,7 @@ whatever the judge left, so it never approves; Factory publishes nothing for
 it once the pull request has moved to a newer commit or a newer run holds
 the head. A failed result carries one short reason,
 for example `github_token_missing`, `evidence_git_failed`,
-`checkout_credentials_persisted`, `judge_timeout`, `judge_exec_failed`,
+`isolation_unavailable`, `judge_timeout`, `judge_exec_failed`,
 `invalid_pr_risk_verdict`, `runner_died` or `unexpected`. The job log names
 the reason; it never contains the judge's instructions or its answer.
 

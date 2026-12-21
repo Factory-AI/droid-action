@@ -19,7 +19,7 @@ export const AUTOAPPROVE_SETTLE_MAX_BODY_BYTES = 256 * 1024;
 /** How many checks a re-check may cite, so how many the runner re-runs. */
 export const MAX_CITED_CHECKS = 20;
 /** What this version can do beyond a full judgment, sent with every begin. */
-export const AUTOAPPROVE_CAPABILITIES = ["incremental"];
+export const AUTOAPPROVE_CAPABILITIES = ["incremental", "isolated"];
 
 const FAILURE_REASON = /^[a-z][a-z0-9_]{0,63}$/;
 

@@ -6,7 +6,13 @@ import {
   rejectCheckCommand,
   rerunCitedChecks,
 } from "../../../src/core/autoapprove/checks";
-import { commit, createOriginAndCheckout, evidenceAt, git } from "./fixtures";
+import {
+  canIsolate,
+  commit,
+  createOriginAndCheckout,
+  evidenceAt,
+  git,
+} from "./fixtures";
 
 describe("rejectCheckCommand", () => {
   it.each([
@@ -38,7 +44,7 @@ describe("rejectCheckCommand", () => {
   });
 });
 
-describe("rerunCitedChecks", () => {
+describe.skipIf(!canIsolate)("rerunCitedChecks", () => {
   let repoDir = "";
   let checkoutDir = "";
   let headSha = "";
@@ -167,7 +173,7 @@ describe("rerunCitedChecks", () => {
     expect(runs.map((entry) => entry.exitCode)).toEqual([1, 1, 0]);
   });
 
-  it("ignores replacement refs during checkout, reset and Git reads by cited checks", async () => {
+  it("ignores replacement refs during checkout and Git reads by cited checks", async () => {
     const work = await mkdtemp(join(repoDir, "replace-"));
     const cwd = await createOriginAndCheckout(work);
     await writeFile(join(cwd, "app.ts"), "original\n");

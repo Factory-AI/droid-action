@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { runIsolated, WORK } from "./isolation";
 import {
   cp,
   lstat,
@@ -18,15 +18,15 @@ import { pickEnv } from "../../utils/env";
 import { git } from "./evidence/git";
 import { REMOVE_WORKSPACE_OPTIONS } from "./evidence/workspace";
 import { describeFailure } from "./plan";
-import type {
-  AutoapproveCheckRun,
-  AutoapproveEvidenceWorkspace,
+import {
+  AutoapproveError,
+  type AutoapproveCheckRun,
+  type AutoapproveEvidenceWorkspace,
 } from "./types";
 import type { AutoapproveVerdict } from "./verdict";
 
 const CHECK_TIMEOUT_MS = 300_000;
 const ALL_CHECKS_TIMEOUT_MS = 600_000;
-const KILL_GRACE_MS = 5_000;
 
 type RerunCitedChecksOptions = {
   repoDir: string;
@@ -128,7 +128,8 @@ function checkEnvironment(
   tempDir: string,
 ): NodeJS.ProcessEnv {
   return {
-    ...pickEnv(source, ["PATH", "LANG"]),
+    ...pickEnv(source, ["LANG"]),
+    PATH: "/tools:/usr/bin:/bin",
     HOME: tempDir,
     TMPDIR: tempDir,
     GIT_NO_REPLACE_OBJECTS: "1",
@@ -136,53 +137,14 @@ function checkEnvironment(
   };
 }
 
-function runOne(
-  command: string,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  timeoutMs: number,
-): Promise<{ exitCode: number | null; timedOut: boolean }> {
-  return new Promise((resolve) => {
-    const child = spawn("bash", ["--noprofile", "--norc", "-c", command], {
-      cwd,
-      env,
-      detached: true,
-      stdio: "ignore",
-    });
-    let timedOut = false;
-    const killGroup = (signal: NodeJS.Signals) => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, signal);
-      } catch {
-        // The group is already gone.
-      }
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup("SIGTERM");
-      setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS).unref();
-    }, timeoutMs);
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve({ exitCode: null, timedOut });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      // A check that leaves a server or watcher behind must not outlive it.
-      killGroup("SIGKILL");
-      resolve({ exitCode: timedOut ? null : code, timedOut });
-    });
-  });
-}
-
 /**
  * Runs the checks a re-check cited again, in a clean workspace laid out like
- * the judge's: a fresh worktree of the head at `evidence/head`, and the
+ * the judge's: a fresh checkout of the head at `evidence/head`, and the
  * scripts the judge saved at `evidence/checks`. Factory decides from these
  * exit codes only, never from the ones the judge reported. Checks run in the
  * order cited, and stop at the first that passes and covers a changed path.
  * Output is discarded: it is pull request code's, and only the exit code is
- * evidence. Never throws: a workspace that cannot be built leaves every
+ * evidence. Isolation failures propagate; an unavailable checkout leaves every
  * check unrun.
  */
 export async function rerunCitedChecks(
@@ -196,70 +158,46 @@ export async function rerunCitedChecks(
   );
   const runs: AutoapproveCheckRun[] = [];
   let rootDir: string | undefined;
-  let headTreeDir: string | undefined;
   try {
     rootDir = await realpath(
       await mkdtemp(join(tmpdir(), "autoapprove-checks-")),
     );
     const workspace = rootDir;
-    const tempDir = join(workspace, "tmp");
-    await mkdir(join(workspace, "evidence"), { recursive: true });
-    // Longest first, so a root that contains the other is replaced whole.
+    const evidenceDir = join(workspace, "evidence");
+    const headTreeDir = join(evidenceDir, "head");
+    await mkdir(headTreeDir, { recursive: true });
+    const headTree = { cwd: headTreeDir };
+    await git(["init", "--quiet", "--template="], headTree);
+    await git(
+      ["fetch", "--no-tags", options.repoDir, options.headSha],
+      headTree,
+    );
+    await git(["checkout", "--quiet", "--detach", options.headSha], headTree);
     const judgeRoots = [
       ...new Set([
         options.evidence.rootDir,
         await realpath(options.evidence.rootDir),
       ]),
-    ].sort((left, right) => right.length - left.length);
-    // Everything but the head checkout: a saved script may read the diff,
-    // the interdiff, or the focus list beside it. The scripts are the
-    // judge's own, so a file it edited there gives it nothing it lacked.
-    const evidenceDir = join(options.evidence.rootDir, "evidence");
-    const copied = (await readdir(evidenceDir)).filter(
-      (entry) => entry !== "head",
-    );
-    // Lays out everything but the head tree afresh, dropping whatever an
-    // earlier check left beside it.
-    const stageEvidence = async () => {
-      for (const entry of await readdir(workspace)) {
-        if (entry === "evidence") continue;
-        await rm(join(workspace, entry), REMOVE_WORKSPACE_OPTIONS);
-      }
-      for (const entry of await readdir(join(workspace, "evidence"))) {
-        if (entry === "head") continue;
-        await rm(join(workspace, "evidence", entry), REMOVE_WORKSPACE_OPTIONS);
-      }
-      await mkdir(tempDir);
-      for (const entry of copied) {
-        const target = join(workspace, "evidence", entry);
-        await cp(join(evidenceDir, entry), target, {
-          recursive: true,
-          verbatimSymlinks: true,
-        });
-        await retargetCopied(target, judgeRoots, workspace);
-      }
-    };
-    await stageEvidence();
-    headTreeDir = join(workspace, "evidence", "head");
-    const headTree = { cwd: headTreeDir };
-    await git(["worktree", "add", "--detach", headTreeDir, options.headSha], {
-      cwd: options.repoDir,
-    });
-    const childEnv = checkEnvironment(env, tempDir);
-    let dirty = false;
+    ].sort((a, b) => b.length - a.length);
+    const original = join(options.evidence.rootDir, "evidence");
+    for (const entry of await readdir(original)) {
+      if (entry === "head") continue;
+      const target = join(evidenceDir, entry);
+      await cp(join(original, entry), target, {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      await retargetCopied(target, judgeRoots, WORK);
+    }
+    const childEnv = checkEnvironment(env, join(WORK, "tmp"));
     for (const [index, check] of options.checks.entries()) {
       // The judge ran from its own workspace root; the same paths name the
       // same files here.
       const command = judgeRoots.reduce(
-        (value, root) => value.split(root).join(workspace),
+        (value, root) => value.split(root).join(WORK),
         check.command,
       );
-      const rejected = rejectCheckCommand(
-        command,
-        env.HOME,
-        tmpdir(),
-        workspace,
-      );
+      const rejected = rejectCheckCommand(command, env.HOME, tmpdir(), WORK);
       if (rejected) {
         runs.push({ index, outcome: "rejected", reason: rejected });
         continue;
@@ -269,22 +207,14 @@ export async function rerunCitedChecks(
         runs.push({ index, outcome: "skipped", reason: "time_budget" });
         continue;
       }
-      if (dirty) {
-        // A check that failed after changing the head tree, a saved script,
-        // or a temp file must not make a later one pass. Ignored files, such
-        // as dependencies a check installed, are kept for the next.
-        await git(["reset", "--quiet", "--hard", options.headSha], headTree);
-        await git(["clean", "--quiet", "--force", "-d"], headTree);
-        await stageEvidence();
-      }
-      dirty = true;
       const startedAt = Date.now();
-      const { exitCode, timedOut } = await runOne(
-        command,
-        workspace,
-        childEnv,
-        Math.min(checkTimeoutMs, remaining),
-      );
+      const { code: exitCode, timedOut } = await runIsolated({
+        source: workspace,
+        command: ["/bin/bash", "--noprofile", "--norc"],
+        script: command,
+        env: childEnv,
+        timeoutMs: Math.min(checkTimeoutMs, remaining),
+      });
       const durationMs = Date.now() - startedAt;
       runs.push(
         timedOut
@@ -307,6 +237,11 @@ export async function rerunCitedChecks(
       }
     }
   } catch (error) {
+    if (
+      error instanceof AutoapproveError &&
+      error.reason === "isolation_unavailable"
+    )
+      throw error;
     console.warn(
       `Autoapprove cited checks could not be re-run: ${describeFailure(error)}`,
     );
@@ -317,11 +252,6 @@ export async function rerunCitedChecks(
       }
     }
   } finally {
-    if (headTreeDir) {
-      await git(["worktree", "remove", "--force", headTreeDir], {
-        cwd: options.repoDir,
-      }).catch(() => undefined);
-    }
     if (rootDir) {
       await rm(rootDir, REMOVE_WORKSPACE_OPTIONS).catch(() => undefined);
     }

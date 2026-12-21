@@ -1,7 +1,4 @@
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
-import { promisify } from "node:util";
+import { runIsolated, WORK } from "./isolation";
 import { z } from "zod";
 import { pickEnv } from "../../utils/env";
 import {
@@ -27,9 +24,6 @@ import {
   extractJsonAnswer,
   type AutoapproveVerdict,
 } from "./verdict";
-
-const execFileAsync = promisify(execFile);
-const MAX_DROID_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /** The one JSON object `droid exec -o json` writes to stdout. */
 const execSummarySchema = z
@@ -172,51 +166,39 @@ async function executeAutoapproveDroid(
       timeoutMs,
     });
   }
-  // A prior review or judge attempt may have left user-level hooks or MCP config.
-  const home = await mkdtemp(join(options.evidence.rootDir, "judge-home-"));
-  const config = join(home, ".config");
-  await mkdir(config, { mode: 0o700 });
-  try {
-    return (
-      await execFileAsync(options.droidBinary ?? "droid", args, {
-        cwd: options.evidence.rootDir,
-        timeout: timeoutMs,
-        maxBuffer: MAX_DROID_OUTPUT_BYTES,
-        env: { ...options.env, HOME: home, XDG_CONFIG_HOME: config },
-      })
-    ).stdout;
-  } catch (error) {
-    // `killed` is set only when execFile's own timeout sent the signal. The
-    // exit shape after that varies (droid handles SIGTERM and exits 143; a
-    // bare child dies with code null), so only the kill flag is trusted.
-    // Check timeout before stdout recovery so a hung process that printed a
-    // JSON error envelope never triggers a second full judge invocation.
-    if (error instanceof Error && "killed" in error && error.killed === true) {
-      throw new AutoapproveError(
-        "judge_timeout",
-        "Autoapprove judge timed out",
-      );
-    }
-    // A non-zero exit still carries the JSON failure summary on stdout,
-    // which is the attempt record; anything else is a real failure.
-    if (
-      error instanceof Error &&
-      "stdout" in error &&
-      typeof error.stdout === "string" &&
-      execSummarySchema.safeParse(parseJson(error.stdout)).data?.is_error
-    ) {
-      return error.stdout;
-    }
-    // execFile's message quotes the session's stderr, which can repeat what
-    // the judge was shown or said, so only the exit code is kept.
-    const code = error instanceof Error && "code" in error ? error.code : null;
+  const droid = Bun.which(options.droidBinary ?? "droid", {
+    PATH: options.env.PATH,
+  });
+  if (!droid)
     throw new AutoapproveError(
-      "judge_exec_failed",
-      `Autoapprove judge process failed${
-        typeof code === "string" || typeof code === "number" ? ` (${code})` : ""
-      }`,
+      "isolation_unavailable",
+      "A trusted executable Droid binary is required for isolation",
     );
-  }
+  const { code, stdout, timedOut } = await runIsolated({
+    source: options.evidence.rootDir,
+    command: ["/tools/droid", ...args],
+    droid,
+    saveChecks: !!options.evidence.incremental,
+    env: {
+      ...options.env,
+      PATH: "/tools:/usr/bin:/bin",
+      HOME: "/work/home",
+      XDG_CONFIG_HOME: "/work/home/.config",
+      TMPDIR: "/work/tmp",
+    },
+    timeoutMs,
+  });
+  if (timedOut)
+    throw new AutoapproveError("judge_timeout", "Autoapprove judge timed out");
+  if (
+    code === 0 ||
+    execSummarySchema.safeParse(parseJson(stdout)).data?.is_error
+  )
+    return stdout;
+  throw new AutoapproveError(
+    "judge_exec_failed",
+    `Autoapprove judge process failed (${code})`,
+  );
 }
 
 function appendStrictRetry(
@@ -327,12 +309,20 @@ export async function runAutoapproveJudge(
     options.incremental,
   );
   const settingsPath = await writeAutoapproveSettings(evidence, judge.settings);
-  const args = buildJudgeArgs(settingsPath, judge, evidence.rootDir);
+  const root = options.executeDroid ? evidence.rootDir : WORK;
+  const args = buildJudgeArgs(
+    settingsPath.replace(evidence.rootDir, root),
+    judge,
+    root,
+  );
 
   const runSkill = async (
     skillText: string,
   ): Promise<AutoapproveJudgeParse> => {
-    await writeAutoapproveSkill(evidence, skillText);
+    await writeAutoapproveSkill(
+      evidence,
+      skillText.replaceAll(evidence.rootDir, root),
+    );
     return runJudgeAttempt(args, options, contract);
   };
 
