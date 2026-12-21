@@ -222,11 +222,12 @@ checkout_head() {
 # An Authorization header the session user could read in validate's
 # environment in /proc. Any http.*.extraheader counts, whatever it holds.
 header_in_git_environment() {
-  local count="${GIT_CONFIG_COUNT:-0}" i key
-  # git reads the count as decimal; bash arithmetic would read 010 as octal.
-  [[ $count =~ ^(0|[1-9][0-9]*)$ ]] || return 0
-  for ((i = 0; i < count; i++)); do
-    key="GIT_CONFIG_KEY_$i"
+  local count="${GIT_CONFIG_COUNT-0}" name key
+  # Git accepts at most INT_MAX entries. Never loop up to a caller's count.
+  [[ $count =~ ^(0|[1-9][0-9]{0,9})$ ]] && ((count <= 2147483647)) || return 0
+  for name in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
+    [[ $name =~ ^GIT_CONFIG_(KEY|VALUE)_([0-9]+)$ ]] || continue
+    key="GIT_CONFIG_KEY_${BASH_REMATCH[2]}"
     key="${!key:-}"
     [[ ${key,,} == http.*extraheader ]] && return 0
   done

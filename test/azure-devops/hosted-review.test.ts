@@ -214,6 +214,7 @@ function machine() {
       cwd?: string;
       closeStderr?: boolean;
       unsetHome?: boolean;
+      timeout?: number;
     } = {},
   ) => {
     const script = path.join(action, "azure-devops/run-review.sh");
@@ -240,6 +241,7 @@ function machine() {
       {
         encoding: "utf8",
         cwd: options.cwd ?? checkout,
+        timeout: options.timeout,
         env: {
           PATH: `${bin}:/usr/bin:/bin`,
           ...(options.unsetHome ? {} : { HOME: home }),
@@ -1813,7 +1815,26 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
     );
   });
 
+  it("refuses an oversized Git config count without scanning the declared range", () => {
+    const m = machine();
+    const run = m.run(
+      "validate",
+      { GIT_CONFIG_COUNT: "2147483648" },
+      { timeout: 2000 },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("GIT_CONFIG_");
+  });
+
   it.each([
+    [
+      "an index beyond the declared count",
+      {
+        GIT_CONFIG_COUNT: "0",
+        GIT_CONFIG_KEY_7: "http.extraheader",
+        GIT_CONFIG_VALUE_7: "AUTHORIZATION: Basic header-value-xyz",
+      },
+    ],
     [
       "a GIT_CONFIG_KEY",
       {
