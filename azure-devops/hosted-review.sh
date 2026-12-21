@@ -122,7 +122,11 @@ case "$PART" in
     exit 2
     ;;
 esac
-DROID_ACTION_DIR="$(cd -P -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)" || exit 1
+case "${BASH_SOURCE[0]}" in
+  */*) DROID_ACTION_DIR="${BASH_SOURCE[0]%/*}" ;;
+  *) DROID_ACTION_DIR=. ;;
+esac
+DROID_ACTION_DIR="$(cd -P -- "$DROID_ACTION_DIR/.." && pwd -P)" || exit 1
 {
   # shellcheck source=SCRIPTDIR/../lib/hosted-review.sh
   [ -f "$DROID_ACTION_DIR/lib/hosted-review.sh" ] &&

@@ -310,6 +310,17 @@ function machine() {
 }
 
 describeLinux("hosted startup", () => {
+  it("accepts a bare launcher name from the Azure script directory", () => {
+    const m = machine();
+    const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
+      cwd: path.join(m.root, "action/azure-devops"),
+      env: { PATH: "/usr/bin:/bin", HOME: m.home, RUNNER_TEMP: m.runnerTemp },
+      encoding: "utf8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(`No prepared run (${m.stateFile} is missing)`);
+  });
+
   it.each(["before", "validate", "after"] as const)(
     "refuses %s without the action library even when PATH has a namesake",
     (part) => {
