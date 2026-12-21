@@ -34,7 +34,10 @@ export async function loadAzureDevopsReviewConfig(
         `${REVIEW_CONFIG_PATH} must be a regular file on the target branch, not a symlink or submodule`,
       );
     }
-    fileConfig = parseReviewConfigYaml(item.content ?? "");
+    if (typeof item.content !== "string") {
+      throw new Error("Azure DevOps returned no configuration content.");
+    }
+    fileConfig = parseReviewConfigYaml(item.content);
   }
   return resolveReviewUxConfig({
     fileConfig,

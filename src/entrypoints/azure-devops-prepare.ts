@@ -398,16 +398,23 @@ export async function run(
       reviewStatusName: hosted.statusName,
     };
     await writeState(state, env);
-    await postReviewStatus(
+    const posted = await postReviewStatus(
       client,
       pullRequestId,
       {
         name: hosted.statusName,
+        headSha,
         iterationId: iteration.id,
         targetUrl: ctx.build.url,
       },
       "pending",
     );
+    if (!posted) {
+      state = { ...state, reviewStatusName: null };
+      return skip(
+        "pull request head moved while the pending status was throttled",
+      );
+    }
   }
 
   const threads = await client.listThreads(pullRequestId);

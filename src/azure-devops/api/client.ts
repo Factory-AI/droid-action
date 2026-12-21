@@ -89,12 +89,28 @@ export type AzureDevopsClientOptions = {
 };
 
 type RequestOptions = {
+  isCurrentOnRetry?: () => Promise<boolean>;
   method?: string;
   json?: unknown;
   query?: Record<string, string | number | undefined>;
   withApiVersion?: boolean;
   apiVersion?: string;
 };
+
+/** Distinguish a failed freshness read from an anchor Azure rejected. */
+export class RetryHeadCheckError extends Error {
+  constructor(
+    readonly stale: boolean,
+    cause?: unknown,
+  ) {
+    super(
+      stale
+        ? "Pull request head changed"
+        : `Could not recheck pull request head: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  }
+}
 
 type RawResponse<T> = { data: T; headers: Headers };
 
@@ -216,6 +232,12 @@ export class AzureDevopsClient {
         `Azure DevOps API ${response.status} on ${method}; retrying in ${delay}ms (${attempt + 1}/${this.maxRetries})`,
       );
       await this.sleep(delay);
+      if (options.isCurrentOnRetry) {
+        const current = await options.isCurrentOnRetry().catch((cause) => {
+          throw new RetryHeadCheckError(false, cause);
+        });
+        if (!current) throw new RetryHeadCheckError(true);
+      }
       response = await this.fetchImpl(url, init);
     }
     const text = await response.text();
@@ -326,7 +348,7 @@ export class AzureDevopsClient {
     extraQuery: Record<string, string> = {},
   ): Promise<AdoGitItem | null> {
     try {
-      return await this.request<AdoGitItem>(
+      const item = await this.request<AdoGitItem>(
         `${this.repositoryApiUrl()}/items`,
         {
           query: {
@@ -338,6 +360,10 @@ export class AzureDevopsClient {
           },
         },
       );
+      if (descriptor.versionType === "commit" && !item) {
+        throw new Error("Azure DevOps returned no configuration item.");
+      }
+      return item;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
         return null;
@@ -360,10 +386,12 @@ export class AzureDevopsClient {
   createPullRequestStatus(
     pullRequestId: number,
     status: AdoPullRequestStatusRequest,
+    isCurrentOnRetry: () => Promise<boolean>,
   ): Promise<unknown> {
     return this.request(`${this.pullRequestUrl(pullRequestId)}/statuses`, {
       method: "POST",
       json: status,
+      isCurrentOnRetry,
       apiVersion: this.apiVersion.includes("-preview")
         ? this.apiVersion
         : `${this.apiVersion}-preview.1`,
@@ -445,10 +473,11 @@ export class AzureDevopsClient {
   createThread(
     pullRequestId: number,
     thread: AdoCreateThreadRequest,
+    isCurrentOnRetry?: () => Promise<boolean>,
   ): Promise<AdoThread> {
     return this.request<AdoThread>(
       `${this.pullRequestUrl(pullRequestId)}/threads`,
-      { method: "POST", json: thread },
+      { method: "POST", json: thread, isCurrentOnRetry },
     );
   }
 

@@ -1,4 +1,4 @@
-import type { AzureDevopsClient } from "../api/client";
+import { RetryHeadCheckError, type AzureDevopsClient } from "../api/client";
 import { FULL_COMMIT_SHA } from "../../utils/git";
 import { selectIteration } from "../data/review-artifacts";
 import type {
@@ -46,21 +46,35 @@ const DESCRIPTIONS: Record<AdoPullRequestStatusState, string> = {
 };
 
 /** Hosted runs report on the pull request under the status name they were given. */
-export function postReviewStatus(
+export async function postReviewStatus(
   client: AzureDevopsClient,
   pullRequestId: number,
   status: {
+    headSha: string;
     name: string;
     iterationId: number | null;
     targetUrl: string | null;
   },
   state: AdoPullRequestStatusState,
-): Promise<unknown> {
-  return client.createPullRequestStatus(pullRequestId, {
-    state,
-    description: DESCRIPTIONS[state],
-    ...(status.targetUrl ? { targetUrl: status.targetUrl } : {}),
-    context: { genre: "factory", name: status.name },
-    ...(status.iterationId !== null ? { iterationId: status.iterationId } : {}),
-  });
+): Promise<boolean> {
+  try {
+    await client.createPullRequestStatus(
+      pullRequestId,
+      {
+        state,
+        description: DESCRIPTIONS[state],
+        ...(status.targetUrl ? { targetUrl: status.targetUrl } : {}),
+        context: { genre: "factory", name: status.name },
+        ...(status.iterationId !== null
+          ? { iterationId: status.iterationId }
+          : {}),
+      },
+      async () =>
+        (await readReviewHead(client, pullRequestId)) === status.headSha,
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof RetryHeadCheckError && error.stale) return false;
+    throw error;
+  }
 }

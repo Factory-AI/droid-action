@@ -13,7 +13,7 @@ import {
   validatedAnchorLine,
   type ValidatedReviewComment,
 } from "../../core/review/validated/parse";
-import type { AzureDevopsClient } from "../api/client";
+import { RetryHeadCheckError, type AzureDevopsClient } from "../api/client";
 import type {
   AdoCreateThreadRequest,
   AdoIterationChange,
@@ -178,10 +178,15 @@ export async function postReview(opts: {
                 threadContext: buildThreadContext(comment, start, end),
                 pullRequestThreadContext,
               }),
+              opts.isCurrent,
             );
             posted = true;
             break;
           } catch (error) {
+            if (error instanceof RetryHeadCheckError) {
+              if (error.stale) return { ...result, stale: true };
+              throw error;
+            }
             lastError = error instanceof Error ? error.message : String(error);
           }
         }
@@ -200,12 +205,17 @@ export async function postReview(opts: {
       await client.createThread(
         pullRequestId,
         findingThread(fallbackCommentBody(comment, line)),
+        opts.isCurrent,
       );
       result.fallbackPosted += 1;
       console.log(
         `  ${label} posted ${where} as a general comment (${lastError})`,
       );
     } catch (error) {
+      if (error instanceof RetryHeadCheckError) {
+        if (error.stale) return { ...result, stale: true };
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       const combined = lastError
         ? `${lastError}; general comment fallback failed: ${message}`

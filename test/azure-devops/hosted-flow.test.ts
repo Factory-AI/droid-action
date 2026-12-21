@@ -322,6 +322,22 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it.each(["", "null", '{"gitObjectType":"blob"}'])(
+    "refuses an unreadable configuration response: %j",
+    async (response) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const fetch = (url: string, init: RequestInit) =>
+        url.includes("/items?")
+          ? Promise.resolve(new Response(response))
+          : fake.fetch(url, init);
+      await expect(
+        prepare({ ...deps(fx, hostedEnv(fx), fake), fetch }),
+      ).rejects.toThrow("configuration");
+      expect(statuses(fake)).toEqual([]);
+    },
+  );
+
   it("refuses an http organization URL before any request carries the token", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -1514,6 +1530,74 @@ async function postHosted(
 }
 
 describe("azure-devops-post-review in hosted mode", () => {
+  it.each([
+    "pending",
+    "succeeded",
+    "failed",
+    "inline",
+    "general",
+    "read failure",
+    "unchanged",
+  ])("checks the head again for a throttled write: %s", async (phase) => {
+    const fx = createHostedRepo();
+    const iteration = { sourceRefCommit: { commitId: fx.source } };
+    const fake = hostedAdo(fx, { iteration });
+    const env = hostedEnv(fx, {
+      DROID_SUCCESS: phase === "failed" ? "false" : "true",
+    });
+    let attempts = 0;
+    let rechecked = false;
+    const thread = !["pending", "succeeded", "failed"].includes(phase);
+    const fetch = (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (attempts && path.endsWith("/iterations")) {
+        rechecked = true;
+        if (phase === "read failure")
+          return Promise.resolve(json({ message: "read failed" }, 400));
+      }
+      if (
+        init.method === "POST" &&
+        path.endsWith(thread ? "/threads" : "/statuses")
+      ) {
+        if (phase === "general" && JSON.parse(String(init.body)).threadContext)
+          return Promise.resolve(json({ message: "anchor refused" }, 400));
+        if (++attempts === 1) {
+          if (phase !== "unchanged")
+            iteration.sourceRefCommit.commitId = fx.target;
+          return Promise.resolve(
+            new Response("", { status: 429, headers: { "Retry-After": "0" } }),
+          );
+        }
+      }
+      return fake.fetch(url, init);
+    };
+    const state = await prepare({
+      ...deps(fx, env, fake),
+      ...(phase === "pending" && { fetch }),
+    });
+    if (phase === "pending") {
+      expect(state.shouldRunReview).toBe(false);
+      expect(state.reviewStatusName).toBeNull();
+    } else if (thread) {
+      fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+      const post = postHosted({ env, fetch });
+      if (phase === "read failure")
+        await expect(post).rejects.toThrow("read failed");
+      else if (phase === "unchanged") expect((await post)?.posted).toBe(1);
+      else expect(await post).toBeNull();
+      expect(fs.existsSync(postResultsFilePath(env))).toBe(
+        phase === "unchanged",
+      );
+    } else {
+      await updateTracking({ env, fetch });
+    }
+    expect(attempts).toBe(phase === "unchanged" ? 2 : 1);
+    expect(rechecked).toBe(true);
+    expect(statuses(fake).map((s) => s.state)).toEqual(
+      phase === "pending" ? [] : ["pending"],
+    );
+  });
+
   it.each(["next finding", "fallback", "unreadable", "new marker"])(
     "rechecks between distinct thread writes: %s",
     async (scenario) => {

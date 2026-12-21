@@ -127,17 +127,19 @@ export async function run(
       (await readReviewHead(client, target.pullRequestId)) === head
     ) {
       const outcome = success ? "succeeded" : "failed";
-      await postReviewStatus(
+      const posted = await postReviewStatus(
         client,
         target.pullRequestId,
         {
           name: statusName,
+          headSha: head,
           iterationId: state.iterationId,
           targetUrl: jobUrl,
         },
         outcome,
       );
-      console.log(`Set pull request status ${statusName} to ${outcome}.`);
+      if (posted)
+        console.log(`Set pull request status ${statusName} to ${outcome}.`);
     } else {
       console.log(
         "Skipping review status: could not confirm the reviewed head.",
