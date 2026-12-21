@@ -347,6 +347,25 @@ describeLinux("hosted startup", () => {
     },
   );
 
+  it("never searches PATH when a bare launcher is missing its sibling", () => {
+    const m = machine();
+    const cwd = path.join(m.root, "action/azure-devops");
+    fs.unlinkSync(path.join(cwd, "hosted-review.sh"));
+    fs.writeFileSync(path.join(m.bin, "hosted-review.sh"), "echo namesake\n");
+    const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
+      cwd,
+      env: {
+        PATH: `${m.bin}:/usr/bin:/bin`,
+        HOME: m.home,
+        RUNNER_TEMP: m.runnerTemp,
+      },
+      encoding: "utf8",
+    });
+    expect(run.stdout).not.toContain("namesake");
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("./hosted-review.sh");
+  });
+
   it("accepts a bare launcher name from the Azure script directory", () => {
     const m = machine();
     const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
