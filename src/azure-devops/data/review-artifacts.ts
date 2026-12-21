@@ -136,7 +136,7 @@ export function resolveDiffRange(
     return { base: common, head };
   }
   const target = iteration.targetRefCommit.commitId;
-  ensureCommit(git, target);
+  ensureCommit(git, target, "target commit");
   return { base: mergeBase(git, target, head), head };
 }
 

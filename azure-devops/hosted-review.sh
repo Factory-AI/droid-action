@@ -54,8 +54,9 @@
 # existing pending status or running comment can remain until a newer run.
 # Any other non-zero exit is a failure, and
 # $RUNNER_TEMP/azure-devops-review/before-error then holds the reason, unless
-# before failed setting itself up. Run after even when before failed: it sets
-# the status to failed if before set it to pending and the head is current.
+# before failed setting itself up. Run after even when before failed: if
+# before saved the status name and the head is current, after tries to set
+# the status to failed, even if the pending request failed.
 #
 # The token stays in before and after: pass it to them in the environment
 # only, never in a git config file, a remote URL or a credential store.
@@ -111,6 +112,19 @@
 # the clone before running any command. run-review.sh runs this script with
 # that same bash; nothing else runs it.
 set -uo pipefail
+unset CDPATH
+
+# Physical absolute paths can still spell the same directory differently.
+# Use builtins only: PATH has not yet been checked.
+inside_directory() {
+  local dir="$1"
+  while :; do
+    [ "$dir" -ef "$2" ] && return 0
+    [ "$dir" -ef / ] && return 1
+    dir="${dir%/*}"
+    dir="${dir:-/}"
+  done
+}
 
 PART="${1:-}"
 case "$PART" in
@@ -144,7 +158,7 @@ if [ "$PART" != validate ]; then
   # neither PATH nor HOME inside the repository around this directory, now
   # or once the checkout has written the pull request's files.
   top="$(pwd -P)" || exit 1
-  while [ "$top" != / ] && [ ! -e "$top/.git" ]; do
+  while [ ! "$top" -ef / ] && [ ! -e "$top/.git" ]; do
     top="${top%/*}"
     top="${top:-/}"
   done
@@ -166,8 +180,8 @@ if [ "$PART" != validate ]; then
       /*) ;;
       *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
     esac
-    # A part that does not exist yet is compared as written, after its
-    # longest existing prefix is resolved.
+    # Check the longest existing prefix. The missing suffix must not
+    # change its ancestry.
     rest=
     while [ ! -d "$entry" ]; do
       [ ! -L "$entry" ] ||
@@ -179,17 +193,19 @@ if [ "$PART" != validate ]; then
     case "$rest/" in
       */./* | */../*) echo "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." >&2 && exit 1 ;;
     esac
-    entry="$(cd "$entry" && pwd -P)$rest" || exit 1
-    case "$entry/" in
-      "$top"/*) [ -z "$top" ] || { echo "PATH and HOME must be outside the clone, not $entry." >&2 && exit 1; } ;;
-    esac
+    # Resolve symlinks before .., just as command lookup does.
+    entry="$(cd -P -- "$entry" && pwd -P)" || exit 1
+    if [ -n "$top" ] && inside_directory "$entry" "$top"; then
+      echo "PATH and HOME must be outside the clone, not $entry$rest." >&2
+      exit 1
+    fi
   done
   unset top path_entries entry rest
 fi
 if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
-DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+DROID_ACTION_DIR="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || exit 1
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
 . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 
@@ -215,7 +231,7 @@ run_entrypoint() {
   shift
   # In the work directory: nothing started here takes its program, config or
   # directory from the clone.
-  (cd "$WORK_DIR" &&
+  (cd -P -- "$WORK_DIR" &&
     env "$@" TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/$file")
 }
 
@@ -358,22 +374,23 @@ before() {
   # its state.
   local clone runner_temp
   clone="$(git --no-pager rev-parse --show-toplevel)" || fail "Could not find the clone."
-  runner_temp="$(cd "$RUNNER_TEMP" && pwd -P)" || fail "Could not resolve RUNNER_TEMP."
-  case "$runner_temp/" in
-    "$clone"/*) fail "RUNNER_TEMP must be outside the clone, which the session is given." ;;
-  esac
+  runner_temp="$(cd -P -- "$RUNNER_TEMP" && pwd -P)" || fail "Could not resolve RUNNER_TEMP."
+  if inside_directory "$runner_temp" "$clone"; then
+    fail "RUNNER_TEMP must be outside the clone, which the session is given."
+  fi
   # after runs these scripts with the token.
-  case "$DROID_ACTION_DIR/" in
-    "$clone"/*) fail "droid-action must be outside the clone, which the session is given." ;;
-  esac
+  if inside_directory "$DROID_ACTION_DIR" "$clone"; then
+    fail "droid-action must be outside the clone, which the session is given."
+  fi
   if [ "$SPLIT_USERS" = true ]; then
     # Only the clone is handed over, so the session needs its git directory
     # inside it; a linked worktree's lives in another repository.
     local git_dir common_dir
     {
       git_dir="$(git --no-pager rev-parse --absolute-git-dir)" &&
-        common_dir="$(cd "$(git --no-pager rev-parse --git-common-dir)" && pwd -P)" &&
-        [ "$git_dir" = "$clone/.git" ] && [ "$common_dir" = "$clone/.git" ]
+        common_dir="$(cd -P -- "$(git --no-pager rev-parse --git-common-dir)" && pwd -P)" &&
+        [ ! -L "$clone/.git" ] &&
+        [ "$git_dir" -ef "$clone/.git" ] && [ "$common_dir" -ef "$clone/.git" ]
     } ||
       fail "The clone's git directory must be its own .git when SESSION_USER is set; a linked worktree's is not handed over with it."
   fi
@@ -388,7 +405,7 @@ before() {
   fi
   # No package scripts: droid-action has none, and none may run with the
   # token in this process's environment.
-  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" &&
+  install_bun "$WORK_DIR" && (cd -P -- "$DROID_ACTION_DIR" &&
     env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile --ignore-scripts) || exit 1
 
   # The SHA the clone's HEAD names, which the token's fetch negotiates from so
@@ -447,6 +464,18 @@ before() {
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }
 
+copy_review_artifact() {
+  local file="review_$1.json" size
+  # A truncated JSON prefix can be valid. Probe one byte past the limit.
+  if ! read_session_file "$PROMPTS_DIR/$file" "$((SESSION_FILE_MAX_BYTES + 1))" \
+    >"$WORK_DIR/$file" 2>/dev/null; then
+    rm -f "$WORK_DIR/$file" || exit 1
+    return 1
+  fi
+  size="$(wc -c <"$WORK_DIR/$file")" || fail "Could not measure $file."
+  [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || fail "$file exceeds the size limit."
+}
+
 validate() {
   # validate runs as the session user, which can read this process's initial
   # environment in /proc however early a token is unset, and the bot's
@@ -474,8 +503,13 @@ validate() {
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
   WORK_DIR="$(mktemp -d)" || exit 1
+  WORK_DIR="$(cd -P -- "$WORK_DIR" && pwd -P)" || exit 1
+  [ -e "$REVIEW_CANDIDATES_PATH" ] || fail "The review session did not write review_candidates.json."
+  [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
+  copy_review_artifact candidates || fail "Could not read review_candidates.json."
   install_bun "$WORK_DIR" || fail "Could not install bun."
-  run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" || {
+  run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" \
+    REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" || {
     [ -s "$ERROR_FILE" ] || fail "Could not prepare the validator pass."
     exit 1
   }
@@ -523,7 +557,7 @@ after() {
     check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
   fi
   # As before's, in the state directory rather than TMPDIR.
-  WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd "$WORK_DIR" || exit 1
+  WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd -P -- "$WORK_DIR" || exit 1
   local error='' code=''
   if [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it
@@ -545,17 +579,10 @@ after() {
     error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
     code="${VALIDATE_ERROR_CODE:-}"
   else
-    local name copy size
+    local name
     for name in validated candidates; do
-      copy="$WORK_DIR/review_$name.json"
-      # A truncated JSON prefix can be valid. Probe one byte past the limit.
-      if ! read_session_file "$PROMPTS_DIR/review_$name.json" "$((SESSION_FILE_MAX_BYTES + 1))" \
-        >"$copy" 2>/dev/null; then
-        rm -f "$copy" || exit 1
-        continue
-      fi
-      size="$(wc -c <"$copy")" || fail "Could not measure review_$name.json."
-      [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || fail "review_$name.json exceeds the size limit."
+      # The poster classifies missing files as invalid output (EX_DATAERR).
+      copy_review_artifact "$name" || continue
     done
     run_entrypoint azure-devops-post-review.ts \
       REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \

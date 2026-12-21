@@ -115,6 +115,7 @@ function hostedAdo(
     pr?: Record<string, unknown>;
     config?: string;
     configItem?: Record<string, unknown>;
+    identityUnavailable?: boolean;
     iteration?: Record<string, unknown>;
     iterations?: Record<string, unknown>[];
   } = {},
@@ -144,7 +145,9 @@ function hostedAdo(
     return json({ message: "not found" }, 404);
   });
   fake.on("GET", "/contoso/_apis/connectionData", () =>
-    json({ authenticatedUser: { id: BOT_ID } }),
+    options.identityUnavailable
+      ? json({ message: "Identity unavailable" }, 403)
+      : json({ authenticatedUser: { id: BOT_ID } }),
   );
   type StoredThread = {
     id: number;
@@ -751,6 +754,30 @@ PATH="\${PATH#*:}" exec git "$@"
     );
   });
 
+  it("names an unavailable target commit when the merge ref is stale", async () => {
+    const fx = createHostedRepo();
+    git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
+    const target = git(fx.origin, "rev-parse", "HEAD");
+    const fake = hostedAdo(fx, {
+      iteration: {
+        targetRefCommit: { commitId: target },
+        commonRefCommit: undefined,
+      },
+    });
+    await expect(
+      prepare({
+        ...deps(fx, hostedEnv(fx), fake),
+        fetchGit: fetchFrom(fx, {
+          intercept: (args) =>
+            args[0] === "fetch" && args.at(-1) === target
+              ? { status: 128, stdout: "", stderr: "not our ref" }
+              : undefined,
+        }),
+      }),
+    ).rejects.toThrow(`target commit ${target} is not available`);
+    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+  });
+
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
     const env = hostedEnv(fx);
@@ -803,12 +830,13 @@ PATH="\${PATH#*:}" exec git "$@"
     expect(state.reviewConfig?.review_ignore_paths).toContain("**/dist/**");
   });
 
-  it("skips with GitLab's reason when every changed file is ignored, before any status", async () => {
+  it("skips when every changed file is ignored even if identity is unavailable", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx, {
       config: 'review_ignore_paths: ["**/*.ts", "dist/**"]\n',
+      identityUnavailable: true,
     });
-    const env = hostedEnv(fx);
+    const env = hostedEnv(fx, { DROID_BOT_LOGIN: BOT_ID });
     const calls: GitCall[] = [];
     const state = await prepare({
       ...deps(fx, env, fake),
@@ -820,19 +848,28 @@ PATH="\${PATH#*:}" exec git "$@"
     expect(state.reason).toBe(
       "all changed files are excluded by review_ignore_paths",
     );
-    expect(statuses(fake)).toEqual([]);
-    expect(posts(fake, "/threads")).toEqual([]);
+    expect(
+      fake.requests.filter(
+        (r) => r.method !== "GET" || r.url.includes("/connectionData"),
+      ),
+    ).toEqual([]);
   });
 
-  it("skips a pull request with no changed files with its own reason, before any status", async () => {
+  it("skips a pull request with no changed files even if identity is unavailable", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx, {
       iteration: { commonRefCommit: { commitId: fx.source } },
+      identityUnavailable: true,
     });
-    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    const env = hostedEnv(fx, { DROID_BOT_LOGIN: BOT_ID });
+    const state = await prepare(deps(fx, env, fake));
     expect(state.shouldRunReview).toBe(false);
     expect(state.reason).toBe("pull request has no changed files");
-    expect(statuses(fake)).toEqual([]);
+    expect(
+      fake.requests.filter(
+        (r) => r.method !== "GET" || r.url.includes("/connectionData"),
+      ),
+    ).toEqual([]);
   });
 
   it("skips an automatic run on a draft after reading the target branch's config, posting nothing", async () => {
@@ -1553,7 +1590,7 @@ PATH="\${PATH#*:}" exec git "$@"
             : fake.fetch(url, init),
       }),
     ).rejects.toThrow("DROID_BOT_LOGIN is droid-bot");
-    expect(statuses(fake)).toEqual([]);
+    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
   });
 
   it("writes the diff in the bare repository, where none of the clone's diff settings apply", async () => {
@@ -1585,7 +1622,7 @@ PATH="\${PATH#*:}" exec git "$@"
     await expect(prepare(deps(fx, env, fake))).rejects.toThrow(
       "DROID_BOT_LOGIN is 11111111-2222-4333-8444-555555555555",
     );
-    expect(statuses(fake)).toEqual([]);
+    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
 
     const same = hostedAdo(fx);
     const ok = hostedEnv(fx, { DROID_BOT_LOGIN: BOT_ID.toUpperCase() });
@@ -2015,6 +2052,21 @@ describe("azure-devops-post-review in hosted mode", () => {
       [
         {
           status: "approved",
+          comment: {
+            path: "app.ts",
+            line: 2,
+            body: "bad",
+            severity: { toString: null },
+          },
+        },
+      ],
+      "1 results for 0 candidates",
+    ],
+    [
+      [],
+      [
+        {
+          status: "approved",
           comment: { path: "app.ts", line: 2, side: "RIGHT", body: "[P1] Bad" },
         },
       ],
@@ -2140,17 +2192,36 @@ describe("azure-devops-post-review in hosted mode", () => {
     const copy = path.join(tempDir("ado-after-"), "review_validated.json");
     dirs.push(path.dirname(copy));
     fs.writeFileSync(copy, VALIDATED(fx));
+    const protectedCandidates = path.join(
+      path.dirname(copy),
+      "review_candidates.json",
+    );
+    fs.writeFileSync(
+      protectedCandidates,
+      JSON.stringify({ comments: [{}, {}] }),
+    );
+    fs.writeFileSync(state.candidatesPath!, JSON.stringify({ comments: [{}] }));
+    const protectedDiff = path.join(path.dirname(copy), "pr.diff");
+    fs.copyFileSync(state.diffPath!, protectedDiff);
+    fs.writeFileSync(
+      state.diffPath!,
+      fs.readFileSync(protectedDiff, "utf8").replaceAll("app.ts", "other.ts"),
+    );
 
     fake.requests.length = 0;
-    const results = await postHosted({
-      env: { ...env, REVIEW_VALIDATED_PATH: copy },
+    const results = await postReview({
+      env: {
+        ...env,
+        REVIEW_VALIDATED_PATH: copy,
+        REVIEW_CANDIDATES_PATH: protectedCandidates,
+        REVIEW_DIFF_PATH: protectedDiff,
+      },
       fetch: fake.fetch,
     });
     expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
-    const bodies = posts(fake, "/threads").map(
-      (r) => (r.body as any).threadContext?.filePath,
-    );
-    expect(bodies).toEqual(["/app.ts"]);
+    expect(posts(fake, "/threads").map((r) => r.body)).toMatchObject([
+      { threadContext: { filePath: "/app.ts", rightFileStart: { line: 2 } } },
+    ]);
   });
 
   it.each([
@@ -2485,6 +2556,20 @@ describe("azure-devops-post-review in hosted mode", () => {
 });
 
 describe("azure-devops-prepare-validator in hosted mode", () => {
+  it("reads and names the bounded candidate copy in the validator prompt", async () => {
+    const fx = createHostedRepo();
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
+    fs.writeFileSync(state.candidatesPath!, "not json");
+    const copy = path.join(
+      path.dirname(state.candidatesPath!),
+      "snapshot.json",
+    );
+    fs.writeFileSync(copy, JSON.stringify({ comments: [] }));
+    await prepareValidator({ ...env, REVIEW_CANDIDATES_PATH: copy });
+    expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(copy);
+  });
+
   it("fails instead of writing the state file when the session left no candidates", async () => {
     const fx = createHostedRepo();
     const env = hostedEnv(fx);

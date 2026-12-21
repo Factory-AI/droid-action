@@ -8,10 +8,15 @@
  * if it is a regular file, then capped and redacted: the review passes can
  * rewrite the prompts directory it lives in),
  * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (hosted runs; used
- * only when it is exactly a known error code), plus the auth vars. The PR comes from
- * the pipeline's variables, and the thread named in the state file is only
- * edited after checking that this identity wrote it (and, in hosted runs,
- * that it still carries this run's marker).
+ * only when it is exactly a known error code), plus the auth vars.
+ *
+ * Hosted runs target AZURE_DEVOPS_ORG_URL, AZURE_DEVOPS_PROJECT_ID,
+ * AZURE_DEVOPS_REPOSITORY_ID and AZURE_DEVOPS_PR_ID, with AZURE_DEVOPS_HEAD_SHA
+ * identifying the admitted head. Pipelines use SYSTEM_COLLECTIONURI (or
+ * SYSTEM_TEAMFOUNDATIONCOLLECTIONURI), SYSTEM_TEAMPROJECTID (or SYSTEM_TEAMPROJECT),
+ * BUILD_REPOSITORY_ID and SYSTEM_PULLREQUEST_PULLREQUESTID.
+ * Edit the state file's thread only after checking that this identity wrote
+ * it and, in hosted runs, that it still carries this run's marker.
  */
 
 import {

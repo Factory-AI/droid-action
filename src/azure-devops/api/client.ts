@@ -412,9 +412,11 @@ export class AzureDevopsClient {
   /** The commit `branch` points at, or null when the branch does not exist. */
   async getBranchCommitId(branch: string): Promise<string | null> {
     const name = `refs/heads/${branch}`;
-    const pages = this.pages<AdoGitRef>(`${this.repositoryApiUrl()}/refs`, {
-      filter: `heads/${branch}`,
-    });
+    const pages = this.pages<AdoGitRef>(
+      `${this.repositoryApiUrl()}/refs`,
+      { filter: `heads/${branch}` },
+      true,
+    );
     for await (const refs of pages) {
       const ref = refs.find((ref) => ref.name === name);
       if (ref) return ref.objectId ?? null;

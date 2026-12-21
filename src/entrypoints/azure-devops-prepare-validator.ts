@@ -38,7 +38,12 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   }
 
   const promptPath = ensure(state.promptPath, "promptPath");
-  const candidatesPath = ensure(state.candidatesPath, "candidatesPath");
+  const candidatesPath = ensure(
+    isAzureDevopsHosted(env)
+      ? (env.REVIEW_CANDIDATES_PATH ?? state.candidatesPath)
+      : state.candidatesPath,
+    "candidatesPath",
+  );
 
   try {
     const comments = await readCandidateComments(candidatesPath);

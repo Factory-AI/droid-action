@@ -326,13 +326,6 @@ export async function run(
   } | null = null;
   if (hosted && reviewUx) {
     const headSha = ctx.pullRequest!.sourceCommitId!;
-    identities = await resolvePrepareIdentities(client);
-    const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
-    if (hosted.botId && (!botId || botId !== identities.postingAccountId)) {
-      throw new Error(
-        `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
-      );
-    }
     const iteration = selectIteration(
       hostedIterations ??
         (await client.listIterations(pullRequestId, { strict: true })),
@@ -407,6 +400,13 @@ export async function run(
         files.ignored
           ? "all changed files are excluded by review_ignore_paths"
           : "pull request has no changed files",
+      );
+    }
+    identities = await resolvePrepareIdentities(client);
+    const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
+    if (hosted.botId && (!botId || botId !== identities.postingAccountId)) {
+      throw new Error(
+        `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
     packReviewCommits(git, dir, packFile);

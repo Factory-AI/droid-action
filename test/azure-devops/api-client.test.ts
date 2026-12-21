@@ -130,6 +130,22 @@ describe("AzureDevopsClient pagination", () => {
     expect(fake.requests).toHaveLength(3);
   });
 
+  it("stops a branch lookup after three prefix-only pages cycle A, B, A", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/refs", (_, url) => {
+      const token = url.searchParams.get("continuationToken");
+      return json(
+        { value: [{ name: "refs/heads/main-old", objectId: "other" }] },
+        200,
+        { "x-ms-continuationtoken": token === "A" ? "B" : "A" },
+      );
+    });
+    await expect(client(fake).getBranchCommitId("main")).rejects.toThrow(
+      "incomplete list",
+    );
+    expect(fake.requests).toHaveLength(3);
+  });
+
   it("stops at the exact branch after a prefix match on an earlier page", async () => {
     const fake = createFakeAdo();
     fake.on("GET", "/refs", (_req, url) => {

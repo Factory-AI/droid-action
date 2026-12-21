@@ -59,6 +59,7 @@ case "$*" in
         printf '{\\n  "shouldRunReview": true,\\n  "reviewStatusName": "Droid Review"\\n}' > "$DROID_STATE_FILE"
         printf "export RESOLVED_MODEL='openai-latest-fast'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport DROID_SESSION_TAG_VALIDATOR='tag-v'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\n" "\${STUB_BASE-${BASE}}" > "$DROID_RESOLVED_ENV_FILE"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
+        echo '{"comments":[]}' > "$REVIEW_CANDIDATES_PATH"
         echo "diff --git a/app.ts b/app.ts" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
         # The pack of the head prepare writes for before, from a repository
         # other than the clone.
@@ -69,6 +70,9 @@ case "$*" in
     ;;
   *azure-devops-prepare-validator.ts)
     echo "validator-prompt pat=\${AZURE_DEVOPS_PAT:-unset} hosted=$AZURE_DEVOPS_HOSTED" >> "$STUB_LOG"
+    if [ "$REVIEW_CANDIDATES_PATH" -ef "$PWD/review_candidates.json" ]; then
+      echo "candidate snapshot bytes=$(wc -c < "$REVIEW_CANDIDATES_PATH")" >> "$STUB_LOG"
+    fi
     [ -z "\${STUB_VALIDATOR_FAIL:-}" ] || { echo "no candidates" > "$DROID_ERROR_FILE"; exit 1; }
     ;;
   *azure-devops-post-review.ts)
@@ -85,9 +89,9 @@ exit 0
 const DROID_STUB = `#!/usr/bin/env bash
 echo "droid $*" >> "__STUB_DIR__/calls.log"
 /usr/bin/env > "__STUB_DIR__/validator.env"
+[ ! -e "__STUB_DIR__/droid-fails" ] || exit 7
 [ -e "__STUB_DIR__/droid-writes-nothing" ] ||
   echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json"
-  echo '{"comments":[]}' > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_candidates.json"
 exit 0
 `;
 
@@ -342,6 +346,67 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(
       fs.existsSync(path.join(m.factoryDir, "droids/security-reviewer.md")),
     ).toBe(true);
+  });
+
+  it.each(["PATH", "HOME"])(
+    "resolves a symlink before a parent component in %s",
+    (name) => {
+      const m = machine();
+      const tools = path.join(m.checkout, "tools");
+      fs.mkdirSync(tools);
+      fs.mkdirSync(path.join(m.checkout, "bin"));
+      const link = path.join(m.root, "link");
+      fs.symlinkSync(tools, link);
+      const directory = `${link}/../bin`;
+      const env = {
+        [name]:
+          name === "PATH" ? `${m.bin}:${directory}:/usr/bin:/bin` : directory,
+      };
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, env);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("must be outside the clone");
+        expect(run.calls).toBe("");
+      }
+    },
+  );
+
+  it.each([
+    ["PATH", "//", "tools"],
+    ["HOME", "//", "tools"],
+    ["PATH", "///", "tools"],
+    ["HOME", "///", "tools"],
+    ["PATH", "//", ""],
+    ["HOME", "//", "missing/subdir"],
+  ])(
+    "refuses %s inside the checkout with %s and suffix %s",
+    (name, prefix, suffix) => {
+      const m = machine();
+      fs.mkdirSync(path.join(m.checkout, "tools"));
+      const directory = `${prefix}${path.join(m.checkout, suffix).slice(1)}`;
+      const env = {
+        [name]:
+          name === "PATH" ? `${m.bin}:${directory}:/usr/bin:/bin` : directory,
+      };
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, env);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("must be outside the clone");
+        expect(run.calls).toBe("");
+      }
+    },
+  );
+
+  it("accepts double-leading slashes outside the checkout", () => {
+    const m = machine();
+    expect(m.run("before", { PATH: `${m.bin}://usr/bin:/bin` }).status).toBe(0);
+  });
+
+  it("accepts a symlinked PATH directory outside the clone", () => {
+    const m = machine();
+    const link = path.join(m.root, "outside");
+    fs.symlinkSync(m.bin, link);
+    expect(m.run("before", { PATH: `${link}:/usr/bin:/bin` }).status).toBe(0);
   });
 
   it("applies the directory checks to the extra Droid search directory", () => {
@@ -939,7 +1004,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       );
     // Its own .git passes, up to the steps only root can do.
     commit(m.checkout);
-    const own = m.run("before", user.env);
+    const own = m.run("before", { ...user.env, CDPATH: "." });
     expect(own.entrypoints).toContain(
       "src/entrypoints/azure-devops-prepare.ts",
     );
@@ -951,7 +1016,10 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     commit(main);
     fs.rmSync(linked.checkout, { recursive: true });
     gitIn(main, "worktree", "add", "-q", linked.checkout);
-    const run = linked.run("before", splitUser(linked.root).env);
+    const run = linked.run("before", {
+      ...splitUser(linked.root).env,
+      CDPATH: ".",
+    });
     expect(run.status).toBe(1);
     expect(run.entrypoints).toEqual([]);
     expect(fs.readFileSync(linked.beforeErrorFile, "utf8")).toContain(
@@ -1366,6 +1434,100 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
+  it("passes the candidate snapshot from a relative TMPDIR", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.mkdirSync(path.join(m.checkout, "relative-temp"));
+    const run = m.run("validate", { TMPDIR: "relative-temp" });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("candidate snapshot bytes=16");
+  });
+
+  it.each([
+    ["missing", "The review session did not write review_candidates.json."],
+    ["directory", "review_candidates.json must be a regular file."],
+  ])(
+    "reports a %s candidate file before preparing the validator",
+    (kind, error) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const file = path.join(m.prompts, "review_candidates.json");
+      fs.unlinkSync(file);
+      if (kind === "directory") fs.mkdirSync(file);
+      fs.unlinkSync(path.join(m.bin, "bun"));
+      fs.writeFileSync(
+        path.join(m.bin, "curl"),
+        `#!/bin/bash\necho download >> "${m.root}/calls.log"\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const run = m.run("validate");
+      expect(run.status).toBe(1);
+      expect(run.calls).not.toContain("download");
+      expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(error);
+      expect(run.entrypoints).toEqual([]);
+      expect(run.calls).not.toContain("droid exec");
+    },
+  );
+
+  it("rejects candidates that grow during validator setup", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const file = path.join(m.prompts, "review_candidates.json");
+    fs.writeFileSync(file, '{"comments":[]}'.padEnd(16 * 1024 * 1024));
+    // Directory creation happens after the original size check.
+    fs.writeFileSync(
+      path.join(m.bin, "mktemp"),
+      `#!/bin/bash\nprintf ' ' >> "$REVIEW_CANDIDATES_PATH"\nexec /usr/bin/mktemp "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = m.run("validate");
+    expect(run.status).toBe(1);
+    expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(
+      "review_candidates.json exceeds the size limit.",
+    );
+    expect(run.entrypoints).toEqual([]);
+    expect(run.calls).not.toContain("droid exec");
+  });
+
+  it("checks the candidate size before preparing the validator prompt", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const file = path.join(m.prompts, "review_candidates.json");
+    fs.writeFileSync(file, '{"comments":[]}'.padEnd(16 * 1024 * 1024));
+    fs.appendFileSync(file, " ");
+    const run = m.run("validate");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "review_candidates.json exceeds the size limit",
+    );
+    expect(run.entrypoints).toEqual([]);
+    expect(run.calls).not.toContain("droid exec");
+    fs.truncateSync(file, 16 * 1024 * 1024);
+    const exact = m.run("validate");
+    expect(exact.status).toBe(0);
+    expect(exact.calls).toContain("candidate snapshot bytes=16777216");
+  });
+
+  it("records a failed Droid validator process and posts no findings", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(path.join(m.root, "droid-fails"), "");
+    const validate = m.run("validate");
+    expect(validate.calls).toContain("droid exec");
+    expect(validate.status).toBe(1);
+    expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(
+      "The validator pass failed.",
+    );
+    const after = m.run("after", { VALIDATE_RESULT: "failed" });
+    expect(after.status).toBe(1);
+    expect(after.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-update-comment-link.ts",
+    ]);
+    expect(after.calls).toContain(
+      "finish success=false error=[The validator pass failed.]",
+    );
+  });
+
   it("runs the validator without the token, in an allowlisted environment", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
