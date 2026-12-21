@@ -73,7 +73,7 @@ export async function run(
 ): Promise<string | null> {
   const env = deps.env ?? process.env;
   const state = await readState(env);
-  // Set only on hosted runs, once prepare put the status at pending.
+  // Prepare saves the name before the pending request, even if that request fails.
   const statusName = isAzureDevopsHosted(env) ? state?.reviewStatusName : null;
   const hasTrackingThread = Boolean(
     state?.shouldRunReview && state.trackingThreadId && state.trackingCommentId,

@@ -122,7 +122,7 @@ export type AzureDevopsPrepareState = {
   validatorSkippedReason?: string;
   /** Hosted runs: the resolved `.factory/review.yaml` settings. */
   reviewConfig?: ReviewUxConfig | null;
-  /** Hosted runs: the name of the pull request status prepare set to pending. */
+  /** Hosted runs: status name saved for recovery before requesting pending. */
   reviewStatusName?: string | null;
   /** Hosted runs: the random id this run marks the tracking comment with. */
   trackingRunId?: string | null;

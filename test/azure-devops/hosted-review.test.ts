@@ -475,7 +475,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     const m = machine();
     const run = m.run("before");
     expect(run.status).toBe(0);
-    // Nor does bun install, which runs droid-action's own scripts.
+    // Nor does bun install, which also skips lifecycle scripts.
     expect(run.calls).toContain("install pat= git=\n");
     expect(run.entrypoints).toEqual([
       "bun install --frozen-lockfile --ignore-scripts",
