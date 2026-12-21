@@ -40,9 +40,10 @@ export async function loadAzureDevopsReviewConfig(
     fileConfig = parseReviewConfigYaml(item.content);
   }
   const inputs = reviewInputsFromEnvironment(env);
+  // Hosted admission is separate from the repository's security default.
+  delete inputs.automatic_review;
   // Azure's flag inputs are case-insensitive; shared config is strict.
   for (const key of [
-    "automatic_review",
     "automatic_security_review",
     "review_drafts",
     "security_block_on_critical",

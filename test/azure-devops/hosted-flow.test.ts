@@ -325,6 +325,24 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it.each([
+    ["true", undefined, false],
+    ["false", "automatic_review: true\n", true],
+  ] as const)(
+    "keeps admission %s separate from the repository security default",
+    async (admission, config, enabled) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx, { config });
+      const env = hostedEnv(fx, {
+        AUTOMATIC_REVIEW: admission,
+        ...(admission === "false" && { DROID_TRIGGER_COMMENT_ID: "91" }),
+      });
+      const state = await prepare(deps(fx, env, fake));
+      expect(state.shouldRunReview).toBe(true);
+      expect(state.securityReviewEnabled).toBe(enabled);
+    },
+  );
+
   it("accepts mixed-case hosted boolean inputs without a config file", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx, { pr: { isDraft: true } });
@@ -1814,6 +1832,7 @@ describe("azure-devops-post-review in hosted mode", () => {
         phase === "unchanged",
       );
     } else {
+      if (phase === "succeeded") await postEmptyReview(env, fake);
       await updateTracking({ env, fetch });
     }
     expect(attempts).toBe(phase === "unchanged" ? 2 : 1);
@@ -2027,43 +2046,57 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
-  it("keeps an exact diff path with literal backslashes before normalizing alternate spellings", async () => {
-    const file = "a\\..\\dist/out.js";
-    const fx = createHostedRepo((origin) => {
-      write(origin, file, "change\n");
-      git(origin, "add", "-A");
-      git(origin, "commit", "-q", "-m", "literal path");
-    });
-    const fake = hostedAdo(fx, {
-      config: "review_ignore_paths:\n  - dist/**\n",
-    });
-    const env = hostedEnv(fx);
-    const state = await prepare(deps(fx, env, fake));
-    fs.writeFileSync(
-      state.validatedPath!,
-      JSON.stringify({
-        results: [
-          {
-            status: "approved",
-            comment: {
-              path: file,
-              line: 1,
-              side: "RIGHT",
-              body: "[P2] Finding",
+  it.each([
+    ["a\\..\\dist/out.js", "dist/**", true],
+    ["dist\\worker.ts", "dist/**", false],
+    ["a\\..\\dist/out.js", "a/**", false],
+  ] as const)(
+    "applies the shared ignore rule to %s with %s in both phases",
+    async (file, pattern, reviewed) => {
+      const fx = createHostedRepo((origin) => {
+        git(origin, "rm", "-q", "dist/out.js");
+        write(origin, file, "change\n");
+        git(origin, "add", "-A");
+        git(origin, "commit", "-q", "-m", "literal path");
+      });
+      const fake = hostedAdo(fx, {
+        config: `review_ignore_paths:\n  - ${pattern}\n`,
+      });
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      const diff = fs.readFileSync(state.diffPath!, "utf8");
+      expect(diff).toContain("app.ts");
+      expect(diff.includes(file.replaceAll("\\", "\\\\"))).toBe(reviewed);
+      fs.writeFileSync(
+        state.validatedPath!,
+        JSON.stringify({
+          results: [
+            {
+              status: "approved",
+              comment: {
+                path: file,
+                line: 1,
+                side: "RIGHT",
+                body: "[P2] Finding",
+              },
             },
-          },
-        ],
-      }),
-    );
-    fake.requests.length = 0;
-    expect(await postHosted({ env, fetch: fake.fetch })).toMatchObject({
-      posted: 1,
-      skipped: 0,
-    });
-    expect(posts(fake, "/threads")[0]!.body).toMatchObject({
-      threadContext: { filePath: `/${file}` },
-    });
-  });
+          ],
+        }),
+      );
+      fake.requests.length = 0;
+      expect(await postHosted({ env, fetch: fake.fetch })).toMatchObject({
+        posted: reviewed ? 1 : 0,
+        skipped: reviewed ? 0 : 1,
+      });
+      if (!reviewed) {
+        expect(posts(fake, "/threads")).toEqual([]);
+        return;
+      }
+      expect(posts(fake, "/threads")[0]!.body).toMatchObject({
+        threadContext: { filePath: `/${file}` },
+      });
+    },
+  );
   it("drops findings on ignored paths and reads the copies the env names", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -2093,7 +2126,7 @@ describe("azure-devops-post-review in hosted mode", () => {
     "src/../dist/out.js",
     "/src/./../dist/out.js",
   ])(
-    "drops findings on ignored paths however the path is spelled (%s)",
+    "does not strip leading separators or collapse parent components before matching %s",
     async (spelling) => {
       const fx = createHostedRepo();
       // Unlike the defaults, a pattern without **/ never matches a leading /.
@@ -2108,12 +2141,13 @@ describe("azure-devops-post-review in hosted mode", () => {
       );
       fake.requests.length = 0;
       const results = await postHosted({ env, fetch: fake.fetch });
-      expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
-      expect(
-        posts(fake, "/threads").map(
-          (r) => (r.body as any).threadContext?.filePath,
-        ),
-      ).toEqual(["/app.ts"]);
+      expect(results).toMatchObject({
+        posted: 1,
+        approved: 2,
+        skipped: 0,
+        fallbackPosted: 1,
+      });
+      expect(posts(fake, "/threads")).toHaveLength(2);
     },
   );
 
@@ -2335,7 +2369,21 @@ describe("azure-devops-prepare-validator in hosted mode", () => {
   });
 });
 
+async function postEmptyReview(
+  env: NodeJS.ProcessEnv,
+  { fetch }: Pick<ReturnType<typeof deps>, "fetch">,
+) {
+  fs.writeFileSync(validatedFilePath(env)!, JSON.stringify({ results: [] }));
+  await postHosted({ env, fetch });
+}
+
 describe("azure-devops-update-comment-link in hosted mode", () => {
+  async function prepareAndPost(options: ReturnType<typeof deps>) {
+    const state = await prepare(options);
+    await postEmptyReview(options.env, options);
+    return state;
+  }
+
   it.each(["post", "final tracking", "terminal status"])(
     "makes zero writes after detecting movement at %s, even if the head returns",
     async (phase) => {
@@ -2344,7 +2392,9 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fake = hostedAdo(fx, { iteration });
       const env = hostedEnv(fx);
       const state = await prepare(deps(fx, env, fake));
-      fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+      if (phase === "post")
+        fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+      else await postEmptyReview(env, fake);
       fake.requests.length = 0;
       if (phase === "terminal status") fake.threads.clear();
       iteration.sourceRefCommit.commitId = fx.target;
@@ -2380,6 +2430,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       DROID_SUCCESS: scenario.endsWith("failure") ? "false" : "true",
     });
     await prepare(deps(fx, env, fake));
+    if (env.DROID_SUCCESS === "true") await postEmptyReview(env, fake);
     fake.requests.length = 0;
     const before = scenario.startsWith("before");
     if (before) iteration.sourceRefCommit.commitId = fx.target;
@@ -2419,7 +2470,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.requests.length = 0;
     const fetch = (url: string, init: RequestInit) => {
       const endpoint = new URL(url).pathname;
@@ -2467,7 +2518,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const first = hostedEnv(fx);
-    const a = await prepare(deps(fx, first, fake));
+    const a = await prepareAndPost(deps(fx, first, fake));
     const b = await prepare(
       deps(fx, hostedEnv(fx, { AZURE_DEVOPS_RUN_ID: "run-2" }), fake),
     );
@@ -2495,7 +2546,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       AZURE_DEVOPS_RUN_ID: "run-2",
     });
     await prepare(deps(fx, first, fake));
-    await prepare(deps(fx, second, fake));
+    await prepareAndPost(deps(fx, second, fake));
     fake.requests.length = 0;
     await updateTracking({ env: second, fetch: fake.fetch });
     await updateTracking({ env: first, fetch: fake.fetch });
@@ -2519,6 +2570,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fake = hostedAdo(fx, { iterations });
       const env = hostedEnv(fx, { DROID_SUCCESS: success });
       await prepare(deps(fx, env, fake));
+      if (env.DROID_SUCCESS === "true") await postEmptyReview(env, fake);
       fake.requests.length = 0;
       const fetch = (url: string, init: RequestInit) => {
         if (init.method === "PATCH") {
@@ -2536,7 +2588,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     },
   );
 
-  it.each(["unreadable", "missing head", "different head"])(
+  it.each(["absent", "unreadable", "missing head", "different head"])(
     "exits nonzero without a provider call for an invalid hosted result: %s",
     async (scenario) => {
       const fx = createHostedRepo();
@@ -2552,6 +2604,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
         file,
         scenario === "unreadable" ? "{" : JSON.stringify(results),
       );
+      if (scenario === "absent") fs.unlinkSync(file);
       const preload = path.join(path.dirname(file), "no-network.js");
       fs.writeFileSync(
         preload,
@@ -2614,7 +2667,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
   it("never substitutes a prepared or live head for the trusted head", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
-    const env = hostedEnv(fx);
+    const env = hostedEnv(fx, { DROID_SUCCESS: "false" });
     await prepare(deps(fx, env, fake));
     fake.requests.length = 0;
     delete env.AZURE_DEVOPS_HEAD_SHA;
@@ -2660,6 +2713,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fake = hostedAdo(fx);
       const env = hostedEnv(fx, { REVIEW_STATUS_NAME: "Droid Review (web)" });
       await prepare(deps(fx, env, fake));
+      if (success === "true") await postEmptyReview(env, fake);
       fake.requests.length = 0;
       await updateTracking({
         env: { ...env, DROID_SUCCESS: success },
@@ -2682,7 +2736,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.requests.length = 0;
     const sessionUrl = "https://app.factory.ai/sessions/s-after";
     await updateTracking({
@@ -2701,7 +2755,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.requests.length = 0;
     const { REVIEW_JOB_URL: _omit, ...afterEnv } = env;
     await updateTracking({ env: afterEnv, fetch: fake.fetch });
@@ -2743,7 +2797,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.on("GET", "/contoso/_apis/connectionData", () =>
       json({ message: "down" }, 500),
     );
@@ -2779,7 +2833,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     const running = (
       posts(fake, "/threads")[0]!.body as {
         comments: Array<{ content: string }>;
@@ -2825,7 +2879,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fx = createHostedRepo();
       const fake = hostedAdo(fx);
       const env = hostedEnv(fx);
-      await prepare(deps(fx, env, fake));
+      await prepareAndPost(deps(fx, env, fake));
       const thread = fake.threads.get(51)!;
       thread.comments[0]!.content = edit(thread.comments[0]!.content);
       fake.requests.length = 0;
@@ -2858,7 +2912,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fx = createHostedRepo();
       const fake = hostedAdo(fx);
       const env = hostedEnv(fx);
-      await prepare(deps(fx, env, fake));
+      await prepareAndPost(deps(fx, env, fake));
       const stateFile = path.join(
         path.dirname(env.DROID_PROMPT_FILE!),
         ".droid-state.json",
@@ -2880,7 +2934,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.threads.delete(51);
     fake.requests.length = 0;
     await updateTracking({ env, fetch: fake.fetch });
@@ -2893,7 +2947,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.requests.length = 0;
     const fetch = (url: string, init: RequestInit) =>
       url.includes("/_apis/connectionData")
@@ -2910,7 +2964,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       const fx = createHostedRepo();
       const fake = hostedAdo(fx);
       const env = hostedEnv(fx);
-      await prepare(deps(fx, env, fake));
+      await prepareAndPost(deps(fx, env, fake));
       fake.requests.length = 0;
       const fetch = (url: string, init: RequestInit) =>
         url.includes("/_apis/connectionData")
@@ -2926,7 +2980,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
     const env = hostedEnv(fx);
-    await prepare(deps(fx, env, fake));
+    await prepareAndPost(deps(fx, env, fake));
     fake.threads.get(51)!.isDeleted = true;
     fake.requests.length = 0;
     await updateTracking({ env, fetch: fake.fetch });
