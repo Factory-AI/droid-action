@@ -1,4 +1,9 @@
-import { RetryHeadCheckError, type AzureDevopsClient } from "../api/client";
+import {
+  ReviewHeadCheckError,
+  type AzureDevopsClient,
+  type AzureDevopsClientOptions,
+} from "../api/client";
+import { isAzureDevopsHosted } from "../token";
 import { FULL_COMMIT_SHA } from "../../utils/git";
 import { selectIteration } from "../data/review-artifacts";
 import type {
@@ -24,7 +29,19 @@ export function reviewHead(pr: AdoPullRequest, iterations: AdoIteration[]) {
   return head.toLowerCase();
 }
 
-export async function readReviewHead(
+export function reviewHeadCheck(
+  env: NodeJS.ProcessEnv,
+  preparedHead: string | null | undefined,
+): AzureDevopsClientOptions["checkHead"] {
+  if (!isAzureDevopsHosted(env)) return null;
+  const admitted = env.AZURE_DEVOPS_HEAD_SHA?.toLowerCase();
+  return async (client, pullRequestId) =>
+    !!admitted &&
+    preparedHead?.toLowerCase() === admitted &&
+    (await readReviewHead(client, pullRequestId)) === admitted;
+}
+
+async function readReviewHead(
   client: AzureDevopsClient,
   pullRequestId: number,
 ) {
@@ -50,7 +67,6 @@ export async function postReviewStatus(
   client: AzureDevopsClient,
   pullRequestId: number,
   status: {
-    headSha: string;
     name: string;
     iterationId: number | null;
     targetUrl: string | null;
@@ -58,23 +74,18 @@ export async function postReviewStatus(
   state: AdoPullRequestStatusState,
 ): Promise<boolean> {
   try {
-    await client.createPullRequestStatus(
-      pullRequestId,
-      {
-        state,
-        description: DESCRIPTIONS[state],
-        ...(status.targetUrl ? { targetUrl: status.targetUrl } : {}),
-        context: { genre: "factory", name: status.name },
-        ...(status.iterationId !== null
-          ? { iterationId: status.iterationId }
-          : {}),
-      },
-      async () =>
-        (await readReviewHead(client, pullRequestId)) === status.headSha,
-    );
+    await client.createPullRequestStatus(pullRequestId, {
+      state,
+      description: DESCRIPTIONS[state],
+      ...(status.targetUrl ? { targetUrl: status.targetUrl } : {}),
+      context: { genre: "factory", name: status.name },
+      ...(status.iterationId !== null
+        ? { iterationId: status.iterationId }
+        : {}),
+    });
     return true;
   } catch (error) {
-    if (error instanceof RetryHeadCheckError && error.stale) return false;
+    if (error instanceof ReviewHeadCheckError && error.stale) return false;
     throw error;
   }
 }

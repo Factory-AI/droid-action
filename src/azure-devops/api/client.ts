@@ -72,6 +72,10 @@ export class AzureDevopsApiError extends Error {
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export type AzureDevopsClientOptions = {
+  /** Required for hosted reviews; Azure Pipelines passes null. */
+  checkHead:
+    | ((client: AzureDevopsClient, pullRequestId: number) => Promise<boolean>)
+    | null;
   /** e.g. https://dev.azure.com/org or https://ado.contoso.com/tfs/DefaultCollection */
   collectionUri: string;
   /** Project name or id. */
@@ -88,9 +92,16 @@ export type AzureDevopsClientOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-type RequestOptions = {
-  isCurrentOnRetry?: () => Promise<boolean>;
-  method?: string;
+type TrackingEdit = {
+  skipped: boolean;
+  stillOwned: () => Promise<boolean>;
+};
+
+type RequestOptions = (
+  | { method?: "GET" }
+  | { method: "POST"; pullRequestId: number }
+  | { method: "PATCH"; pullRequestId: number; tracking?: TrackingEdit }
+) & {
   json?: unknown;
   query?: Record<string, string | number | undefined>;
   withApiVersion?: boolean;
@@ -98,7 +109,7 @@ type RequestOptions = {
 };
 
 /** Distinguish a failed freshness read from an anchor Azure rejected. */
-export class RetryHeadCheckError extends Error {
+export class ReviewHeadCheckError extends Error {
   constructor(
     readonly stale: boolean,
     cause?: unknown,
@@ -111,6 +122,8 @@ export class RetryHeadCheckError extends Error {
     );
   }
 }
+
+export class TrackingOwnershipLost extends Error {}
 
 type RawResponse<T> = { data: T; headers: Headers };
 
@@ -146,6 +159,7 @@ export class AzureDevopsClient {
   readonly repositoryId: string;
   readonly apiVersion: string;
   private readonly auth: AzureDevopsAuth;
+  private readonly checkHead: AzureDevopsClientOptions["checkHead"];
   private readonly fetchImpl: FetchLike;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
@@ -156,6 +170,7 @@ export class AzureDevopsClient {
     this.project = options.project;
     this.repositoryId = options.repositoryId;
     this.auth = options.auth;
+    this.checkHead = options.checkHead;
     this.apiVersion = options.apiVersion ?? AZURE_DEVOPS_DEFAULT_API_VERSION;
     this.fetchImpl =
       options.fetch ?? ((url, init) => globalThis.fetch(url, init));
@@ -195,6 +210,13 @@ export class AzureDevopsClient {
     return azureDevopsSecretValues(process.env, [this.auth.token]);
   }
 
+  async isReviewCurrent(pullRequestId: number): Promise<boolean> {
+    if (this.checkHead === null) return true;
+    return this.checkHead(this, pullRequestId).catch((cause) => {
+      throw new ReviewHeadCheckError(false, cause);
+    });
+  }
+
   private async send<T>(
     base: string,
     options: RequestOptions = {},
@@ -216,7 +238,23 @@ export class AzureDevopsClient {
     // A redirect to another host would carry the Authorization header.
     const init: RequestInit = { method, headers, body, redirect: "error" };
 
-    let response = await this.fetchImpl(url, init);
+    const sendAttempt = async () => {
+      if ("pullRequestId" in options) {
+        const tracking =
+          options.method === "PATCH" ? options.tracking : undefined;
+        // Only marker-owned cleanup of a skipped review may outlive its head.
+        if (tracking && !(await tracking.stillOwned()))
+          throw new TrackingOwnershipLost();
+        if (
+          !tracking?.skipped &&
+          !(await this.isReviewCurrent(options.pullRequestId))
+        ) {
+          throw new ReviewHeadCheckError(true);
+        }
+      }
+      return this.fetchImpl(url, init);
+    };
+    let response = await sendAttempt();
     for (
       let attempt = 0;
       attempt < this.maxRetries && isRetryable(method, response.status);
@@ -232,13 +270,7 @@ export class AzureDevopsClient {
         `Azure DevOps API ${response.status} on ${method}; retrying in ${delay}ms (${attempt + 1}/${this.maxRetries})`,
       );
       await this.sleep(delay);
-      if (options.isCurrentOnRetry) {
-        const current = await options.isCurrentOnRetry().catch((cause) => {
-          throw new RetryHeadCheckError(false, cause);
-        });
-        if (!current) throw new RetryHeadCheckError(true);
-      }
-      response = await this.fetchImpl(url, init);
+      response = await sendAttempt();
     }
     const text = await response.text();
 
@@ -386,12 +418,11 @@ export class AzureDevopsClient {
   createPullRequestStatus(
     pullRequestId: number,
     status: AdoPullRequestStatusRequest,
-    isCurrentOnRetry: () => Promise<boolean>,
   ): Promise<unknown> {
     return this.request(`${this.pullRequestUrl(pullRequestId)}/statuses`, {
       method: "POST",
       json: status,
-      isCurrentOnRetry,
+      pullRequestId,
       apiVersion:
         Number(this.apiVersion) < 7
           ? `${this.apiVersion}-preview.1`
@@ -474,11 +505,10 @@ export class AzureDevopsClient {
   createThread(
     pullRequestId: number,
     thread: AdoCreateThreadRequest,
-    isCurrentOnRetry?: () => Promise<boolean>,
   ): Promise<AdoThread> {
     return this.request<AdoThread>(
       `${this.pullRequestUrl(pullRequestId)}/threads`,
-      { method: "POST", json: thread, isCurrentOnRetry },
+      { method: "POST", json: thread, pullRequestId },
     );
   }
 
@@ -487,11 +517,11 @@ export class AzureDevopsClient {
     threadId: number,
     commentId: number,
     content: string,
-    isCurrentOnRetry?: () => Promise<boolean>,
+    tracking?: TrackingEdit,
   ): Promise<AdoComment> {
     return this.request<AdoComment>(
       `${this.pullRequestUrl(pullRequestId)}/threads/${threadId}/comments/${commentId}`,
-      { method: "PATCH", json: { content }, isCurrentOnRetry },
+      { method: "PATCH", json: { content }, pullRequestId, tracking },
     );
   }
 }

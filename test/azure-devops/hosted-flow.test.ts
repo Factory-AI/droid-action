@@ -324,6 +324,36 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it("accepts mixed-case hosted boolean inputs without a config file", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { pr: { isDraft: true } });
+    const state = await prepare(
+      deps(
+        fx,
+        hostedEnv(fx, {
+          AUTOMATIC_REVIEW: "True",
+          REVIEW_DRAFTS: "TRUE",
+          AUTOMATIC_SECURITY_REVIEW: "False",
+        }),
+        fake,
+      ),
+    );
+    expect(state.shouldRunReview).toBe(true);
+    expect(state.securityReviewEnabled).toBe(false);
+  });
+
+  it("skips a superseded head before reading malformed target settings", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, {
+      iteration: { sourceRefCommit: { commitId: fx.target } },
+      config: "review_drafts: [",
+    });
+    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    expect(state.shouldRunReview).toBe(false);
+    expect(configReads(fake.requests)).toEqual([]);
+    expect(statuses(fake)).toEqual([]);
+  });
+
   it.each(["7.0", "7.1", "6.0-preview.1"])(
     "preserves supported status API version %s",
     async (version) => {
@@ -1926,6 +1956,62 @@ describe("azure-devops-post-review in hosted mode", () => {
       approved: 0,
     });
   });
+  it("never succeeds after an empty review sees the head move away and back", async () => {
+    const fx = createHostedRepo();
+    const iteration = { sourceRefCommit: { commitId: fx.source } };
+    const fake = hostedAdo(fx, { iteration });
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+    fake.requests.length = 0;
+    iteration.sourceRefCommit.commitId = fx.target;
+    expect(await postHosted({ env, fetch: fake.fetch })).toBeNull();
+    iteration.sourceRefCommit.commitId = fx.source;
+    expect(await updateTracking({ env, fetch: fake.fetch })).toContain(
+      "skipped",
+    );
+    expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+    expect(statuses(fake)).toEqual([]);
+    expect(posts(fake, "/threads")).toEqual([]);
+  });
+
+  it("keeps an exact diff path with literal backslashes before normalizing alternate spellings", async () => {
+    const file = "a\\..\\dist/out.js";
+    const fx = createHostedRepo((origin) => {
+      write(origin, file, "change\n");
+      git(origin, "add", "-A");
+      git(origin, "commit", "-q", "-m", "literal path");
+    });
+    const fake = hostedAdo(fx, {
+      config: "review_ignore_paths:\n  - dist/**\n",
+    });
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(
+      state.validatedPath!,
+      JSON.stringify({
+        results: [
+          {
+            status: "approved",
+            comment: {
+              path: file,
+              line: 1,
+              side: "RIGHT",
+              body: "[P2] Finding",
+            },
+          },
+        ],
+      }),
+    );
+    fake.requests.length = 0;
+    expect(await postHosted({ env, fetch: fake.fetch })).toMatchObject({
+      posted: 1,
+      skipped: 0,
+    });
+    expect(posts(fake, "/threads")[0]!.body).toMatchObject({
+      threadContext: { filePath: `/${file}` },
+    });
+  });
   it("drops findings on ignored paths and reads the copies the env names", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -2198,6 +2284,83 @@ describe("azure-devops-prepare-validator in hosted mode", () => {
 });
 
 describe("azure-devops-update-comment-link in hosted mode", () => {
+  it.each([true, false])(
+    "rechecks only marker ownership for skipped cleanup (still owned: %s)",
+    async (owned) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
+      iteration.sourceRefCommit.commitId = fx.target;
+      expect(await postHosted({ env, fetch: fake.fetch })).toBeNull();
+      fake.requests.length = 0;
+      let attempts = 0;
+      const fetch = (url: string, init: RequestInit) => {
+        if (init.method === "PATCH" && ++attempts === 1) {
+          if (!owned)
+            fake.threads.get(51)!.comments[0]!.content += "\nnew owner";
+          return Promise.resolve(
+            new Response("", { status: 429, headers: { "Retry-After": "0" } }),
+          );
+        }
+        return fake.fetch(url, init);
+      };
+      const result = await updateTracking({ env, fetch });
+      if (owned) expect(result).toContain("skipped");
+      else expect(result).toBeNull();
+      expect(attempts).toBe(owned ? 2 : 1);
+      expect(statuses(fake)).toEqual([]);
+      expect(
+        fake.requests.some((r) => new URL(r.url).pathname.endsWith(PR_PATH)),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    "before success",
+    "before failure",
+    "retry success",
+    "retry failure",
+    "new marker",
+    "unreadable",
+  ])("guards the final tracking PATCH: %s", async (scenario) => {
+    const fx = createHostedRepo();
+    const iteration = { sourceRefCommit: { commitId: fx.source } };
+    const fake = hostedAdo(fx, { iteration });
+    const env = hostedEnv(fx, {
+      DROID_SUCCESS: scenario.endsWith("failure") ? "false" : "true",
+    });
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    const before = scenario.startsWith("before");
+    if (before) iteration.sourceRefCommit.commitId = fx.target;
+    let attempts = 0;
+    const fetch = (url: string, init: RequestInit) => {
+      if (scenario === "unreadable" && attempts && url.includes("/iterations?"))
+        return Promise.resolve(json({ message: "read failed" }, 400));
+      if (init.method === "PATCH" && ++attempts === 1 && !before) {
+        if (scenario === "new marker")
+          fake.threads.get(51)!.comments[0]!.content += "\nnew owner";
+        else iteration.sourceRefCommit.commitId = fx.target;
+        return Promise.resolve(
+          new Response("", { status: 429, headers: { "Retry-After": "0" } }),
+        );
+      }
+      return fake.fetch(url, init);
+    };
+    const run = updateTracking({ env, fetch });
+    if (scenario === "unreadable")
+      await expect(run).rejects.toThrow("read failed");
+    else expect(await run).toBeNull();
+    expect(attempts).toBe(before ? 0 : 1);
+    expect(patches(fake)).toEqual([]);
+    expect(statuses(fake).map((s) => s.state)).toEqual(
+      scenario === "new marker" ? ["succeeded"] : [],
+    );
+  });
+
   it.each([
     "empty response",
     "missing value",
@@ -2334,7 +2497,12 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
         fs.writeFileSync(file, JSON.stringify({ ...results, headSha }));
         await updateTracking({ env, fetch: fake.fetch });
         expect(statuses(fake)).toEqual([]);
+        expect(patches(fake)).toEqual([]);
       }
+      fs.writeFileSync(file, "{");
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(statuses(fake)).toEqual([]);
+      expect(patches(fake)).toEqual([]);
       fs.writeFileSync(file, JSON.stringify(results));
       await updateTracking({ env, fetch: fake.fetch });
       expect(statuses(fake).map((s) => s.state)).toEqual([
@@ -2373,9 +2541,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
         ? Promise.resolve(json({ message: "tracking failed" }, 400))
         : fake.fetch(url, init);
     pr.lastMergeSourceCommit.commitId = fx.target;
-    await expect(updateTracking({ env, fetch })).rejects.toThrow(
-      "tracking failed",
-    );
+    expect(await updateTracking({ env, fetch })).toBeNull();
     expect(statuses(fake)).toEqual([]);
     pr.lastMergeSourceCommit.commitId = fx.source;
     await expect(updateTracking({ env, fetch })).rejects.toThrow(

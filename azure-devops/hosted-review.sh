@@ -49,8 +49,9 @@
 # before exits 78 when there is nothing to review (a pull request that is not
 # active, a draft, automatic review turned off, a head the pull request has
 # moved on from, no changed files or only ignored files):
-# skip the session then; validate and after do nothing, and no status was
-# set. Any other non-zero exit is a failure, and
+# skip the session then; validate and after do nothing. A head change after
+# pending was posted can leave it pending until a newer run updates it.
+# Any other non-zero exit is a failure, and
 # $RUNNER_TEMP/azure-devops-review/before-error then holds the reason, unless
 # before failed setting itself up. Run after even when before failed: it sets
 # the status to failed once before has set it to pending.

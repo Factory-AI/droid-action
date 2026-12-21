@@ -13,7 +13,7 @@ import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import { setupAzureDevopsAuth } from "../azure-devops/token";
 import { postReview } from "../azure-devops/operations/post-review";
 import { resolvePostTarget } from "../azure-devops/operations/post-target";
-import { readReviewHead } from "../azure-devops/operations/review-status";
+import { reviewHeadCheck } from "../azure-devops/operations/review-status";
 import {
   candidatesFilePath,
   postResultsFilePath,
@@ -128,6 +128,7 @@ export async function run(
   );
 
   const client = new AzureDevopsClient({
+    checkHead: reviewHeadCheck(env, state.headSha),
     collectionUri: target.collectionUri,
     project: target.project,
     repositoryId: target.repositoryId,
@@ -149,13 +150,14 @@ export async function run(
   }
 
   const reviewConfig = hosted ? state.reviewConfig : null;
-  // A finding can spell a path as Azure DevOps or Windows does, or with
-  // . and .. segments.
+  // Backslashes in an exact diff path can be literal filename characters.
   const ignoredPath = (p: string) =>
     reviewConfig !== null &&
     reviewConfig !== undefined &&
     shouldIgnoreReviewPath(
-      path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, ""),
+      diffIndex?.has(p)
+        ? p
+        : path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, ""),
       reviewConfig,
     );
   // A LEFT finding on a rename anchors to the old path; a RIGHT one is on
@@ -190,13 +192,6 @@ export async function run(
     }
   }
 
-  const isCurrent = async () => {
-    const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
-    return (
-      state.headSha?.toLowerCase() === head &&
-      (await readReviewHead(client, pullRequestId)) === head
-    );
-  };
   const result = await postReview({
     client,
     pullRequestId,
@@ -204,9 +199,11 @@ export async function run(
     changes,
     diffIndex,
     comments,
-    isCurrent: hosted ? isCurrent : undefined,
   });
-  if (result.stale || (hosted && !comments.length && !(await isCurrent()))) {
+  if (
+    result.stale ||
+    (!comments.length && !(await client.isReviewCurrent(pullRequestId)))
+  ) {
     // A skipped post must not look like a successful review to the
     // finalizer, even if the branch moves back to the admitted head.
     const reason = "could not confirm the reviewed head";

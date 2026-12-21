@@ -14,7 +14,11 @@
  * that it still carries this run's marker).
  */
 
-import { AzureDevopsClient } from "../azure-devops/api/client";
+import {
+  AzureDevopsClient,
+  ReviewHeadCheckError,
+  TrackingOwnershipLost,
+} from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   azureDevopsSecretValues,
@@ -35,7 +39,7 @@ import {
 } from "../azure-devops/operations/post-target";
 import {
   postReviewStatus,
-  readReviewHead,
+  reviewHeadCheck,
 } from "../azure-devops/operations/review-status";
 
 import { redactSecrets } from "../utils/redact-credentials";
@@ -83,6 +87,7 @@ export async function run(
   const jobUrl =
     (isAzureDevopsHosted(env) && env.REVIEW_JOB_URL?.trim()) || state.buildUrl;
   const client = new AzureDevopsClient({
+    checkHead: reviewHeadCheck(env, state.headSha),
     collectionUri: target.collectionUri,
     project: target.project,
     repositoryId: target.repositoryId,
@@ -95,11 +100,22 @@ export async function run(
   try {
     review = await readReviewPostOutcome(postResultsFilePath(env));
   } catch (error) {
-    // Still finish tracking, but an unreadable result cannot authorize a status.
     console.warn(
       "Ignoring unreadable review_post_results.json:",
       error instanceof Error ? error.message : error,
     );
+  }
+
+  // No file is expected on a failure before posting. An existing result must
+  // identify the admitted commit before reporting either terminal outcome.
+  if (
+    isAzureDevopsHosted(env) &&
+    (state.shouldRunReview || statusName) &&
+    review !== null &&
+    review?.headSha?.toLowerCase() !== env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase()
+  ) {
+    console.log("Skipping review outcome: could not confirm the posted head.");
+    return null;
   }
 
   let body: string | null = null;
@@ -112,39 +128,29 @@ export async function run(
         review: review ?? null,
       });
     } catch (error) {
+      if (error instanceof ReviewHeadCheckError) {
+        if (error.stale) return null;
+        throw error;
+      }
       // The status still has to leave pending.
       if (!statusName) throw error;
       trackingError = error;
     }
   }
   if (statusName) {
-    // resolvePostTarget validates the hosted SHA. A failure before posting
-    // has no results file; a present file must identify the reviewed commit.
-    const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
-    if (
-      state.headSha?.toLowerCase() === head &&
-      (review === null || review?.headSha?.toLowerCase() === head) &&
-      (await readReviewHead(client, target.pullRequestId)) === head
-    ) {
-      const outcome = success ? "succeeded" : "failed";
-      const posted = await postReviewStatus(
-        client,
-        target.pullRequestId,
-        {
-          name: statusName,
-          headSha: head,
-          iterationId: state.iterationId,
-          targetUrl: jobUrl,
-        },
-        outcome,
-      );
-      if (posted)
-        console.log(`Set pull request status ${statusName} to ${outcome}.`);
-    } else {
-      console.log(
-        "Skipping review status: could not confirm the reviewed head.",
-      );
-    }
+    const outcome = success ? "succeeded" : "failed";
+    const posted = await postReviewStatus(
+      client,
+      target.pullRequestId,
+      {
+        name: statusName,
+        iterationId: state.iterationId,
+        targetUrl: jobUrl,
+      },
+      outcome,
+    );
+    if (posted)
+      console.log(`Set pull request status ${statusName} to ${outcome}.`);
   }
   if (trackingError) throw trackingError;
   return body;
@@ -206,30 +212,38 @@ async function updateTrackingThread(
         "azure-devops-update-comment-link: Azure DevOps did not name the identity this token acts as.",
       );
     }
-    const own = await ownRunTrackingComment({
-      client,
-      pullRequestId: target.pullRequestId,
-      ownerId,
-      ref: {
-        threadId: state.trackingThreadId,
-        commentId: state.trackingCommentId,
-      },
-      runId: state.trackingRunId,
-    });
-    if (!own) {
+    const stillOwned = async () =>
+      Boolean(
+        await ownRunTrackingComment({
+          client,
+          pullRequestId: target.pullRequestId,
+          ownerId,
+          ref: {
+            threadId: state.trackingThreadId,
+            commentId: state.trackingCommentId,
+          },
+          runId: state.trackingRunId,
+        }),
+      );
+    const marked = `${body}${trackingRunMarker(state.trackingRunId!)}\n`;
+    try {
+      await client.updateComment(
+        target.pullRequestId,
+        state.trackingThreadId!,
+        state.trackingCommentId!,
+        marked,
+        { skipped: outcome === "skipped", stillOwned },
+      );
+    } catch (error) {
+      if (!(error instanceof TrackingOwnershipLost)) throw error;
       console.log(
         "The tracking thread no longer carries this run's marker: a newer run on the pull request, or a person, has written it since. Leaving it as it is.",
       );
       return null;
     }
-    const marked = `${body}${trackingRunMarker(state.trackingRunId!)}\n`;
-    await client.updateComment(
-      target.pullRequestId,
-      own.threadId,
-      own.commentId,
-      marked,
+    console.log(
+      `Updated tracking thread ${state.trackingThreadId} (state=${outcome}).`,
     );
-    console.log(`Updated tracking thread ${own.threadId} (state=${outcome}).`);
     return marked;
   }
   const own = await resolveOwnTrackingThread({

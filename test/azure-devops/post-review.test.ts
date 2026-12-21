@@ -53,6 +53,7 @@ function setup(respond?: (body: Record<string, unknown>) => Response) {
       : json({ id: id++, comments: [{ id: 1 }] }),
   );
   const client = new AzureDevopsClient({
+    checkHead: null,
     collectionUri: "https://dev.azure.com/contoso",
     project: "proj",
     repositoryId: "repo",
