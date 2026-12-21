@@ -1400,6 +1400,25 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
+  it.each([
+    ["missing", "The review session did not write review_candidates.json."],
+    ["directory", "review_candidates.json must be a regular file."],
+  ])(
+    "reports a %s candidate file before preparing the validator",
+    (kind, error) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const file = path.join(m.prompts, "review_candidates.json");
+      fs.unlinkSync(file);
+      if (kind === "directory") fs.mkdirSync(file);
+      const run = m.run("validate");
+      expect(run.status).toBe(1);
+      expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(error);
+      expect(run.entrypoints).toEqual([]);
+      expect(run.calls).not.toContain("droid exec");
+    },
+  );
+
   it("rejects candidates that grow during validator setup", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);

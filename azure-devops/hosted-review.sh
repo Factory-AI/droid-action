@@ -488,6 +488,7 @@ validate() {
   done
   WORK_DIR="$(mktemp -d)" || exit 1
   install_bun "$WORK_DIR" || fail "Could not install bun."
+  [ -e "$REVIEW_CANDIDATES_PATH" ] || fail "The review session did not write review_candidates.json."
   [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
   copy_review_artifact candidates || fail "Could not read review_candidates.json."
   run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" \
