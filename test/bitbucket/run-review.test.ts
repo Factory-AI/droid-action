@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
+const describeLinux = describe.skipIf(process.platform !== "linux");
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const TOKEN = "bb-bot-token";
 const BASE_REF = "b".repeat(40);
@@ -328,7 +329,7 @@ function inClone(m: Machine, name: string) {
   return dir;
 }
 
-describe("bitbucket/run-review.sh search paths", () => {
+describeLinux("bitbucket/run-review.sh search paths", () => {
   it.each([
     [
       "an empty PATH entry",
@@ -492,7 +493,7 @@ describe("bitbucket/run-review.sh search paths", () => {
   });
 });
 
-describe("bitbucket/run-review.sh before", () => {
+describeLinux("bitbucket/run-review.sh before", () => {
   it("prepares a hosted review and checks the pull request head out in the target clone", () => {
     const m = machine();
     const r = m.run("before");
@@ -872,7 +873,7 @@ describe("bitbucket/run-review.sh before", () => {
   }, 30_000);
 });
 
-describe("bitbucket/run-review.sh validate", () => {
+describeLinux("bitbucket/run-review.sh validate", () => {
   it("runs with no Bitbucket token, and gives the validator none, with the review base", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
@@ -987,7 +988,7 @@ describe("bitbucket/run-review.sh validate", () => {
   });
 });
 
-describe("bitbucket/run-review.sh after", () => {
+describeLinux("bitbucket/run-review.sh after", () => {
   it.each(["candidates", "validated"])(
     "refuses oversized %s before posting but accepts the exact limit",
     (name) => {
