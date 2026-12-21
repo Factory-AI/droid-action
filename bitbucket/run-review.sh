@@ -17,7 +17,7 @@
 # REVIEW.md from the change under review. Only the separate validator uses
 # the review base, or 40 zeros when the base is empty.
 # before then fetches the pull request's source branch, from the fork for a
-# fork, into refs/droid/pr-head, waiting up to BITBUCKET_PR_REF_WAIT_SECONDS
+# fork, into a private bare repo, waiting up to BITBUCKET_PR_REF_WAIT_SECONDS
 # (default 60) for BITBUCKET_COMMIT to arrive, and checks that commit out,
 # detached, in the same clone. validate writes the validator prompt with
 # bitbucket-prepare-validator.ts and runs the validator pass. after posts the
@@ -275,30 +275,23 @@ close_stopped_before() {
   exit 0
 }
 
-# The URL of repository $1 (workspace/slug) next to the clone's origin, which
-# names the target repository.
+# Never derive a credentialed fetch URL from the clone.
 repo_url() {
-  local origin target="$BITBUCKET_WORKSPACE/$BITBUCKET_REPO_SLUG"
-  origin="$(git remote get-url origin)" || return 1
-  origin="${origin%/}"
-  origin="${origin%.git}"
-  local lower_origin lower_target
-  lower_origin="$(printf '%s' "$origin" | tr '[:upper:]' '[:lower:]')"
-  lower_target="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')"
-  case "$lower_origin" in
-    */"$lower_target") ;;
-    *) return 1 ;;
-  esac
-  printf '%s%s.git' "${origin:0:$((${#origin} - ${#target}))}" "$1"
+  [[ "$1" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || return 1
+  printf 'https://bitbucket.org/%s.git' "$1"
 }
 
+init_fetch_repo() (
+  cd "$WORK_DIR" && git init -q --bare --template= "$fetch_repo"
+)
+
 # Fetches the pull request's source branch into $PR_REF until
-# BITBUCKET_COMMIT is in the clone: Bitbucket has no pull request refs, and a
+# BITBUCKET_COMMIT is available: Bitbucket has no pull request refs, and a
 # branch can already be past the commit the event named.
-fetch_pr_head() {
+fetch_pr_head() (
+  cd "$fetch_repo" || return 1
   local wait="${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" deadline url remaining
-  url="$(repo_url "$DROID_PR_SOURCE_REPO")" ||
-    fail "The clone's origin does not name $BITBUCKET_WORKSPACE/$BITBUCKET_REPO_SLUG; clone the target repository."
+  url="$(repo_url "$DROID_PR_SOURCE_REPO")" || return 1
   deadline=$((SECONDS + 10#$wait))
   # The first try gets at least 10 seconds, so even no wait makes one; a
   # retry gets only what is left of the wait.
@@ -306,7 +299,10 @@ fetch_pr_head() {
   while :; do
     GIT_TERMINAL_PROMPT=0 timeout -k 5 "$limit" \
       git fetch -q --no-tags "$url" "+refs/heads/$DROID_PR_SOURCE_BRANCH:$PR_REF"
-    if git cat-file -e "$BITBUCKET_COMMIT^{commit}" 2>/dev/null; then return 0; fi
+    if git cat-file -e "$BITBUCKET_COMMIT^{commit}" 2>/dev/null; then
+      git pack-objects --stdout --revs <<<"$BITBUCKET_COMMIT" >"$pack"
+      return $?
+    fi
     remaining=$((deadline - SECONDS))
     [ "$remaining" -gt 0 ] || break
     sleep "$((remaining < 5 ? remaining : 5))"
@@ -314,7 +310,7 @@ fetch_pr_head() {
     [ "$limit" -gt 0 ] || break
   done
   return 1
-}
+)
 
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
@@ -357,6 +353,8 @@ check_outside_clone() {
 }
 
 before() {
+  # Preflight inspects only the clone, without the caller's auth environment.
+  git() { without_hosted_credentials git "$@"; }
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
       check_searchable "$RUNNER_TEMP" && check_outside_clone || exit 1
@@ -380,6 +378,7 @@ before() {
     fail "The clone's Git config must not contain the Bitbucket token."
   local clone
   check_hosted_clone
+  unset -f git
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
@@ -400,6 +399,8 @@ before() {
   # shellcheck disable=SC1091
   . "$WORK_DIR/resolved-env.sh" || fail "bitbucket-prepare.ts left no resolved settings."
 
+  local fetch_repo="$WORK_DIR/fetch.git" pack="$WORK_DIR/review.pack"
+  init_fetch_repo || fail "Could not initialize the fetch repository."
   fetch_pr_head
   local fetched=$?
   # A force push can make the admitted commit unreachable during fetch.
@@ -423,7 +424,7 @@ before() {
     chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
-  checkout_head "$clone" "${BITBUCKET_COMMIT,,}" "" refs/droid-review/bitbucket/head ||
+  checkout_head "$clone" "${BITBUCKET_COMMIT,,}" "$pack" refs/droid-review/bitbucket/head ||
     fail "Could not check out the pull request head."
   if ! {
     printf 'REVIEW_MODEL=%s\nREASONING_EFFORT=%s\nREVIEW_BASE_SHA=%s\n' \

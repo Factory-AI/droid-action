@@ -95,7 +95,7 @@ if [ "$1" = fetch ]; then
   fi
   : > "__STUB_DIR__/fetched"
   echo "git $* header=\${GIT_CONFIG_KEY_0-}:\${GIT_CONFIG_VALUE_0-}" >> "$STUB_LOG"
-  /usr/bin/git "$@"
+  /usr/bin/git -c url."__STUB_DIR__/remote/".insteadOf=https://bitbucket.org/ "$@"
   status=$?
   if [ -n "\${STUB_LAG:-}" ]; then
     /usr/bin/git -C "__STUB_DIR__/remote/acme/web-app.git" fetch -q "__STUB_DIR__/work" "+$STUB_LAG:refs/heads/feature/c"
@@ -638,7 +638,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
     // The source branch, into a ref of its own, with the caller's header.
     expect(r.fetches).toHaveLength(1);
     expect(r.fetches[0]).toContain(
-      `${m.origin} +refs/heads/feature/c:refs/droid/pr-head header=http.extraheader:Authorization: Bearer ${TOKEN}`,
+      `https://bitbucket.org/acme/web-app.git +refs/heads/feature/c:refs/droid/pr-head header=http.extraheader:Authorization: Bearer ${TOKEN}`,
     );
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
     expect(git(m.checkout, "remote", "get-url", "origin")).toBe(m.origin);
@@ -665,14 +665,32 @@ describeLinux("bitbucket/run-review.sh before", () => {
     );
   });
 
-  it("fetches a fork's branch from the fork, next to the target repository", () => {
+  function markCloneCallbacks(m: ReturnType<typeof machine>) {
+    const marker = path.join(m.root, "called");
+    const hook = path.join(m.checkout, ".git/hooks/reference-transaction");
+    fs.writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    git(m.checkout, "config", "credential.helper", hook);
+    return marker;
+  }
+
+  it("isolates source fetches from clone callbacks", () => {
+    const m = machine();
+    const marker = markCloneCallbacks(m);
+    git(m.checkout, "remote", "set-url", "origin", "unused");
+    const r = m.run("before");
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
+  });
+
+  it("fetches a fork's branch from the fork", () => {
     const m = machine();
     git(m.origin, "update-ref", "-d", "refs/heads/feature/c");
     const r = m.run("before", { STUB_SOURCE_REPO: "fork-ws/web-app" });
     expect(r.stderr).toBe("");
     expect(r.status).toBe(0);
     expect(r.fetches[0]).toContain(
-      `${m.fork} +refs/heads/feature/c:refs/droid/pr-head`,
+      `https://bitbucket.org/fork-ws/web-app.git +refs/heads/feature/c:refs/droid/pr-head`,
     );
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
   });
