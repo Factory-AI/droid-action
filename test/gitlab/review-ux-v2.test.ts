@@ -2909,6 +2909,36 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  it.each(["initial", "automatic follow-up", "manual --full"])(
+    "scopes the P2 summary instruction with incremental review off: %s",
+    async (mode) => {
+      setup({
+        noState: mode === "initial",
+        yaml: "review_incremental: false",
+        command: "@droid review --full",
+      });
+      await environment(async (directory) => {
+        if (mode === "manual --full") process.env.DROID_TRIGGER_NOTE_ID = "20";
+        await prepareRun();
+        const promptPath = path.join(directory, "prompt.txt");
+        const candidates = await fs.readFile(promptPath, "utf8");
+        await fs.writeFile(
+          path.join(directory, "review_candidates.json"),
+          JSON.stringify({ comments: [] }),
+        );
+        await validatorPrepareRun();
+        const validator = await fs.readFile(promptPath, "utf8");
+        for (const prompt of [candidates, validator]) {
+          expect(
+            prompt.includes(
+              "Do not mention or count new non-security P2 findings anywhere in `reviewSummary`",
+            ),
+          ).toBe(mode === "automatic follow-up");
+        }
+      });
+    },
+  );
+
   for (const manual of [false, true]) {
     it(`filters new P2s with incremental review off, manual=${manual}`, async () => {
       setup({ yaml: "review_incremental: false", command: "@droid review" });

@@ -5,6 +5,8 @@ import type { Octokits } from "../../github/api/client";
 import { fetchPRBranchData } from "../../github/data/pr-fetcher";
 import { fetchedForkHeadRef } from "../../github/data/pr-checkout";
 import { loadReviewGuidelinesStoredForValidator } from "../../github/data/review-guidelines";
+import { readReviewLifecycle } from "../../github/operations/review-lifecycle";
+import { followUpSummaryInstruction } from "../../core/review/prompts/settings";
 import { createPrompt } from "../../create-prompt";
 import type { ReviewArtifacts } from "../../create-prompt/types";
 import {
@@ -66,6 +68,12 @@ export async function prepareReviewValidatorMode(options: {
   });
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";
+  const lifecycle = await readReviewLifecycle().catch(() => null);
+  const reviewSuffix = followUpSummaryInstruction(
+    runType !== DroidRunType.SecurityReview &&
+      process.env.REVIEW_AUTOMATIC === "true",
+    lifecycle?.state?.head,
+  );
 
   await createPrompt({
     githubContext: context,
@@ -80,7 +88,7 @@ export async function prepareReviewValidatorMode(options: {
         ? fetchedForkHeadRef(context.entityNumber)
         : "HEAD",
     },
-    generatePrompt: generateReviewValidatorPrompt,
+    generatePrompt: (ctx) => generateReviewValidatorPrompt(ctx) + reviewSuffix,
     reviewArtifacts,
     reviewGuidelines,
     includeSuggestions,

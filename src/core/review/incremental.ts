@@ -11,6 +11,15 @@ export type IncrementalReviewPlan = {
   incrementalBaseSha?: string;
   skipReason?: string;
 };
+
+/** A prior review still counts when this run uses the full diff. */
+export function isAutomaticFollowUp(
+  automatic: boolean,
+  previousHead: string | undefined,
+): boolean {
+  return automatic && !!previousHead;
+}
+
 export function identicalReviewDiffSkipReason(options: {
   full?: boolean;
   incrementalUsed: boolean;
