@@ -264,9 +264,9 @@ function machine() {
     };
     const script = path.join(action, "bitbucket/run-review.sh");
     const result = spawnSync(
-      "bash",
+      "/bin/bash",
       closeStderr
-        ? ["-c", 'exec 2>&-; exec bash "$0" "$1"', script, part]
+        ? ["-c", 'exec 2>&-; exec /bin/bash "$0" "$1"', script, part]
         : [script, part],
       {
         encoding: "utf8",
@@ -303,6 +303,8 @@ function machine() {
   return {
     run,
     root,
+    bin,
+    home,
     base,
     head,
     later,
@@ -317,6 +319,178 @@ function machine() {
     errorFile: path.join(prompts, "bitbucket-review-error"),
   };
 }
+
+type Machine = ReturnType<typeof machine>;
+
+function inClone(m: Machine, name: string) {
+  const dir = path.join(m.checkout, name);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+describe("bitbucket/run-review.sh search paths", () => {
+  it.each([
+    [
+      "an empty PATH entry",
+      (m: Machine) => ({ PATH: `${m.bin}::/usr/bin:/bin` }),
+      "PATH must not hold an empty entry",
+    ],
+    [
+      "a relative PATH entry",
+      () => ({ PATH: "bin:/usr/bin:/bin" }),
+      "PATH and HOME must hold absolute directories only, not bin.",
+    ],
+    [
+      "a PATH entry in the clone",
+      (m: Machine) => ({
+        PATH: `${m.bin}:${inClone(m, "tools")}:/usr/bin:/bin`,
+      }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a PATH entry linking into the clone",
+      (m: Machine) => {
+        const link = path.join(m.root, "linked-tools");
+        fs.symlinkSync(inClone(m, "tools"), link);
+        return { PATH: `${m.bin}:${link}:/usr/bin:/bin` };
+      },
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a HOME in the clone",
+      (m: Machine) => ({ HOME: inClone(m, "home") }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a relative HOME",
+      () => ({ HOME: "home" }),
+      "PATH and HOME must hold absolute directories only, not home.",
+    ],
+    [
+      "a PATH entry in the clone that does not exist yet",
+      (m: Machine) => ({
+        PATH: `${m.bin}:${path.join(m.checkout, "node_modules/.bin")}:/usr/bin:/bin`,
+      }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a HOME in the clone that does not exist yet",
+      (m: Machine) => ({ HOME: path.join(m.checkout, "later/home") }),
+      "PATH and HOME must be outside the clone",
+    ],
+    [
+      "a PATH entry linking to a directory that does not exist yet",
+      (m: Machine) => {
+        const link = path.join(m.root, "linked-later");
+        fs.symlinkSync(path.join(m.checkout, "later"), link);
+        return { PATH: `${m.bin}:${link}:/usr/bin:/bin` };
+      },
+      "PATH and HOME must not hold a link to a missing directory",
+    ],
+    [
+      "a PATH entry with .. where a directory does not exist yet",
+      (m: Machine) => ({
+        PATH: `${m.bin}:${m.root}/later/../checkout/tools:/usr/bin:/bin`,
+      }),
+      "PATH and HOME must not hold . or ..",
+    ],
+    [
+      "a newline in PATH",
+      (m: Machine) => ({
+        PATH: `${m.bin}:/usr/bin:/bin\n${inClone(m, "tools")}`,
+      }),
+      "PATH and HOME must not hold a newline.",
+    ],
+    [
+      "a newline in HOME",
+      (m: Machine) => ({ HOME: `${m.home}\n${inClone(m, "home")}` }),
+      "PATH and HOME must not hold a newline.",
+    ],
+    [
+      "a doubled-slash PATH entry in the clone",
+      (m: Machine) => ({ PATH: `${m.bin}:/${m.checkout}:/usr/bin:/bin` }),
+      "PATH and HOME must be outside the clone",
+    ],
+  ])(
+    "refuses %s before running anything, in before and after",
+    (_name, env, message) => {
+      for (const part of ["before", "after"] as const) {
+        const m = machine();
+        const run = m.run(part, env(m));
+        expect(run.status).toBe(1);
+        expect(run.calls).toBe("");
+        expect(run.stderr).toContain(message);
+        expect(run.stderr).not.toContain(TOKEN);
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
+  it("refuses a relative RUNNER_TEMP before running anything", () => {
+    for (const part of ["before", "validate", "after"] as const) {
+      const m = machine();
+      const run = m.run(part, { RUNNER_TEMP: "runner-temp" });
+      expect(run.status).toBe(1);
+      expect(run.calls).toBe("");
+      expect(run.stderr).toContain("RUNNER_TEMP must be an absolute path.");
+      expect(fs.existsSync(m.stateDir)).toBe(false);
+    }
+  });
+
+  it("accepts a symlinked PATH directory outside the clone", () => {
+    const m = machine();
+    const link = path.join(m.root, "outside");
+    fs.symlinkSync(m.bin, link);
+    expect(m.run("before", { PATH: `${link}:/usr/bin:/bin` }).status).toBe(0);
+  });
+
+  it("takes a PATH entry outside the clone that does not exist yet", () => {
+    const m = machine();
+    const run = m.run("before", {
+      PATH: `${m.bin}:${path.join(m.root, "later/bin")}:/usr/bin:/bin`,
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  it("refuses doubled-slash RUNNER_TEMP at the ownership check", () => {
+    const m = machine();
+    const dir = inClone(m, "temp");
+    const run = m.run("before", { SESSION_USER, RUNNER_TEMP: `/${dir}` });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.stderr).toContain(
+      `Give /${dir} as ${dir}, without symbolic links`,
+    );
+  });
+
+  it("checks a doubled-slash RUNNER_TEMP by directory identity", () => {
+    const m = machine();
+    const dir = inClone(m, "temp");
+    // Linux realpath normally collapses //, so check_owned refuses it first.
+    // Preserve the spelling here to exercise the subsequent identity check.
+    fs.writeFileSync(
+      path.join(m.bin, "realpath"),
+      '#!/bin/bash\nif [[ "$3" == //* ]]; then printf /; fi\nexec /usr/bin/realpath "$@"\n',
+      { mode: 0o755 },
+    );
+    const run = m.run("before", { SESSION_USER, RUNNER_TEMP: `/${dir}` });
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    expect(run.stderr).toContain(`/${dir} is inside the clone`);
+  });
+
+  it("allows the session to use PATH and HOME in the clone during validate", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const run = m.run("validate", {
+      PATH: `${m.bin}:${m.checkout}:/usr/bin:/bin`,
+      HOME: m.checkout,
+    });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("droid exec");
+  });
+});
 
 describe("bitbucket/run-review.sh before", () => {
   it("prepares a hosted review and checks the pull request head out in the target clone", () => {
@@ -430,7 +604,7 @@ describe("bitbucket/run-review.sh before", () => {
     const r = m.run("before", { SESSION_USER });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
-    expect(r.stderr).toContain("inside the clone");
+    expect(r.stderr).toContain("PATH and HOME must be outside the clone");
   });
 
   it("refuses inaccessible checkout ancestors before opening a review", () => {

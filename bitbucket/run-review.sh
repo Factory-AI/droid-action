@@ -71,7 +71,26 @@
 # before hands the clone and the prompts over to SESSION_USER after its git
 # work. after runs no git in the clone and reads what the session wrote as
 # SESSION_USER.
+#
+# Start run-review.sh as an absolute bash given the script's absolute path
+# (/bin/bash /path/to/droid-action/bitbucket/run-review.sh before), never
+# through its shebang, which looks bash up in PATH, with a PATH of absolute
+# directories outside the clone. before and after refuse a PATH or HOME in
+# the clone before running any command.
 set -uo pipefail
+unset CDPATH
+
+# Physical absolute paths can still spell the same directory differently.
+# Use builtins only: PATH has not yet been checked.
+inside_directory() {
+  local dir="$1"
+  while :; do
+    [ "$dir" -ef "$2" ] && return 0
+    [ "$dir" -ef / ] && return 1
+    dir="${dir%/*}"
+    dir="${dir:-/}"
+  done
+}
 
 PART="${1:-}"
 case "$PART" in
@@ -82,6 +101,11 @@ case "$PART" in
     ;;
 esac
 : "${RUNNER_TEMP:?must be a directory only this run uses}"
+# Entrypoints start in a directory of their own, not the caller's.
+case "$RUNNER_TEMP" in
+  /*) ;;
+  *) echo "RUNNER_TEMP must be an absolute path." >&2 && exit 1 ;;
+esac
 if [ "$PART" != validate ]; then
   : "${BITBUCKET_WORKSPACE:?must be the workspace slug}" \
     "${BITBUCKET_REPO_SLUG:?must be the target repository slug}" \
@@ -91,6 +115,51 @@ if [ "$PART" != validate ]; then
     "${REVIEW_STATUS_KEY:?is required}" \
     "${REVIEW_STATUS_NAME:?is required}" \
     "${DROID_BITBUCKET_TOKEN:?is required}"
+  # With the token in this environment, every command below is looked up in
+  # PATH and reads its config from HOME, starting in the caller's directory,
+  # the clone. So, using builtins only: no empty or relative PATH entry, and
+  # neither PATH nor HOME inside the repository around this directory, now
+  # or once the checkout has written the pull request's files.
+  top="$(pwd -P)" || exit 1
+  while [ ! "$top" -ef / ] && [ ! -e "$top/.git" ]; do
+    top="${top%/*}"
+    top="${top:-/}"
+  done
+  [ -e "$top/.git" ] || top=
+  case "$PATH${HOME:-}" in
+    *$'\n'*) echo "PATH and HOME must not hold a newline." >&2 && exit 1 ;;
+  esac
+  case ":$PATH:" in
+    *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
+  esac
+  IFS=: read -r -a path_entries <<<"$PATH"
+  # lib/factory-run.sh puts $HOME/.bun/bin first on PATH.
+  for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
+    case "$entry" in
+      /*) ;;
+      *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
+    esac
+    # Check the longest existing prefix. The missing suffix must not
+    # change its ancestry.
+    rest=
+    while [ ! -d "$entry" ]; do
+      [ ! -L "$entry" ] ||
+        { echo "PATH and HOME must not hold a link to a missing directory, as $entry is." >&2 && exit 1; }
+      rest="/${entry##*/}$rest"
+      entry="${entry%/*}"
+      entry="${entry:-/}"
+    done
+    case "$rest/" in
+      */./* | */../*) echo "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." >&2 && exit 1 ;;
+    esac
+    # Resolve symlinks before .., just as command lookup does.
+    entry="$(cd -P -- "$entry" && pwd -P)" || exit 1
+    if [ -n "$top" ] && inside_directory "$entry" "$top"; then
+      echo "PATH and HOME must be outside the clone, not $entry$rest." >&2
+      exit 1
+    fi
+  done
+  unset top path_entries entry rest
 fi
 case "$PART" in
   before)
@@ -301,20 +370,18 @@ check_searchable() {
 # before hands the clone over to SESSION_USER, so neither droid-action nor
 # RUNNER_TEMP may be inside it.
 check_outside_clone() {
-  local top dir bun_bin
+  local top dir bun_bin resolved
   top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
   # Only the clone itself changes ownership, not its ancestors.
   check_searchable "$(dirname -- "$top")" || return 1
   # factory-run.sh prepends this directory even before Bun is installed.
   bun_bin="$(realpath -m -- "$HOME/.bun/bin")" || return 1
   for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP" "$bun_bin"; do
-    case "$dir/" in "$top"/*)
-      {
-        echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2
-        return 1
-      }
-      ;;
-    esac
+    resolved="$(realpath -m -- "$dir")" || return 1
+    if inside_directory "$resolved" "$top"; then
+      echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2
+      return 1
+    fi
   done
 }
 
