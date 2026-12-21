@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { AzureDevopsClient } from "../../src/azure-devops/api/client";
+import {
+  AzureDevopsClient,
+  ReviewHeadCheckError,
+} from "../../src/azure-devops/api/client";
 import { postReview } from "../../src/azure-devops/operations/post-review";
 import { buildUnifiedDiffIndex } from "../../src/core/review/validated/diff";
 import type { ValidatedReviewComment } from "../../src/core/review/validated/parse";
@@ -44,7 +47,10 @@ function comment(
   };
 }
 
-function setup(respond?: (body: Record<string, unknown>) => Response) {
+function setup(
+  respond?: (body: Record<string, unknown>) => Response,
+  checkHead: (() => Promise<boolean>) | null = null,
+) {
   const fake = createFakeAdo();
   let id = 100;
   fake.on("POST", "/pullRequests/17/threads", (req) =>
@@ -53,7 +59,7 @@ function setup(respond?: (body: Record<string, unknown>) => Response) {
       : json({ id: id++, comments: [{ id: 1 }] }),
   );
   const client = new AzureDevopsClient({
-    checkHead: null,
+    checkHead,
     collectionUri: "https://dev.azure.com/contoso",
     project: "proj",
     repositoryId: "repo",
@@ -64,6 +70,31 @@ function setup(respond?: (body: Record<string, unknown>) => Response) {
 }
 
 describe("postReview", () => {
+  it.each(["throw", "reject"])(
+    "stops without a fallback when the head check fails via %s",
+    async (mode) => {
+      let checks = 0;
+      const { fake, client } = setup(undefined, () => {
+        if (++checks > 1) return Promise.resolve(true);
+        const error = new Error("head unavailable");
+        if (mode === "throw") throw error;
+        return Promise.reject(error);
+      });
+      await expect(
+        postReview({
+          client,
+          pullRequestId: 17,
+          iterationId: 3,
+          changes: CHANGES,
+          diffIndex: buildUnifiedDiffIndex(DIFF),
+          comments: [comment({ startLine: 2, line: 3 })],
+        }),
+      ).rejects.toBeInstanceOf(ReviewHeadCheckError);
+      expect(checks).toBe(1);
+      expect(fake.requests).toEqual([]);
+    },
+  );
+
   it("anchors a right-side finding with threadContext and iteration context", async () => {
     const { fake, client } = setup();
     const result = await postReview({

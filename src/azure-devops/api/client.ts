@@ -211,9 +211,11 @@ export class AzureDevopsClient {
 
   async isReviewCurrent(pullRequestId: number): Promise<boolean> {
     if (this.checkHead === null) return true;
-    return this.checkHead(this, pullRequestId).catch((cause) => {
+    try {
+      return await this.checkHead(this, pullRequestId);
+    } catch (cause) {
       throw new ReviewHeadCheckError(false, cause);
-    });
+    }
   }
 
   private async send<T>(
