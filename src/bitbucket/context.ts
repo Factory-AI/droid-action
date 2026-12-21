@@ -1,5 +1,6 @@
 import type { BitbucketVariant } from "./types";
 import { BITBUCKET_CLOUD_API_URL } from "./api/cloud";
+import { isUnexpandedReference } from "./token";
 
 /**
  * Resolves which pull request to review from the CI environment. Bitbucket
@@ -142,11 +143,11 @@ function parseInputs(env: Env): BitbucketInputs {
   const automaticReview = bool(env, "AUTOMATIC_REVIEW", true);
   return {
     automaticReview,
-    automaticSecurityReview: bool(
-      env,
-      "AUTOMATIC_SECURITY_REVIEW",
-      automaticReview,
-    ),
+    automaticSecurityReview: isUnexpandedReference(
+      env.AUTOMATIC_SECURITY_REVIEW ?? "",
+    )
+      ? automaticReview
+      : bool(env, "AUTOMATIC_SECURITY_REVIEW", automaticReview),
     reviewDepth: opt(env, "REVIEW_DEPTH") ?? "deep",
     reviewModel: opt(env, "REVIEW_MODEL") ?? "",
     reasoningEffort: opt(env, "REASONING_EFFORT") ?? "",

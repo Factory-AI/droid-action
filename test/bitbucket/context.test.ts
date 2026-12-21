@@ -89,6 +89,54 @@ describe("parseBitbucketContext: Bitbucket Cloud (Pipelines)", () => {
     ).toBe(false);
   });
 
+  it.each([
+    "$AUTOMATIC_SECURITY_REVIEW",
+    "${AUTOMATIC_SECURITY_REVIEW}",
+    "${bamboo.AUTOMATIC_SECURITY_REVIEW}",
+    "$(AUTOMATIC_SECURITY_REVIEW)",
+  ])("inherits automatic review for the unresolved reference %s", (value) => {
+    for (const automaticReview of [true, false]) {
+      const { inputs } = parseBitbucketContext({
+        ...PIPELINES_PR_ENV,
+        AUTOMATIC_REVIEW: String(automaticReview),
+        AUTOMATIC_SECURITY_REVIEW: ` ${value} `,
+      });
+      expect(inputs.automaticReview).toBe(automaticReview);
+      expect(inputs.automaticSecurityReview).toBe(automaticReview);
+    }
+  });
+
+  it.each([
+    [" true ", true],
+    [" FALSE ", false],
+    ["yes", false],
+    ["1", false],
+    ["prefix-$(AUTOMATIC_SECURITY_REVIEW)", false],
+  ] as const)("preserves security review parsing for %s", (value, expected) => {
+    const { inputs } = parseBitbucketContext({
+      ...PIPELINES_PR_ENV,
+      AUTOMATIC_SECURITY_REVIEW: value,
+    });
+    expect(inputs.automaticSecurityReview).toBe(expected);
+  });
+
+  it("does not change unresolved-reference semantics for unrelated booleans", () => {
+    const { inputs } = parseBitbucketContext({
+      ...PIPELINES_PR_ENV,
+      AUTOMATIC_REVIEW: "$(AUTOMATIC_REVIEW)",
+      INCLUDE_SUGGESTIONS: "${bamboo.INCLUDE_SUGGESTIONS}",
+      REVIEW_DRAFTS: "$REVIEW_DRAFTS",
+      BUILD_STATUS: "${BUILD_STATUS}",
+    });
+    expect(inputs).toMatchObject({
+      automaticReview: false,
+      automaticSecurityReview: false,
+      includeSuggestions: false,
+      reviewDrafts: false,
+      buildStatus: false,
+    });
+  });
+
   it("reads input overrides", () => {
     const ctx = parseBitbucketContext({
       ...PIPELINES_PR_ENV,

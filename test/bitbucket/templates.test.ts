@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync } from "fs";
 import * as path from "path";
 import { parse } from "yaml";
+import { parseBitbucketContext } from "../../src/bitbucket/context";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const read = (p: string) => readFileSync(path.join(ROOT, p), "utf8");
@@ -83,6 +84,59 @@ describe("Bitbucket Data Center CI examples", () => {
       },
     ]);
   });
+
+  it.each([
+    ["absent plan value", undefined, undefined, undefined, true],
+    ["empty plan value", "", undefined, undefined, true],
+    ["absent (inherits opt-out)", undefined, "false", "false", false],
+    ["empty (inherits opt-out)", "", "false", "false", false],
+    ["explicit opt-out", "false", undefined, "false", false],
+    ["explicit opt-in over inherited opt-out", "true", "false", "true", true],
+  ] as const)(
+    "Bamboo security review: %s",
+    (_name, plan, inherited, exported, enabled) => {
+      const doc = parse(read("bitbucket/examples/bamboo-specs.yml"));
+      const jobName = doc.stages[0].Review.jobs[0];
+      const script: string = doc[jobName].tasks[0].script.scripts[0];
+      // Stub the clone and replace the runner at its launch boundary. The
+      // probe is a child process, so it sees exported variables only.
+      const probe = `
+        git() { :; }
+        bash() {
+          [[ "$1" == "$DROID_TMP/droid-action/bitbucket/droid-review.sh" ]] || return 1
+          "$PROBE_BUN" --config=/dev/null --env-file=/dev/null -e '
+            const keys = ["BITBUCKET_VARIANT", "BITBUCKET_SERVER_URL",
+              "BITBUCKET_PROJECT_KEY", "BITBUCKET_REPO_SLUG",
+              "bamboo_repository_pr_key", "AUTOMATIC_SECURITY_REVIEW"];
+            console.log(JSON.stringify(Object.fromEntries(keys.map(key => [key, process.env[key]]))));
+          '
+        }
+      `;
+      const run = Bun.spawnSync(["bash", "-euc", probe + script], {
+        cwd: ROOT,
+        env: {
+          PATH: "/usr/bin:/bin",
+          PROBE_BUN: process.execPath,
+          bamboo_repository_pr_key: "42",
+          bamboo_BITBUCKET_SERVER_URL: "https://bitbucket.example.com",
+          bamboo_BITBUCKET_PROJECT_KEY: "PROJ",
+          bamboo_BITBUCKET_REPO_SLUG: "my-repo",
+          bamboo_FACTORY_API_KEY_SECRET: "fixture",
+          bamboo_DROID_BITBUCKET_TOKEN_SECRET: "fixture",
+          bamboo_DROID_ACTION_REF: "main",
+          bamboo_AUTOMATIC_SECURITY_REVIEW: plan,
+          AUTOMATIC_SECURITY_REVIEW: inherited,
+        },
+      });
+      expect(run.stderr.toString()).toBe("");
+      expect(run.exitCode).toBe(0);
+      const env: NodeJS.ProcessEnv = JSON.parse(run.stdout.toString());
+      expect(env.AUTOMATIC_SECURITY_REVIEW).toBe(exported);
+      expect(parseBitbucketContext(env).inputs.automaticSecurityReview).toBe(
+        enabled,
+      );
+    },
+  );
 
   it.each([
     "bitbucket/examples/Jenkinsfile",

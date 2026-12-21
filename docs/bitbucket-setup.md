@@ -160,6 +160,8 @@ The plugin builds each pull request as `PR-<id>` and sets `CHANGE_URL`, `CHANGE_
 
 Link the Data Center repository, enable plan branches for pull requests, and use [`bitbucket/examples/bamboo-specs.yml`](../bitbucket/examples/bamboo-specs.yml) as `bamboo-specs/bamboo.yml`. Fill in the server URL, project key, and repository slug variables, and add secret variables `FACTORY_API_KEY_SECRET` and `DROID_BITBUCKET_TOKEN_SECRET`. The example clones the action into a fresh `mktemp -d` directory per build and removes it afterwards, so concurrent builds on one agent never collide.
 
+To opt out of the security reviewer, set the Bamboo plan variable `AUTOMATIC_SECURITY_REVIEW` to `false`. Set it to `true` to enable it explicitly. If the plan variable is unset or empty, the example leaves any existing `AUTOMATIC_SECURITY_REVIEW` environment value untouched; if none is set, the security reviewer follows `AUTOMATIC_REVIEW`.
+
 ### Other CI systems
 
 Export the context variables from [Pull request context](#pull-request-context) plus the credentials, then run the two commands from [How it runs](#how-it-runs).
