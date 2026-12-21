@@ -127,7 +127,9 @@ async function writeResolvedEnvShim(
  * environment naming the clone.
  */
 function probeModel(model: string, clone?: string): string {
-  const env = { ...withoutAzureDevopsTokens(process.env) };
+  const env = withoutAzureDevopsTokens(process.env, {
+    stripGitConfig: !!clone,
+  });
   const cwd = clone ? os.tmpdir() : undefined;
   if (clone) {
     const inClone = (part: string) =>

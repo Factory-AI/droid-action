@@ -5,6 +5,24 @@ import { git } from "../helpers/git";
 
 export { git };
 
+export const CHILD_MARKER = "synthetic-child-marker";
+export const CHILD_ENV = {
+  AZURE_DEVOPS_PAT: CHILD_MARKER,
+  SYSTEM_ACCESSTOKEN: CHILD_MARKER,
+  AZURE_DEVOPS_EXT_PAT: CHILD_MARKER,
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "http.extraheader",
+  GIT_CONFIG_VALUE_0: CHILD_MARKER,
+  GIT_CONFIG_KEY_1: "http.extraheader",
+  GIT_CONFIG_VALUE_1: CHILD_MARKER,
+  GIT_CONFIG_KEY_7: "http.extraheader",
+  GIT_CONFIG_VALUE_7: CHILD_MARKER,
+  GIT_CONFIG_PARAMETERS: "'http.extraheader=" + CHILD_MARKER + "'",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
 export type RecordedRequest = {
   method: string;
   url: string;

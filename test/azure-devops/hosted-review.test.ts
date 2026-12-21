@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
+import { CHILD_ENV, CHILD_MARKER } from "./helpers";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const PAT = "ado_bot_pat_secret";
@@ -37,6 +38,7 @@ const BUN_STUB = `#!/usr/bin/env bash
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   install*)
+    /usr/bin/env > "__STUB_DIR__/install.env"
     echo "install pat=\${AZURE_DEVOPS_PAT:+set} git=\${GIT_CONFIG_COUNT:-}\${GIT_CONFIG_PARAMETERS:-}" >> "$STUB_LOG"
     ;;
   *azure-devops-prepare.ts)
@@ -315,6 +317,20 @@ function machine() {
 }
 
 describeLinux("hosted startup", () => {
+  it("keeps caller credentials out of the installer", () => {
+    const m = machine();
+    const run = m.run("before", { ...CHILD_ENV, STUB_RUN: "skip" });
+    expect(run.status).toBe(78);
+    const env = fs.readFileSync(path.join(m.root, "install.env"), "utf8");
+    expect(env.includes(CHILD_MARKER)).toBe(false);
+    expect(env).not.toMatch(
+      /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)=/m,
+    );
+    expect(env).toContain("GIT_CONFIG_GLOBAL=/dev/null\n");
+    expect(env).toContain("GIT_CONFIG_SYSTEM=/dev/null\n");
+    expect(env).toContain("GIT_CONFIG_NOSYSTEM=1\n");
+  });
+
   it.each(["empty", "unset"])(
     "refuses %s HOME in both token phases",
     (mode) => {

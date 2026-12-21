@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 # Definitions only: the caller has not checked PATH yet.
 
+# Keep the caller's Git settings for clone reads and provider entrypoints.
+# Sourcing factory-run.sh must still set variables in the calling shell.
+without_hosted_credentials() {
+  local name status
+  local -a names=("${HOSTED_TOKEN_VARS[@]}" GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS)
+  for name in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
+    if [[ $name =~ ^GIT_CONFIG_(KEY|VALUE)_[0-9]+$ ]]; then names+=("$name"); fi
+  done
+  export -n "${names[@]}" || return 1
+  "$@"
+  status=$?
+  export "${names[@]}" || return 1
+  return "$status"
+}
+
 hosted_refuse() {
   echo "$2" >&2 || :
   exit "$1"
@@ -102,14 +117,14 @@ token_in_git_config() {
   pat="${pat#"${pat%%[![:space:]]*}"}"
   pat="${pat%"${pat##*[![:space:]]}"}"
   [ -n "$pat" ] || return 1
-  basic="$(printf ':%s' "$pat" | base64 -w 0)" &&
+  basic="$(printf ':%s' "$pat" | without_hosted_credentials base64 -w 0)" &&
     git --no-pager config --list -z --includes --show-scope >"$records" || return 0
   if [ "$SPLIT_USERS" = true ]; then
     # The session's git reads its own user's global config, not root's.
     # No entry counts as unreadable; an entry with no home has no global
     # config, as checkout_head gives it an empty HOME.
-    home="$(getent passwd "$SESSION_USER")" || return 0
-    home="$(cut -d: -f6 <<<"$home")"
+    home="$(without_hosted_credentials getent passwd "$SESSION_USER")" || return 0
+    home="$(without_hosted_credentials cut -d: -f6 <<<"$home")"
     if [ -n "$home" ] && { [ -e "$home/.gitconfig" ] || [ -e "$home/.config/git/config" ]; }; then
       HOME="$home" XDG_CONFIG_HOME="$home/.config" \
         git --no-pager config --global --list -z --includes --show-scope >>"$records" || return 0
@@ -122,7 +137,7 @@ token_in_git_config() {
     [[ $entry == *"$pat"* || $entry == *"$basic"* ]] && return 0
     # A Basic credential with a user name before the token.
     while [[ $entry =~ [Bb][Aa][Ss][Ii][Cc][[:space:]]+([A-Za-z0-9+/]+=*) ]]; do
-      [[ "$(printf '%s' "${BASH_REMATCH[1]}" | base64 -d 2>/dev/null | tr -d '\0')" == *"$pat"* ]] &&
+      [[ "$(printf '%s' "${BASH_REMATCH[1]}" | without_hosted_credentials base64 -d 2>/dev/null | without_hosted_credentials tr -d '\0')" == *"$pat"* ]] &&
         return 0
       entry="${entry#*"${BASH_REMATCH[0]}"}"
     done

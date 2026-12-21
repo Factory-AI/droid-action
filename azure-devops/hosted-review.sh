@@ -99,11 +99,11 @@
 # the ref; the checkout) runs as SESSION_USER with an empty environment.
 # after runs no git on the clone.
 #
-# Trust boundary: what the hosted caller sets (the environment, root's HOME
-# and PATH directories, RUNNER_TEMP and the paths it passes) is trusted to
-# follow this contract, and the checks on it guard against a mistake, not an
-# attacker. What is treated as hostile is the clone's config, the clone's
-# work tree and the content under review.
+# Trust boundary: the caller must give root-owned directories the session
+# cannot write for root's HOME and PATH. The caller's environment, RUNNER_TEMP
+# and other paths are trusted to follow this contract; the checks guard
+# against mistakes. The clone's config, work tree and content under review
+# are treated as hostile.
 #
 # Start run-review.sh as an absolute bash given the script's absolute path
 # (/bin/bash /path/to/droid-action/azure-devops/run-review.sh before), never
@@ -145,8 +145,8 @@ fi
 if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
-# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
-. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+HOSTED_TOKEN_VARS=(AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT)
+without_hosted_credentials source "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 
 export AZURE_DEVOPS_HOSTED=true
 PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
@@ -185,7 +185,7 @@ fail() {
 
 finish() {
   local code=$?
-  [ -z "$WORK_DIR" ] || rm -rf "$WORK_DIR"
+  [ -z "$WORK_DIR" ] || without_hosted_credentials rm -rf "$WORK_DIR"
   exit "$code"
 }
 trap finish EXIT
@@ -199,14 +199,15 @@ load_state() {
 
 before() {
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
+    without_hosted_credentials check_owned "$DROID_ACTION_DIR" && without_hosted_credentials check_owned "$RUNNER_TEMP" || exit 1
   fi
   # validate reads the state as the session user, whatever umask the caller set.
   umask 022
   # New directories, so nothing another user left in them is written through.
   # The work directory is in the state directory, which the session can
   # never change, whatever TMPDIR is.
-  mkdir "$STATE_DIR" "$PROMPTS_DIR" && WORK_DIR="$(mktemp -d -p "$STATE_DIR")" || exit 1
+  without_hosted_credentials mkdir "$STATE_DIR" "$PROMPTS_DIR" &&
+    WORK_DIR="$(without_hosted_credentials mktemp -d -p "$STATE_DIR")" || exit 1
   # As given, as prepare takes them: the head's ref is named after the id.
   [[ ${AZURE_DEVOPS_PR_ID:-} =~ ^[1-9][0-9]{0,9}$ ]] ||
     fail "AZURE_DEVOPS_PR_ID must be a positive pull request id, with nothing around it."
@@ -219,8 +220,8 @@ before() {
   check_hosted_clone
   # No package scripts: droid-action has none, and none may run with the
   # token in this process's environment.
-  install_bun "$WORK_DIR" && (cd -P -- "$DROID_ACTION_DIR" &&
-    env -u AZURE_DEVOPS_PAT -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS bun install --frozen-lockfile --ignore-scripts) || exit 1
+  without_hosted_credentials install_bun "$WORK_DIR" && (cd -P -- "$DROID_ACTION_DIR" &&
+    without_hosted_credentials bun install --frozen-lockfile --ignore-scripts) || exit 1
 
   # The SHA the clone's HEAD names, which the token's fetch negotiates from so
   # it sends only what the clone lacks. Only the ref is resolved: reading the
@@ -250,16 +251,16 @@ before() {
       printf 'Preparing the review failed with exit status %s.\n' "$status" >"$BEFORE_ERROR_FILE"
     exit 1
   fi
-  if ! grep -q '"shouldRunReview": true' "$DROID_STATE_FILE"; then
+  if ! without_hosted_credentials grep -q '"shouldRunReview": true' "$DROID_STATE_FILE"; then
     echo "Nothing to review."
     exit "$NOTHING_TO_REVIEW"
   fi
 
   # shellcheck disable=SC1091
   . "$WORK_DIR/resolved-env.sh" || fail "Could not read the review settings prepare chose."
-  copy_review_droids ||
+  without_hosted_credentials copy_review_droids ||
     fail "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
-  cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
+  without_hosted_credentials cp "$PROMPTS_DIR/pr.diff" "$STATE_DIR/" ||
     fail "Could not keep a copy of the pull request diff for posting."
   printf '%s\n' "REVIEW_MODEL=${RESOLVED_MODEL:-}" \
     "REASONING_EFFORT=${RESOLVED_REASONING_EFFORT:-}" \
@@ -267,20 +268,20 @@ before() {
     "DROID_SESSION_TAG_VALIDATOR=${DROID_SESSION_TAG_VALIDATOR:-}" >"$WORK_DIR/state" ||
     fail "Could not save the prepared run."
   if [ "$SPLIT_USERS" = true ]; then
-    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
+    without_hosted_credentials chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
   # The pack stays in the work directory, which only this user can read.
-  checkout_head "$clone" "${AZURE_DEVOPS_HEAD_SHA,,}" "$pack" "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head" ||
+  without_hosted_credentials checkout_head "$clone" "${AZURE_DEVOPS_HEAD_SHA,,}" "$pack" "refs/droid-review/pull/$AZURE_DEVOPS_PR_ID/head" ||
     fail "Could not check out the pull request head."
-  rm -f "$pack"
-  mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
+  without_hosted_credentials rm -f "$pack"
+  without_hosted_credentials mv "$WORK_DIR/state" "$STATE_FILE" || fail "Could not save the prepared run."
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }
 
 copy_azure_review_artifact() {
   local file="review_$1.json"
-  copy_review_artifact "$1" || case $? in
+  without_hosted_credentials copy_review_artifact "$1" || case $? in
     1) return 1 ;;
     2) exit 1 ;;
     3) fail "Could not measure $file." ;;
@@ -290,15 +291,15 @@ copy_azure_review_artifact() {
 }
 
 validate() {
-  reject_validator_credentials AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT
+  reject_validator_credentials "${HOSTED_TOKEN_VARS[@]}"
   # after then finds this run's outcome only, and no results the validator
   # did not write.
-  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not remove an earlier validator result."
+  without_hosted_credentials rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not remove an earlier validator result."
   if [ ! -f "$STATE_FILE" ]; then
     echo "No prepared run ($STATE_FILE is missing); nothing to do."
     exit 0
   fi
-  load_state
+  without_hosted_credentials load_state
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
     exit 0
@@ -307,12 +308,12 @@ validate() {
   for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
-  WORK_DIR="$(mktemp -d)" || exit 1
+  WORK_DIR="$(without_hosted_credentials mktemp -d)" || exit 1
   WORK_DIR="$(cd -P -- "$WORK_DIR" && pwd -P)" || exit 1
   [ -e "$REVIEW_CANDIDATES_PATH" ] || fail "The review session did not write review_candidates.json."
   [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
   copy_azure_review_artifact candidates || fail "Could not read review_candidates.json."
-  install_bun "$WORK_DIR" || fail "Could not install bun."
+  without_hosted_credentials install_bun "$WORK_DIR" || fail "Could not install bun."
   run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" \
     REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" || {
     [ -s "$ERROR_FILE" ] || fail "Could not prepare the validator pass."
@@ -337,19 +338,19 @@ after() {
     exit 0
   fi
   if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
+    without_hosted_credentials check_owned "$DROID_ACTION_DIR" && without_hosted_credentials check_owned "$STATE_DIR" || exit 1
   fi
   # As before's, in the state directory rather than TMPDIR.
-  WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd -P -- "$WORK_DIR" || exit 1
+  WORK_DIR="$(without_hosted_credentials mktemp -d -p "$STATE_DIR")" && cd -P -- "$WORK_DIR" || exit 1
   local error='' code=''
   if [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it
     # opened needs closing.
-    if ! grep -q -e '"reviewStatusName": "' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
+    if ! without_hosted_credentials grep -q -e '"reviewStatusName": "' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
       echo "before ended before it set a status; nothing to do."
       exit 0
     fi
-    error="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
+    error="$(without_hosted_credentials head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
     error="${error:-Droid was stopped while preparing the review.}"
   elif [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     error="${SESSION_ERROR_MESSAGE:-The review session failed.}"
@@ -358,7 +359,7 @@ after() {
     error="VALIDATE_RESULT is required to post the review."
   elif [ "$VALIDATE_RESULT" != succeeded ]; then
     # Read as SESSION_USER: root would follow a link the session planted.
-    error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
+    error="$(without_hosted_credentials read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
     error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
     code="${VALIDATE_ERROR_CODE:-}"
   else

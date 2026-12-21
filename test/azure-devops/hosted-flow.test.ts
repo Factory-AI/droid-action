@@ -24,6 +24,8 @@ import {
 } from "../../src/utils/git";
 import {
   SERVICES_ENV,
+  CHILD_ENV,
+  CHILD_MARKER,
   createFakeAdo,
   git,
   json,
@@ -1442,6 +1444,7 @@ PATH="\${PATH#*:}" exec git "$@"
     process.env.DROID_TEST_IN_CLONE = `/usr/bin:${fx.clone}/node_modules/.bin`;
     // Names the clone's path, but not a path in it.
     process.env.DROID_TEST_SIBLING = `${fx.clone}-other`;
+    Object.assign(process.env, CHILD_ENV);
     delete process.env.FACTORY_API_KEY;
     try {
       const { resolveModel: _, ...rest } = deps(
@@ -1464,6 +1467,13 @@ PATH="\${PATH#*:}" exec git "$@"
     const clone = fs.realpathSync(fx.clone);
     expect(`${probeCwd}/`.startsWith(`${clone}/`)).toBe(false);
     expect(probeEnv).toContain(`DROID_TEST_SIBLING=${fx.clone}-other`);
+    expect(probeEnv.some((line) => line.includes(CHILD_MARKER))).toBe(false);
+    expect(probeEnv.join("\n")).not.toMatch(
+      /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)=/m,
+    );
+    expect(probeEnv).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+    expect(probeEnv).toContain("GIT_CONFIG_SYSTEM=/dev/null");
+    expect(probeEnv).toContain("GIT_CONFIG_NOSYSTEM=1");
     expect(
       probeEnv.filter(
         (l) =>
