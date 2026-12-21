@@ -644,6 +644,21 @@ describe("review command integration", () => {
     },
   );
 
+  it("does not let another Droid App's security summary suppress this run's review", async () => {
+    process.env.DROID_BOT_LOGIN = "factory-droid-dev[bot]";
+    const context = createAutomaticReviewContext(false, "true");
+    const octokit = createAutomaticReviewOctokit(true);
+
+    const result = await prepareTagExecution({
+      context,
+      octokit,
+      githubToken: "token",
+    });
+
+    expect(result.skipped).toBeFalsy();
+    expect(setOutputSpy).toHaveBeenCalledWith("run_security_review", "true");
+  });
+
   it("does not let Claude's security summary suppress Droid's review", async () => {
     const context = createAutomaticReviewContext(false, "true");
     const octokit = createAutomaticReviewOctokit(true, 209825114);

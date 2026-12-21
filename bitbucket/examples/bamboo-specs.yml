@@ -41,6 +41,9 @@ Droid review:
             export BITBUCKET_REPO_SLUG="$bamboo_BITBUCKET_REPO_SLUG"
             export FACTORY_API_KEY="$bamboo_FACTORY_API_KEY_SECRET"
             export DROID_BITBUCKET_TOKEN="$bamboo_DROID_BITBUCKET_TOKEN_SECRET"
+            if [ -n "${bamboo_AUTOMATIC_SECURITY_REVIEW:-}" ]; then
+              export AUTOMATIC_SECURITY_REVIEW="$bamboo_AUTOMATIC_SECURITY_REVIEW"
+            fi
             DROID_TMP="$(mktemp -d)"
             trap 'rm -rf "$DROID_TMP"' EXIT
             git clone --depth 1 --branch "$bamboo_DROID_ACTION_REF" https://github.com/Factory-AI/droid-action.git "$DROID_TMP/droid-action"

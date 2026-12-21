@@ -2,6 +2,7 @@ export type GitlabUser = {
   id: number;
   username: string;
   name?: string;
+  bot?: boolean;
 };
 
 export type GitlabMember = {

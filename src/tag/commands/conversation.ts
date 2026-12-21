@@ -8,6 +8,7 @@ import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
 import type { ParsedCommand } from "../../core/review/triggers/parse-command";
 import { reviewConfigFromEnvironment } from "../../core/review/config";
+import { decodeFindingMarker } from "../../core/review/markers";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../../core/review/fix";
 import {
   listDroidThreads,
@@ -98,6 +99,34 @@ async function selectedCommandThreads(
       thread.commentId === commentId ||
       thread.comments.some((comment) => comment.id === commentId),
   );
+}
+
+/**
+ * Whether a review-comment command replies to a finding another Droid App
+ * opened. That App answers its own threads, so this run stays silent.
+ */
+async function isOtherDroidAppFinding(
+  octokit: Octokits,
+  context: ParsedGitHubContext,
+): Promise<boolean> {
+  if (!isPullRequestReviewCommentEvent(context)) return false;
+  const commentId =
+    context.payload.comment.in_reply_to_id ?? context.payload.comment.id;
+  try {
+    const root = await octokit.rest.pulls.getReviewComment({
+      ...context.repository,
+      comment_id: commentId,
+    });
+    return (
+      root.data.user?.type === "Bot" &&
+      !!decodeFindingMarker(root.data.body || "")
+    );
+  } catch (error) {
+    core.warning(
+      `Droid could not read review comment ${commentId} to check whether another Droid App opened it: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
 }
 
 function completed(reason: string): PrepareResult {
@@ -242,6 +271,8 @@ export async function prepareConversationCommand(options: {
     return completed("unverified_command_author");
   }
   const threads = await selectedCommandThreads(octokit, context);
+  if (!threads.length && (await isOtherDroidAppFinding(octokit, context)))
+    return completed("other_droid_app_thread");
   const fix = command.command === "fix";
   if (!threads.length || (!fix && !isPullRequestReviewCommentEvent(context))) {
     await replyToCommand(

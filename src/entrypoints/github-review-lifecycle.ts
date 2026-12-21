@@ -51,6 +51,8 @@ export async function run(
     candidates: "Generating candidates",
     validated: "Validating candidates",
     posted: "Posting review",
+    reviewing: "Reviewing",
+    posting: "Posting review",
   }[phase];
   if (!name) throw new Error(`Unknown review lifecycle phase: ${phase}`);
   let completedName: string | undefined;
@@ -85,6 +87,8 @@ export async function run(
         await readFile(validatedFile, "utf8"),
       );
       completedName = `Validated candidates, kept ${review.approvedCount}`;
+    } else if (phase === "posting") {
+      completedName = "Reviewed";
     }
   } catch {
     /* Counts are optional progress metadata; posting validates the actual file. */

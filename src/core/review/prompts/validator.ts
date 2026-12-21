@@ -84,7 +84,10 @@ through the ${t.platformName} API, then updates the ${t.trackingCommentName ?? "
 `;
 }
 
-export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
+export function generateFinalReviewPrompt(
+  ctx: ReviewPromptContext,
+  pass: "validator" | "full" = "validator",
+): string {
   const {
     terminology: t,
     entityNumber,
@@ -107,25 +110,61 @@ export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
     throw new Error("validator prompt requires validatedPath in context");
   }
 
+  const single = pass === "full";
   const skillInstruction = includeSuggestions
     ? "Invoke the 'review' skill to load the review methodology, then execute its **Pass 2: Validation** procedure — including suggestion block rules."
     : "Invoke the 'review' skill to load the review methodology, then execute its **Pass 2: Validation** procedure. Do NOT include code suggestion blocks.";
+  const singleSuggestionsNote = includeSuggestions
+    ? ""
+    : " Do NOT include code suggestion blocks.";
+  const entityNumberNoun =
+    t.metaEntityNumberKey === "prNumber" ? "number" : "IID";
+  const singleSecurityNote = ctx.securityReviewEnabled
+    ? `\n\nIn addition to the review skill's workflow, spawn the \`security-reviewer\` subagent via the \`Task\` tool (\`subagent_type: "security-reviewer"\`) in parallel. Give it the ${t.repoLabel.toLowerCase()}, ${t.entityNoun} ${entityNumberNoun}, head SHA, ${t.baseRefShortLabel}, and paths to the diff, description, and existing comments, and instruct it to return structured findings without writing files. Include its verified findings in \`results\` with \`security: true\` and \`securitySeverity\`.`
+    : "";
+
+  const introduction = single
+    ? `Review ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject} in one session.
+
+Invoke the 'review' skill and run its full workflow, including parallel workers and reconciliation. Complete verification and write the final results file below.${singleSuggestionsNote}${singleSecurityNote}`
+    : `You are validating candidate review comments for ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject}.
+
+IMPORTANT: This is Phase 2 (validator) of a two-pass review pipeline.
+
+${skillInstruction}`;
 
   const postingSection =
     postingMode === "file"
       ? buildFilePostingSection(t, validatedPath)
       : buildToolPostingSection(t, validatedPath);
 
-  const guidelinesSection = buildRepoGuidelinesSection(
-    repoGuidelines,
-    "validator",
-  );
+  const guidelinesSection = buildRepoGuidelinesSection(repoGuidelines, pass);
 
-  return redactSecrets(`You are validating candidate review comments for ${t.entityNoun} ${t.entityNumberSigil}${entityNumber} in ${repoOrProject}.
+  const inputLines = [
+    `* ${t.descriptionLabel}: \`${descriptionPath}\``,
+    ...(single ? [] : [`* Candidates: \`${candidatesPath}\``]),
+    `* ${t.diffLabel}: \`${diffPath}\``,
+    `* Existing Comments: \`${commentsPath}\``,
+    `* Prior findings (read if present; absence is valid on the first run): \`${ctx.priorFindingsPath ?? "$RUNNER_TEMP/droid-prompts/review_prior_findings.json"}\`${single && t.priorFindingsFormatInstructions ? `\n  ${t.priorFindingsFormatInstructions}` : ""}`,
+  ].join("\n");
 
-IMPORTANT: This is Phase 2 (validator) of a two-pass review pipeline.
+  const requirementsSection = single
+    ? `1. Verify the evidence and diff anchors, deduplicate across workers and existing threads, and return one result per distinct finding with a unique \`id\`.
+2. Mark only verified P0, P1, or P2 findings as \`"approved"\`. Reject unsupported findings with a non-empty \`"reason"\`.
+3. Write only the final JSON file below. With no findings write \`"results": []\` and still provide \`reviewSummary\` and any verified \`findingResolutions\`. The file schema overrides any interactive formatting in the skill, including priority tags and suggestion blocks.`
+    : `1. You MUST read and validate **every** candidate before ${postingMode === "file" ? `writing \`${validatedPath}\`` : "posting anything"}.
+2. Preserve ordering: keep results in the same order as candidates.
+3. ${
+        postingMode === "file"
+          ? `**Approval rule (STRICT):** mark a candidate \`"approved"\` only if you would stand behind its evidence and explanation. Deterministic code renders approved entries; do not weaken the review quality bar to fill fields. Everything else must be \`"rejected"\`.`
+          : `**Posting rule (STRICT):** Only post comments where \`status === "approved"\`. Never post rejected items.`
+      }`;
 
-${skillInstruction}
+  const resultsNote = single
+    ? `* Include the exact \`meta.headSha\` (\`${headSha}\`), a non-empty \`reviewSummary.body\`, and \`id\`, \`title\`, \`severity\` (P0, P1, or P2), \`verification\`, and \`commit_id\` (\`${headSha}\`) for every approved finding. Every approved finding must have a unique \`id\`, every approved security finding must set \`securitySeverity\` to critical, high, medium, or low, and \`findingResolutions\` must not contain conflicting \`open\` and \`fixed\` entries for the same \`id\`.`
+    : `* \`results\` MUST have exactly one entry per candidate, in the same order.`;
+
+  return redactSecrets(`${introduction}
 ${guidelinesSection ? `\n${guidelinesSection}\n` : ""}
 ### Context
 
@@ -138,24 +177,14 @@ ${ctx.reviewSettings ? `\n### Effective review settings (trusted runtime configu
 
 ### Inputs
 
-Read these files before validating:
-* ${t.descriptionLabel}: \`${descriptionPath}\`
-* Candidates: \`${candidatesPath}\`
-* ${t.diffLabel}: \`${diffPath}\`
-* Existing Comments: \`${commentsPath}\`
-* Prior findings (read if present; absence is valid on the first run): \`${ctx.priorFindingsPath ?? "$RUNNER_TEMP/droid-prompts/review_prior_findings.json"}\`
+Read these files before ${single ? "reviewing" : "validating"}:
+${inputLines}
 
 If the diff is large, read in chunks (offset/limit). **Do not proceed until you have read the ENTIRE diff.**
 ${sourceNote ? `\n${sourceNote}\n` : ""}
 ### Critical Requirements
 
-1. You MUST read and validate **every** candidate before ${postingMode === "file" ? `writing \`${validatedPath}\`` : "posting anything"}.
-2. Preserve ordering: keep results in the same order as candidates.
-3. ${
-    postingMode === "file"
-      ? `**Approval rule (STRICT):** mark a candidate \`"approved"\` only if you would stand behind its evidence and explanation. Deterministic code renders approved entries; do not weaken the review quality bar to fill fields. Everything else must be \`"rejected"\`.`
-      : `**Posting rule (STRICT):** Only post comments where \`status === "approved"\`. Never post rejected items.`
-  }
+${requirementsSection}
 
 ### Output: Write \`${validatedPath}\`
 
@@ -220,7 +249,7 @@ ${sourceNote ? `\n${sourceNote}\n` : ""}
 
 Notes:
 * Use \`commit_id\` = \`${headSha}\`.
-* \`results\` MUST have exactly one entry per candidate, in the same order.
+${resultsNote}
 * Emit layout-free structured fields. Do not emit headings, tables, badges, HTML,
   machine markers, commands, footers, or agent-prompt fences in prose fields.
   TypeScript owns layout and counts. Never approve the ${t.entityNoun} or request changes;
@@ -280,4 +309,8 @@ Tooling note:
 * Otherwise, use \`Create\` (or \`Edit\` if overwriting) to write the file.
 
 ${postingSection}`);
+}
+
+export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
+  return generateFinalReviewPrompt(ctx, "validator");
 }
