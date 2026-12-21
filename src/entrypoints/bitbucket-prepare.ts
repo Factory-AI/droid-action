@@ -441,15 +441,18 @@ export async function run(
       base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
   }
 
-  try {
-    await (deps.setupSettings ?? setupDroidSettings)(
-      ctx.inputs.settings || undefined,
-    );
-  } catch (err) {
-    console.warn(
-      "Failed to set up droid settings; continuing with defaults:",
-      err,
-    );
+  // A hosted session's droid settings are the caller's, in its own directory.
+  if (!hosted) {
+    try {
+      await (deps.setupSettings ?? setupDroidSettings)(
+        ctx.inputs.settings || undefined,
+      );
+    } catch (err) {
+      console.warn(
+        "Failed to set up droid settings; continuing with defaults:",
+        err,
+      );
+    }
   }
 
   const securityReviewEnabled = base.securityReviewEnabled;

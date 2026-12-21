@@ -2361,6 +2361,25 @@ async function postEmptyReview() {
 }
 
 describe("Bitbucket hosted review steps", () => {
+  it.each(["hosted", "pipeline"])(
+    "leaves settings setup to the correct owner in a %s run",
+    async (mode) => {
+      if (mode === "hosted") useHosted();
+      else useCloud();
+      const settings = '{"theme":"dark"}';
+      process.env.DROID_SETTINGS = settings;
+      const calls: (string | undefined)[] = [];
+      const state = await prepare({
+        ...deps,
+        setupSettings: async (input) => {
+          calls.push(input);
+        },
+      });
+      expect(state.shouldRunReview).toBe(true);
+      expect(calls).toEqual(mode === "hosted" ? [] : [settings]);
+    },
+  );
+
   it("reviews with the hosted status key, name and link, and no CI variables", async () => {
     const f = useHosted();
     const state = await prepare(deps);
