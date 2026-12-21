@@ -1859,10 +1859,11 @@ describe("Bitbucket hosted head checks", () => {
     expect(statuses(f)).toEqual(["INPROGRESS"]);
   });
 
-  it("fails a hosted review with an unusable approved answer", async () => {
+  it("rejects mixed usable and unusable approvals before any finding write", async () => {
     const f = useHosted();
     await prepare(deps);
     await writeValidated([
+      VALIDATED[0],
       { status: "approved", comment: { path: "src/app.ts", line: 3 } },
     ]);
     await expect(postReview(deps)).rejects.toThrow(/unusable/);

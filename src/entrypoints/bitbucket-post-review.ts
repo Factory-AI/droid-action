@@ -171,6 +171,14 @@ export async function run(
         "Expected exactly one validator result per review candidate.",
       );
     }
+    if (
+      parsed.approvedCount >
+      parsed.approved.length + parsed.outsideDiff.length
+    ) {
+      throw new Error(
+        "The validated review contains unusable approved findings.",
+      );
+    }
   }
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ${parsed.rejectedCount} rejected, ` +
@@ -272,14 +280,6 @@ export async function run(
     throw new Error(
       `bitbucket-post-review: all ${approved.length} approved comments failed to post. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
-    );
-  }
-  if (
-    hosted &&
-    parsed.approvedCount > parsed.approved.length + parsed.outsideDiff.length
-  ) {
-    throw new Error(
-      "The validated review contains unusable approved findings.",
     );
   }
 }
