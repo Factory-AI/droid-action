@@ -41,7 +41,7 @@ case "$*" in
         ;;
       review)
         printf '{\\n  "shouldRunReview": true,\\n  "trackingCommentId": 99\\n}' > "$DROID_STATE_FILE"
-        [ -n "\${STUB_KILL_BEFORE:-}" ] && { kill -9 "$PPID"; exit 0; }
+        [ -n "\${STUB_KILL_BEFORE:-}" ] && { kill -"\${STUB_SIGNAL:-KILL}" "$PPID"; exit 0; }
         mkdir -p "$(dirname "$DROID_PROMPT_FILE")"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
         echo "the diff" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
@@ -537,16 +537,19 @@ describe("bitbucket/run-review.sh before", () => {
     expect(r.fetches).toHaveLength(0);
   });
 
-  it("is closed by after when it was stopped mid-preparation", () => {
-    const m = machine();
-    const r = m.run("before", { STUB_KILL_BEFORE: "1" });
-    expect(r.signal).toBe("SIGKILL");
-    const closed = m.run("after");
-    expect(closed.status).toBe(1);
-    expect(closed.calls).toContain("finalize success=false");
-    expect(closed.calls).toContain("stopped while preparing the review");
-    expect(fs.existsSync(m.beforeDir)).toBe(false);
-  });
+  it.each(["KILL", "TERM"])(
+    "is closed by after when it was stopped mid-preparation: %s",
+    (signal) => {
+      const m = machine();
+      const r = m.run("before", { STUB_KILL_BEFORE: "1", STUB_SIGNAL: signal });
+      expect(r.signal).toBe(signal === "TERM" ? "SIGTERM" : "SIGKILL");
+      const closed = m.run("after");
+      expect(closed.status).toBe(1);
+      expect(closed.calls).toContain("finalize success=false");
+      expect(closed.calls).toContain("stopped while preparing the review");
+      expect(fs.existsSync(m.beforeDir)).toBe(false);
+    },
+  );
 
   it("keeps a stopped before's review until an after closes it", () => {
     const m = machine();

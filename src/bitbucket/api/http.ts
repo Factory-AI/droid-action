@@ -15,6 +15,7 @@ export type BitbucketAuth = {
 
 export type BitbucketHttpOptions = {
   auth: BitbucketAuth;
+  beforeWrite?: () => Promise<void>;
   /** Delay before retrying 429/5xx responses; tests pass 0. */
   retryDelayMs?: number;
   maxRetries?: number;
@@ -123,11 +124,13 @@ export type RequestInit = {
 };
 
 export class BitbucketHttp {
+  private readonly beforeWrite?: () => Promise<void>;
   private readonly auth: BitbucketAuth;
   private readonly retryDelayMs: number;
   private readonly maxRetries: number;
 
   constructor(options: BitbucketHttpOptions) {
+    this.beforeWrite = options.beforeWrite;
     this.auth = options.auth;
     this.retryDelayMs = options.retryDelayMs ?? 1000;
     this.maxRetries = options.maxRetries ?? 3;
@@ -150,6 +153,14 @@ export class BitbucketHttp {
         headers.Authorization = this.auth.header;
       }
       if (currentBody === undefined) delete headers["Content-Type"];
+      // A retry or method-preserving redirect is another write attempt.
+      if (
+        this.beforeWrite &&
+        currentMethod !== "GET" &&
+        currentMethod !== "HEAD"
+      ) {
+        await this.beforeWrite();
+      }
       const response = await fetch(current.toString(), {
         method: currentMethod,
         headers,

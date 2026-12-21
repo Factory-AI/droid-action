@@ -1651,6 +1651,289 @@ const configReads = (f: Fake) =>
       r.path.includes(".factory/review.yaml"),
   );
 
+describe("Bitbucket hosted head checks", () => {
+  const live = `${CLOUD_REPO}/pullrequests/42`;
+  const moved = () =>
+    json({ id: 42, source: { commit: { hash: "b".repeat(40) } } });
+  const statuses = (f: Fake) =>
+    reqs(f, "POST", "/statuses/build").map((r) => r.body.state);
+  const results = () => path.join(tmp, "review_post_results.json");
+
+  for (const status of ["SUCCESSFUL", "FAILED"]) {
+    it.each([
+      "current",
+      "moved",
+      "unreadable",
+      "no identity",
+      "no trusted head",
+    ])(
+      `checks the live head and saved identity before ${status}: %s`,
+      async (kind) => {
+        const f = useHosted();
+        const state = await prepare(deps);
+        process.env.DROID_SUCCESS = String(status === "SUCCESSFUL");
+        if (kind === "no identity")
+          await fs.writeFile(
+            stateFilePath(),
+            JSON.stringify({ ...state, postingAccountId: null }),
+          );
+        if (kind === "no trusted head") delete process.env.BITBUCKET_COMMIT;
+        f.override = (req) => {
+          if (req.path !== live) return;
+          if (kind === "moved") return moved();
+          if (kind === "unreadable") return json({}, 403);
+        };
+        if (kind === "current" || kind === "moved") await updateComment(deps);
+        else await expect(updateComment(deps)).rejects.toThrow();
+        expect(reqs(f, "GET", "/2.0/user")).toHaveLength(1);
+        expect(reqs(f, "PUT", "/comments")).toHaveLength(
+          kind === "current" ? 1 : 0,
+        );
+        expect(statuses(f)).toEqual(
+          kind === "current" ? ["INPROGRESS", status] : ["INPROGRESS"],
+        );
+      },
+    );
+    it.each(["after tracking", "during retry"])(
+      `checks before ${status} %s`,
+      async (when) => {
+        const f = useHosted();
+        await prepare(deps);
+        process.env.DROID_SUCCESS = String(status === "SUCCESSFUL");
+        let changed = false;
+        f.override = (req) => {
+          if (changed && req.path === live) return moved();
+          if (when === "after tracking" && req.method === "PUT") changed = true;
+          if (
+            when === "during retry" &&
+            !changed &&
+            req.path.endsWith("/statuses/build")
+          ) {
+            changed = true;
+            return json({}, 429);
+          }
+        };
+        await updateComment(deps);
+        expect(changed).toBe(true);
+        expect(statuses(f)).toEqual(
+          when === "after tracking" ? ["INPROGRESS"] : ["INPROGRESS", status],
+        );
+      },
+    );
+
+    it.each(["different", "missing", "invalid", "state"])(
+      `refuses ${status} with %s head evidence`,
+      async (kind) => {
+        const f = useHosted();
+        const state = await prepare(deps);
+        await writeValidated([]);
+        await postReview(deps);
+        const result = JSON.parse(await fs.readFile(results(), "utf8"));
+        if (kind === "state") {
+          await fs.writeFile(
+            stateFilePath(),
+            JSON.stringify({ ...state, headSha: "c".repeat(40) }),
+          );
+        } else {
+          await fs.writeFile(
+            results(),
+            kind === "invalid"
+              ? "{"
+              : JSON.stringify({
+                  ...result,
+                  headSha: kind === "different" ? "c".repeat(40) : undefined,
+                }),
+          );
+        }
+        process.env.DROID_SUCCESS = String(status === "SUCCESSFUL");
+        await updateComment(deps);
+        expect(statuses(f)).toEqual(["INPROGRESS"]);
+      },
+    );
+
+    it(`fails ${status} when a tracking write fails`, async () => {
+      const f = useHosted();
+      await prepare(deps);
+      process.env.DROID_SUCCESS = String(status === "SUCCESSFUL");
+      f.override = (req) => (req.method === "PUT" ? json({}, 403) : undefined);
+      await expect(updateComment(deps)).rejects.toThrow(/403/);
+      expect(statuses(f)).toEqual(["INPROGRESS"]);
+    });
+  }
+
+  it.each(["wrong PR", "unresolved", "missing"])(
+    "fails on unreadable live head: %s",
+    async (kind) => {
+      const f = useHosted();
+      await prepare(deps);
+      f.override = (req) => {
+        if (kind === "unresolved")
+          return req.path.endsWith("/commit/abcdef123456")
+            ? notFound()
+            : undefined;
+        if (req.path !== live) return;
+        if (kind === "wrong PR")
+          return json({ id: 43, source: { commit: { hash: FULL_SHA } } });
+        return json({ id: 42 });
+      };
+      await expect(updateComment(deps)).rejects.toThrow();
+      expect(statuses(f)).toEqual(["INPROGRESS"]);
+      expect(reqs(f, "PUT", "/comments")).toHaveLength(0);
+    },
+  );
+
+  it("does not retry an unreadable head as a general finding or a failed status", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    await writeValidated([VALIDATED[0]]);
+    f.override = (req) => (req.path === live ? json({}, 403) : undefined);
+    await expect(postReview(deps)).rejects.toThrow(/head/);
+    f.override = undefined;
+    process.env.DROID_SUCCESS = "false";
+    await updateComment(deps);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+    expect(statuses(f)).toEqual(["INPROGRESS"]);
+  });
+
+  it("checks the right PR when two reviews share a commit and status key", async () => {
+    let movedFirst = false;
+    const f = useHosted({
+      override: (req) => {
+        if (req.path === live && movedFirst) return moved();
+        if (req.path === `${CLOUD_REPO}/pullrequests/43`) {
+          return json({
+            id: 43,
+            source: {
+              branch: { name: "feature/c" },
+              commit: { hash: FULL_SHA },
+            },
+            destination: {
+              branch: { name: "main" },
+              commit: { hash: FULL_BASE_SHA },
+            },
+          });
+        }
+        if (req.path.endsWith("/pullrequests/43/diff"))
+          return new Response(APP_TS_DIFF);
+        if (req.path.includes("/pullrequests/43/comments")) {
+          if (req.method === "GET") return json({ values: [] });
+          return json({
+            id: 5000,
+            content: req.body.content,
+            user: { uuid: `{${BOT}}` },
+          });
+        }
+      },
+    });
+    const first = await prepare(deps);
+    process.env.BITBUCKET_PR_ID = "43";
+    await prepare(deps);
+    movedFirst = true;
+    await updateComment(deps);
+    process.env.BITBUCKET_PR_ID = "42";
+    await fs.writeFile(stateFilePath(), JSON.stringify(first));
+    process.env.DROID_SUCCESS = "false";
+    await updateComment(deps);
+    expect(statuses(f)).toEqual(["INPROGRESS", "INPROGRESS", "SUCCESSFUL"]);
+    expect(reqs(f, "PUT", "/pullrequests/42/comments")).toHaveLength(0);
+  });
+
+  it("permits two same-head comment runs to finish in reverse order but not after a push", async () => {
+    const f = useHosted({ env: { DROID_TRIGGER_COMMENT_ID: "1" } });
+    const first = await prepare(deps);
+    process.env.DROID_TRIGGER_COMMENT_ID = "2";
+    process.env.BITBUCKET_RUN_ID = "run-2";
+    await prepare(deps);
+    await updateComment(deps);
+    process.env.DROID_TRIGGER_COMMENT_ID = "1";
+    process.env.BITBUCKET_RUN_ID = "run-1";
+    await fs.writeFile(stateFilePath(), JSON.stringify(first));
+    process.env.DROID_SUCCESS = "false";
+    await updateComment(deps);
+    f.override = (req) => (req.path === live ? moved() : undefined);
+    await updateComment(deps);
+    expect(statuses(f)).toEqual([
+      "INPROGRESS",
+      "INPROGRESS",
+      "SUCCESSFUL",
+      "FAILED",
+    ]);
+  });
+
+  it.each(["tracking", "pending"])(
+    "checks again on throttled %s",
+    async (phase) => {
+      let changed = false;
+      const f = useHosted({
+        override: (req) => {
+          if (changed && req.path === live) return moved();
+          if (
+            !changed &&
+            req.method === "POST" &&
+            req.path.endsWith(
+              phase === "tracking" ? "/comments" : "/statuses/build",
+            )
+          ) {
+            changed = true;
+            return json({}, 429);
+          }
+        },
+      });
+      expect(await prepare(deps)).toMatchObject({
+        shouldRunReview: false,
+        reason: "head-moved",
+      });
+      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+      expect(statuses(f)).toEqual(phase === "tracking" ? [] : ["INPROGRESS"]);
+    },
+  );
+
+  it.each(["second finding", "fallback", "retry", "empty batch"])(
+    "stops on movement before %s even if the head returns",
+    async (kind) => {
+      const f = useHosted();
+      await prepare(deps);
+      await writeValidated(
+        kind === "empty batch" ? [] : [VALIDATED[0], VALIDATED[0]],
+      );
+      let changed = kind === "empty batch";
+      f.override = (req) => {
+        if (changed && req.path === live) return moved();
+        if (
+          !changed &&
+          req.method === "POST" &&
+          req.path.endsWith("/comments")
+        ) {
+          changed = true;
+          if (kind !== "second finding")
+            return json({}, kind === "retry" ? 429 : 400);
+        }
+      };
+      await postReview(deps);
+      f.override = undefined;
+      await updateComment(deps);
+      expect(statuses(f)).toEqual(["INPROGRESS"]);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(
+        kind === "empty batch" ? 1 : 2,
+      );
+      expect(existsSync(results())).toBe(false);
+    },
+  );
+
+  it("records the posted head and closes a current run without another identity probe", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    await writeValidated([VALIDATED[0]]);
+    await postReview(deps);
+    await updateComment(deps);
+    expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+    expect(reqs(f, "GET", "/2.0/user")).toHaveLength(1);
+    expect(JSON.parse(await fs.readFile(results(), "utf8")).headSha).toBe(
+      FULL_SHA,
+    );
+  });
+});
+
 describe("Bitbucket hosted review steps", () => {
   it("reviews with the hosted status key, name and link, and no CI variables", async () => {
     const f = useHosted();

@@ -118,10 +118,14 @@ export class BitbucketCloudClient implements BitbucketClient {
     return nullOn404(this.http.text(this.srcUrl(filePath, ref)));
   }
 
-  async getPullRequest(): Promise<BitbucketPullRequest> {
+  async getPullRequest({
+    resolveBase = true,
+  } = {}): Promise<BitbucketPullRequest> {
     const pr = await this.http.json<CloudPullRequest>(this.prUrl);
     const shortHead = pr.source?.commit?.hash ?? null;
-    const shortBase = pr.destination?.commit?.hash ?? null;
+    const shortBase = resolveBase
+      ? (pr.destination?.commit?.hash ?? null)
+      : null;
     const [headSha, baseSha] = await Promise.all(
       [shortHead, shortBase].map((hash) =>
         hash ? this.resolveCommitOrKeep(hash) : null,

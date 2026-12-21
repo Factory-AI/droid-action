@@ -12,7 +12,10 @@
  * logs), plus the credentials.
  */
 
-import { createBitbucketClient } from "../bitbucket/api/client";
+import {
+  createBitbucketClient,
+  ReviewHeadError,
+} from "../bitbucket/api/client";
 import { resolveBitbucketAuth } from "../bitbucket/token";
 import {
   buildTrackingCommentBody,
@@ -24,15 +27,8 @@ import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
 import { parseReviewErrorCode } from "../core/review/render/error-codes";
-import {
-  botAccountId,
-  reportBuildStatus,
-  resolvePostTarget,
-} from "./bitbucket-prepare";
-import {
-  parseBitbucketContext,
-  type ParsedBitbucketContext,
-} from "../bitbucket/context";
+import { reportBuildStatus, resolvePostTarget } from "./bitbucket-prepare";
+import { parseBitbucketContext } from "../bitbucket/context";
 import type { BitbucketClient } from "../bitbucket/types";
 
 /**
@@ -43,12 +39,12 @@ import type { BitbucketClient } from "../bitbucket/types";
  */
 async function ownTrackingCommentId(
   client: BitbucketClient,
-  ctx: ParsedBitbucketContext,
+  postingAccountId: string | undefined,
   hintedId: number,
 ): Promise<number | null> {
   const [comments, currentUserId] = await Promise.all([
     client.listComments(),
-    botAccountId(client, ctx),
+    postingAccountId ?? client.getCurrentUserId(),
   ]);
   const hinted = comments.find((c) => c.id === hintedId);
   if (
@@ -101,7 +97,7 @@ export async function run(
     pass1LogPath: process.env.DROID_PASS1_LOG || null,
     pass2LogPath: process.env.DROID_PASS2_LOG || null,
   });
-  let review = null;
+  let review: Awaited<ReturnType<typeof readReviewPostOutcome>> | undefined;
   try {
     review = await readReviewPostOutcome(postResultsFilePath());
   } catch (error) {
@@ -111,11 +107,24 @@ export async function run(
   }
 
   const ctx = parseBitbucketContext();
+  if (
+    ctx.hosted &&
+    (state.headSha?.toLowerCase() !== ctx.hosted.headSha ||
+      (review !== null &&
+        review?.headSha?.toLowerCase() !== ctx.hosted.headSha))
+  ) {
+    console.log("Skipping finalization: could not confirm the reviewed head.");
+    return;
+  }
+  const postingAccountId = ctx.hosted ? state.postingAccountId : undefined;
+  if (ctx.hosted && !postingAccountId) {
+    throw new Error("Missing hosted Bitbucket posting identity.");
+  }
   // A hosted run's after can link the session, which before could not.
   const jobUrl = (ctx.hosted ? ctx.buildUrl : null) ?? state.buildUrl;
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",
-    review,
+    review: review ?? null,
     pipelineUrl: jobUrl,
     errorDetails,
     errorCode: success
@@ -136,35 +145,43 @@ export async function run(
   });
 
   const target = resolvePostTarget(state, ctx);
-  const client = createBitbucketClient(target, resolveBitbucketAuth(), options);
+  const client = createBitbucketClient(target, resolveBitbucketAuth(), {
+    ...options,
+    hostedHead: ctx.hosted?.headSha,
+  });
   const commentId = await ownTrackingCommentId(
     client,
-    ctx,
+    postingAccountId ?? undefined,
     state.trackingCommentId,
   );
-  if (commentId === null) {
-    const created = await client.createComment(body);
-    console.log(
-      `Posted tracking comment ${created.id} on PR #${target.prId} (${success ? "success" : "failure"}).`,
-    );
-  } else {
-    await client.updateComment(commentId, body);
-    console.log(
-      `Updated tracking comment ${commentId} on PR #${target.prId} (${success ? "success" : "failure"}).`,
-    );
-  }
+  try {
+    if (commentId === null) {
+      const created = await client.createComment(body);
+      console.log(
+        `Posted tracking comment ${created.id} on PR #${target.prId} (${success ? "success" : "failure"}).`,
+      );
+    } else {
+      await client.updateComment(commentId, body);
+      console.log(
+        `Updated tracking comment ${commentId} on PR #${target.prId} (${success ? "success" : "failure"}).`,
+      );
+    }
 
-  if (state.buildStatus) {
-    await reportBuildStatus(
-      client,
-      ctx.status,
-      state.headSha,
-      jobUrl ?? state.prWebUrl,
-      success ? "SUCCESSFUL" : "FAILED",
-      success ? "Droid review finished" : "Droid review failed",
-      state.sourceBranch,
-      ctx.hosted !== null,
-    );
+    if (state.buildStatus) {
+      await reportBuildStatus(
+        client,
+        ctx.status,
+        ctx.hosted?.headSha ?? state.headSha,
+        jobUrl ?? state.prWebUrl,
+        success ? "SUCCESSFUL" : "FAILED",
+        success ? "Droid review finished" : "Droid review failed",
+        state.sourceBranch,
+        ctx.hosted !== null,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof ReviewHeadError && error.moved)) throw error;
+    console.log("Skipping finalization: the pull request head moved.");
   }
 }
 

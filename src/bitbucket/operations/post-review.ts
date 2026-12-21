@@ -12,6 +12,7 @@ import {
   type ValidatedReviewComment,
 } from "../../core/review/validated/parse";
 import type { BitbucketClient, BitbucketInlineAnchor } from "../types";
+import { ReviewHeadError } from "../api/client";
 
 export type PostReviewResult = {
   posted: number;
@@ -135,6 +136,7 @@ export async function postReview(options: {
           posted = true;
           break;
         } catch (error) {
+          if (error instanceof ReviewHeadError) throw error;
           lastError = error instanceof Error ? error.message : String(error);
         }
       }
@@ -153,6 +155,7 @@ export async function postReview(options: {
       result.fallbackPosted += 1;
       console.log(`  ${label} posted as a regular comment (${lastError})`);
     } catch (fallbackError) {
+      if (fallbackError instanceof ReviewHeadError) throw fallbackError;
       const message =
         fallbackError instanceof Error
           ? fallbackError.message

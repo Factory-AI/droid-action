@@ -9,7 +9,11 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
-import { createBitbucketClient } from "../bitbucket/api/client";
+import {
+  checkReviewHead,
+  createBitbucketClient,
+  ReviewHeadError,
+} from "../bitbucket/api/client";
 import { resolvePostTarget } from "./bitbucket-prepare";
 import { resolveBitbucketAuth } from "../bitbucket/token";
 import { postReview } from "../bitbucket/operations/post-review";
@@ -18,6 +22,7 @@ import {
   isBitbucketHosted,
   postResultsFilePath,
   readState,
+  writeState,
   validatedFilePath,
 } from "../bitbucket/state";
 import {
@@ -151,18 +156,6 @@ export async function run(
       `${parsed.skipped.length} unusable.`,
   );
 
-  // The diff artifact from prepare is exactly what the passes reviewed.
-  let index: Map<string, FileLineIndex> | null = null;
-  if (diffPath) {
-    try {
-      index = buildUnifiedDiffIndex(await fs.readFile(diffPath, "utf8"));
-    } catch (error) {
-      console.warn(
-        `Could not read the diff artifact; posting without a line index: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-
   // A hosted run's settings, as prepare resolved them.
   const config = hosted ? reviewConfigFromEnvironment() : null;
   const approved = config
@@ -174,29 +167,65 @@ export async function run(
       })
     : parsed.approved;
 
-  const client = createBitbucketClient(
-    resolvePostTarget(state, parseBitbucketContext()),
-    resolveBitbucketAuth(),
-    options,
-  );
+  // The diff artifact from prepare is exactly what the passes reviewed.
+  let index: Map<string, FileLineIndex> | null = null;
+  if (diffPath && (!hosted || approved.length > 0)) {
+    try {
+      index = buildUnifiedDiffIndex(await fs.readFile(diffPath, "utf8"));
+    } catch (error) {
+      console.warn(
+        `Could not read the diff artifact; posting without a line index: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const ctx = parseBitbucketContext();
+  const target = resolvePostTarget(state, ctx);
+  const client = createBitbucketClient(target, resolveBitbucketAuth(), {
+    ...options,
+    hostedHead: ctx.hosted?.headSha,
+  });
   const diffRefs =
     state.baseSha && state.headSha
       ? { fromHash: state.baseSha, toHash: state.headSha }
       : null;
   const inlineBlockedReason =
-    approved.length > 0 && !client.pinsAnchorsToCommits
+    !hosted && approved.length > 0 && !client.pinsAnchorsToCommits
       ? await headChangedReason(client, state.headSha)
       : null;
   if (inlineBlockedReason) console.warn(inlineBlockedReason);
-  const result = await postReview({
-    client,
-    comments: approved,
-    index,
-    diffRefs,
-    inlineBlockedReason,
-  });
+  let result;
+  try {
+    if (ctx.hosted) {
+      if (state.headSha?.toLowerCase() !== ctx.hosted.headSha)
+        throw new ReviewHeadError(true);
+      if (!approved.length)
+        await checkReviewHead(client, target.prId, ctx.hosted.headSha);
+    }
+    result = await postReview({
+      client,
+      comments: approved,
+      index,
+      diffRefs,
+      inlineBlockedReason,
+    });
+  } catch (error) {
+    if (!(error instanceof ReviewHeadError)) throw error;
+    // The shell finalizes even on error. A later push back must not authorize it.
+    await writeState({
+      ...state,
+      shouldRunReview: false,
+      trackingCommentId: null,
+      buildStatus: false,
+      reason: error.moved ? "head-moved" : "head-unreadable",
+    });
+    if (!error.moved) throw error;
+    console.log("Skipping review: could not confirm the reviewed head.");
+    return;
+  }
 
   const results: ReviewPostResults = {
+    ...(ctx.hosted && { headSha: ctx.hosted.headSha }),
     posted: result.posted,
     fallbackPosted: result.fallbackPosted,
     approved: parsed.approvedCount - (parsed.approved.length - approved.length),

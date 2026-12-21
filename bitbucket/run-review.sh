@@ -179,6 +179,11 @@ finalize() {
 
 finish() {
   local code=$?
+  # SIGTERM may run this trap while prepare has opened a review but before
+  # its caller has recorded PENDING_STATE. Leave recovery to after.
+  if [ "$PART" = before ] && [ -z "$PENDING_STATE" ] && opened "$BEFORE_DIR/prepare-state.json"; then
+    WORK_DIR=
+  fi
   if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
     if finalize false "$PENDING_STATE"; then
       if [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi

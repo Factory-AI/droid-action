@@ -39,6 +39,8 @@ import {
 } from "../bitbucket/token";
 import {
   createBitbucketClient,
+  checkReviewHead,
+  ReviewHeadError,
   type BitbucketTarget,
 } from "../bitbucket/api/client";
 import {
@@ -153,6 +155,7 @@ async function deleteStaleTrackingComments(
       await client.deleteComment(c.id);
       console.log(`Deleted previous tracking comment ${c.id}`);
     } catch (error) {
+      if (error instanceof ReviewHeadError) throw error;
       console.warn(
         `Could not delete previous tracking comment ${c.id}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -196,14 +199,14 @@ export function resolveHeadSha(
  * The identity these credentials post as. A Cloud access token cannot ask
  * the server, so a hosted run takes it from DROID_BOT_LOGIN when set.
  */
-export async function botAccountId(
+async function botAccountId(
   client: BitbucketClient,
   ctx: ParsedBitbucketContext,
 ): Promise<string | null> {
   return ctx.hosted?.botLogin ?? (await client.getCurrentUserId());
 }
 
-/** Posts the run's build status. Never fails the step; a refused status is only logged. */
+/** A refused status is only logged. A failed hosted head check must escape. */
 export async function reportBuildStatus(
   client: BitbucketClient,
   identity: BuildStatusIdentity,
@@ -238,6 +241,7 @@ export async function reportBuildStatus(
       ...(hosted && sourceBranch ? { refname: sourceBranch } : {}),
     });
   } catch (error) {
+    if (error instanceof ReviewHeadError) throw error;
     console.warn(
       `Could not post the ${identity.key} build status: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -337,10 +341,11 @@ export async function run(
   const target = targetFromContext(ctx, ctx.prId);
   const client = createBitbucketClient(target, auth, {
     retryDelayMs: deps.retryDelayMs,
+    hostedHead: hosted?.headSha,
   });
 
   const pr: BitbucketPullRequest = await client.getPullRequest();
-  const headSha = resolveHeadSha(pr.headSha, ctx.commitSha);
+  const headSha = hosted?.headSha ?? resolveHeadSha(pr.headSha, ctx.commitSha);
   const statusUrl = ctx.buildUrl ?? pr.webUrl;
   base.target = target;
   base.prWebUrl = pr.webUrl;
@@ -357,8 +362,10 @@ export async function run(
   let draftSkip: string | null =
     pr.draft && !ctx.inputs.reviewDrafts ? "draft" : null;
   if (hosted) {
-    // Cloud abbreviates the head it reports; a newer run reviews a new head.
-    if (pr.headSha && !hosted.headSha.startsWith(pr.headSha)) {
+    try {
+      await checkReviewHead(client, ctx.prId, hosted.headSha, pr);
+    } catch (error) {
+      if (!(error instanceof ReviewHeadError && error.moved)) throw error;
       return skip(
         "head-moved",
         `Pull request #${pr.id} moved on from ${hosted.headSha} to ${pr.headSha}; a newer run reviews it.`,
@@ -418,16 +425,7 @@ export async function run(
   // request, which the checkout of the event's head must match. Checked
   // before the tracking comment and status, so a moved head is skipped.
   let hostedDiff: BitbucketDiff | undefined;
-  if (hosted) {
-    hostedDiff = await client.getDiff();
-    const now = (await client.getPullRequest()).headSha;
-    if (now && !hosted.headSha.startsWith(now)) {
-      return skip(
-        "head-moved",
-        `Pull request #${pr.id} moved on from ${hosted.headSha} to ${now} while its diff was fetched; a newer run reviews it.`,
-      );
-    }
-  }
+  if (hosted) hostedDiff = await client.getDiff();
 
   const securityReviewEnabled = base.securityReviewEnabled;
   const runningBody = buildTrackingCommentBody({
@@ -442,41 +440,54 @@ export async function run(
   let trackingCommentId: number;
   let postingAccountId = currentUserId;
   let created: BitbucketComment | null = null;
-  if (existing) {
-    await client.updateComment(existing.id, runningBody);
-    trackingCommentId = existing.id;
-    console.log(`Reused tracking comment ${trackingCommentId}`);
-  } else {
-    created = await client.createComment(runningBody);
-    trackingCommentId = created.id;
-    postingAccountId = created.authorId ?? currentUserId;
-    console.log(`Created tracking comment ${trackingCommentId}`);
-  }
-  // A hosted run saves the new comment before the cleanup, so a run stopped
-  // during it can still close the comment; a CI run keeps its old order.
-  const cleanUp = created && !currentUserId ? created : null;
-  if (cleanUp && !hosted) {
-    await deleteStaleTrackingComments(client, comments, cleanUp);
-  }
-  // Recorded right away so the final step can report a failure that
-  // happens anywhere after this point.
-  base.trackingCommentId = trackingCommentId;
-  await writeState({ ...base, reason: "prepare-incomplete" });
-  if (cleanUp && hosted) {
-    await deleteStaleTrackingComments(client, comments, cleanUp);
-  }
+  try {
+    if (existing) {
+      await client.updateComment(existing.id, runningBody);
+      trackingCommentId = existing.id;
+      console.log(`Reused tracking comment ${trackingCommentId}`);
+    } else {
+      created = await client.createComment(runningBody);
+      trackingCommentId = created.id;
+      postingAccountId = created.authorId ?? currentUserId;
+      console.log(`Created tracking comment ${trackingCommentId}`);
+    }
+    // A hosted run saves the new comment before the cleanup, so a run stopped
+    // during it can still close the comment; a CI run keeps its old order.
+    const cleanUp = created && !currentUserId ? created : null;
+    if (cleanUp && !hosted) {
+      await deleteStaleTrackingComments(client, comments, cleanUp);
+    }
+    // Recorded right away so the final step can report a failure that
+    // happens anywhere after this point.
+    base.trackingCommentId = trackingCommentId;
+    if (hosted) base.postingAccountId = postingAccountId;
+    await writeState({ ...base, reason: "prepare-incomplete" });
+    if (cleanUp && hosted) {
+      await deleteStaleTrackingComments(client, comments, cleanUp);
+    }
 
-  if (base.buildStatus) {
-    await reportBuildStatus(
-      client,
-      ctx.status,
-      headSha,
-      statusUrl,
-      "INPROGRESS",
-      "Droid is reviewing",
-      pr.sourceBranch || null,
-      hosted !== null,
-    );
+    if (base.buildStatus) {
+      await reportBuildStatus(
+        client,
+        ctx.status,
+        headSha,
+        statusUrl,
+        "INPROGRESS",
+        "Droid is reviewing",
+        pr.sourceBranch || null,
+        hosted !== null,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof ReviewHeadError)) throw error;
+    // Neither recovery nor a later return to the original head may close this run.
+    base.trackingCommentId = null;
+    base.buildStatus = false;
+    if (!error.moved) {
+      await writeState({ ...base, reason: "head-unreadable" });
+      throw error;
+    }
+    return skip("head-moved", error.message);
   }
 
   console.log("Computing review artifacts (diff, comments, description)...");

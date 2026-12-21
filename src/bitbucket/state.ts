@@ -19,6 +19,7 @@ export type BitbucketPrepareState = {
   prId: number | null;
   prWebUrl: string | null;
   trackingCommentId: number | null;
+  postingAccountId?: string | null;
   headSha: string | null;
   /** Target branch head when the diff was fetched (Data Center anchors). */
   baseSha?: string | null;
