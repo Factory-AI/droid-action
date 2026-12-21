@@ -386,7 +386,6 @@ export async function run(
         "Hosted Bitbucket runs support Bitbucket Cloud only.",
       );
     }
-    if (pr.baseSha) base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
     const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
     hostedConfig = config;
     if (!config.automatic_review && !manual) {
@@ -438,6 +437,8 @@ export async function run(
         );
     }
     hostedDiff = { ...diff, text: filtered.diff };
+    if (pr.baseSha && client instanceof BitbucketCloudClient)
+      base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
   }
 
   try {

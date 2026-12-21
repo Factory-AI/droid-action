@@ -2442,13 +2442,17 @@ describe("Bitbucket hosted review steps", () => {
       reason: "draft",
     });
     expect(configReads(f).length).toBeGreaterThan(0);
+    expect(reqs(f, "GET", "/commit/0123456789ab")).toHaveLength(0);
     expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
     expect(reqs(f, "POST", "/comments")).toHaveLength(0);
   });
 
   it("reviews a draft when the file sets review_drafts", async () => {
     useHosted({ draft: true, reviewYaml: "review_drafts: true\n" });
-    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: true,
+      baseSha: FULL_BASE_SHA,
+    });
   });
 
   it("reviews a draft for a @droid review comment", async () => {
@@ -2463,6 +2467,7 @@ describe("Bitbucket hosted review steps", () => {
       reason: "automatic-review-disabled",
     });
     expect(reqs(automatic, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(automatic, "GET", "/commit/0123456789ab")).toHaveLength(0);
     automatic.server.stop();
 
     useHosted({
@@ -2841,6 +2846,7 @@ describe("Bitbucket hosted review steps", () => {
       reason: "all-files-ignored",
     });
     expect(setup).toBe(false);
+    expect(reqs(f, "GET", "/commit/0123456789ab")).toHaveLength(0);
     expect(reqs(f, "GET", "/comments")).toHaveLength(0);
     expect(reqs(f, "POST", "/comments")).toHaveLength(0);
     expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
