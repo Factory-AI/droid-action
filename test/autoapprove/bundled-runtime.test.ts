@@ -592,6 +592,18 @@ describe("full action autoapprove steps before the judge", () => {
     return { baseSha, headSha, checkoutDir };
   }
 
+  function servePullRequest(baseSha: string, headSha: string) {
+    answer = () =>
+      Response.json({
+        title: "Example",
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        head: { sha: headSha, repo: { id: 1 } },
+        base: { sha: baseSha, repo: { id: 1 } },
+      });
+  }
+
   it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
     const { baseSha, headSha, checkoutDir } = await createPullRequest(
@@ -613,9 +625,11 @@ describe("full action autoapprove steps before the judge", () => {
     const droid = join(env.RUNNER_TEMP, "fake-droid");
     const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
     await writeFile(droid, source, { mode: 0o700 });
+    servePullRequest(baseSha, headSha);
     const assessed = await runStep(step("autoapprove_assess"), {
       ...env,
       ...bindingsFor("autoapprove_assess"),
+      GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
       GITHUB_WORKSPACE: checkoutDir,
       GH_TOKEN: "synthetic-read-token",
       DROID_BIN: droid,
@@ -633,9 +647,10 @@ describe("full action autoapprove steps before the judge", () => {
     expect(settled.exit).toBe(0);
     expect(received.map(({ path }) => path)).toEqual([
       "/api/internal/pr-risk/begin",
+      "/repos/acme/app/pulls/123",
       "/api/internal/pr-risk/settle",
     ]);
-    const { result } = JSON.parse(received[1]!.body);
+    const { result } = JSON.parse(received[2]!.body);
     expect(result.status).toBe("judged");
     expect(result.verdict).toStrictEqual(verdict);
   });
@@ -667,15 +682,7 @@ describe("full action autoapprove steps before the judge", () => {
       await chmod(fakeDroid, 0o700);
       await mkdir(dirname(planPath), { recursive: true });
       await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
-      answer = () =>
-        Response.json({
-          title: "Example",
-          additions: 1,
-          deletions: 1,
-          changed_files: 1,
-          head: { sha: headSha, repo: { id: 1 } },
-          base: { sha: baseSha, repo: { id: 1 } },
-        });
+      servePullRequest(baseSha, headSha);
 
       const result = await runStep(step("autoapprove_assess"), {
         ...env,
