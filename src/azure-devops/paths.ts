@@ -134,7 +134,9 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await replaceReviewFile(filePath, JSON.stringify(state, null, 2));
+  const serialized = JSON.stringify(state, null, 2);
+  if (isAzureDevopsHosted(env)) await replaceReviewFile(filePath, serialized);
+  else await fs.writeFile(filePath, serialized);
 }
 
 export async function replaceReviewFile(filePath: string, serialized: string) {

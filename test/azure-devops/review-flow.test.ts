@@ -208,6 +208,28 @@ const readState = (env: NodeJS.ProcessEnv): AzureDevopsPrepareState =>
   );
 
 describe("azure-devops-prepare", () => {
+  it("updates a precreated Pipelines state file in a read-only directory", async () => {
+    const dir = tempDir("ado-state-");
+    dirs.push(dir);
+    const file = path.join(dir, "state.json");
+    fs.writeFileSync(file, "{}", { mode: 0o600 });
+    const before = fs.statSync(file);
+    const env = envFor({ DROID_STATE_FILE: file });
+    fs.chmodSync(dir, 0o500);
+    try {
+      const state = await prepare(deps(env, fakeAdo()));
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).headSha).toBe(
+        repo.source,
+      );
+      expect(state.shouldRunReview).toBe(true);
+      expect(fs.statSync(file).ino).toBe(before.ino);
+      expect(fs.statSync(file).mode).toBe(before.mode);
+      expect(fs.readdirSync(dir)).toEqual(["state.json"]);
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+  });
+
   it("does nothing for a non-PR build, without needing a token", async () => {
     const fake = fakeAdo();
     const { SYSTEM_ACCESSTOKEN: _, ...noToken } = envFor({

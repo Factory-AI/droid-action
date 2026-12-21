@@ -1824,11 +1824,14 @@ PATH="\${PATH#*:}" exec git "$@"
 
 describe("writeState", () => {
   it.each(["prepare.json", "x".repeat(250)])(
-    "replaces the state file whole instead of rewriting it in place (%#)",
+    "replaces the hosted state file whole instead of rewriting it in place (%#)",
     async (name) => {
       const dir = tempDir("ado-state-");
       dirs.push(dir);
-      const env = { DROID_STATE_FILE: path.join(dir, name) };
+      const env = {
+        AZURE_DEVOPS_HOSTED: "true",
+        DROID_STATE_FILE: path.join(dir, name),
+      };
       const state = { shouldRunReview: true } as AzureDevopsPrepareState;
       await writeState(state, env);
       const first = fs.statSync(env.DROID_STATE_FILE).ino;
