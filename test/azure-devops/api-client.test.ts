@@ -116,6 +116,24 @@ describe("AzureDevopsClient writes", () => {
 });
 
 describe("AzureDevopsClient pagination", () => {
+  it("stops at the exact branch after a prefix match on an earlier page", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/refs", (_req, url) => {
+      const token = url.searchParams.get("continuationToken");
+      if (token === "later") return json({}, 400);
+      const name = token === "next" ? "refs/heads/main" : "refs/heads/main-old";
+      return json(
+        { value: [{ name, objectId: token ? "target" : "other" }] },
+        200,
+        {
+          "x-ms-continuationtoken": token ? "later" : "next",
+        },
+      );
+    });
+    expect(await client(fake).getBranchCommitId("main")).toBe("target");
+    expect(fake.requests).toHaveLength(2);
+  });
+
   it("follows x-ms-continuationtoken across thread pages", async () => {
     const fake = createFakeAdo();
     fake.on("GET", "/pullRequests/17/threads", (_req, url) => {

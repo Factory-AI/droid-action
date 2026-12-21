@@ -935,7 +935,31 @@ PATH="\${PATH#*:}" exec git "$@"
     expect(state.shouldRunReview).toBe(false);
   });
 
-  it("skips before pending when the head moves during fetch", async () => {
+  it.each([true, false])(
+    "skips before packing when the head moves during fetch (fetch fails: %s)",
+    async (fails) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      const env = hostedEnv(fx);
+      const state = await prepare({
+        ...deps(fx, env, fake),
+        fetchGit: fetchFrom(fx, {
+          intercept(args) {
+            if (args[0] !== "fetch") return;
+            iteration.sourceRefCommit.commitId = fx.target;
+            if (fails)
+              return { status: 128, stdout: "", stderr: "not our ref" };
+          },
+        }),
+      });
+      expect(state.shouldRunReview).toBe(false);
+      expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(false);
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
+
+  it("skips before pending when the head moves during packing", async () => {
     const fx = createHostedRepo();
     const iteration = { sourceRefCommit: { commitId: fx.source } };
     const fake = hostedAdo(fx, { iteration });
@@ -967,6 +991,21 @@ PATH="\${PATH#*:}" exec git "$@"
     );
     expect(statuses(fake)).toEqual([]);
   });
+
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects invalid deferred iteration ID %d before any write on a current untracked PR",
+    async (id) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx, {
+        pr: { supportsIterations: false },
+        iteration: { id },
+      });
+      await expect(prepare(deps(fx, hostedEnv(fx), fake))).rejects.toThrow(
+        "invalid iteration",
+      );
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
 
   it("rechecks the unchanged untracked PR after fetch and sets pending", async () => {
     const fx = createHostedRepo();
@@ -1890,6 +1929,12 @@ describe("azure-devops-post-review in hosted mode", () => {
 
   it.each([
     [[{ path: "app.ts" }], [], "the validator answered 0 of 1 candidates"],
+    [[{ path: "app.ts" }], [null], "the validator answered 0 of 1 candidates"],
+    [
+      [{ path: "app.ts" }],
+      [{ status: "fixed" }],
+      "the validator answered 0 of 1 candidates",
+    ],
     [
       [{ path: "app.ts" }, { path: "b.ts" }],
       [{ status: "rejected" }],
@@ -1908,6 +1953,7 @@ describe("azure-devops-post-review in hosted mode", () => {
         postHosted({ env, fetch: fake.fetch }, candidates),
       ).rejects.toThrow(message);
       expect(posts(fake, "/threads")).toEqual([]);
+      expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
     },
   );
 

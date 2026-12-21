@@ -318,12 +318,11 @@ export class AzureDevopsClient {
    * uses for list endpoints that page, by echoing it back as the
    * `continuationToken` query parameter.
    */
-  private async listAll<T>(
+  private async *pages<T>(
     base: string,
     query: RequestOptions["query"] = {},
     strict = false,
-  ): Promise<T[]> {
-    const items: T[] = [];
+  ): AsyncGenerator<T[]> {
     let continuationToken: string | undefined;
     for (let page = 0; page < MAX_PAGES; page++) {
       const { data, headers } = await this.send<AdoListResponse<T>>(base, {
@@ -332,15 +331,22 @@ export class AzureDevopsClient {
       if (strict && !Array.isArray(data?.value)) {
         throw new Error("Azure DevOps returned an invalid list response.");
       }
-      items.push(...(data?.value ?? []));
+      yield data?.value ?? [];
       const next = headers.get(CONTINUATION_HEADER);
       if (strict && next && next === continuationToken) {
         throw new Error("Azure DevOps returned an incomplete list.");
       }
-      if (!next || next === continuationToken) return items;
+      if (!next || next === continuationToken) return;
       continuationToken = next;
     }
     throw new Error(`Azure DevOps pagination did not terminate for ${base}`);
+  }
+
+  private async listAll<T>(base: string, strict = false): Promise<T[]> {
+    const items: T[] = [];
+    for await (const page of this.pages<T>(base, {}, strict))
+      items.push(...page);
+    return items;
   }
 
   getPullRequest(pullRequestId: number): Promise<AdoPullRequest> {
@@ -404,11 +410,14 @@ export class AzureDevopsClient {
   /** The commit `branch` points at, or null when the branch does not exist. */
   async getBranchCommitId(branch: string): Promise<string | null> {
     const name = `refs/heads/${branch}`;
-    const refs = await this.listAll<AdoGitRef>(
-      `${this.repositoryApiUrl()}/refs`,
-      { filter: `heads/${branch}` },
-    );
-    return refs.find((ref) => ref.name === name)?.objectId ?? null;
+    const pages = this.pages<AdoGitRef>(`${this.repositoryApiUrl()}/refs`, {
+      filter: `heads/${branch}`,
+    });
+    for await (const refs of pages) {
+      const ref = refs.find((ref) => ref.name === name);
+      if (ref) return ref.objectId ?? null;
+    }
+    return null;
   }
 
   /** Pull request statuses graduated from preview in API version 7.0. */
@@ -427,15 +436,21 @@ export class AzureDevopsClient {
     });
   }
 
-  listIterations(
+  async listIterations(
     pullRequestId: number,
     options?: { strict: boolean },
   ): Promise<AdoIteration[]> {
-    return this.listAll<AdoIteration>(
+    const iterations = await this.listAll<AdoIteration>(
       `${this.pullRequestUrl(pullRequestId)}/iterations`,
-      {},
       options?.strict,
     );
+    if (
+      options?.strict &&
+      iterations.some((it) => !Number.isSafeInteger(it?.id) || it.id <= 0)
+    ) {
+      throw new Error("Azure DevOps returned an invalid iteration.");
+    }
+    return iterations;
   }
 
   /**

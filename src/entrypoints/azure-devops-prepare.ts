@@ -160,6 +160,20 @@ export type PrepareDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+async function fetchCurrentReview(
+  client: AzureDevopsClient,
+  options: Parameters<typeof fetchReviewCommits>[0],
+): Promise<boolean> {
+  try {
+    await fetchReviewCommits(options);
+  } catch (error) {
+    // A force-push can make the admitted commit unreachable during fetch.
+    if (!(await client.isReviewCurrent(options.pullRequestId))) return false;
+    throw error;
+  }
+  return client.isReviewCurrent(options.pullRequestId);
+}
+
 async function defaultResolveModel(
   cfg: {
     model?: string;
@@ -355,7 +369,7 @@ export async function run(
     );
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
     const git = redacted((deps.fetchGit ?? bareGitRunner)(dir, env));
-    await fetchReviewCommits({
+    const current = await fetchCurrentReview(client, {
       clone,
       bare: git,
       dir,
@@ -377,6 +391,7 @@ export async function run(
       ),
       sleep: deps.sleep,
     });
+    if (!current) return skip("pull request head moved during fetch");
     const range = resolveDiffRange(git, iteration);
     const files = filterDiffFiles(
       diffCommits(git, range.base, range.head),
