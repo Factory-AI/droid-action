@@ -2140,17 +2140,26 @@ describe("azure-devops-post-review in hosted mode", () => {
     const copy = path.join(tempDir("ado-after-"), "review_validated.json");
     dirs.push(path.dirname(copy));
     fs.writeFileSync(copy, VALIDATED(fx));
+    const protectedDiff = path.join(path.dirname(copy), "pr.diff");
+    fs.copyFileSync(state.diffPath!, protectedDiff);
+    fs.writeFileSync(
+      state.diffPath!,
+      fs.readFileSync(protectedDiff, "utf8").replaceAll("app.ts", "other.ts"),
+    );
 
     fake.requests.length = 0;
     const results = await postHosted({
-      env: { ...env, REVIEW_VALIDATED_PATH: copy },
+      env: {
+        ...env,
+        REVIEW_VALIDATED_PATH: copy,
+        REVIEW_DIFF_PATH: protectedDiff,
+      },
       fetch: fake.fetch,
     });
     expect(results).toMatchObject({ posted: 1, approved: 2, skipped: 1 });
-    const bodies = posts(fake, "/threads").map(
-      (r) => (r.body as any).threadContext?.filePath,
-    );
-    expect(bodies).toEqual(["/app.ts"]);
+    expect(posts(fake, "/threads").map((r) => r.body)).toMatchObject([
+      { threadContext: { filePath: "/app.ts", rightFileStart: { line: 2 } } },
+    ]);
   });
 
   it.each([
