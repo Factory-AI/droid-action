@@ -297,10 +297,12 @@ export async function createTrackingThread(
   client: AzureDevopsClient,
   pullRequestId: number,
   body: string,
+  isCurrentOnRetry?: () => Promise<boolean>,
 ): Promise<TrackingRef> {
   const thread = await client.createThread(
     pullRequestId,
     trackingThreadRequest(body),
+    isCurrentOnRetry,
   );
   const commentId = thread.comments?.[0]?.id;
   if (typeof thread.id !== "number" || typeof commentId !== "number") {
@@ -318,6 +320,7 @@ export async function upsertTrackingThread(opts: {
   threads: AdoThread[];
   ownerId: string | null;
   body: string;
+  isCurrentOnRetry?: () => Promise<boolean>;
 }): Promise<{ threadId: number; commentId: number; created: boolean }> {
   const existing = findTrackingThread(opts.threads, opts.ownerId);
   if (existing) {
@@ -326,6 +329,7 @@ export async function upsertTrackingThread(opts: {
       existing.threadId,
       existing.commentId,
       opts.body,
+      opts.isCurrentOnRetry,
     );
     return { ...existing, created: false };
   }
@@ -333,6 +337,7 @@ export async function upsertTrackingThread(opts: {
     opts.client,
     opts.pullRequestId,
     opts.body,
+    opts.isCurrentOnRetry,
   );
   return { ...created, created: true };
 }

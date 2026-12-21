@@ -382,7 +382,7 @@ export class AzureDevopsClient {
     return refs.find((ref) => ref.name === name)?.objectId ?? null;
   }
 
-  /** Pull request statuses are a preview API at every api-version. */
+  /** Pull request statuses graduated from preview in API version 7.0. */
   createPullRequestStatus(
     pullRequestId: number,
     status: AdoPullRequestStatusRequest,
@@ -392,9 +392,10 @@ export class AzureDevopsClient {
       method: "POST",
       json: status,
       isCurrentOnRetry,
-      apiVersion: this.apiVersion.includes("-preview")
-        ? this.apiVersion
-        : `${this.apiVersion}-preview.1`,
+      apiVersion:
+        Number(this.apiVersion) < 7
+          ? `${this.apiVersion}-preview.1`
+          : this.apiVersion,
     });
   }
 
@@ -486,10 +487,11 @@ export class AzureDevopsClient {
     threadId: number,
     commentId: number,
     content: string,
+    isCurrentOnRetry?: () => Promise<boolean>,
   ): Promise<AdoComment> {
     return this.request<AdoComment>(
       `${this.pullRequestUrl(pullRequestId)}/threads/${threadId}/comments/${commentId}`,
-      { method: "PATCH", json: { content } },
+      { method: "PATCH", json: { content }, isCurrentOnRetry },
     );
   }
 }

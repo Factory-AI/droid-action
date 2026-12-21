@@ -145,13 +145,15 @@ function hostedAdo(
   fake.on("GET", "/contoso/_apis/connectionData", () =>
     json({ authenticatedUser: { id: BOT_ID } }),
   );
-  fake.on("GET", `${PR_PATH}/threads`, () => json({ value: [], count: 0 }));
   type StoredThread = {
     id: number;
     isDeleted?: boolean;
     comments: Array<{ id: number; content: string; author: { id: string } }>;
   };
   const created = new Map<number, StoredThread>();
+  fake.on("GET", `${PR_PATH}/threads`, () =>
+    json({ value: [...created.values()], count: created.size }),
+  );
   fake.on("POST", `${PR_PATH}/threads`, (req) => {
     const sent = req.body as { comments: Array<{ content: string }> };
     const id = 51 + created.size;
@@ -322,6 +324,126 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it.each(["7.0", "7.1", "6.0-preview.1"])(
+    "preserves supported status API version %s",
+    async (version) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      await prepare(
+        deps(fx, hostedEnv(fx, { AZURE_DEVOPS_API_VERSION: version }), fake),
+      );
+      expect(
+        new URL(posts(fake, "/statuses")[0]!.url).searchParams.get(
+          "api-version",
+        ),
+      ).toBe(version);
+    },
+  );
+
+  it("filters the parent PAT from default clone git processes", async () => {
+    const fx = createHostedRepo();
+    const bin = tempDir("ado-git-");
+    dirs.push(bin);
+    const log = path.join(bin, "checks");
+    const original = process.env.PATH!;
+    const pat = process.env.AZURE_DEVOPS_PAT;
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+if [ "$PWD" = "${fx.clone}" ]; then
+  echo "clone:\${AZURE_DEVOPS_PAT+present}" >> "${log}"
+fi
+PATH="\${PATH#*:}" exec git "$@"
+`,
+      { mode: 0o755 },
+    );
+    try {
+      process.env.PATH = `${bin}:${original}`;
+      process.env.AZURE_DEVOPS_PAT = "synthetic";
+      await prepare({
+        ...deps(fx, hostedEnv(fx), hostedAdo(fx)),
+        git: undefined,
+      });
+    } finally {
+      process.env.PATH = original;
+      if (pat === undefined) delete process.env.AZURE_DEVOPS_PAT;
+      else process.env.AZURE_DEVOPS_PAT = pat;
+    }
+    expect(fs.readFileSync(log, "utf8")).toMatch(/^(clone:\n)+$/);
+  });
+
+  it.each(["create", "reuse", "unreadable", "unchanged", "before write"])(
+    "guards the running tracking thread: %s",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      let attempts = 0;
+      let rechecked = false;
+      const fetch = (url: string, init: RequestInit) => {
+        const path = new URL(url).pathname;
+        if (init.method === "GET" && path.endsWith("/threads")) {
+          if (scenario === "before write")
+            iteration.sourceRefCommit.commitId = fx.target;
+          if (scenario === "reuse")
+            return Promise.resolve(
+              json({
+                value: [
+                  {
+                    id: 51,
+                    comments: [
+                      {
+                        id: 1,
+                        author: { id: BOT_ID },
+                        content: "<!-- droid-tracking-note -->",
+                      },
+                    ],
+                  },
+                ],
+              }),
+            );
+        }
+        if (attempts && path.endsWith("/iterations")) {
+          rechecked = true;
+          if (scenario === "unreadable")
+            return Promise.resolve(json({ message: "read failed" }, 400));
+        }
+        if (
+          init.method === "PATCH" ||
+          (init.method === "POST" && path.endsWith("/threads"))
+        ) {
+          if (++attempts === 1 && scenario !== "before write") {
+            if (scenario !== "unchanged")
+              iteration.sourceRefCommit.commitId = fx.target;
+            return Promise.resolve(
+              new Response("", {
+                status: 429,
+                headers: { "Retry-After": "0" },
+              }),
+            );
+          }
+        }
+        return fake.fetch(url, init);
+      };
+      const run = prepare({ ...deps(fx, hostedEnv(fx), fake), fetch });
+      if (scenario === "unreadable") {
+        await expect(run).rejects.toThrow("read failed");
+        expect(attempts).toBe(1);
+      } else {
+        const state = await run;
+        if (scenario === "unchanged") {
+          expect(state.shouldRunReview).toBe(true);
+          expect(attempts).toBe(2);
+          expect(rechecked).toBe(true);
+        } else {
+          expect(state.shouldRunReview).toBe(false);
+          expect(state.reviewStatusName).toBeNull();
+          expect(attempts).toBe(scenario === "before write" ? 0 : 1);
+        }
+      }
+    },
+  );
+
   it.each(["", "null", '{"gitObjectType":"blob"}'])(
     "refuses an unreadable configuration response: %j",
     async (response) => {
@@ -768,6 +890,24 @@ describe("azure-devops-prepare in hosted mode", () => {
     const state = await prepare(deps(fx, hostedEnv(fx), fake));
     expect(statuses(fake)).toEqual([]);
     expect(state.shouldRunReview).toBe(false);
+  });
+
+  it("skips before pending when the head moves during fetch", async () => {
+    const fx = createHostedRepo();
+    const iteration = { sourceRefCommit: { commitId: fx.source } };
+    const fake = hostedAdo(fx, { iteration });
+    const env = hostedEnv(fx);
+    const fetch = (url: string, init: RequestInit) => {
+      if (fs.existsSync(env.DROID_REVIEW_PACK!))
+        iteration.sourceRefCommit.commitId = fx.target;
+      return fake.fetch(url, init);
+    };
+    const state = await prepare({ ...deps(fx, env, fake), fetch });
+    expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(true);
+    expect(state.shouldRunReview).toBe(false);
+    expect(state.reviewStatusName).toBeFalsy();
+    expect(statuses(fake)).toEqual([]);
+    expect(fake.threads.size).toBe(0);
   });
 
   it("fails before pending if refreshing the iteration after fetch fails", async () => {
@@ -1401,17 +1541,20 @@ describe("azure-devops-prepare in hosted mode", () => {
 });
 
 describe("writeState", () => {
-  it("replaces the state file whole instead of rewriting it in place", async () => {
-    const dir = tempDir("ado-state-");
-    dirs.push(dir);
-    const env = { DROID_STATE_FILE: path.join(dir, "prepare.json") };
-    const state = { shouldRunReview: true } as AzureDevopsPrepareState;
-    await writeState(state, env);
-    const first = fs.statSync(env.DROID_STATE_FILE).ino;
-    await writeState({ ...state, reviewStatusName: "Droid Review" }, env);
-    expect(fs.statSync(env.DROID_STATE_FILE).ino).not.toBe(first);
-    expect(fs.readdirSync(dir)).toEqual(["prepare.json"]);
-  });
+  it.each(["prepare.json", "x".repeat(250)])(
+    "replaces the state file whole instead of rewriting it in place (%#)",
+    async (name) => {
+      const dir = tempDir("ado-state-");
+      dirs.push(dir);
+      const env = { DROID_STATE_FILE: path.join(dir, name) };
+      const state = { shouldRunReview: true } as AzureDevopsPrepareState;
+      await writeState(state, env);
+      const first = fs.statSync(env.DROID_STATE_FILE).ino;
+      await writeState({ ...state, reviewStatusName: "Droid Review" }, env);
+      expect(fs.statSync(env.DROID_STATE_FILE).ino).not.toBe(first);
+      expect(fs.readdirSync(dir)).toEqual([name]);
+    },
+  );
 });
 
 describe("azure-devops-prepare in Azure Pipelines", () => {
@@ -2101,6 +2244,25 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     await expect(updateTracking({ env, fetch })).rejects.toThrow();
     expect(statuses(fake)).toEqual([]);
   });
+  it("leaves the newer run's marker untouched on a shared tracking thread", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const first = hostedEnv(fx);
+    const a = await prepare(deps(fx, first, fake));
+    const b = await prepare(
+      deps(fx, hostedEnv(fx, { AZURE_DEVOPS_RUN_ID: "run-2" }), fake),
+    );
+    expect(b.trackingThreadId).toBe(a.trackingThreadId);
+    expect(b.trackingCommentId).toBe(a.trackingCommentId);
+    expect(b.trackingRunId).not.toBe(a.trackingRunId);
+    const comment = fake.threads.get(a.trackingThreadId!)!.comments[0]!;
+    expect(comment.content).toContain(b.trackingRunId!);
+    fake.requests.length = 0;
+    await updateTracking({ env: first, fetch: fake.fetch });
+    expect(patches(fake)).toHaveLength(0);
+    expect(comment.content).toContain(b.trackingRunId!);
+  });
+
   it("can replace a newer comment run's status on the same head, but not after a push", async () => {
     const fx = createHostedRepo();
     const iteration = { sourceRefCommit: { commitId: fx.source } };

@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
@@ -134,7 +135,7 @@ export async function writeState(
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   // Replaced whole, so a step stopped mid-write never leaves a truncated file.
-  const partial = `${filePath}.${process.pid}.partial`;
+  const partial = path.join(path.dirname(filePath), `${randomUUID()}.partial`);
   await fs.writeFile(partial, JSON.stringify(state, null, 2));
   await fs.rename(partial, filePath);
 }

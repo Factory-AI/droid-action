@@ -122,6 +122,22 @@ export async function postReview(opts: {
   };
   const trackingIds = changeTrackingIds(opts.changes);
 
+  async function submit(thread: AdoCreateThreadRequest) {
+    // A failed freshness read is not a rejected anchor. Never retry it as a fallback.
+    if (opts.isCurrent && !(await opts.isCurrent()))
+      return { stale: true } as const;
+    try {
+      await client.createThread(pullRequestId, thread, opts.isCurrent);
+      return { posted: true } as const;
+    } catch (error) {
+      if (error instanceof RetryHeadCheckError) {
+        if (error.stale) return { stale: true } as const;
+        throw error;
+      }
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   for (let i = 0; i < comments.length; i++) {
     const comment = comments[i]!;
     const line = validatedAnchorLine(comment);
@@ -168,27 +184,18 @@ export async function postReview(opts: {
         ranges.push([line, line]);
 
         for (const [start, end] of ranges) {
-          // A failed head read is not a rejected anchor. Never retry it as a fallback.
-          if (opts.isCurrent && !(await opts.isCurrent()))
-            return { ...result, stale: true };
-          try {
-            await client.createThread(
-              pullRequestId,
-              findingThread(comment.body, {
-                threadContext: buildThreadContext(comment, start, end),
-                pullRequestThreadContext,
-              }),
-              opts.isCurrent,
-            );
+          const attempt = await submit(
+            findingThread(comment.body, {
+              threadContext: buildThreadContext(comment, start, end),
+              pullRequestThreadContext,
+            }),
+          );
+          if (attempt.stale) return { ...result, stale: true };
+          if (attempt.posted) {
             posted = true;
             break;
-          } catch (error) {
-            if (error instanceof RetryHeadCheckError) {
-              if (error.stale) return { ...result, stale: true };
-              throw error;
-            }
-            lastError = error instanceof Error ? error.message : String(error);
           }
+          lastError = attempt.error;
         }
       }
     }
@@ -199,24 +206,17 @@ export async function postReview(opts: {
       continue;
     }
 
-    if (opts.isCurrent && !(await opts.isCurrent()))
-      return { ...result, stale: true };
-    try {
-      await client.createThread(
-        pullRequestId,
-        findingThread(fallbackCommentBody(comment, line)),
-        opts.isCurrent,
-      );
+    const fallback = await submit(
+      findingThread(fallbackCommentBody(comment, line)),
+    );
+    if (fallback.stale) return { ...result, stale: true };
+    if (fallback.posted) {
       result.fallbackPosted += 1;
       console.log(
         `  ${label} posted ${where} as a general comment (${lastError})`,
       );
-    } catch (error) {
-      if (error instanceof RetryHeadCheckError) {
-        if (error.stale) return { ...result, stale: true };
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : String(error);
+    } else {
+      const message = fallback.error;
       const combined = lastError
         ? `${lastError}; general comment fallback failed: ${message}`
         : message;

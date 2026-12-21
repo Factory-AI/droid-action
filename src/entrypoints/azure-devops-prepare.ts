@@ -42,7 +42,10 @@ import {
 } from "../azure-devops/operations/review-status";
 import { normalizeAzureIdentityId } from "../azure-devops/identity";
 import type { AdoIteration } from "../azure-devops/types";
-import { AzureDevopsClient } from "../azure-devops/api/client";
+import {
+  AzureDevopsClient,
+  RetryHeadCheckError,
+} from "../azure-devops/api/client";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
@@ -430,15 +433,31 @@ export async function run(
   // Hosted runs mark the one tracking thread as theirs, so a run that ends
   // after a newer one started leaves the thread to the newer run.
   const trackingRunId = hosted ? randomUUID() : null;
-  const tracking = await upsertTrackingThread({
-    client,
-    pullRequestId,
-    threads,
-    ownerId: trackingOwnerId,
-    body: trackingRunId
-      ? `${running}${trackingRunMarker(trackingRunId)}\n`
-      : running,
-  });
+  const isCurrent = hosted
+    ? async () =>
+        (await readReviewHead(client, pullRequestId)) ===
+        ctx.pullRequest!.sourceCommitId
+    : undefined;
+  const tracking =
+    isCurrent && !(await isCurrent())
+      ? null
+      : await upsertTrackingThread({
+          client,
+          pullRequestId,
+          threads,
+          isCurrentOnRetry: isCurrent,
+          ownerId: trackingOwnerId,
+          body: trackingRunId
+            ? `${running}${trackingRunMarker(trackingRunId)}\n`
+            : running,
+        }).catch((error) => {
+          if (error instanceof RetryHeadCheckError && error.stale) return null;
+          throw error;
+        });
+  if (!tracking) {
+    state = { ...state, reviewStatusName: null };
+    return skip("pull request head moved before writing the tracking thread");
+  }
   console.log(
     `${tracking.created ? "Created" : "Reused"} tracking thread ${tracking.threadId}`,
   );
