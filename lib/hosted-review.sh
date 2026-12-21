@@ -49,6 +49,7 @@ check_hosted_paths() {
     top="${top:-/}"
   done
   [ -e "$top/.git" ] || top=
+  [ -n "${HOME:-}" ] || hosted_refuse 1 "HOME must be set: lib/factory-run.sh puts \$HOME/.bun/bin on PATH."
   case "$PATH${HOME:-}" in
     *$'\n'*) hosted_refuse 1 "PATH and HOME must not hold a newline." ;;
   esac
@@ -64,7 +65,7 @@ check_hosted_paths() {
     path_entries+=("$droid_bin")
   fi
   # lib/factory-run.sh puts $HOME/.bun/bin first on PATH.
-  for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
+  for entry in "${path_entries[@]}" "$HOME" "$HOME/.bun/bin"; do
     case "$entry" in
       /*) ;;
       *) hosted_refuse 1 "PATH and HOME must hold absolute directories only, not $entry." ;;

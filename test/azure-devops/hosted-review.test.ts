@@ -207,7 +207,12 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string> = {},
-    options: { tty?: boolean; cwd?: string; closeStderr?: boolean } = {},
+    options: {
+      tty?: boolean;
+      cwd?: string;
+      closeStderr?: boolean;
+      unsetHome?: boolean;
+    } = {},
   ) => {
     const script = path.join(action, "azure-devops/run-review.sh");
     fs.writeFileSync(log, "");
@@ -235,7 +240,7 @@ function machine() {
         cwd: options.cwd ?? checkout,
         env: {
           PATH: `${bin}:/usr/bin:/bin`,
-          HOME: home,
+          ...(options.unsetHome ? {} : { HOME: home }),
           TMPDIR: tmp,
           RUNNER_TEMP: runnerTemp,
           // Never sent to validate.
@@ -310,6 +315,28 @@ function machine() {
 }
 
 describeLinux("hosted startup", () => {
+  it.each(["empty", "unset"])(
+    "refuses %s HOME in both token phases",
+    (mode) => {
+      const m = machine();
+      for (const part of ["after", "before"] as const) {
+        for (const closeStderr of [false, true]) {
+          const run = m.run(part, mode === "empty" ? { HOME: "" } : {}, {
+            unsetHome: mode === "unset",
+            closeStderr,
+          });
+          expect(run.status).toBe(1);
+          if (!closeStderr)
+            expect(run.stderr).toContain(
+              "HOME must be set: lib/factory-run.sh puts $HOME/.bun/bin on PATH.",
+            );
+          expect(run.calls).toBe("");
+          expect(fs.existsSync(m.stateDir)).toBe(false);
+        }
+      }
+    },
+  );
+
   it.each(["before", "after"] as const)(
     "refuses a colon in HOME during %s startup",
     (part) => {
