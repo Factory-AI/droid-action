@@ -39,8 +39,8 @@
 # REVIEW_DRAFTS, REVIEW_IGNORE_PATHS, REVIEW_SEVERITY_THRESHOLD,
 # SECURITY_SEVERITY_THRESHOLD and the rest). A nonblank value overrides the
 # file; a blank one leaves the file's value. To clear a list, such as
-# REVIEW_IGNORE_PATHS, set it to [] or off. SECURITY_SEVERITY_THRESHOLD has
-# no effect yet: the review passes give security findings no such level.
+# REVIEW_IGNORE_PATHS, set it to [] or off. SECURITY_SEVERITY_THRESHOLD applies
+# only to explicitly graded security findings, not the usual ungraded ones.
 # before and after read FACTORY_SKIP_FORK_STATUS and
 # REVIEW_JOB_URL, the link shown with the review, which after can change (to
 # link the session, say). validate needs FACTORY_API_KEY and
@@ -303,6 +303,8 @@ check_searchable() {
 check_outside_clone() {
   local top dir
   top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
+  # Only the clone itself changes ownership, not its ancestors.
+  check_searchable "$(dirname -- "$top")" || return 1
   for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP"; do
     case "$dir/" in "$top"/*)
       {
@@ -445,6 +447,27 @@ validate() {
     fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
 }
 
+post_review() {
+  # A copy, read as SESSION_USER: root would follow a link the session
+  # planted to one of its own files.
+  local name copy size
+  for name in validated candidates; do
+    copy="$WORK_DIR/review_$name.json"
+    # One extra byte distinguishes an exact fit from a valid JSON prefix.
+    if ! read_session_file "$PROMPTS_DIR/review_$name.json" "$((SESSION_FILE_MAX_BYTES + 1))" \
+      >"$copy" 2>/dev/null; then
+      rm -f "$copy" || return 65
+      continue
+    fi
+    size="$(wc -c <"$copy")" || return 65
+    [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || return 65
+  done
+  run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
+    REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
+    REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
+    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json"
+}
+
 after() {
   if [ ! -d "$STATE_DIR" ]; then
     echo "No prepared run ($STATE_DIR is missing); nothing to do."
@@ -479,17 +502,7 @@ after() {
     if [ -z "$error" ]; then ERROR_CODE="${VALIDATE_ERROR_CODE:-}"; fi
     fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
-  # A copy, read as SESSION_USER: root would follow a link the session
-  # planted to one of its own files.
-  local name
-  for name in validated candidates; do
-    read_session_file "$PROMPTS_DIR/review_$name.json" "$SESSION_FILE_MAX_BYTES" \
-      >"$WORK_DIR/review_$name.json" 2>/dev/null || rm -f "$WORK_DIR/review_$name.json"
-  done
-  run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
-    REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
-    REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
-    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json"
+  post_review
   local posted=$?
   # Invalid validator output must not authorize even failure updates.
   if [ "$posted" -eq 65 ]; then PENDING_STATE=; fi

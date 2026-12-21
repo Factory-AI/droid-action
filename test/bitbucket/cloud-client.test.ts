@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { BitbucketCloudClient } from "../../src/bitbucket/api/cloud";
+import { checkReviewHead } from "../../src/bitbucket/api/client";
 import {
   BitbucketApiError,
   mayForwardCredentials,
@@ -64,6 +65,75 @@ const CLOUD_PR = {
 };
 
 describe("BitbucketCloudClient", () => {
+  it("compares uppercase admitted heads case-insensitively", async () => {
+    server = startFakeServer((req) =>
+      req.path === PR_PATH
+        ? json({ ...CLOUD_PR, source: { commit: { hash: FULL_HEAD } } })
+        : notFound(),
+    );
+    await checkReviewHead(client(), 7, FULL_HEAD.toUpperCase());
+  });
+
+  it("skips stale prefixes without a lookup", async () => {
+    server = startFakeServer((req) =>
+      req.path === PR_PATH ? json(CLOUD_PR) : notFound(),
+    );
+    await expect(
+      checkReviewHead(client(), 7, "b".repeat(40)),
+    ).rejects.toMatchObject({ moved: true });
+    expect(server.requests.map((r) => r.path)).toEqual([PR_PATH]);
+  });
+
+  it.each([
+    ["newest first", [FULL_HEAD, FULL_BASE], true],
+    ["oldest first", [FULL_BASE, FULL_HEAD], true],
+    ["no match", [FULL_BASE], false],
+    ["empty", [], false],
+  ] as const)("checks a PR commit list: %s", async (_, hashes, matches) => {
+    server = startFakeServer((req) => {
+      if (req.path === PR_PATH) return json(CLOUD_PR);
+      if (req.path.startsWith(`${PR_PATH}/commits`))
+        return json({ values: hashes.map((hash) => ({ hash })) });
+      return notFound();
+    });
+    const result = checkReviewHead(client(), 7, FULL_HEAD);
+    if (matches) await result;
+    else await expect(result).rejects.toMatchObject({ moved: false });
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it.each(["matching", "inconsistent", "moved"])(
+    "resolves a fork head through PR commits: %s",
+    async (kind) => {
+      server = startFakeServer((req) => {
+        if (req.path === PR_PATH) return json(CLOUD_PR);
+        if (req.path.startsWith(`${PR_PATH}/commits`))
+          return json({
+            values: [{ hash: FULL_BASE }],
+            next: `${server.url}${PR_PATH}/second`,
+          });
+        if (req.path === `${PR_PATH}/second`)
+          return json({
+            values: [
+              {
+                hash:
+                  kind === "matching"
+                    ? FULL_HEAD
+                    : kind === "moved"
+                      ? "abcdef123456" + "2".repeat(28)
+                      : FULL_BASE,
+              },
+            ],
+          });
+        return notFound();
+      });
+      const result = checkReviewHead(client(), 7, FULL_HEAD);
+      if (kind === "matching") await result;
+      else
+        await expect(result).rejects.toMatchObject({ moved: kind === "moved" });
+      expect(server.requests.at(-1)?.path).toBe(`${PR_PATH}/second`);
+    },
+  );
   it("fetches and normalizes a pull request with a Bearer token", async () => {
     server = startFakeServer((req) => {
       if (req.path === PR_PATH) return json(CLOUD_PR);

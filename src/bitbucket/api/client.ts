@@ -23,25 +23,33 @@ export async function checkReviewHead(
   expected: string,
   snapshot?: BitbucketPullRequest,
 ): Promise<void> {
-  let pr: BitbucketPullRequest;
+  if (
+    !(client instanceof BitbucketCloudClient) ||
+    !/^[a-f0-9]{40}$/i.test(expected)
+  )
+    throw new ReviewHeadError(false);
+  const admitted = expected.toLowerCase();
   try {
-    if (!(client instanceof BitbucketCloudClient))
-      throw new Error("Expected Bitbucket Cloud.");
-    pr = snapshot ?? (await client.getPullRequest({ resolveBase: false }));
+    const pr =
+      snapshot ?? (await client.getPullRequest({ resolveCommits: false }));
+    const head = pr.headSha?.toLowerCase();
+    if (
+      pr.id !== prId ||
+      !head ||
+      !/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(head)
+    )
+      throw new ReviewHeadError(false);
+    // An abbreviation can disprove a match, never authorize a write.
+    if (!admitted.startsWith(head)) throw new ReviewHeadError(true);
+    if (head.length === 40) return;
+    const full = (await client.getPullRequestHead(head))?.toLowerCase();
+    if (!full || !/^[a-f0-9]{40}$/.test(full) || !full.startsWith(head))
+      throw new ReviewHeadError(false);
+    if (full !== admitted) throw new ReviewHeadError(true);
   } catch (error) {
+    if (error instanceof ReviewHeadError) throw error;
     throw new ReviewHeadError(false, error);
   }
-  const head = pr.headSha;
-  if (
-    pr.id !== prId ||
-    typeof head !== "string" ||
-    !/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/i.test(head)
-  ) {
-    throw new ReviewHeadError(false);
-  }
-  // An unresolved Cloud abbreviation can disprove a match, never authorize a write.
-  if (!expected.startsWith(head.toLowerCase())) throw new ReviewHeadError(true);
-  if (head.length !== 40) throw new ReviewHeadError(false);
 }
 
 /** Repository coordinates, as persisted in the prepare state file. */

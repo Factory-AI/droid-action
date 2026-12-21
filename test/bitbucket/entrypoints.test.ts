@@ -1,4 +1,7 @@
-import { parseValidatedReview } from "../../src/core/review/validated/parse";
+import {
+  InvalidValidatedReviewError,
+  parseValidatedReview,
+} from "../../src/core/review/validated/parse";
 import {
   LEGACY_INLINE_BODY,
   LEGACY_FALLBACK_BODY,
@@ -108,6 +111,8 @@ function startCloud(fake: Omit<Fake, "server">): Fake {
     }
     if (p === `${CLOUD_REPO}/pullrequests/42/diff`)
       return new Response(APP_TS_DIFF);
+    if (p === `${CLOUD_REPO}/pullrequests/42/commits`)
+      return json({ values: [{ hash: FULL_SHA }] });
     if (p === `${CLOUD_REPO}/commit/abcdef123456`)
       return json({ hash: FULL_SHA });
     if (p === `${CLOUD_REPO}/commit/0123456789ab`)
@@ -1611,7 +1616,7 @@ const HOSTED_KEY = "factory-droid-review";
 function useHosted(
   opts: Partial<Fake> & {
     reviewYaml?: string | null;
-    meta?: { type: string; attributes: string[] };
+    meta?: { type: string; attributes: string[]; size?: number };
     env?: Record<string, string>;
   } = {},
 ) {
@@ -1664,6 +1669,61 @@ describe("Bitbucket hosted head checks", () => {
   const statuses = (f: Fake) =>
     reqs(f, "POST", "/statuses/build").map((r) => r.body.state);
   const results = () => path.join(tmp, "review_post_results.json");
+
+  it("admits an abbreviated fork head unavailable on the target", async () => {
+    const f = useHosted({
+      sourceRepo: "fork-ws/web-app",
+      override: (req) =>
+        req.path.endsWith("/commit/abcdef123456") ? notFound() : undefined,
+    });
+    expect((await prepare(deps)).shouldRunReview).toBe(true);
+    expect(reqs(f, "GET", "/commit/abcdef123456")).toHaveLength(0);
+  });
+
+  it("refuses oversized settings from metadata before downloading", async () => {
+    const f = useHosted({
+      reviewYaml: "review_drafts: true",
+      meta: { type: "commit_file", attributes: [], size: 65537 },
+    });
+    await expect(prepare(deps)).rejects.toThrow(/64 KiB/);
+    expect(f.server.requests.some((r) => r.path === CONFIG)).toBe(false);
+  });
+
+  it.each([true, false])(
+    "handles partial publication in hosted mode %s",
+    async (hosted) => {
+      const f = hosted ? useHosted() : useCloud();
+      await prepare(deps);
+      await writeValidated([VALIDATED[0], VALIDATED[1]]);
+      f.override = (req) =>
+        req.method === "POST" &&
+        req.path.endsWith("/comments") &&
+        req.body.content.raw.includes("b changed")
+          ? json({}, 403)
+          : undefined;
+      if (hosted) await expect(postReview(deps)).rejects.toThrow(/1 of 2/);
+      else await postReview(deps);
+      expect(JSON.parse(await fs.readFile(results(), "utf8"))).toMatchObject({
+        posted: 1,
+        failed: 1,
+      });
+    },
+  );
+
+  it("reuses a replacement tracking comment after a failed status check", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    await postEmptyReview();
+    f.comments.length = 0;
+    f.override = (req) =>
+      req.path === live && f.comments.length > 0 ? json({}, 403) : undefined;
+    await expect(updateComment(deps)).rejects.toThrow(/head/);
+    expect(f.comments).toHaveLength(1);
+    f.override = undefined;
+    await updateComment(deps);
+    expect(f.comments).toHaveLength(1);
+    expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+  });
 
   it("requires a posting result for hosted success", async () => {
     const f = useHosted();
@@ -1791,75 +1851,115 @@ describe("Bitbucket hosted head checks", () => {
     });
   }
 
-  it.each(["missing", "different", "broken", "invalid validator"])(
-    "keeps after open for retry with %s evidence",
-    async (kind) => {
-      const f = useHosted();
-      const prepared = await prepare(deps);
-      const dir = path.join(tmp, "bitbucket-review");
-      await fs.mkdir(dir);
-      await fs.writeFile(path.join(dir, "state"), "");
-      await fs.writeFile(
-        path.join(dir, "prepare-state.json"),
-        JSON.stringify(prepared),
+  it.each([
+    "missing validated",
+    "unreadable validated",
+    "missing candidates",
+    "unreadable candidates",
+    "malformed candidates",
+    "invalid candidate array",
+  ])("classifies %s as invalid hosted output", async (kind) => {
+    const f = useHosted();
+    await prepare(deps);
+    await writeValidated([]);
+    const file = path.join(
+      tmp,
+      kind.endsWith("validated")
+        ? "review_validated.json"
+        : "review_candidates.json",
+    );
+    await fs.unlink(file);
+    if (kind.startsWith("unreadable")) await fs.mkdir(file);
+    if (kind === "malformed candidates") await fs.writeFile(file, "{");
+    if (kind === "invalid candidate array")
+      await fs.writeFile(file, '{"comments":{}}');
+    const before = f.server.requests.length;
+    await expect(postReview(deps)).rejects.toBeInstanceOf(
+      InvalidValidatedReviewError,
+    );
+    expect(f.server.requests).toHaveLength(before);
+  });
+
+  it.each([
+    "missing",
+    "different",
+    "broken",
+    "invalid validator",
+    "missing validated",
+    "missing candidates",
+    "malformed candidates",
+  ])("keeps after open for retry with %s evidence", async (kind) => {
+    const f = useHosted();
+    const prepared = await prepare(deps);
+    const dir = path.join(tmp, "bitbucket-review");
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, "state"), "");
+    await fs.writeFile(
+      path.join(dir, "prepare-state.json"),
+      JSON.stringify(prepared),
+    );
+    await fs.copyFile(
+      path.join(tmp, "resolved-env.sh"),
+      path.join(dir, "resolved-env.sh"),
+    );
+    const posting = !["missing", "different", "broken"].includes(kind);
+    if (posting) {
+      const prompts = path.join(tmp, "droid-prompts");
+      await fs.mkdir(prompts);
+      await writeValidated(
+        kind === "invalid validator" ? [VALIDATED[0], {}] : [],
       );
-      await fs.copyFile(
-        path.join(tmp, "resolved-env.sh"),
-        path.join(dir, "resolved-env.sh"),
-      );
-      if (kind === "invalid validator") {
-        const prompts = path.join(tmp, "droid-prompts");
-        await fs.mkdir(prompts);
-        await writeValidated([VALIDATED[0], {}]);
-        for (const file of [
-          "review_candidates.json",
-          "review_validated.json",
-        ]) {
-          await fs.copyFile(path.join(tmp, file), path.join(prompts, file));
-        }
-      } else {
-        await postEmptyReview();
-        const result = JSON.parse(await fs.readFile(results(), "utf8"));
-        await fs.writeFile(
-          path.join(dir, "review_post_results.json"),
-          kind === "broken"
-            ? "{"
-            : JSON.stringify({
-                ...result,
-                headSha: kind === "missing" ? undefined : "b".repeat(40),
-              }),
-        );
+      for (const file of ["review_candidates.json", "review_validated.json"]) {
+        if (kind === "missing validated" && file === "review_validated.json")
+          continue;
+        if (kind === "missing candidates" && file === "review_candidates.json")
+          continue;
+        await fs.copyFile(path.join(tmp, file), path.join(prompts, file));
       }
-      const before = f.server.requests.length;
-      const proc = Bun.spawn(
-        [
-          "bash",
-          path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
-          "after",
-        ],
-        {
-          env: {
-            ...process.env,
-            RUNNER_TEMP: tmp,
-            VALIDATE_RESULT: "succeeded",
-            HOME: tmp,
-            SESSION_USER: "",
-            PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
-          },
-          stdout: "ignore",
-          stderr: "pipe",
+      if (kind === "malformed candidates")
+        await fs.writeFile(path.join(prompts, "review_candidates.json"), "{");
+    } else {
+      await postEmptyReview();
+      const result = JSON.parse(await fs.readFile(results(), "utf8"));
+      await fs.writeFile(
+        path.join(dir, "review_post_results.json"),
+        kind === "broken"
+          ? "{"
+          : JSON.stringify({
+              ...result,
+              headSha: kind === "missing" ? undefined : "b".repeat(40),
+            }),
+      );
+    }
+    const before = f.server.requests.length;
+    const proc = Bun.spawn(
+      [
+        "bash",
+        path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
+        "after",
+      ],
+      {
+        env: {
+          ...process.env,
+          RUNNER_TEMP: tmp,
+          VALIDATE_RESULT: "succeeded",
+          HOME: tmp,
+          SESSION_USER: "",
+          PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
         },
-      );
-      expect(await proc.exited).toBe(1);
-      expect(await new Response(proc.stderr).text()).toContain(
-        kind === "invalid validator"
-          ? "bitbucket-post-review failed:"
-          : "bitbucket-update-comment-link failed:",
-      );
-      expect(existsSync(path.join(dir, "closed"))).toBe(false);
-      expect(f.server.requests).toHaveLength(before);
-    },
-  );
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    );
+    expect(await proc.exited).toBe(1);
+    expect(await new Response(proc.stderr).text()).toContain(
+      posting
+        ? "bitbucket-post-review failed: invalid hosted validator output."
+        : "bitbucket-update-comment-link failed:",
+    );
+    expect(existsSync(path.join(dir, "closed"))).toBe(false);
+    expect(f.server.requests).toHaveLength(before);
+  });
 
   it.each(["wrong PR", "unresolved", "missing"])(
     "fails on unreadable live head: %s",
@@ -1869,7 +1969,8 @@ describe("Bitbucket hosted head checks", () => {
       await postEmptyReview();
       f.override = (req) => {
         if (kind === "unresolved")
-          return req.path.endsWith("/commit/abcdef123456")
+          return req.path.includes("/commits") ||
+            req.path.endsWith("/commit/abcdef123456")
             ? notFound()
             : undefined;
         if (req.path !== live) return;
@@ -1921,7 +2022,12 @@ describe("Bitbucket hosted head checks", () => {
       expect(await proc.exited).toBe(
         kind === "moved" ? 78 : kind === "unreadable" ? 1 : 0,
       );
-      expect(reqs(f, "GET", "/pullrequests/42")).toHaveLength(1);
+      expect(
+        f.server.requests.filter((r) => r.path === live && r.method === "GET"),
+      ).toHaveLength(1);
+      expect(reqs(f, "GET", "/pullrequests/42/commits")).toHaveLength(
+        kind === "current" ? 1 : 0,
+      );
       expect(reqs(f, "POST", "/comments")).toHaveLength(0);
       expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
     },
@@ -1941,6 +2047,38 @@ describe("Bitbucket hosted head checks", () => {
       await writeValidated([VALIDATED[0], entry]);
       await expect(postReview(deps)).rejects.toThrow(/candidate/);
       expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+    },
+  );
+
+  it.each(["matched", "omitted", "malformed", "mismatched"])(
+    "checks rejected candidate commit: %s",
+    async (kind) => {
+      const f = useHosted();
+      await prepare(deps);
+      const commit_id =
+        kind === "omitted"
+          ? undefined
+          : kind === "matched"
+            ? FULL_SHA
+            : kind === "malformed"
+              ? "bad"
+              : "e".repeat(40);
+      await writeValidated([
+        VALIDATED[0],
+        {
+          ...VALIDATED[3],
+          candidate: { ...VALIDATED[3]!.candidate, commit_id },
+        },
+      ]);
+      if (kind === "matched" || kind === "omitted") {
+        await postReview(deps);
+        expect(reqs(f, "POST", "/comments")).toHaveLength(2);
+      } else {
+        await expect(postReview(deps)).rejects.toBeInstanceOf(
+          InvalidValidatedReviewError,
+        );
+        expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+      }
     },
   );
 

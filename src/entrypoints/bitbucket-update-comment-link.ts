@@ -22,7 +22,7 @@ import {
   isOwnComment,
   isTrackingComment,
 } from "../bitbucket/operations/tracking-comment";
-import { postResultsFilePath, readState } from "../bitbucket/state";
+import { postResultsFilePath, readState, writeState } from "../bitbucket/state";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
@@ -159,6 +159,8 @@ export async function run(
   try {
     if (commentId === null) {
       const created = await client.createComment(body);
+      if (ctx.hosted)
+        await writeState({ ...state, trackingCommentId: created.id });
       console.log(
         `Posted tracking comment ${created.id} on PR #${target.prId} (${success ? "success" : "failure"}).`,
       );

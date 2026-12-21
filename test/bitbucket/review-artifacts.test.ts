@@ -4,6 +4,16 @@ import { withoutIgnoredFiles } from "../../src/bitbucket/data/review-artifacts";
 const docs = (p: string) => p.startsWith("docs/");
 
 describe("withoutIgnoredFiles", () => {
+  it.each(["rename", "copy"])(
+    "prefers the explicit %s destination with a b/ separator",
+    (kind) => {
+      const patch = `diff --git a/src/a b/docs/release b/new.txt\nsimilarity index 100%\n${kind} from src/a\n${kind} to docs/release b/new.txt\n`;
+      expect(withoutIgnoredFiles(patch, docs)).toEqual({
+        diff: "",
+        skipped: ["docs/release b/new.txt"],
+      });
+    },
+  );
   it("drops a mode-only change by its full path when the path contains ' b/'", () => {
     const ignored =
       "diff --git a/docs/a b/f b/docs/a b/f\nold mode 100644\nnew mode 100755\n";

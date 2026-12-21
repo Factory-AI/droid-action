@@ -58,6 +58,11 @@ case "$*" in
     echo "validator prompt" > "$DROID_PROMPT_FILE"
     ;;
   *bitbucket-post-review.ts)
+    if [ -n "\${STUB_REPORT_SIZE:-}" ]; then
+      wc -c "$REVIEW_CANDIDATES_PATH" "$REVIEW_VALIDATED_PATH" >> "$STUB_LOG"
+      echo posted-results > "$REVIEW_POST_RESULTS_PATH"
+      exit 0
+    fi
     echo "candidates from=$REVIEW_CANDIDATES_PATH data=$(cat "$REVIEW_CANDIDATES_PATH" 2>/dev/null)" >> "$STUB_LOG"
     echo "post token=$DROID_BITBUCKET_TOKEN state=$DROID_STATE_FILE from=$REVIEW_VALIDATED_PATH validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(cat "$REVIEW_DIFF_PATH" 2>/dev/null) git=$(git config --get droid.planted || echo unreadable)" >> "$STUB_LOG"
     echo posted-results > "$REVIEW_POST_RESULTS_PATH"
@@ -99,6 +104,7 @@ const RUNUSER_STUB = `#!/usr/bin/env bash
 shift 3
 echo "runuser $*" >> "$STUB_LOG"
 if [ "$1" = test ] && [ -n "\${STUB_SESSION_CANNOT_ENTER:-}" ]; then exit 1; fi
+if [ "$1" = test ] && [ "$3" = "\${STUB_INACCESSIBLE_PARENT:-}" ]; then exit 1; fi
 exec "$@"
 `;
 
@@ -414,6 +420,17 @@ describe("bitbucket/run-review.sh before", () => {
     );
     expect(m.run("before").status).toBe(0);
     expect(git(m.checkout, "config", "--list")).not.toContain("secret");
+  });
+
+  it("refuses inaccessible checkout ancestors before opening a review", () => {
+    const m = machine();
+    const r = m.run("before", {
+      SESSION_USER,
+      STUB_INACCESSIBLE_PARENT: path.dirname(m.checkout),
+    });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain("cannot enter");
   });
 
   it("refuses a run directory the session user cannot enter, before opening a review", () => {
@@ -786,6 +803,33 @@ describe("bitbucket/run-review.sh validate", () => {
 });
 
 describe("bitbucket/run-review.sh after", () => {
+  it.each(["candidates", "validated"])(
+    "refuses oversized %s before posting but accepts the exact limit",
+    (name) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const limit = 16 * 1024 * 1024;
+      for (const file of ["candidates", "validated"]) {
+        fs.writeFileSync(
+          path.join(m.prompts, `review_${file}.json`),
+          file === "candidates" ? '{"comments":[]}' : '{"results":[]}',
+        );
+      }
+      const file = path.join(m.prompts, `review_${name}.json`);
+      fs.appendFileSync(file, Buffer.alloc(limit - fs.statSync(file).size, 32));
+      fs.appendFileSync(file, "!");
+      const refused = m.run("after", { STUB_REPORT_SIZE: "1" });
+      expect(refused.status).toBe(1);
+      expect(refused.entrypoints).toEqual([]);
+      expect(fs.existsSync(path.join(m.stateDir, "closed"))).toBe(false);
+      fs.truncateSync(file, limit);
+      const accepted = m.run("after", { STUB_REPORT_SIZE: "1" });
+      expect(accepted.status).toBe(0);
+      expect(accepted.calls).toMatch(
+        new RegExp(`${limit} .*review_${name}.json`),
+      );
+    },
+  );
   it("posts the validated review from its own copies and closes it, running no git in the clone", () => {
     const m = machine();
     m.run("before");

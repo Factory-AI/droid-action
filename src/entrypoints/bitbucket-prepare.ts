@@ -349,7 +349,10 @@ export async function run(
     hostedHead: hosted?.headSha,
   });
 
-  const pr: BitbucketPullRequest = await client.getPullRequest();
+  const pr: BitbucketPullRequest =
+    hosted && client instanceof BitbucketCloudClient
+      ? await client.getPullRequest({ resolveCommits: false })
+      : await client.getPullRequest();
   const headSha = hosted?.headSha ?? resolveHeadSha(pr.headSha, ctx.commitSha);
   const statusUrl = ctx.buildUrl ?? pr.webUrl;
   base.target = target;
@@ -381,6 +384,7 @@ export async function run(
         "Hosted Bitbucket runs support Bitbucket Cloud only.",
       );
     }
+    if (pr.baseSha) base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
     const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
     hostedConfig = config;
     if (!config.automatic_review && !manual) {
@@ -578,7 +582,7 @@ export async function run(
           ? { env: bitbucketGitAuthEnv(target.serverUrl, auth) }
           : {},
       ),
-      pr.baseSha,
+      base.baseSha,
       { branch: pr.targetBranch },
     ),
   });

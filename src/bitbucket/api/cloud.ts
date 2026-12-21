@@ -120,6 +120,7 @@ export class BitbucketCloudClient implements BitbucketClient {
 
   async getPullRequest({
     resolveBase = true,
+    resolveCommits = true,
   } = {}): Promise<BitbucketPullRequest> {
     const pr = await this.http.json<CloudPullRequest>(this.prUrl);
     const shortHead = pr.source?.commit?.hash ?? null;
@@ -128,7 +129,7 @@ export class BitbucketCloudClient implements BitbucketClient {
       : null;
     const [headSha, baseSha] = await Promise.all(
       [shortHead, shortBase].map((hash) =>
-        hash ? this.resolveCommitOrKeep(hash) : null,
+        hash && resolveCommits ? this.resolveCommitOrKeep(hash) : hash,
       ),
     );
     return {
@@ -143,6 +144,22 @@ export class BitbucketCloudClient implements BitbucketClient {
       webUrl: pr.links?.html?.href ?? null,
       sourceRepoFullName: pr.source?.repository?.full_name ?? null,
     };
+  }
+
+  // The destination may not know a private fork's commit. Match the PR's
+  // abbreviation rather than assuming a particular commit list order.
+  async getPullRequestHead(prefix: string): Promise<string | null> {
+    let url = `${this.prUrl}/commits?pagelen=100&fields=next,values.hash`;
+    for (let page = 0; page < 100; page++) {
+      const data = await this.http.json<CloudPage<{ hash: string }>>(url);
+      const match = data.values.find(({ hash }) =>
+        hash.toLowerCase().startsWith(prefix),
+      );
+      if (match) return match.hash;
+      if (!data.next) return null;
+      url = data.next;
+    }
+    throw new Error("Too many Bitbucket pull request commit pages.");
   }
 
   /** Full hash of the commit branch `name` points at. */
@@ -161,14 +178,18 @@ export class BitbucketCloudClient implements BitbucketClient {
   async getFileMeta(
     filePath: string,
     sha: string,
-  ): Promise<{ type: string; attributes: string[] } | null> {
+  ): Promise<{ type: string; attributes: string[]; size?: number } | null> {
     const meta = await nullOn404(
-      this.http.json<{ type?: string; attributes?: string[] }>(
+      this.http.json<{ type?: string; attributes?: string[]; size?: number }>(
         `${this.srcUrl(filePath, sha)}?format=meta`,
       ),
     );
     if (meta === null) return null;
-    return { type: meta?.type ?? "", attributes: meta?.attributes ?? [] };
+    return {
+      type: meta?.type ?? "",
+      attributes: meta?.attributes ?? [],
+      ...(typeof meta?.size === "number" && { size: meta.size }),
+    };
   }
 
   /**
@@ -187,7 +208,7 @@ export class BitbucketCloudClient implements BitbucketClient {
     return commit.hash;
   }
 
-  private async resolveCommitOrKeep(hash: string): Promise<string> {
+  async resolveCommitOrKeep(hash: string): Promise<string> {
     try {
       return await this.resolveCommit(hash);
     } catch (error) {

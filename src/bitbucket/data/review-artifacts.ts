@@ -55,7 +55,13 @@ export function withoutIgnoredFiles(
     const headers = block.split("\n@@", 1)[0]!;
     const oldHeader = /^--- (.+)$/m.exec(headers)?.[1];
     const newHeader = /^\+\+\+ (.+)$/m.exec(headers)?.[1];
+    const destination = /^(?:rename|copy) to (.+)$/m.exec(headers)?.[1];
+    // Metadata paths lack the a/ or b/ prefix, including when Git quotes them.
+    const explicitPath = destination?.startsWith('"')
+      ? normalizePatchPath(`"b/${destination.slice(1)}`)
+      : destination;
     const filePath =
+      explicitPath ??
       (newHeader ? normalizePatchPath(newHeader) : null) ??
       (oldHeader ? normalizePatchPath(oldHeader) : null) ??
       headerPath(headers.split("\n", 1)[0]!);

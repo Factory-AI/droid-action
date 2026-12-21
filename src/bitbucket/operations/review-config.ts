@@ -1,4 +1,5 @@
 import {
+  MAX_REVIEW_CONFIG_BYTES,
   parseReviewConfigYaml,
   resolveReviewUxConfig,
   reviewInputsFromEnvironment,
@@ -36,6 +37,8 @@ export async function loadBitbucketReviewConfig(
         "it must be a regular file on the target branch, not a symlink, submodule or directory",
       );
     }
+    if (meta.size !== undefined && meta.size > MAX_REVIEW_CONFIG_BYTES)
+      throw new ReviewConfigError("file exceeds 64 KiB");
     const raw = await client.getFileAtRef(REVIEW_CONFIG_PATH, sha);
     if (raw === null) {
       throw new ReviewConfigError("the file's contents could not be read");

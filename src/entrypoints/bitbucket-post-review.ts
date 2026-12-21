@@ -104,11 +104,16 @@ function droppedReason(
 }
 
 async function candidateCount(): Promise<number> {
-  const candidates = JSON.parse(
-    await fs.readFile(candidatesFilePath(), "utf8"),
-  );
+  let candidates;
+  try {
+    candidates = JSON.parse(await fs.readFile(candidatesFilePath(), "utf8"));
+  } catch {
+    throw new InvalidValidatedReviewError(
+      "could not read the review candidates.",
+    );
+  }
   if (!Array.isArray(candidates?.comments)) {
-    throw new Error("Expected a review candidate array.");
+    throw new InvalidValidatedReviewError("expected a review candidate array.");
   }
   return candidates.comments.length;
 }
@@ -152,6 +157,11 @@ export async function run(
   try {
     raw = await fs.readFile(validatedPath, "utf8");
   } catch {
+    if (hosted) {
+      throw new InvalidValidatedReviewError(
+        "could not read the validated review.",
+      );
+    }
     throw new Error(
       `bitbucket-post-review: Pass 2 did not write ${validatedPath}; ` +
         "refusing to report a successful review with no posted findings.",
@@ -260,6 +270,11 @@ export async function run(
       `(${results.fallbackPosted} as regular comments) on PR #${state.prId}.`,
   );
 
+  if (hosted && results.failed > 0) {
+    throw new Error(
+      `bitbucket-post-review: ${results.failed} of ${approved.length} approved findings could not be posted.`,
+    );
+  }
   if (
     approved.length > 0 &&
     results.posted === 0 &&
