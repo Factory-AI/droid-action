@@ -114,6 +114,11 @@
 set -uo pipefail
 unset CDPATH
 
+hosted_refuse() {
+  echo "$2" >&2 || :
+  exit "$1"
+}
+
 # Physical absolute paths can still spell the same directory differently.
 # Use builtins only: PATH has not yet been checked.
 inside_directory() {
@@ -141,14 +146,14 @@ GIT_LOCATION_VARS=(GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
   GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
   GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_CEILING_DIRECTORIES)
 for name in "${GIT_LOCATION_VARS[@]}"; do
-  [ -z "${!name+set}" ] || { echo "$name must not be set: every part runs git on the clone or on a repository of its own." >&2 && exit 1; }
+  [ -z "${!name+set}" ] || hosted_refuse 1 "$name must not be set: every part runs git on the clone or on a repository of its own."
 done
 unset name
 : "${RUNNER_TEMP:?must be a directory only this run uses}"
 # Entrypoints start in a directory of their own, not the caller's.
 case "$RUNNER_TEMP" in
   /*) ;;
-  *) echo "RUNNER_TEMP must be an absolute path." >&2 && exit 1 ;;
+  *) hosted_refuse 1 "RUNNER_TEMP must be an absolute path." ;;
 esac
 if [ "$PART" != validate ]; then
   : "${AZURE_DEVOPS_PAT:?must be the token of the bot account}"
@@ -164,10 +169,10 @@ if [ "$PART" != validate ]; then
   done
   [ -e "$top/.git" ] || top=
   case "$PATH${HOME:-}" in
-    *$'\n'*) echo "PATH and HOME must not hold a newline." >&2 && exit 1 ;;
+    *$'\n'*) hosted_refuse 1 "PATH and HOME must not hold a newline." ;;
   esac
   case ":$PATH:" in
-    *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
+    *::*) hosted_refuse 1 "PATH must not hold an empty entry, which names the current directory." ;;
   esac
   IFS=: read -r -a path_entries <<<"$PATH"
   if [ "$PART" = before ]; then
@@ -178,20 +183,20 @@ if [ "$PART" != validate ]; then
   for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
     case "$entry" in
       /*) ;;
-      *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
+      *) hosted_refuse 1 "PATH and HOME must hold absolute directories only, not $entry." ;;
     esac
     # Check the longest existing prefix. The missing suffix must not
     # change its ancestry.
     rest=
     while [ ! -d "$entry" ]; do
       [ ! -L "$entry" ] ||
-        { echo "PATH and HOME must not hold a link to a missing directory, as $entry is." >&2 && exit 1; }
+        hosted_refuse 1 "PATH and HOME must not hold a link to a missing directory, as $entry is."
       rest="/${entry##*/}$rest"
       entry="${entry%/*}"
       entry="${entry:-/}"
     done
     case "$rest/" in
-      */./* | */../*) echo "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." >&2 && exit 1 ;;
+      */./* | */../*) hosted_refuse 1 "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." ;;
     esac
     # Resolve symlinks before .., just as command lookup does.
     entry="$(cd -P -- "$entry" && pwd -P)" || exit 1

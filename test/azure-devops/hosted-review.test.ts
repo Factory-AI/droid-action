@@ -206,7 +206,7 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string> = {},
-    options: { tty?: boolean; cwd?: string } = {},
+    options: { tty?: boolean; cwd?: string; closeStderr?: boolean } = {},
   ) => {
     const script = path.join(action, "azure-devops/run-review.sh");
     fs.writeFileSync(log, "");
@@ -226,7 +226,9 @@ function machine() {
             `${shellQuote(BASH)} ${shellQuote(script)} ${part}`,
             "/dev/null",
           ]
-        : [script, part],
+        : options.closeStderr
+          ? ["-c", 'exec "$@" 2>&-', "launcher", BASH, script, part]
+          : [script, part],
       {
         encoding: "utf8",
         cwd: options.cwd ?? checkout,
@@ -305,6 +307,36 @@ function machine() {
     stateDir,
   };
 }
+
+describeLinux("hosted startup", () => {
+  it.each([
+    ["GIT_DIR", ".", "GIT_DIR must not be set"],
+    ["RUNNER_TEMP", "relative", "RUNNER_TEMP must be an absolute path"],
+    ["HOME", "/tmp/\n", "must not hold a newline"],
+    ["PATH", "/usr/bin::/bin", "must not hold an empty entry"],
+    ["HOME", "..", "must hold absolute directories only"],
+    ["HOME", "link", "must not hold a link to a missing directory"],
+    ["HOME", "missing/../bin", "must not hold . or .."],
+  ])("refuses %s=%s even with closed stderr", (key, value, message) => {
+    const m = machine();
+    fs.symlinkSync(path.join(m.root, "missing"), path.join(m.root, "link"));
+    const env = {
+      [key]:
+        value === "link" || value.startsWith("missing/")
+          ? `${m.root}/${value}`
+          : value,
+    };
+    for (const part of ["after", "before"] as const) {
+      for (const closeStderr of [false, true]) {
+        const run = m.run(part, env, { closeStderr });
+        expect(run.status).toBe(1);
+        if (!closeStderr) expect(run.stderr).toContain(message);
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    }
+  });
+});
 
 describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   it("prepares the review and leaves the token nowhere the session can read", () => {
