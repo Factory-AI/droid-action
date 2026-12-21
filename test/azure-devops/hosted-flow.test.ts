@@ -2048,13 +2048,13 @@ describe("azure-devops-post-review in hosted mode", () => {
 
   it.each([
     ["a\\..\\dist/out.js", "dist/**", true],
-    ["dist\\worker.ts", "dist/**", true],
-    ["a\\..\\dist/out.js", "a/**", true],
-    ["a\\..\\dist/out.js", "a*/**", false],
+    ["dist\\worker.ts", "dist/**", false],
+    ["a\\..\\dist/out.js", "a/**", false],
   ] as const)(
-    "respects literal Git path %s with ignore pattern %s",
+    "applies the shared ignore rule to %s with %s in both phases",
     async (file, pattern, reviewed) => {
       const fx = createHostedRepo((origin) => {
+        git(origin, "rm", "-q", "dist/out.js");
         write(origin, file, "change\n");
         git(origin, "add", "-A");
         git(origin, "commit", "-q", "-m", "literal path");
@@ -2064,11 +2064,9 @@ describe("azure-devops-post-review in hosted mode", () => {
       });
       const env = hostedEnv(fx);
       const state = await prepare(deps(fx, env, fake));
-      expect(
-        fs
-          .readFileSync(state.diffPath!, "utf8")
-          .includes(file.replaceAll("\\", "\\\\")),
-      ).toBe(reviewed);
+      const diff = fs.readFileSync(state.diffPath!, "utf8");
+      expect(diff).toContain("app.ts");
+      expect(diff.includes(file.replaceAll("\\", "\\\\"))).toBe(reviewed);
       fs.writeFileSync(
         state.validatedPath!,
         JSON.stringify({
@@ -2128,7 +2126,7 @@ describe("azure-devops-post-review in hosted mode", () => {
     "src/../dist/out.js",
     "/src/./../dist/out.js",
   ])(
-    "does not rewrite a finding path to match a different Git name (%s)",
+    "does not strip leading separators or collapse parent components before matching %s",
     async (spelling) => {
       const fx = createHostedRepo();
       // Unlike the defaults, a pattern without **/ never matches a leading /.

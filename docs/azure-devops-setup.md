@@ -291,8 +291,8 @@ pipeline:
   `review_drafts` decides whether drafts are reviewed, and its
   `review_ignore_paths` is applied: ignored files are left out of the diff, a
   pull request with only ignored files is skipped, and findings on ignored
-  paths are dropped. Both phases match repository-relative Git paths as
-  written. Backslashes are literal characters, not directory separators.
+  paths are dropped. Both phases pass paths directly to the shared matcher,
+  which treats backslashes as directory separators.
   Pipeline runs are unchanged and read neither.
 - Fork and same-repository pull requests take the same path, and
   `FORK_PULL_REQUESTS` is not read: `before` fetches the head from the target

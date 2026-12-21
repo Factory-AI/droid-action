@@ -28,7 +28,7 @@ import {
   type FileLineIndex,
 } from "../core/review/validated/diff";
 import { parseValidatedReview } from "../core/review/validated/parse";
-import { shouldIgnoreGitPath } from "../azure-devops/operations/review-config";
+import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
@@ -158,7 +158,7 @@ export async function run(
 
   const reviewConfig = hosted ? state.reviewConfig : null;
   const ignoredPath = (p: string) =>
-    reviewConfig && shouldIgnoreGitPath(p, reviewConfig);
+    reviewConfig && shouldIgnoreReviewPath(p, reviewConfig);
   // A LEFT finding on a rename anchors to the old path; a RIGHT one is on
   // the new file, which prepare reviewed.
   const comments = parsed.approved.filter(
