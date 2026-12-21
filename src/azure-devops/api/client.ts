@@ -403,6 +403,15 @@ export class AzureDevopsClient {
       return item;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
+        const { body } = error;
+        if (
+          body !== null &&
+          typeof body === "object" &&
+          "typeKey" in body &&
+          body.typeKey === "GitUnresolvableToCommitException"
+        ) {
+          throw error;
+        }
         return null;
       }
       throw error;

@@ -497,6 +497,26 @@ PATH="\${PATH#*:}" exec git "$@"
     },
   );
 
+  // Azure's documented error shapes, not responses from a live tenant.
+  it.each([
+    ["GitUnresolvableToCommitException", "TF401175"],
+    ["GitItemNotFoundException", "TF401174"],
+  ])("handles a configuration Items 404 for %s", async (typeKey, message) => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { config: "review_drafts: true" });
+    const fetch = (url: string, init: RequestInit) =>
+      url.includes("/items?")
+        ? Promise.resolve(json({ typeKey, message }, 404))
+        : fake.fetch(url, init);
+    const run = prepare({ ...deps(fx, hostedEnv(fx), fake), fetch });
+    if (typeKey === "GitUnresolvableToCommitException") {
+      await expect(run).rejects.toThrow("TF401175");
+      expect(statuses(fake)).toEqual([]);
+    } else {
+      expect((await run).reviewConfig?.review_drafts).toBe(false);
+    }
+  });
+
   it.each(["", "null", '{"gitObjectType":"blob"}'])(
     "refuses an unreadable configuration response: %j",
     async (response) => {
