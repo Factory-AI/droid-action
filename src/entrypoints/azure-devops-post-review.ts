@@ -37,6 +37,8 @@ import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
+class SkipPersistenceError extends Error {}
+
 export async function run(
   deps: {
     env?: NodeJS.ProcessEnv;
@@ -169,7 +171,14 @@ export async function run(
     result.stale ||
     (!comments.length && !(await client.isReviewCurrent(pullRequestId)))
   ) {
-    await skipMovedReview(state, env);
+    try {
+      await skipMovedReview(state, env);
+    } catch (cause) {
+      if (!hosted) throw cause;
+      throw new SkipPersistenceError("Could not save the moved-head skip.", {
+        cause,
+      });
+    }
     return null;
   }
 
@@ -240,6 +249,11 @@ export async function run(
 
 if (import.meta.main) {
   run().catch((error) => {
+    // The old state may still authorize writes if the branch moves back.
+    if (error instanceof SkipPersistenceError) {
+      console.error(error.message);
+      process.exit(65);
+    }
     if (
       isAzureDevopsHosted(process.env) &&
       error instanceof InvalidValidatedReviewError

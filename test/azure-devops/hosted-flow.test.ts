@@ -2407,6 +2407,82 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
+  it.skipIf(process.platform !== "linux")(
+    "does not finalize after a moved head returns when saving the skip fails",
+    async () => {
+      const fx = createHostedRepo();
+      const root = tempDir("ado-skip-");
+      dirs.push(root);
+      const dir = path.join(root, "azure-devops-review");
+      const env = hostedEnv(fx, {
+        RUNNER_TEMP: root,
+        HOME: root,
+        PATH: `${root}:/usr/bin:/bin`,
+        DROID_STATE_FILE: path.join(dir, "prepare.json"),
+        DROID_PROMPT_FILE: path.join(root, "droid-prompts/droid-prompt.txt"),
+        VALIDATE_RESULT: "succeeded",
+        REAL_BUN: process.execPath,
+      });
+      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      fs.writeFileSync(path.join(dir, "state"), "");
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+      fs.writeFileSync(state.candidatesPath!, JSON.stringify({ comments: [] }));
+      const log = path.join(root, "events");
+      fs.writeFileSync(
+        path.join(root, "bun"),
+        `#!/bin/bash
+"$REAL_BUN" --preload "$RUNNER_TEMP/provider.js" "\${!#}"
+status=$?
+echo "\${!#} $status" >> "$RUNNER_TEMP/events"
+exit "$status"
+`,
+        { mode: 0o755 },
+      );
+      // Block the atomic state rename only while the poster is running.
+      fs.writeFileSync(
+        path.join(root, "provider.js"),
+        `
+        import fs from "node:fs";
+        const state = process.env.DROID_STATE_FILE;
+        const log = ${JSON.stringify(log)};
+        globalThis.fetch = async (url, init) => {
+          const moved = !fs.existsSync(log);
+          fs.appendFileSync(log, init.method + " " + (moved ? "B" : "A") + "\\n");
+          if (moved) {
+            fs.renameSync(state, state + ".saved");
+            fs.mkdirSync(state);
+            process.on("exit", () => {
+              fs.rmdirSync(state);
+              fs.renameSync(state + ".saved", state);
+              fs.appendFileSync(log, "back to A\\n");
+            });
+          }
+          return Response.json({
+            pullRequestId: 17, supportsIterations: false,
+            lastMergeSourceCommit: { commitId: moved ? "${fx.target}" : "${fx.source}" }
+          });
+        };
+      `,
+      );
+      const run = spawnSync(
+        "/bin/bash",
+        [
+          path.resolve(import.meta.dir, "../../azure-devops/run-review.sh"),
+          "after",
+        ],
+        { cwd: fx.clone, env, encoding: "utf8" },
+      );
+      expect(fs.readFileSync(log, "utf8").split("\n")).toEqual([
+        "GET B",
+        "back to A",
+        expect.stringMatching(/azure-devops-post-review\.ts 65$/),
+        "",
+      ]);
+      expect(run.status).toBe(1);
+      expect(await readState(env)).toEqual(state);
+    },
+  );
+
   it.each([
     "invalid decision",
     "invalid severity",
