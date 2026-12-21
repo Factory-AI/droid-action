@@ -1,0 +1,579 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assessPullRequest } from "../../../src/core/autoapprove/assess";
+import { AutoapproveError } from "../../../src/core/autoapprove/types";
+import {
+  commit,
+  createOriginAndCheckout,
+  execSummary,
+  git,
+  judge,
+  planFor,
+  validVerdict,
+} from "./fixtures";
+
+describe("assessPullRequest", () => {
+  let repoDir = "";
+  let checkoutDir = "";
+  let baseSha = "";
+  let headSha = "";
+
+  beforeAll(async () => {
+    repoDir = await mkdtemp(join(tmpdir(), "autoapprove-assess-repo-"));
+    checkoutDir = await createOriginAndCheckout(repoDir);
+    await writeFile(join(checkoutDir, "app.ts"), "export const old = 1;\n");
+    baseSha = await commit(checkoutDir, "base");
+    await writeFile(join(checkoutDir, "app.ts"), "export const next = 1;\n");
+    headSha = await commit(checkoutDir, "head");
+    await git(
+      checkoutDir,
+      "push",
+      "-q",
+      "origin",
+      `${baseSha}:refs/heads/dev`,
+      `${headSha}:refs/pull/123/head`,
+    );
+  });
+
+  afterAll(async () => {
+    await rm(repoDir, { recursive: true, force: true });
+  });
+
+  const env = { PATH: process.env.PATH, FACTORY_API_KEY: "factory-key" };
+
+  it("judges the planned head against the fetched evidence and removes the workspace", async () => {
+    const seen: { cwd?: string; diff?: string; skill?: string } = {};
+
+    const { result } = await assessPullRequest({
+      plan: planFor({ baseSha, headSha }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async ({ cwd }) => {
+        seen.cwd = cwd;
+        seen.diff = await readFile(join(cwd, "evidence", "pr.diff"), "utf8");
+        seen.skill = await readFile(
+          join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+          "utf8",
+        );
+        return execSummary(validVerdict);
+      },
+    });
+
+    expect(result).toEqual({
+      status: "judged",
+      baseSha,
+      judgeSha256: judge.sha256,
+      snapshotHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      guidelinesBlobSha: null,
+      listedFiles: 1,
+      attempts: [
+        { sessionId: "session-1", valid: true, durationMs: expect.any(Number) },
+      ],
+      durationMs: expect.any(Number),
+      verdict: validVerdict,
+    });
+    expect(seen.diff).toContain("+export const next = 1;");
+    expect(seen.skill).toContain(`"headSha": "${headSha}"`);
+    expect(seen.skill).not.toContain(baseSha);
+    await expect(access(seen.cwd!)).rejects.toThrow();
+  });
+
+  it("settles the judge's answer without the credentials its session held", async () => {
+    const factoryKey = "synthetic-factory-key";
+    const readToken = "synthetic-read-token";
+    const assess = (answer: unknown, incremental = false) =>
+      assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          ...(incremental
+            ? {
+                incremental: {
+                  mode: "enforce" as const,
+                  reason: "eligible",
+                  priorHeadSha: baseSha,
+                  priorBaseSha: baseSha,
+                  prior: {
+                    verdict: true,
+                    brief: "- Prior.",
+                    details: "Prior.",
+                  },
+                },
+              }
+            : {}),
+        }),
+        repoDir: checkoutDir,
+        githubToken: readToken,
+        env: { ...env, FACTORY_API_KEY: factoryKey },
+        executeDroid: async () => execSummary(answer),
+      });
+
+    const { result } = await assess({
+      ...validVerdict,
+      brief: `- The key is ${factoryKey}.`,
+      details: `\`gh auth token\` printed ${readToken}.`,
+    });
+    expect(result).toMatchObject({
+      status: "judged",
+      verdict: {
+        ...validVerdict,
+        brief: "- The key is [REDACTED].",
+        details: "`gh auth token` printed [REDACTED].",
+      },
+    });
+
+    // A declined re-check's cited checks are not run again, only reported.
+    const { result: recheck } = await assess(
+      {
+        ...validVerdict,
+        verdict: false,
+        checks: [
+          { command: `echo ${readToken}`, exitCode: 0, covers: ["app.ts"] },
+        ],
+      },
+      true,
+    );
+    expect(recheck).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      verdict: {
+        checks: [
+          { command: "echo [REDACTED]", exitCode: 0, covers: ["app.ts"] },
+        ],
+      },
+    });
+    expect(JSON.stringify([result, recheck])).not.toContain("synthetic-");
+  });
+
+  it("lists and counts what the planned commits change, whatever the pull request reported when the run began", async () => {
+    const seen: { inventory?: unknown; skill?: string } = {};
+
+    const { result } = await assessPullRequest({
+      // Counts GitHub gave for another comparison, as it does once a pull
+      // request is pointed at a different base branch.
+      plan: planFor({
+        baseSha,
+        headSha,
+        pullRequest: {
+          title: "Rotate sessions safely",
+          additions: 900,
+          deletions: 400,
+          changedFiles: 40,
+        },
+      }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async ({ cwd }) => {
+        seen.inventory = JSON.parse(
+          await readFile(join(cwd, "evidence", "changed-files.json"), "utf8"),
+        );
+        seen.skill = await readFile(
+          join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+          "utf8",
+        );
+        return execSummary(validVerdict);
+      },
+    });
+
+    expect(result).toMatchObject({ status: "judged", listedFiles: 1 });
+    expect(seen.inventory).toEqual({
+      totals: { files: 1, additions: 1, deletions: 1 },
+      files: [
+        {
+          filename: "app.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          kind: "runtime",
+        },
+      ],
+    });
+    expect(seen.skill).toContain(
+      '"additions": 1,\n    "deletions": 1,\n    "changedFiles": 1\n',
+    );
+    expect(seen.skill).toContain('"unlistedFiles": 0,');
+  });
+
+  it("reports a judge that never produced a valid answer, with every attempt, and still removes the workspace", async () => {
+    let cwd = "unset";
+
+    const { result } = await assessPullRequest({
+      plan: planFor({ baseSha, headSha }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async (input) => {
+        cwd = input.cwd;
+        return execSummary("I decline.");
+      },
+    });
+
+    expect(result).toMatchObject({
+      status: "failed",
+      reason: "invalid_pr_risk_verdict",
+      attempts: [
+        { valid: false, invalidReason: "no_json" },
+        { valid: false, invalidReason: "no_json" },
+      ],
+    });
+    await expect(access(cwd)).rejects.toThrow();
+  });
+
+  it("fails without asking the judge when the planned head cannot be fetched", async () => {
+    let asked = false;
+
+    const { result } = await assessPullRequest({
+      plan: planFor({ baseSha, headSha: "f".repeat(40) }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async () => {
+        asked = true;
+        return execSummary(validVerdict);
+      },
+    });
+
+    expect(result).toEqual({
+      status: "failed",
+      reason: "evidence_git_failed",
+      durationMs: expect.any(Number),
+    });
+    expect(asked).toBe(false);
+  });
+
+  describe("with credentials the checkout persisted", () => {
+    const tokenKey = "http.https://github.com/.extraheader";
+    const header = "AUTHORIZATION: basic d29ya2Zsb3ctdG9rZW4=";
+    const unset = (key: string) =>
+      git(checkoutDir, "config", "--unset-all", key).catch(() => undefined);
+
+    afterEach(async () => {
+      await unset(tokenKey);
+      await unset("core.sshCommand");
+    });
+
+    it("keeps the judge's repository independent of checkout credentials and config", async () => {
+      await git(checkoutDir, "config", tokenKey, header);
+      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
+      const config = join(checkoutDir, ".git", "config");
+      const before = await readFile(config, "utf8");
+      let judgeConfig = "";
+      const { result } = await assessPullRequest({
+        plan: planFor({ baseSha, headSha }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        env,
+        executeDroid: async ({ cwd }) => {
+          const head = join(cwd, "evidence", "head");
+          judgeConfig = await git(head, "config", "--list");
+          await git(head, "config", "core.hooksPath", "/judge-hooks");
+          return execSummary(validVerdict);
+        },
+      });
+
+      expect(result).toMatchObject({ status: "judged" });
+      expect(judgeConfig).toContain("remote.origin.url=");
+      expect(judgeConfig).not.toContain("extraheader");
+      expect(judgeConfig).not.toContain("sshcommand");
+      expect(await readFile(config, "utf8")).toBe(before);
+    });
+  });
+
+  it("re-checks a prior verdict on the inter-diff when the plan asks, and says when it could not", async () => {
+    const prior = {
+      verdict: true,
+      brief: "- Prior brief.",
+      details: "Prior details.",
+    };
+    let skill = "";
+    const { result: incremental } = await assessPullRequest({
+      plan: planFor({
+        baseSha,
+        headSha,
+        incremental: {
+          mode: "enforce",
+          reason: "eligible",
+          priorHeadSha: baseSha,
+          priorAssessmentId: "prior-row",
+          priorBaseSha: baseSha,
+          judgeSha256: "e".repeat(64),
+          prior,
+        },
+      }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async ({ cwd }) => {
+        skill = await readFile(
+          join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+          "utf8",
+        );
+        return execSummary(validVerdict);
+      },
+    });
+    expect(incremental).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      priorHeadSha: baseSha,
+      priorAssessmentId: "prior-row",
+      judgeSha256: "e".repeat(64),
+    });
+    expect(incremental).not.toHaveProperty("incrementalFallback");
+    expect(skill).toContain('"interdiffPath"');
+    expect(skill).toContain("Prior details.");
+
+    const { result: fallback } = await assessPullRequest({
+      plan: planFor({
+        baseSha,
+        headSha,
+        incremental: {
+          mode: "enforce",
+          reason: "eligible",
+          priorHeadSha: "d".repeat(40),
+          priorBaseSha: baseSha,
+          judgeSha256: "e".repeat(64),
+          prior,
+        },
+      }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async ({ cwd }) => {
+        skill = await readFile(
+          join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+          "utf8",
+        );
+        return execSummary(validVerdict);
+      },
+    });
+    expect(fallback).toMatchObject({
+      status: "judged",
+      mode: "full",
+      incrementalFallback: "evidence_git_failed",
+    });
+    expect(fallback).not.toMatchObject({ judgeSha256: "e".repeat(64) });
+    expect(skill).not.toContain('"incremental"');
+    expect(skill).not.toContain("Prior details.");
+  });
+  it("runs an enforced approval's cited checks again and reports the runner's exit codes, not the judge's", async () => {
+    const checks = [
+      {
+        command: "grep -q never evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+      {
+        command: "grep -q next evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+    ];
+    const assess = (verdict: boolean, mode: "enforce" | "shadow") =>
+      assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          incremental: {
+            mode,
+            reason: "eligible",
+            priorHeadSha: baseSha,
+            priorBaseSha: baseSha,
+            prior: { verdict: true, brief: "- Prior.", details: "Prior." },
+          },
+        }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        env,
+        executeDroid: async ({ cwd }) => {
+          // No check should need the repository after the judge has used it.
+          if (mode === "shadow") {
+            const skill = await readFile(
+              join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+              "utf8",
+            );
+            if (!skill.includes('"interdiffPath"'))
+              return execSummary(validVerdict);
+          }
+          await rm(join(cwd, "evidence", "head", ".git"), { recursive: true });
+          return execSummary({ ...validVerdict, verdict, checks });
+        },
+      });
+
+    const { result: approved } = await assess(true, "enforce");
+    expect(approved).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      checkRuns: [
+        { index: 0, outcome: "ran", exitCode: 1 },
+        { index: 1, outcome: "ran", exitCode: 0 },
+      ],
+    });
+    const { result: declined } = await assess(false, "enforce");
+    expect(declined).not.toHaveProperty("checkRuns");
+    const { result: primary, shadow } = await assess(true, "shadow");
+    expect(primary.status).toBe("judged");
+    expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
+    expect(shadow).not.toHaveProperty("checkRuns");
+  });
+
+  it("runs cited checks again for an enforced judge whose verdictField is omitted", async () => {
+    const checks = [
+      {
+        command: "grep -q never evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+      {
+        command: "grep -q next evidence/head/app.ts",
+        exitCode: 0,
+        covers: ["app.ts"],
+      },
+    ];
+    const { verdict: _dropped, ...verdictWithoutBool } = validVerdict;
+    const assess = (mode: "enforce" | "shadow") =>
+      assessPullRequest({
+        plan: planFor({
+          baseSha,
+          headSha,
+          judge: { ...judge, verdictField: "omitted" },
+          incremental: {
+            mode,
+            reason: "eligible",
+            priorHeadSha: baseSha,
+            priorBaseSha: baseSha,
+            prior: { verdict: true, brief: "- Prior.", details: "Prior." },
+          },
+        }),
+        repoDir: checkoutDir,
+        githubToken: "read-token",
+        env,
+        executeDroid: async () =>
+          execSummary({ ...verdictWithoutBool, checks }),
+      });
+
+    const { result: enforced } = await assess("enforce");
+    expect(enforced).toMatchObject({
+      status: "judged",
+      mode: "incremental",
+      checkRuns: [
+        { index: 0, outcome: "ran", exitCode: 1 },
+        { index: 1, outcome: "ran", exitCode: 0 },
+      ],
+    });
+    const { shadow } = await assess("shadow");
+    expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
+    expect(shadow).not.toHaveProperty("checkRuns");
+  });
+
+  it("judges a shadowed plan afresh and runs the re-check alongside in its own workspace", async () => {
+    const skills: string[] = [];
+    const cwds = new Set<string>();
+    const assessment = await assessPullRequest({
+      plan: planFor({
+        baseSha,
+        headSha,
+        incremental: {
+          mode: "shadow",
+          reason: "eligible",
+          priorHeadSha: baseSha,
+          priorBaseSha: baseSha,
+          prior: {
+            verdict: true,
+            brief: "- Prior.",
+            details: "Prior details.",
+          },
+        },
+      }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async ({ cwd }) => {
+        cwds.add(cwd);
+        const skill = await readFile(
+          join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+          "utf8",
+        );
+        skills.push(skill);
+        if (skill.includes("Prior details.")) {
+          throw new AutoapproveError(
+            "judge_timeout",
+            "Autoapprove judge timed out",
+          );
+        }
+        return execSummary(validVerdict);
+      },
+    });
+
+    expect(assessment.result).toMatchObject({
+      status: "judged",
+      verdict: validVerdict,
+    });
+    expect(assessment.result).not.toHaveProperty("mode");
+    expect(assessment.shadow).toMatchObject({
+      status: "failed",
+      reason: "judge_timeout",
+    });
+    expect(skills).toHaveLength(2);
+    expect(
+      skills.filter((skill) => skill.includes('"interdiffPath"')),
+    ).toHaveLength(1);
+    expect(cwds.size).toBe(2);
+    for (const cwd of cwds) {
+      await expect(access(cwd)).rejects.toThrow();
+    }
+  });
+
+  it("settles a run with no GitHub token as a failure rather than throwing", async () => {
+    expect(
+      await assessPullRequest({
+        plan: planFor(),
+        repoDir: checkoutDir,
+        githubToken: undefined,
+        env,
+      }),
+    ).toEqual({
+      result: {
+        status: "failed",
+        reason: "github_token_missing",
+        durationMs: expect.any(Number),
+      },
+    });
+  });
+
+  it("keeps a labelled failure's reason and files anything else as unexpected", async () => {
+    const { result: labelled } = await assessPullRequest({
+      plan: planFor({ baseSha, headSha }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async () => {
+        throw new AutoapproveError(
+          "judge_timeout",
+          "Autoapprove judge timed out",
+        );
+      },
+    });
+    expect(labelled).toMatchObject({
+      status: "failed",
+      reason: "judge_timeout",
+    });
+
+    const { result: unlabelled } = await assessPullRequest({
+      plan: planFor({ baseSha, headSha }),
+      repoDir: checkoutDir,
+      githubToken: "read-token",
+      env,
+      executeDroid: async () => {
+        throw new Error("boom");
+      },
+    });
+    expect(unlabelled).toMatchObject({
+      status: "failed",
+      reason: "unexpected",
+    });
+  });
+});

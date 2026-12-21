@@ -10,7 +10,9 @@ import type { ParsedGitHubContext } from "../context";
 
 export async function checkHumanActor(
   octokit: Octokit,
-  githubContext: ParsedGitHubContext,
+  githubContext: Pick<ParsedGitHubContext, "actor"> & {
+    inputs: Pick<ParsedGitHubContext["inputs"], "allowedBots">;
+  },
 ) {
   // Fetch user information from GitHub API
   const { data: userData } = await octokit.users.getByUsername({

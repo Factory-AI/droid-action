@@ -105,10 +105,20 @@ describe("review-artifacts", () => {
         return "";
       });
 
-      await computeAndStoreDiff("main", "/tmp/test", {
-        githubToken: "test-token",
-        prNumber: 42,
-      });
+      // The shallow check runs through the shared git runner.
+      const shallow = spyOn(childProcess, "spawnSync").mockReturnValue({
+        status: 0,
+        stdout: "true\n",
+        stderr: "",
+      } as unknown as ReturnType<typeof childProcess.spawnSync>);
+      try {
+        await computeAndStoreDiff("main", "/tmp/test", {
+          githubToken: "test-token",
+          prNumber: 42,
+        });
+      } finally {
+        shallow.mockRestore();
+      }
 
       expect(fetches).toHaveLength(2);
       for (const fetch of fetches) {

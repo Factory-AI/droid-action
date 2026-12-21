@@ -72,6 +72,22 @@ describe("parseAzureDevopsContext", () => {
     expect(ctx.inputs.reviewDepth).toBe("deep");
   });
 
+  it("defaults security review to follow AUTOMATIC_REVIEW", () => {
+    const inputs = (env: Record<string, string>) =>
+      parseAzureDevopsContext({ ...SERVICES_ENV, ...env }).inputs;
+    expect(inputs({}).automaticSecurityReview).toBe(true);
+    expect(
+      inputs({ AUTOMATIC_SECURITY_REVIEW: "$(AUTOMATIC_SECURITY_REVIEW)" })
+        .automaticSecurityReview,
+    ).toBe(true);
+    expect(inputs({ AUTOMATIC_REVIEW: "false" }).automaticSecurityReview).toBe(
+      false,
+    );
+    expect(
+      inputs({ AUTOMATIC_SECURITY_REVIEW: "false" }).automaticSecurityReview,
+    ).toBe(false);
+  });
+
   it("reads inputs with their defaults", () => {
     const ctx = parseAzureDevopsContext({
       ...SERVICES_ENV,

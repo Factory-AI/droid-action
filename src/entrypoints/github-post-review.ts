@@ -461,12 +461,12 @@ async function postReview(
         skipReason: "Superseded by a newer PR head or review.",
       },
     });
-    // Only a newer head guarantees another run reviews the pull request. On
-    // the same head, a lost session can mean this run's preparation failed or
-    // a skipped run displaced it, so it still fails.
+    // A newer head makes this run's findings obsolete, so it stops quietly.
+    // On the same head, a lost session can mean this run's preparation failed
+    // or a skipped run displaced it, so it still fails.
     if (!lifecycle.headMoved)
       throw new Error(
-        "Review was superseded by a newer PR head or review; no findings were posted.",
+        `This run's review session on head ${lifecycle.head} was superseded on the same head before posting: its preparation failed, another run took over the summary, or this run already completed. No findings were posted.`,
       );
     // A skip keeps this job, and the review outcome Factory reads from it,
     // from reporting a failure that did not happen.

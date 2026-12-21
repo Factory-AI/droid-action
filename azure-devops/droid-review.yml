@@ -44,7 +44,7 @@ steps:
       SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       AZURE_DEVOPS_PAT: $(AZURE_DEVOPS_PAT)
       AUTOMATIC_REVIEW: "true"
-      AUTOMATIC_SECURITY_REVIEW: "false"
+      AUTOMATIC_SECURITY_REVIEW: "true"
       REVIEW_DEPTH: deep
       INCLUDE_SUGGESTIONS: "true"
       REVIEW_DRAFTS: "false"

@@ -801,6 +801,26 @@ describe("GitLab command bridge", () => {
     );
   });
 
+  it("answers @droid autoapprove with one line and runs nothing", async () => {
+    const t = setup({ command: "@droid autoapprove" });
+    const execute = mock(async () => "");
+    const result = await dispatchGitlabCommand({
+      client: t.client,
+      projectId: 42,
+      mr,
+      config: config(),
+      noteId: 20,
+      execute,
+    });
+    expect(result.handled).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    const posted = t.requests.filter((r) => r.method === "POST");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body.body).toStartWith(
+      "Autoapprove isn't available in this workflow.",
+    );
+  });
+
   it("passes the same filtered thread to the fix model", async () => {
     const t = setup({ command: "@droid fix", thread: true });
     const execute = mock<CommandExecution>(async () => {
@@ -1944,8 +1964,15 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     empty?: boolean;
     humanResolved?: boolean;
     previousFailure?: boolean;
+    reviewed?: string[];
     status: "failed" | "skipped" | "off";
   }[] = [
+    {
+      name: "keeps the same-head gate when legacy history lists another head last",
+      yaml: "fail_on_severity: P1",
+      reviewed: [HEAD, BASE],
+      status: "failed",
+    },
     {
       name: "retains the failed P1 gate on a same-head retry",
       yaml: "fail_on_severity: P1",
@@ -2100,6 +2127,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         ...state,
         head: testCase.priorHead ?? HEAD,
         paused: testCase.paused,
+        ...(testCase.reviewed ? { reviewed: testCase.reviewed } : {}),
         findings: testCase.empty ? [] : [stateFinding(retained)],
       })}`;
       await environment(async (directory) => {

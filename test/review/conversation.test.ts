@@ -21,6 +21,7 @@ import * as createInitial from "../../src/github/operations/comments/create-init
 import * as prFetcher from "../../src/github/data/pr-fetcher";
 import { git } from "../helpers/git";
 import { resolveReviewUxConfig } from "../../src/core/review/config";
+import { encodeFindingMarker } from "../../src/core/review/markers";
 
 const head = "a".repeat(40);
 type CheckPermission = NonNullable<
@@ -230,6 +231,50 @@ describe("command execution isolation and replies", () => {
     expect(result.skipped).toBe(true);
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
+  });
+  test("an autoapprove request that reaches tag mode gets one line, not the command help", async () => {
+    const comment = context();
+    comment.payload = {
+      comment: { id: 101, body: "@droid autoapprove" },
+    } as any;
+    const result = await prepareTagExecution({
+      context: comment,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.skipped).toBe(true);
+    expect(reviewSpy).not.toHaveBeenCalled();
+    expect(issueComments.map((comment) => comment.body)).toEqual([
+      "Autoapprove isn't available in this workflow.",
+    ]);
+    expect(output("run_code_review")).toBe("false");
+  });
+  test("a run plan's manual review does not run a command from the PR description", async () => {
+    const push = createMockContext({
+      eventName: "pull_request",
+      eventAction: "synchronize",
+      isPR: true,
+      entityNumber: 12,
+      inputs: {
+        ...createMockContext().inputs,
+        automaticReview: true,
+        manualReview: true,
+        reviewConfig: resolveReviewUxConfig({
+          inputs: { automatic_review: "true" },
+        }),
+      },
+      payload: {
+        action: "synchronize",
+        pull_request: { number: 12, body: "@droid fill", draft: false },
+      } as any,
+    });
+    await prepareTagExecution({
+      context: push,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(reviewSpy).toHaveBeenCalledTimes(1);
+    expect(issueComments).toHaveLength(0);
   });
   const kept = "| Comments | Only @droid tag replies |";
   const described = (
@@ -672,6 +717,33 @@ describe("command execution isolation and replies", () => {
     expect(code).not.toMatch(/^\s*import[^;\n]*from\s+["'](?:@|\.|\/)/m);
     expect(replies).toHaveLength(0);
   });
+  test.each([
+    ["another Droid App's finding", "Bot", true],
+    ["a human's comment", "User", false],
+  ])(
+    "a question in a thread this run does not own, rooted at %s, is silent only for a Droid finding",
+    async (_root, type, silent) => {
+      listSpy.mockResolvedValue([]);
+      (client.rest.pulls as any).getReviewComment = async () => ({
+        data: {
+          body: encodeFindingMarker({ id: "f-dev", sev: "P1", head }),
+          user: { login: "factory-droid-dev[bot]", type },
+        },
+      });
+      const result = await prepareConversationCommand({
+        context: context(true),
+        octokit: client,
+        command: {
+          command: "question",
+          text: "Why is this unsafe?",
+          raw: "@droid why?",
+          location: "comment",
+        },
+      });
+      expect(result.reason === "other_droid_app_thread").toBe(silent);
+      expect(replies).toHaveLength(silent ? 0 : 1);
+    },
+  );
   test("fix gathers only selected snapshots and restricts the model to file tools", async () => {
     await prepareConversationCommand({
       context: context(true),
