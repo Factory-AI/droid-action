@@ -221,9 +221,11 @@ export async function fetchReviewCommits(opts: {
     run(bare, ["update-ref", `refs/droid/${name}`, sha], "update-ref");
     return true;
   };
-  const others = opts.commonSha
-    ? [opts.commonSha, opts.targetSha]
-    : [opts.targetSha];
+  const others =
+    opts.commonSha &&
+    opts.commonSha.toLowerCase() !== opts.targetSha.toLowerCase()
+      ? [opts.commonSha, opts.targetSha]
+      : [opts.targetSha];
   const unpinned = others.flatMap((sha, i) => {
     const name = `commit-${i}`;
     if (!hasCommit(bare, sha)) fetch(sha);

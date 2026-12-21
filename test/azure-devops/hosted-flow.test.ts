@@ -597,7 +597,7 @@ PATH="\${PATH#*:}" exec git "$@"
     expectPackCompletes(fx.clone, env, later);
   });
 
-  it("fetches the merge ref for a target commit the server will not serve by SHA, when the head came by SHA", async () => {
+  it("tries a shared common and target SHA once before merge-ref recovery when the head came by SHA", async () => {
     const fx = createHostedRepo();
     write(fx.origin, "later.ts", "pushed after the clone\n");
     git(fx.origin, "add", ".");
@@ -613,7 +613,12 @@ PATH="\${PATH#*:}" exec git "$@"
       ...deps(
         fx,
         env,
-        hostedAdo(fx, { iteration: { targetRefCommit: { commitId: later } } }),
+        hostedAdo(fx, {
+          iteration: {
+            commonRefCommit: { commitId: later },
+            targetRefCommit: { commitId: later },
+          },
+        }),
       ),
       fetchGit: fetchFrom(fx, {
         calls,
@@ -626,10 +631,7 @@ PATH="\${PATH#*:}" exec git "$@"
     const fetched = calls
       .filter((c) => c.args[0] === "fetch")
       .map((c) => c.args.at(-1));
-    expect(fetched).toContain(fx.source);
-    expect(fetched.indexOf("refs/pull/17/merge")).toBeGreaterThan(
-      fetched.indexOf(fx.source),
-    );
+    expect(fetched).toEqual([later, fx.source, "refs/pull/17/merge"]);
     expect(state.shouldRunReview).toBe(true);
     expectPackCompletes(fx.clone, env, later);
   });
