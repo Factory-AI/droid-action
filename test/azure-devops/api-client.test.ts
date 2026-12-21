@@ -11,6 +11,7 @@ const SERVER = "https://ado.contoso.local/tfs/DefaultCollection";
 
 function client(fake: ReturnType<typeof createFakeAdo>, overrides = {}) {
   return new AzureDevopsClient({
+    checkHead: null,
     collectionUri: SERVICES,
     project: "Fabrikam Web",
     repositoryId: "repo-guid",

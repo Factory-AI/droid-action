@@ -39,8 +39,16 @@ export async function loadAzureDevopsReviewConfig(
     }
     fileConfig = parseReviewConfigYaml(item.content);
   }
-  return resolveReviewUxConfig({
-    fileConfig,
-    inputs: reviewInputsFromEnvironment(env),
-  });
+  const inputs = reviewInputsFromEnvironment(env);
+  // Azure's flag inputs are case-insensitive; shared config is strict.
+  for (const key of [
+    "automatic_review",
+    "automatic_security_review",
+    "review_drafts",
+    "security_block_on_critical",
+    "security_block_on_high",
+  ]) {
+    inputs[key] = inputs[key]?.toLowerCase();
+  }
+  return resolveReviewUxConfig({ fileConfig, inputs });
 }

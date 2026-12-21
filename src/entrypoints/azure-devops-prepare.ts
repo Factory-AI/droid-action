@@ -37,14 +37,14 @@ import {
 import { loadAzureDevopsReviewConfig } from "../azure-devops/operations/review-config";
 import {
   postReviewStatus,
-  readReviewHead,
+  reviewHeadCheck,
   reviewHead,
 } from "../azure-devops/operations/review-status";
 import { normalizeAzureIdentityId } from "../azure-devops/identity";
 import type { AdoIteration } from "../azure-devops/types";
 import {
   AzureDevopsClient,
-  RetryHeadCheckError,
+  ReviewHeadCheckError,
 } from "../azure-devops/api/client";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
@@ -245,6 +245,7 @@ export async function run(
   }
 
   const client = new AzureDevopsClient({
+    checkHead: reviewHeadCheck(env, state.headSha),
     collectionUri: ctx.collectionUri,
     project: state.project,
     repositoryId: ctx.repository.id,
@@ -255,6 +256,7 @@ export async function run(
 
   const pr = await client.getPullRequest(pullRequestId);
   const hosted = ctx.hosted;
+  let hostedIterations: AdoIteration[] = [];
   let reviewUx: ReviewUxConfig | null = null;
   if (hosted) {
     if (pr?.pullRequestId !== pullRequestId || !pr.status) {
@@ -269,6 +271,15 @@ export async function run(
     }
     // A finished pull request needs no config, and its target may be gone.
     if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
+    hostedIterations = await client.listIterations(pullRequestId, {
+      strict: true,
+    });
+    const latest = reviewHead(pr, hostedIterations);
+    if (latest !== ctx.pullRequest!.sourceCommitId) {
+      return skip(
+        `pull request head moved on to ${latest}; a newer run reviews it`,
+      );
+    }
     // Read before the draft check, which the file's review_drafts decides.
     reviewUx = await loadAzureDevopsReviewConfig(client, pr, env);
     const reason = automaticReviewSkipReason({
@@ -298,24 +309,14 @@ export async function run(
   } | null = null;
   if (hosted && reviewUx) {
     const headSha = ctx.pullRequest!.sourceCommitId!;
-    const [ids, iterations] = await Promise.all([
-      resolvePrepareIdentities(client),
-      client.listIterations(pullRequestId, { strict: true }),
-    ]);
-    identities = ids;
+    identities = await resolvePrepareIdentities(client);
     const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
     if (hosted.botId && (!botId || botId !== identities.postingAccountId)) {
       throw new Error(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
-    const latest = reviewHead(pr, iterations);
-    if (latest !== headSha) {
-      return skip(
-        `pull request head moved on to ${latest}; a newer run reviews it`,
-      );
-    }
-    const iteration = selectIteration(iterations, headSha);
+    const iteration = selectIteration(hostedIterations, headSha);
     // One git process gets the token: a fetch into a new bare repository
     // that reads no config but its own. The diff and the review's rules
     // are read there too. The clone, whose config the caller and earlier
@@ -387,10 +388,6 @@ export async function run(
           : "pull request has no changed files",
       );
     }
-    // Fetching a fork can take several attempts while the PR keeps moving.
-    if ((await readReviewHead(client, pullRequestId)) !== headSha) {
-      return skip("could not confirm the pull request head after fetching");
-    }
     hostedReview = { git, iteration, range, diff: files.diff };
     // Saved before the status is set, so after can end a pending status even
     // when prepare stops while setting it.
@@ -406,7 +403,6 @@ export async function run(
       pullRequestId,
       {
         name: hosted.statusName,
-        headSha,
         iterationId: iteration.id,
         targetUrl: ctx.build.url,
       },
@@ -414,9 +410,7 @@ export async function run(
     );
     if (!posted) {
       state = { ...state, reviewStatusName: null };
-      return skip(
-        "pull request head moved while the pending status was throttled",
-      );
+      return skip("pull request head moved before posting pending");
     }
   }
 
@@ -433,27 +427,18 @@ export async function run(
   // Hosted runs mark the one tracking thread as theirs, so a run that ends
   // after a newer one started leaves the thread to the newer run.
   const trackingRunId = hosted ? randomUUID() : null;
-  const isCurrent = hosted
-    ? async () =>
-        (await readReviewHead(client, pullRequestId)) ===
-        ctx.pullRequest!.sourceCommitId
-    : undefined;
-  const tracking =
-    isCurrent && !(await isCurrent())
-      ? null
-      : await upsertTrackingThread({
-          client,
-          pullRequestId,
-          threads,
-          isCurrentOnRetry: isCurrent,
-          ownerId: trackingOwnerId,
-          body: trackingRunId
-            ? `${running}${trackingRunMarker(trackingRunId)}\n`
-            : running,
-        }).catch((error) => {
-          if (error instanceof RetryHeadCheckError && error.stale) return null;
-          throw error;
-        });
+  const tracking = await upsertTrackingThread({
+    client,
+    pullRequestId,
+    threads,
+    ownerId: trackingOwnerId,
+    body: trackingRunId
+      ? `${running}${trackingRunMarker(trackingRunId)}\n`
+      : running,
+  }).catch((error) => {
+    if (error instanceof ReviewHeadCheckError && error.stale) return null;
+    throw error;
+  });
   if (!tracking) {
     state = { ...state, reviewStatusName: null };
     return skip("pull request head moved before writing the tracking thread");

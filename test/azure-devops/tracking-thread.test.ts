@@ -14,6 +14,7 @@ import { createFakeAdo, json } from "./helpers";
 
 function client(fake: ReturnType<typeof createFakeAdo>) {
   return new AzureDevopsClient({
+    checkHead: null,
     collectionUri: "https://dev.azure.com/contoso",
     project: "proj",
     repositoryId: "repo",

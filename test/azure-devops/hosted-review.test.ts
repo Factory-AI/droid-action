@@ -1519,6 +1519,50 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh after (hosted)", () => {
+  it.each(["succeeded", "failed"])(
+    "uses bounded session-user reads before privileged finalization (%s)",
+    (result) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      expect(m.run("validate").status).toBe(0);
+      const user = splitUser(m.root);
+      fs.writeFileSync(
+        path.join(m.root, "bin/runuser"),
+        `#!/usr/bin/env bash
+echo "runuser $*" >> "${m.root}/calls.log"
+shift 3
+exec "$@"
+`,
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(m.errorFile, "validation failed");
+      const run = m.run("after", { ...user.env, VALIDATE_RESULT: result });
+      const success = result === "succeeded";
+      expect(run.status).toBe(success ? 0 : 1);
+      const lines = run.calls.split("\n");
+      const post = lines.findIndex((l) =>
+        l.startsWith(success ? "post pat=set" : "finish success=false"),
+      );
+      expect(post).toBeGreaterThan(0);
+      const reads = lines
+        .slice(0, post)
+        .filter((l) => l.startsWith("runuser "));
+      const prefix = "runuser -u nobody -- timeout 30 head -c";
+      expect(reads).toEqual(
+        success
+          ? ["validated", "candidates"].map(
+              (name) =>
+                `${prefix} 16777216 -- ${m.prompts}/review_${name}.json`,
+            )
+          : [`${prefix} 2000 -- ${m.errorFile}`],
+      );
+      if (!success)
+        expect(run.calls).toContain(
+          "finish success=false error=[validation failed]",
+        );
+    },
+  );
+
   it("posts the session's validated findings and the diff before kept", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);

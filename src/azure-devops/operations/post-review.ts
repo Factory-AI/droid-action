@@ -13,7 +13,7 @@ import {
   validatedAnchorLine,
   type ValidatedReviewComment,
 } from "../../core/review/validated/parse";
-import { RetryHeadCheckError, type AzureDevopsClient } from "../api/client";
+import { ReviewHeadCheckError, type AzureDevopsClient } from "../api/client";
 import type {
   AdoCreateThreadRequest,
   AdoIterationChange,
@@ -112,7 +112,6 @@ export async function postReview(opts: {
   changes: AdoIterationChange[];
   diffIndex: Map<string, FileLineIndex> | null;
   comments: ValidatedReviewComment[];
-  isCurrent?: () => Promise<boolean>;
 }): Promise<PostReviewResult> {
   const { client, pullRequestId, iterationId, comments } = opts;
   const result: PostReviewResult = {
@@ -124,13 +123,11 @@ export async function postReview(opts: {
 
   async function submit(thread: AdoCreateThreadRequest) {
     // A failed freshness read is not a rejected anchor. Never retry it as a fallback.
-    if (opts.isCurrent && !(await opts.isCurrent()))
-      return { stale: true } as const;
     try {
-      await client.createThread(pullRequestId, thread, opts.isCurrent);
+      await client.createThread(pullRequestId, thread);
       return { posted: true } as const;
     } catch (error) {
-      if (error instanceof RetryHeadCheckError) {
+      if (error instanceof ReviewHeadCheckError) {
         if (error.stale) return { stale: true } as const;
         throw error;
       }
