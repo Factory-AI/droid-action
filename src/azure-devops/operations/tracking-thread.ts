@@ -19,7 +19,7 @@ import {
   formatDurationMs,
 } from "../../core/review/tracking/format";
 import type { ReviewTrackingFields } from "../../core/review/tracking/types";
-import type { AzureDevopsClient } from "../api/client";
+import { AzureDevopsApiError, type AzureDevopsClient } from "../api/client";
 import type { AdoCreateThreadRequest, AdoThread } from "../types";
 
 export const DROID_TRACKING_MARKER = "<!-- droid-tracking-note -->";
@@ -28,7 +28,10 @@ export const DROID_TRACKING_PROPERTY = "Factory.DroidTracking";
 export const SECURITY_BADGE =
   "![security](https://img.shields.io/badge/security%20review-enabled-blue?style=flat-square&logo=shield)";
 
-const STATE_HEADER: Record<ReviewTrackingFields["state"], string> = {
+type TrackingState = ReviewTrackingFields["state"] | "skipped";
+const STATE_HEADER: Record<TrackingState, string> = {
+  skipped:
+    "**Droid skipped this review because the pull request head changed.**",
   running: "**Droid is reviewing this pull request...** :hourglass:",
   success: "**Droid finished reviewing this pull request** :white_check_mark:",
   failure: "**Droid encountered an error reviewing this pull request** :x:",
@@ -39,7 +42,10 @@ function plural(n: number, one: string, many: string): string {
 }
 
 export function buildTrackingCommentBody(
-  options: ReviewTrackingFields,
+  options: Omit<ReviewTrackingFields, "state"> & {
+    state: TrackingState;
+    hosted?: boolean;
+  },
 ): string {
   const lines: string[] = [DROID_TRACKING_MARKER];
   if (options.securityReviewRan) lines.push(SECURITY_BADGE);
@@ -85,7 +91,15 @@ export function buildTrackingCommentBody(
       "azure-devops",
       options.errorCode ?? undefined,
     );
-    lines.push("", `${friendly.message} ${friendly.retry}`);
+    // A hosted run has no pipeline to re-run, and droid-action does not know
+    // which events the automation listens to, so the comment gives the cause
+    // and no retry instruction.
+    lines.push(
+      "",
+      options.hosted
+        ? friendly.message
+        : `${friendly.message} ${friendly.retry}`,
+    );
   }
 
   if (options.state === "failure" && options.errorDetails) {
@@ -122,6 +136,57 @@ export function buildTrackingCommentBody(
 }
 
 type TrackingRef = { threadId: number; commentId: number };
+
+/** Hosted runs: the hidden line naming the run that last wrote the comment. */
+export function trackingRunMarker(runId: string): string {
+  return `<!-- droid-run: ${runId} -->`;
+}
+
+const RUN_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Hosted runs: the tracking comment `ref` names, read in one request right
+ * before it is edited, when this identity wrote it and its last line is still
+ * `runId`'s marker. Every run on a pull request reuses the one thread and
+ * marks it as its own, and a person can edit the marker away; either way the
+ * thread is no longer this run's to edit, as is one the server no longer
+ * has. Never searches or creates one.
+ */
+export async function ownRunTrackingComment(opts: {
+  client: AzureDevopsClient;
+  pullRequestId: number;
+  ownerId: string | null;
+  ref: { threadId: unknown; commentId: unknown };
+  runId: unknown;
+}): Promise<TrackingRef | null> {
+  const { client, pullRequestId, ownerId, ref, runId } = opts;
+  if (
+    typeof runId !== "string" ||
+    !RUN_ID.test(runId) ||
+    !Number.isInteger(ref.threadId) ||
+    (ref.threadId as number) <= 0
+  ) {
+    return null;
+  }
+  let thread: AdoThread;
+  try {
+    thread = await client.getThread(pullRequestId, ref.threadId as number);
+  } catch (error) {
+    if (error instanceof AzureDevopsApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+  const own = ownTrackingComment(thread, ownerId);
+  if (!own || own.commentId !== ref.commentId) return null;
+  const content =
+    thread.comments?.find((c) => c.id === own.commentId)?.content ?? "";
+  // Both writers end the comment with the marker; one quoted above it, say
+  // from an earlier run's summary, names no owner.
+  const last = content.trimEnd().split(/\r?\n/).at(-1);
+  return last === trackingRunMarker(runId) ? own : null;
+}
 
 /** The thread's first live comment when `ownerId` wrote it and it is tagged. */
 export function ownTrackingComment(
@@ -232,10 +297,12 @@ export async function createTrackingThread(
   client: AzureDevopsClient,
   pullRequestId: number,
   body: string,
+  isCurrentOnRetry?: () => Promise<boolean>,
 ): Promise<TrackingRef> {
   const thread = await client.createThread(
     pullRequestId,
     trackingThreadRequest(body),
+    isCurrentOnRetry,
   );
   const commentId = thread.comments?.[0]?.id;
   if (typeof thread.id !== "number" || typeof commentId !== "number") {
@@ -253,6 +320,7 @@ export async function upsertTrackingThread(opts: {
   threads: AdoThread[];
   ownerId: string | null;
   body: string;
+  isCurrentOnRetry?: () => Promise<boolean>;
 }): Promise<{ threadId: number; commentId: number; created: boolean }> {
   const existing = findTrackingThread(opts.threads, opts.ownerId);
   if (existing) {
@@ -261,6 +329,7 @@ export async function upsertTrackingThread(opts: {
       existing.threadId,
       existing.commentId,
       opts.body,
+      opts.isCurrentOnRetry,
     );
     return { ...existing, created: false };
   }
@@ -268,6 +337,7 @@ export async function upsertTrackingThread(opts: {
     opts.client,
     opts.pullRequestId,
     opts.body,
+    opts.isCurrentOnRetry,
   );
   return { ...created, created: true };
 }

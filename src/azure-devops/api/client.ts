@@ -12,11 +12,14 @@ import type {
   AdoCreateThreadRequest,
   AdoComment,
   AdoConnectionData,
+  AdoGitItem,
+  AdoGitRef,
   AdoIteration,
   AdoIterationChange,
   AdoIterationChangesPage,
   AdoListResponse,
   AdoPullRequest,
+  AdoPullRequestStatusRequest,
   AdoThread,
 } from "../types";
 import { authenticatedUserId, verifiedPostingAccountId } from "../identity";
@@ -86,11 +89,28 @@ export type AzureDevopsClientOptions = {
 };
 
 type RequestOptions = {
+  isCurrentOnRetry?: () => Promise<boolean>;
   method?: string;
   json?: unknown;
   query?: Record<string, string | number | undefined>;
   withApiVersion?: boolean;
+  apiVersion?: string;
 };
+
+/** Distinguish a failed freshness read from an anchor Azure rejected. */
+export class RetryHeadCheckError extends Error {
+  constructor(
+    readonly stale: boolean,
+    cause?: unknown,
+  ) {
+    super(
+      stale
+        ? "Pull request head changed"
+        : `Could not recheck pull request head: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+  }
+}
 
 type RawResponse<T> = { data: T; headers: Headers };
 
@@ -157,16 +177,17 @@ export class AzureDevopsClient {
     return `${this.repositoryApiUrl()}/pullRequests/${pullRequestId}`;
   }
 
-  private buildUrl(
-    base: string,
-    query: RequestOptions["query"] = {},
-    withApiVersion = true,
-  ): string {
+  private buildUrl(base: string, options: RequestOptions): string {
     const url = new URL(base);
-    for (const [key, value] of Object.entries(query)) {
+    for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    if (withApiVersion) url.searchParams.set("api-version", this.apiVersion);
+    if (options.withApiVersion ?? true) {
+      url.searchParams.set(
+        "api-version",
+        options.apiVersion ?? this.apiVersion,
+      );
+    }
     return url.toString();
   }
 
@@ -179,11 +200,7 @@ export class AzureDevopsClient {
     options: RequestOptions = {},
   ): Promise<RawResponse<T>> {
     const method = options.method ?? "GET";
-    const url = this.buildUrl(
-      base,
-      options.query,
-      options.withApiVersion ?? true,
-    );
+    const url = this.buildUrl(base, options);
     const secrets = this.secrets();
     const headers: Record<string, string> = {
       Authorization: authorizationHeader(this.auth),
@@ -215,6 +232,12 @@ export class AzureDevopsClient {
         `Azure DevOps API ${response.status} on ${method}; retrying in ${delay}ms (${attempt + 1}/${this.maxRetries})`,
       );
       await this.sleep(delay);
+      if (options.isCurrentOnRetry) {
+        const current = await options.isCurrentOnRetry().catch((cause) => {
+          throw new RetryHeadCheckError(false, cause);
+        });
+        if (!current) throw new RetryHeadCheckError(true);
+      }
       response = await this.fetchImpl(url, init);
     }
     const text = await response.text();
@@ -269,6 +292,7 @@ export class AzureDevopsClient {
   private async listAll<T>(
     base: string,
     query: RequestOptions["query"] = {},
+    strict = false,
   ): Promise<T[]> {
     const items: T[] = [];
     let continuationToken: string | undefined;
@@ -276,8 +300,14 @@ export class AzureDevopsClient {
       const { data, headers } = await this.send<AdoListResponse<T>>(base, {
         query: { ...query, continuationToken },
       });
+      if (strict && !Array.isArray(data?.value)) {
+        throw new Error("Azure DevOps returned an invalid list response.");
+      }
       items.push(...(data?.value ?? []));
       const next = headers.get(CONTINUATION_HEADER);
+      if (strict && next && next === continuationToken) {
+        throw new Error("Azure DevOps returned an incomplete list.");
+      }
       if (!next || next === continuationToken) return items;
       continuationToken = next;
     }
@@ -293,19 +323,47 @@ export class AzureDevopsClient {
     filePath: string,
     branch: string,
   ): Promise<string | null> {
+    const item = await this.getItem(filePath, {
+      versionType: "branch",
+      version: branch,
+    });
+    return item?.content ?? null;
+  }
+
+  /** A file's entry and content at a commit, or null when it is not there. */
+  getItemAtCommit(
+    filePath: string,
+    commitId: string,
+  ): Promise<AdoGitItem | null> {
+    return this.getItem(
+      filePath,
+      { versionType: "commit", version: commitId },
+      { $format: "json" },
+    );
+  }
+
+  private async getItem(
+    filePath: string,
+    descriptor: { versionType: "branch" | "commit"; version: string },
+    extraQuery: Record<string, string> = {},
+  ): Promise<AdoGitItem | null> {
     try {
-      const item = await this.request<{ content?: string }>(
+      const item = await this.request<AdoGitItem>(
         `${this.repositoryApiUrl()}/items`,
         {
           query: {
             path: `/${filePath}`,
-            "versionDescriptor.versionType": "branch",
-            "versionDescriptor.version": branch,
+            "versionDescriptor.versionType": descriptor.versionType,
+            "versionDescriptor.version": descriptor.version,
             includeContent: "true",
+            ...extraQuery,
           },
         },
       );
-      return item?.content ?? null;
+      if (descriptor.versionType === "commit" && !item) {
+        throw new Error("Azure DevOps returned no configuration item.");
+      }
+      return item;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
         return null;
@@ -314,9 +372,41 @@ export class AzureDevopsClient {
     }
   }
 
-  listIterations(pullRequestId: number): Promise<AdoIteration[]> {
+  /** The commit `branch` points at, or null when the branch does not exist. */
+  async getBranchCommitId(branch: string): Promise<string | null> {
+    const name = `refs/heads/${branch}`;
+    const refs = await this.listAll<AdoGitRef>(
+      `${this.repositoryApiUrl()}/refs`,
+      { filter: `heads/${branch}` },
+    );
+    return refs.find((ref) => ref.name === name)?.objectId ?? null;
+  }
+
+  /** Pull request statuses graduated from preview in API version 7.0. */
+  createPullRequestStatus(
+    pullRequestId: number,
+    status: AdoPullRequestStatusRequest,
+    isCurrentOnRetry: () => Promise<boolean>,
+  ): Promise<unknown> {
+    return this.request(`${this.pullRequestUrl(pullRequestId)}/statuses`, {
+      method: "POST",
+      json: status,
+      isCurrentOnRetry,
+      apiVersion:
+        Number(this.apiVersion) < 7
+          ? `${this.apiVersion}-preview.1`
+          : this.apiVersion,
+    });
+  }
+
+  listIterations(
+    pullRequestId: number,
+    options?: { strict: boolean },
+  ): Promise<AdoIteration[]> {
     return this.listAll<AdoIteration>(
       `${this.pullRequestUrl(pullRequestId)}/iterations`,
+      {},
+      options?.strict,
     );
   }
 
@@ -384,10 +474,11 @@ export class AzureDevopsClient {
   createThread(
     pullRequestId: number,
     thread: AdoCreateThreadRequest,
+    isCurrentOnRetry?: () => Promise<boolean>,
   ): Promise<AdoThread> {
     return this.request<AdoThread>(
       `${this.pullRequestUrl(pullRequestId)}/threads`,
-      { method: "POST", json: thread },
+      { method: "POST", json: thread, isCurrentOnRetry },
     );
   }
 
@@ -396,10 +487,11 @@ export class AzureDevopsClient {
     threadId: number,
     commentId: number,
     content: string,
+    isCurrentOnRetry?: () => Promise<boolean>,
   ): Promise<AdoComment> {
     return this.request<AdoComment>(
       `${this.pullRequestUrl(pullRequestId)}/threads/${threadId}/comments/${commentId}`,
-      { method: "PATCH", json: { content } },
+      { method: "PATCH", json: { content }, isCurrentOnRetry },
     );
   }
 }

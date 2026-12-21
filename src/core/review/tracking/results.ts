@@ -50,6 +50,7 @@ export function parseReviewPostResults(raw: string): ReviewPostResults {
   });
 
   return {
+    ...(typeof root.headSha === "string" && { headSha: root.headSha }),
     posted: count(root, "posted"),
     fallbackPosted: count(root, "fallbackPosted"),
     approved: count(root, "approved"),
@@ -65,6 +66,7 @@ export function reviewPostOutcome(
   results: ReviewPostResults,
 ): ReviewPostOutcome {
   return {
+    ...(results.headSha && { headSha: results.headSha }),
     posted: results.posted,
     fallbackPosted: results.fallbackPosted,
     failed: results.failed,

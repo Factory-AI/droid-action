@@ -7,7 +7,13 @@
 
 import * as fs from "fs/promises";
 import { generateAzureDevopsValidatorPrompt } from "../azure-devops/prompts";
-import { readState, writeState } from "../azure-devops/paths";
+import {
+  readCandidateComments,
+  readState,
+  writeHostedErrorFile,
+  writeState,
+} from "../azure-devops/paths";
+import { isAzureDevopsHosted } from "../azure-devops/token";
 import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 function ensure<T>(value: T | null | undefined, name: string): T {
@@ -35,17 +41,17 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const candidatesPath = ensure(state.candidatesPath, "candidatesPath");
 
   try {
-    const parsed = JSON.parse(await fs.readFile(candidatesPath, "utf8"));
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !Array.isArray(parsed.comments)
-    ) {
-      throw new Error("Missing or invalid 'comments' array in candidates");
-    }
-    console.log(`Pass 1 produced ${parsed.comments.length} candidates`);
+    const comments = await readCandidateComments(candidatesPath);
+    console.log(`Pass 1 produced ${comments.length} candidates`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // The hosted state file is not the session's to write, and a session
+    // that left no candidates failed, as on GitHub.
+    if (isAzureDevopsHosted(env)) {
+      throw new Error(
+        `The review session did not write valid candidates to ${candidatesPath}: ${message}`,
+      );
+    }
     console.error(`Pass 1 candidates JSON is invalid or missing: ${message}`);
     await fs.writeFile(
       promptPath,
@@ -75,8 +81,9 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  run().catch(async (error) => {
     console.error("azure-devops-prepare-validator failed:", error);
+    await writeHostedErrorFile(error);
     process.exit(1);
   });
 }

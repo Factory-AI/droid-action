@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+  filterDiffFiles,
   flattenThreads,
   resolveDiffRange,
   selectIteration,
@@ -10,6 +11,7 @@ import {
 import {
   CommitNotAvailableError,
   checkoutDetached,
+  diffCommits,
 } from "../../src/azure-devops/git";
 import { createGitRunner } from "../../src/utils/git";
 import { buildUnifiedDiffIndex } from "../../src/core/review/validated/diff";
@@ -24,6 +26,78 @@ const iteration = (id: number, source: string, common?: string) => ({
   sourceRefCommit: { commitId: source },
   targetRefCommit: { commitId: repo.target },
   ...(common ? { commonRefCommit: { commitId: common } } : {}),
+});
+
+describe("filterDiffFiles", () => {
+  it("matches the whole path of renamed and binary files with ' b/' in it", () => {
+    const dir = tempDir("ado-filter-");
+    try {
+      git(dir, "init", "-q", "-b", "main");
+      git(dir, "config", "user.email", "test@example.com");
+      git(dir, "config", "user.name", "Test");
+      const spaced = path.join(dir, "assets/release b");
+      fs.mkdirSync(spaced, { recursive: true });
+      fs.writeFileSync(path.join(spaced, "old.txt"), "same\n".repeat(20));
+      fs.writeFileSync(path.join(dir, "app.ts"), "one\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "base");
+      const base = git(dir, "rev-parse", "HEAD");
+      git(dir, "mv", "assets/release b/old.txt", "assets/release b/new.txt");
+      fs.writeFileSync(path.join(spaced, "sprite.png"), Buffer.from([0, 1, 2]));
+      fs.writeFileSync(path.join(dir, "app.ts"), "two\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "change");
+      const diff = diffCommits(createGitRunner(dir), base, "HEAD");
+      expect(diff).toContain("rename to assets/release b/new.txt");
+      expect(diff).toContain("Binary files");
+
+      const seen: string[] = [];
+      const result = filterDiffFiles(diff, (p) => {
+        seen.push(p);
+        return p.startsWith("assets/");
+      });
+      expect(seen.sort()).toEqual([
+        "app.ts",
+        "assets/release b/new.txt",
+        "assets/release b/sprite.png",
+      ]);
+      expect(result).toMatchObject({ reviewed: 1, ignored: 2 });
+      expect(result.diff).not.toContain("assets/");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    "docs/a\u2028b.md",
+    "docs/a\u2029b.md",
+    "docs/a\u2028diff --git b.md",
+  ])("reads a path with a Unicode line separator whole (%j)", (name) => {
+    const diff =
+      `diff --git a/${name} b/${name}\nindex 1111111..2222222 100644\n` +
+      `--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-x\n+y\n`;
+    const seen: string[] = [];
+    const result = filterDiffFiles(diff, (p) => {
+      seen.push(p);
+      return p.endsWith(".md");
+    });
+    expect(seen).toEqual([name]);
+    expect(result).toEqual({ diff: "", reviewed: 0, ignored: 1 });
+  });
+  it("reads a quoted binary path with a Unicode line separator whole", () => {
+    const name = "assets/a\u2028\tb.png";
+    const quoted = "assets/a\u2028\\tb.png";
+    const diff =
+      `diff --git "a/${quoted}" "b/${quoted}"\nindex 1111111..2222222 100644\n` +
+      `Binary files "a/${quoted}" and "b/${quoted}" differ\n`;
+    const seen: string[] = [];
+    const result = filterDiffFiles(diff, (p) => {
+      seen.push(p);
+      return false;
+    });
+    expect(seen).toEqual([name]);
+    expect(result).toMatchObject({ reviewed: 1, ignored: 0 });
+  });
 });
 
 describe("selectIteration", () => {

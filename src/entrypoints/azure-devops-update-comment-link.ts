@@ -7,32 +7,51 @@
  * Env: DROID_SUCCESS ("false" on failure), DROID_ERROR_FILE (read only
  * if it is a regular file, then capped and redacted: the review passes can
  * rewrite the prompts directory it lives in),
- * DROID_PASS1_LOG / DROID_PASS2_LOG, plus the auth vars. The PR comes from
+ * DROID_PASS1_LOG / DROID_PASS2_LOG, DROID_ERROR_CODE (hosted runs; used
+ * only when it is exactly a known error code), plus the auth vars. The PR comes from
  * the pipeline's variables, and the thread named in the state file is only
- * edited after checking that this identity wrote it.
+ * edited after checking that this identity wrote it (and, in hosted runs,
+ * that it still carries this run's marker).
  */
 
 import { AzureDevopsClient } from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import {
   azureDevopsSecretValues,
+  isAzureDevopsHosted,
   setupAzureDevopsAuth,
 } from "../azure-devops/token";
 import {
   buildTrackingCommentBody,
   createTrackingThread,
+  ownRunTrackingComment,
   resolveOwnTrackingThread,
   resolveTrackingOwner,
+  trackingRunMarker,
 } from "../azure-devops/operations/tracking-thread";
-import { resolvePostTarget } from "../azure-devops/operations/post-target";
+import {
+  resolvePostTarget,
+  type AzureDevopsPostTarget,
+} from "../azure-devops/operations/post-target";
+import {
+  postReviewStatus,
+  readReviewHead,
+} from "../azure-devops/operations/review-status";
+
 import { redactSecrets } from "../utils/redact-credentials";
+import {
+  parseReviewErrorCode,
+  type ReviewErrorCode,
+} from "../core/review/render";
 import {
   postResultsFilePath,
   promptsDir,
   readState,
+  type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
+import type { ReviewPostOutcome } from "../core/review/tracking/types";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import * as path from "path";
 
@@ -44,19 +63,108 @@ export async function run(
 ): Promise<string | null> {
   const env = deps.env ?? process.env;
   const state = await readState(env);
-  if (
-    !state ||
-    !state.shouldRunReview ||
-    !state.pullRequestId ||
-    !state.trackingThreadId ||
-    !state.trackingCommentId
-  ) {
+  // Set only on hosted runs, once prepare put the status at pending.
+  const statusName = isAzureDevopsHosted(env) ? state?.reviewStatusName : null;
+  const hasTrackingThread = Boolean(
+    (state?.shouldRunReview ||
+      (isAzureDevopsHosted(env) && state?.trackingRunId)) &&
+      state.trackingThreadId &&
+      state.trackingCommentId,
+  );
+  if (!state || !state.pullRequestId || (!hasTrackingThread && !statusName)) {
     console.log("No tracking thread to update.");
     return null;
   }
 
   const target = resolvePostTarget(state, env);
   const success = env.DROID_SUCCESS !== "false";
+  // The backend links a different page in each part (the automation in
+  // before, the session in after), so after's own REVIEW_JOB_URL wins.
+  const jobUrl =
+    (isAzureDevopsHosted(env) && env.REVIEW_JOB_URL?.trim()) || state.buildUrl;
+  const client = new AzureDevopsClient({
+    collectionUri: target.collectionUri,
+    project: target.project,
+    repositoryId: target.repositoryId,
+    auth: setupAzureDevopsAuth(env),
+    apiVersion: azureDevopsApiVersion(env),
+    fetch: deps.fetch,
+  });
+
+  let review: ReviewPostOutcome | null | undefined;
+  try {
+    review = await readReviewPostOutcome(postResultsFilePath(env));
+  } catch (error) {
+    // Still finish tracking, but an unreadable result cannot authorize a status.
+    console.warn(
+      "Ignoring unreadable review_post_results.json:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+
+  let body: string | null = null;
+  let trackingError: unknown = null;
+  if (hasTrackingThread) {
+    try {
+      body = await updateTrackingThread(env, state, target, client, {
+        success,
+        jobUrl,
+        review: review ?? null,
+      });
+    } catch (error) {
+      // The status still has to leave pending.
+      if (!statusName) throw error;
+      trackingError = error;
+    }
+  }
+  if (statusName) {
+    // resolvePostTarget validates the hosted SHA. A failure before posting
+    // has no results file; a present file must identify the reviewed commit.
+    const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
+    if (
+      state.headSha?.toLowerCase() === head &&
+      (review === null || review?.headSha?.toLowerCase() === head) &&
+      (await readReviewHead(client, target.pullRequestId)) === head
+    ) {
+      const outcome = success ? "succeeded" : "failed";
+      const posted = await postReviewStatus(
+        client,
+        target.pullRequestId,
+        {
+          name: statusName,
+          headSha: head,
+          iterationId: state.iterationId,
+          targetUrl: jobUrl,
+        },
+        outcome,
+      );
+      if (posted)
+        console.log(`Set pull request status ${statusName} to ${outcome}.`);
+    } else {
+      console.log(
+        "Skipping review status: could not confirm the reviewed head.",
+      );
+    }
+  }
+  if (trackingError) throw trackingError;
+  return body;
+}
+
+async function updateTrackingThread(
+  env: NodeJS.ProcessEnv,
+  state: AzureDevopsPrepareState,
+  target: AzureDevopsPostTarget,
+  client: AzureDevopsClient,
+  {
+    success,
+    jobUrl,
+    review,
+  }: {
+    success: boolean;
+    jobUrl: string | null;
+    review: ReviewPostOutcome | null;
+  },
+): Promise<string | null> {
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
       env.DROID_PASS1_LOG || path.join(promptsDir(env), "pass1-output.jsonl"),
@@ -64,26 +172,21 @@ export async function run(
       env.DROID_PASS2_LOG || path.join(promptsDir(env), "pass2-output.jsonl"),
   });
 
-  let review: Awaited<ReturnType<typeof readReviewPostOutcome>> = null;
-  try {
-    review = await readReviewPostOutcome(postResultsFilePath(env));
-  } catch (error) {
-    // Finalizing the thread matters more than the posting counts.
-    console.warn(
-      "Ignoring unreadable review_post_results.json:",
-      error instanceof Error ? error.message : error,
-    );
-  }
-
+  const outcome = !state.shouldRunReview
+    ? "skipped"
+    : success
+      ? "success"
+      : "failure";
   const body = buildTrackingCommentBody({
-    state: success ? "success" : "failure",
-    review,
-    pipelineUrl: state.buildUrl,
+    state: outcome,
+    review: outcome === "skipped" ? null : review,
+    pipelineUrl: jobUrl,
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
     errorDetails: success ? null : await errorDetails(env),
-    errorCode: success ? null : telemetry.errorCode,
+    errorCode: success ? null : (telemetry.errorCode ?? callerErrorCode(env)),
     securityReviewRan: state.securityReviewEnabled,
+    hosted: isAzureDevopsHosted(env),
     telemetry: {
       totalNumTurns: telemetry.totalNumTurns,
       totalDurationMs: telemetry.totalDurationMs,
@@ -93,22 +196,49 @@ export async function run(
     },
   });
 
-  const client = new AzureDevopsClient({
-    collectionUri: target.collectionUri,
-    project: target.project,
-    repositoryId: target.repositoryId,
-    auth: setupAzureDevopsAuth(env),
-    apiVersion: azureDevopsApiVersion(env),
-    fetch: deps.fetch,
-  });
-  const outcome = success ? "success" : "failure";
+  if (isAzureDevopsHosted(env)) {
+    // Not resolveTrackingOwner, which turns a failed request into "no
+    // owner": this run could then never own its comment and would leave it
+    // on running. The error fails after, once the status is set.
+    const ownerId = await client.getAuthenticatedUserId();
+    if (!ownerId) {
+      throw new Error(
+        "azure-devops-update-comment-link: Azure DevOps did not name the identity this token acts as.",
+      );
+    }
+    const own = await ownRunTrackingComment({
+      client,
+      pullRequestId: target.pullRequestId,
+      ownerId,
+      ref: {
+        threadId: state.trackingThreadId,
+        commentId: state.trackingCommentId,
+      },
+      runId: state.trackingRunId,
+    });
+    if (!own) {
+      console.log(
+        "The tracking thread no longer carries this run's marker: a newer run on the pull request, or a person, has written it since. Leaving it as it is.",
+      );
+      return null;
+    }
+    const marked = `${body}${trackingRunMarker(state.trackingRunId!)}\n`;
+    await client.updateComment(
+      target.pullRequestId,
+      own.threadId,
+      own.commentId,
+      marked,
+    );
+    console.log(`Updated tracking thread ${own.threadId} (state=${outcome}).`);
+    return marked;
+  }
   const own = await resolveOwnTrackingThread({
     client,
     pullRequestId: target.pullRequestId,
     ownerId: await resolveTrackingOwner(client),
     hint: {
-      threadId: state.trackingThreadId,
-      commentId: state.trackingCommentId,
+      threadId: state.trackingThreadId!,
+      commentId: state.trackingCommentId!,
     },
   });
   if (!own) {
@@ -130,6 +260,17 @@ export async function run(
   );
   console.log(`Updated tracking thread ${own.threadId} (state=${outcome}).`);
   return body;
+}
+
+/**
+ * Hosted runs: the error code after was handed, only when it is exactly a
+ * known one. It picks fixed advice; none of its text is posted.
+ */
+function callerErrorCode(env: NodeJS.ProcessEnv): ReviewErrorCode | null {
+  const value = env.DROID_ERROR_CODE;
+  if (!isAzureDevopsHosted(env) || value === undefined) return null;
+  const code = parseReviewErrorCode(value);
+  return code !== undefined && code === value ? code : null;
 }
 
 async function errorDetails(env: NodeJS.ProcessEnv): Promise<string | null> {
