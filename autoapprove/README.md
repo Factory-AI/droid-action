@@ -25,10 +25,16 @@ GitHub token. Only enable it for authors you trust with those credentials.
   and repository with GitHub, including for comments and dispatches. If it
   cannot verify them, it reports a failed assessment without running the judge.
 - Use a dedicated ephemeral Linux runner with root or passwordless `sudo`
-  for the trusted steps only. The judge and each cited check run as a new
-  unprivileged user with private process and filesystem views. The runner
-  kills and verifies that user's processes are gone before using its output.
-  Missing isolation fails the assessment (`isolation_unavailable`).
+  for the trusted steps only, and run the job on the runner itself, not in a
+  container. The judge and each cited check run as a new unprivileged user
+  that has no `sudo`. That user can write only its own workspace and a
+  `/tmp` of its own. Everything else on the runner is read-only to it,
+  including directories that any user may normally write, such as
+  `/usr/local/bin` on GitHub-hosted images, so it cannot leave a file for a
+  later step to run. The runner kills that user's processes and verifies
+  that none is left before using its output. Missing isolation fails the
+  assessment (`isolation_unavailable`), as it does in a container job, where
+  the runner may not change mounts.
 - In the full action, a review that runs before the assessment in the same
   job runs its sessions the same way: as a new unprivileged user that reads
   the checkout, the action and the system, and writes only its own home and a
@@ -43,7 +49,11 @@ GitHub token. Only enable it for authors you trust with those credentials.
   `automatic_review`). The `review` and `security` sub-actions do not isolate
   their sessions, so do not run them before `autoapprove` in the same job.
 - This does not restrict network access, prevent resource exhaustion, or
-  protect credentials deliberately given to a session.
+  protect credentials deliberately given to a session. A session also reads
+  what any user of the runner may read: files readable by all outside the
+  job's home directory, the runner's temporary directory and `/tmp`, and the
+  names and command lines of other processes, though not their environment
+  or memory.
 
 ## How a run goes
 
@@ -255,9 +265,10 @@ that this version does not know is likewise a `skip` with a warning.
 - `id-token: write`. The job's OIDC token proves to Factory which workflow is
   asking, and is exchanged for the read-only GitHub token the judge uses.
 - `contents: read` and the Factory Droid GitHub App installed on the repository.
-- Linux with `bash`, Git, Python 3, `useradd`/`userdel`, `setpriv`, procps and
-  Bubblewrap with mount and PID namespaces. The action tries to install
-  missing `bubblewrap`, `gh` and `ripgrep` on apt-based runners.
+- A Linux runner, kernel 5.12 or later, with `bash`, Git, Python 3,
+  `useradd`/`userdel` and `setpriv`. Root, or passwordless `sudo`, must be
+  able to mount, which it cannot in a container job. The action tries to
+  install missing `gh` and `ripgrep` on apt-based runners.
 
 ## What the judge can reach
 
@@ -275,11 +286,17 @@ tests), so the action limits what it is given:
   read.
 - The OIDC request credentials are removed from the step before the session
   starts.
-- The job checkout, action sources, plan, result and runner home are not
-  mounted. The session sees `/usr` and the few files of `/etc` that system
-  tools need, all read-only, Bun and Droid, its own workspace and temporary
-  storage. A tool installed elsewhere by an earlier step (under the runner's
-  home or `/opt`, such as a tool cache) is not there. The checkout's Git
+- The job's home directory, the runner's temporary directory
+  (`RUNNER_TEMP`) and `/tmp` are empty to the session. The plan and the
+  result are kept there, and on GitHub-hosted runners so are the job
+  checkout and the action's sources. A self-hosted runner that keeps those
+  two elsewhere leaves them to file permissions: the session reads the files
+  readable by all users. The session sees the rest of the runner as
+  installed, and read-only: the system, and tools an earlier step installed
+  outside those directories, such as a tool cache under `/opt`. It is given
+  Bun and Droid, and writes only its own workspace and temporary storage.
+  It cannot create user namespaces, so a tool that sandboxes itself with
+  one, such as a browser, must run without that sandbox. The checkout's Git
   config is never changed.
 
 - The two steps that run after the judge (revoking the token and reporting

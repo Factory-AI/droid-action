@@ -534,48 +534,6 @@ runs:
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ inputs.path_to_droid_executable }}
         REVIEW_SINGLE_PASS_READY: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
 
-    # Where autoapprove is on, the review's sessions run as an account made
-    # for them (DROID_SESSION_ISOLATION below), which needs bubblewrap.
-    # GitHub-hosted images ship it. A session that cannot be isolated does not
-    # start, so a failed install is only a warning here.
-    - name: Install session isolation tools
-      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.session_isolation == 'required'
-      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
-      run: |
-        set -euo pipefail
-        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-        if [ -x /usr/bin/bwrap ]; then
-          exit 0
-        fi
-        if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
-          echo "::warning::bubblewrap is not installed on this runner, so the review session cannot be isolated."
-          exit 0
-        fi
-        apt_prefix=()
-        if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
-          if [ ! -x /usr/bin/sudo ]; then
-            echo "::warning::Could not install bubblewrap, so the review session cannot be isolated."
-            exit 0
-          fi
-          apt_prefix=(/usr/bin/sudo -n)
-        fi
-        if ! {
-          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
-          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq bubblewrap
-        }; then
-          echo "::warning::Could not install bubblewrap, so the review session cannot be isolated."
-        fi
-      env:
-        LD_AUDIT: ""
-        LD_LIBRARY_PATH: ""
-        LD_PRELOAD: ""
-        NODE_PATH: ""
-        BUN_OPTIONS: ""
-        NODE_OPTIONS: ""
-        ENV: ""
-        BASH_ENV: ""
-        RUNNER_OS: ${{ runner.os }}
-
     - name: Review lifecycle candidates
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true'
       continue-on-error: true
@@ -2034,27 +1992,26 @@ runs:
         missing=()
         PATH="$check_path" command -v gh > /dev/null 2>&1 || missing+=(gh)
         PATH="$check_path" command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
-        [ -x /usr/bin/bwrap ] || missing+=(bubblewrap)
         if [ "${#missing[@]}" -eq 0 ]; then
           exit 0
         fi
         if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
-          echo "::warning::Not installed on this runner: ${missing[*]}. Assess will verify isolation before judging."
+          echo "::warning::Not installed on this runner: ${missing[*]}. The judge runs without them."
           exit 0
         fi
         apt_prefix=()
         if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
           if [ ! -x /usr/bin/sudo ]; then
-            echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
+            echo "::warning::Could not install ${missing[*]}. The judge runs without them."
             exit 0
           fi
-          apt_prefix=(/usr/bin/sudo -n)
+          apt_prefix=(/usr/bin/sudo)
         fi
         if ! {
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq "${missing[@]}"
         }; then
-          echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
+          echo "::warning::Could not install ${missing[*]}. The judge runs without them."
         fi
       env:
         LD_AUDIT: ""

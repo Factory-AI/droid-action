@@ -160,27 +160,26 @@ runs:
         missing=()
         PATH="$check_path" command -v gh > /dev/null 2>&1 || missing+=(gh)
         PATH="$check_path" command -v rg > /dev/null 2>&1 || missing+=(ripgrep)
-        [ -x /usr/bin/bwrap ] || missing+=(bubblewrap)
         if [ "${#missing[@]}" -eq 0 ]; then
           exit 0
         fi
         if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
-          echo "::warning::Not installed on this runner: ${missing[*]}. Assess will verify isolation before judging."
+          echo "::warning::Not installed on this runner: ${missing[*]}. The judge runs without them."
           exit 0
         fi
         apt_prefix=()
         if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
           if [ ! -x /usr/bin/sudo ]; then
-            echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
+            echo "::warning::Could not install ${missing[*]}. The judge runs without them."
             exit 0
           fi
-          apt_prefix=(/usr/bin/sudo -n)
+          apt_prefix=(/usr/bin/sudo)
         fi
         if ! {
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
           /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq "${missing[@]}"
         }; then
-          echo "::warning::Could not install ${missing[*]}. Assess will verify isolation before judging."
+          echo "::warning::Could not install ${missing[*]}. The judge runs without them."
         fi
       env:
         LD_AUDIT: ""

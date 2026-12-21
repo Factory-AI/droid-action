@@ -18,6 +18,7 @@ import {
   isolate,
   privileged,
   SANDBOX_PATH,
+  TOOLS,
   WORK,
   type Mount,
   type SandboxRequest,
@@ -113,23 +114,23 @@ export const launchIsolatedSession: SessionLauncher = async (
     { from: workspace, to: workspace },
     { own: "prompts", to: prompts },
   ];
-  // MCP servers run from the action's own checkout, and setup actions
-  // install toolchains under /opt.
-  for (const path of [process.env.GITHUB_ACTION_PATH, "/opt"])
-    if (path && isAbsolute(path) && (await exists(path)))
-      mounts.push({ from: await realpath(path), to: path });
+  // MCP servers run from the action's own checkout, which a runner keeps
+  // with the job's files.
+  const action = process.env.GITHUB_ACTION_PATH;
+  if (action && isAbsolute(action) && (await exists(action)))
+    mounts.push({ from: await realpath(action), to: action });
 
   const env: Record<string, string> = {
     ...session.env,
     HOME: `${WORK}/home`,
     TMPDIR: `${WORK}/tmp`,
-    PATH: `/tools:${session.env.PATH || SANDBOX_PATH}`,
+    PATH: `${TOOLS}:${session.env.PATH || SANDBOX_PATH}`,
     // The checkout is read-only: git must not try to refresh its index.
     GIT_OPTIONAL_LOCKS: "0",
   };
   for (const name of REPLACED) delete env[name];
   const request: SandboxRequest = {
-    command: ["/tools/droid", ...session.args],
+    command: [`${TOOLS}/droid`, ...session.args],
     env,
     stderr: true,
   };
@@ -138,7 +139,7 @@ export const launchIsolatedSession: SessionLauncher = async (
     return await isolate<number>(
       {
         droid: await realpath(found),
-        executable: "/tools/droid",
+        executable: `${TOOLS}/droid`,
         cwd: workspace,
         mounts,
         populate: async (work) => {

@@ -569,7 +569,7 @@ describe("runAutoapproveJudge", () => {
         GH_REPO: "acme/app",
         DROID_EXEC_RUN_TYPE: "group-a",
       });
-      expect(session.HOME).toBe("/work/home");
+      expect(session.HOME).toBe("/tmp/work/home");
       expect(session.XDG_CONFIG_HOME).toBe(join(session.HOME!, ".config"));
       // The shell adds the last four itself.
       const allowed = new Set([

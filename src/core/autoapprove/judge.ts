@@ -1,4 +1,4 @@
-import { runIsolated, SANDBOX_PATH, WORK } from "./isolation";
+import { runIsolated, SANDBOX_PATH, TOOLS, WORK } from "./isolation";
 import { z } from "zod";
 import { pickEnv } from "../../utils/env";
 import {
@@ -176,15 +176,15 @@ async function executeAutoapproveDroid(
     );
   const { code, stdout, timedOut } = await runIsolated({
     source: options.evidence.rootDir,
-    command: ["/tools/droid", ...args],
+    command: [`${TOOLS}/droid`, ...args],
     droid,
     saveChecks: !!options.evidence.incremental,
     env: {
       ...options.env,
       PATH: SANDBOX_PATH,
-      HOME: "/work/home",
-      XDG_CONFIG_HOME: "/work/home/.config",
-      TMPDIR: "/work/tmp",
+      HOME: `${WORK}/home`,
+      XDG_CONFIG_HOME: `${WORK}/home/.config`,
+      TMPDIR: `${WORK}/tmp`,
     },
     timeoutMs,
   });

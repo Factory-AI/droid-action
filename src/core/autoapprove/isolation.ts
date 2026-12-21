@@ -10,18 +10,20 @@ import {
   mkdtemp,
   open,
   opendir,
-  readlink,
   rm,
 } from "node:fs/promises";
-import { dirname, join, normalize } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { join, normalize } from "node:path";
 import { AutoapproveError } from "./types";
 
 const SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin";
 const LIMIT = 16 * 1024 * 1024;
-export const WORK = "/work";
+/** The session's own directory, as the session sees it. */
+export const WORK = "/tmp/work";
+/** Where the session finds the action's runtime and the Droid CLI. */
+export const TOOLS = "/tmp/tools";
 /** The action's runtime, then the system directories the job's judge had. */
-export const SANDBOX_PATH =
-  "/tools:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin";
+export const SANDBOX_PATH = `${TOOLS}:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin`;
 type Output = { code: number; stdout: string; timedOut?: boolean };
 export type Runner = (
   args: string[],
@@ -79,22 +81,32 @@ const run: Runner = async (args, input, timeoutMs = 30000) => {
 function unavailable(stage: string) {
   return new AutoapproveError(
     "isolation_unavailable",
-    `Autoapprove isolation unavailable (${stage}). Use Linux with root or passwordless sudo, useradd/userdel, setpriv, Python 3 and bubblewrap with PID and mount namespaces.`,
+    `Autoapprove isolation unavailable (${stage}). Use a Linux runner, kernel 5.12 or later, with root or passwordless sudo, useradd/userdel, setpriv and Python 3, where root may mount: not a container job.`,
   );
 }
 
 // Run as root for one account, by its user id, in one of three ways.
 // "check" passes if nothing on this machine uses the id and a process given
-// it can be seen and killed. "run" starts a command and, when it exits or
-// this process is told to stop, kills everything the account still runs:
-// processes the session detached would otherwise hold its output open.
-// "kill" does only that, and passes once nothing is left.
+// it can be seen and killed. "run" starts a command in a view of the file
+// system made for it and, when it exits or this process is told to stop,
+// kills everything the account still runs: processes the session detached
+// would otherwise hold its output open. "kill" does only that, and passes
+// once nothing is left.
+//
+// The view is a mount table of the command's own, so nothing done to it
+// reaches the job's. Every file system in it is read-only but the ones named
+// writable: the account cannot leave a file where a later step would run it,
+// such as a directory of the job's PATH that any account may write. Each
+// "fresh" directory is replaced by an empty one, which hides what it held,
+// and each bind shows one file or directory at a path, made first when it
+// lies in a fresh directory. Nothing starts if a step fails, as the first
+// does in a container that may not mount.
 //
 // A process counts as gone once it is a zombie with no thread left: it holds
 // no file or memory and cannot run again, and only its parent can clear it,
 // which pid 1 of a container may never do. A zombie whose threads live on
 // (its first thread exited alone) still counts.
-const SUPERVISE = `import os,signal,sys,time
+const SUPERVISE = `import json,os,signal,sys,time
 uid=int(sys.argv[1])
 if uid<1000: sys.exit(64)
 def live():
@@ -150,7 +162,52 @@ def check():
     os.close(w)
     seen=os.read(r,1)==b"x" and probe in live()
     return 0 if kill_all() and seen else 42
-def run(argv):
+def view(spec):
+    import ctypes,stat
+    libc=ctypes.CDLL(None,use_errno=True)
+    libc.syscall.restype=ctypes.c_long
+    class Attr(ctypes.Structure): _fields_=[(name,ctypes.c_uint64) for name in ("set","clr","propagation","userns")]
+    def need(what,result):
+        if result!=0: raise OSError(what+": "+os.strerror(ctypes.get_errno()))
+    def mount(source,target,kind,flags,data=None):
+        need("mount "+target,libc.mount(source,os.fsencode(target),kind,ctypes.c_ulong(flags),data))
+    def flag(path,how,on,off):
+        attr=Attr(on,off,0,0)
+        need("mount_setattr "+path,libc.syscall(ctypes.c_long(442),ctypes.c_int(-100),os.fsencode(path),ctypes.c_uint(how),ctypes.byref(attr),ctypes.c_size_t(ctypes.sizeof(attr))))
+    os.umask(0o022)
+    need("unshare",libc.unshare(ctypes.c_int(0x20000|0x8000000)))
+    mount(None,"/",None,0x4000|0x40000)
+    sources=[]
+    for bind in spec["binds"]:
+        try: sources.append(os.open(bind["from"],os.O_PATH))
+        except FileNotFoundError:
+            if not bind.get("optional"): raise
+            sources.append(None)
+    fresh=set()
+    writable=[]
+    for path,mode,write in spec["fresh"]:
+        if os.path.islink(path) or not os.path.isdir(path): continue
+        mount(b"tmpfs",path,b"tmpfs",2|4,("mode="+mode).encode())
+        fresh.add(os.stat(path).st_dev)
+        if write: writable.append(path)
+    for bind,source in zip(spec["binds"],sources):
+        if source is None: continue
+        to=bind["to"]
+        if not os.path.lexists(to):
+            above=os.path.dirname(to)
+            while not os.path.lexists(above): above=os.path.dirname(above)
+            if os.stat(above).st_dev not in fresh: raise OSError("nowhere to mount "+to)
+            os.makedirs(os.path.dirname(to),exist_ok=True)
+            if stat.S_ISDIR(os.fstat(source).st_mode): os.mkdir(to)
+            else: os.close(os.open(to,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o444))
+        mount(("/proc/self/fd/%d"%source).encode(),to,None,0x1000|0x4000)
+        os.close(source)
+        if bind.get("write"): writable.append(to)
+    flag("/",0x8000,1,0)
+    for path in writable: flag(path,0,2|4,1)
+    if not os.statvfs("/").f_flag&1 or any(os.statvfs(path).f_flag&1 for path in writable): raise OSError("the view did not take")
+    os.chdir(spec["cwd"])
+def run(spec,argv):
     import ctypes
     prctl=ctypes.CDLL(None,use_errno=True).prctl
     for option,value in ((36,1),(1,signal.SIGTERM)):
@@ -161,6 +218,11 @@ def run(argv):
     if child==0:
         try:
             signal.pthread_sigmask(signal.SIG_SETMASK,old)
+            os.setsid()
+            try: view(json.loads(spec))
+            except Exception as error:
+                print("view:",error,file=sys.stderr,flush=True)
+                os._exit(70)
             os.execv(argv[0],argv)
         finally: os._exit(127)
     code=None
@@ -178,9 +240,8 @@ def run(argv):
     return code
 mode=sys.argv[2]
 if mode=="check": sys.exit(check())
-if mode=="run": sys.exit(run(sys.argv[3:]))
+if mode=="run": sys.exit(run(sys.argv[3],sys.argv[4:]))
 sys.exit(0 if kill_all() else 42)`;
-
 const supervise = (uid: number, ...mode: string[]) => [
   "/usr/bin/python3",
   "-I",
@@ -345,7 +406,7 @@ export type Sandbox = {
 type Isolation<T> = {
   /** Fills the account's directory before the account owns it. */
   populate?: (work: string) => Promise<void>;
-  /** Copied, and run in the sandbox as /tools/droid. */
+  /** Copied, and run in the sandbox as `${TOOLS}/droid`. */
   droid?: string;
   mounts?: Mount[];
   /** Where the session starts. WORK when unset. */
@@ -364,15 +425,20 @@ class SessionFailure {
   constructor(readonly cause: unknown) {}
 }
 
-// What the sandbox has before any mount a session asks for.
+type Bind = { from: string; to: string; write?: boolean; optional?: boolean };
+
+// What a session needs as the machine has it, and its own two directories.
 const RESERVED = [
   WORK,
+  TOOLS,
+  "/tmp",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/run",
+  "/var",
   "/usr",
   "/etc",
-  "/tools",
-  "/proc",
-  "/dev",
-  "/tmp",
   "/bin",
   "/sbin",
   "/lib",
@@ -382,36 +448,41 @@ const RESERVED = [
 const covers = (directory: string, path: string) =>
   path === directory || path.startsWith(`${directory}/`);
 
-// A mount may sit inside what the sandbox has, such as a checkout under /tmp,
-// but must not replace any of it, nor reach into the account's own directory.
+// A mount may sit inside any of those, such as a checkout under /tmp, but
+// must not replace one, nor reach into the session's own directories.
 function validMount(to: string) {
   return (
     to.startsWith("/") &&
     to !== "/" &&
     to === normalize(to) &&
     !covers(WORK, to) &&
+    !covers(TOOLS, to) &&
     !RESERVED.some((reserved) => covers(to, reserved))
   );
 }
 
-// Directories bwrap makes on the way to a mount point are root's alone. Ones
-// the sandbox or another mount already has keep their mode.
-function ancestors(mounts: Mount[]): string[] {
-  const targets = mounts.map((mount) => mount.to);
-  const existing = [...targets, ...RESERVED.filter((dir) => dir !== "/tmp")];
-  const found = new Set<string>();
-  for (const to of targets)
-    for (let dir = dirname(to); dir !== "/"; dir = dirname(dir))
-      if (dir !== "/tmp" && !existing.some((has) => covers(has, dir)))
-        found.add(dir);
-  return [...found].sort();
+// Where a runner keeps a job's checkout, credentials and temporary files,
+// such as the ones its steps pass values to each other in. The session finds
+// an empty directory at each, and in it only the mounts it was given,
+// whatever the modes of the files there let other accounts read.
+function jobDirectories(): string[] {
+  const found = new Set([homedir()]);
+  try {
+    found.add(userInfo().homedir);
+  } catch {
+    // An account with no entry has no other home.
+  }
+  if (process.env.RUNNER_TEMP) found.add(process.env.RUNNER_TEMP);
+  return [...found].filter((path) => validMount(path));
 }
 
 /**
- * Runs `session` against a sandbox whose only user is an account made for it
- * and removed after it: no sudo, no capabilities, its own process tree, and
- * of this machine's files only the system's and the mounts named here.
- * Throws what `session` throws; anything else is isolation_unavailable.
+ * Runs `session` as an account made for it and removed after it: no sudo, no
+ * capabilities, and a view of this machine's files in which it can write
+ * only its own directory and temporary files. It reads what any account may,
+ * except the job's home directory and /tmp, where it finds only the mounts
+ * named here. Throws what `session` throws; anything else is
+ * isolation_unavailable.
  */
 export async function isolate<T>(
   options: Isolation<T>,
@@ -437,66 +508,40 @@ export async function isolate<T>(
       await mkdir(join(work, "home", ".config"), { recursive: true });
       await mkdir(join(work, "tmp"), { recursive: true });
       await chmod(work, 0o755);
-      const mounts: string[] = [];
-      const bind = (path: string, target = path) =>
-        mounts.push("--ro-bind", path, target);
-      // The system as installed: a toolchain is spread over /usr (headers,
-      // libexec, /usr/local), and Debian reaches awk, cc and which through
-      // /etc/alternatives. Of /etc, only files that configure those tools:
-      // the rest can hold a machine's registry or git credentials.
-      for (const path of [
-        "/usr",
-        "/etc/passwd",
-        "/etc/group",
-        "/etc/resolv.conf",
-        "/etc/hosts",
-        "/etc/ssl/certs",
-      ])
-        bind(path);
-      for (const path of [
-        "/etc/alternatives",
-        "/etc/ssl/openssl.cnf",
-        "/etc/pki",
-        "/etc/ld.so.cache",
-        "/etc/nsswitch.conf",
-        "/etc/localtime",
-        "/etc/os-release",
-        "/etc/mime.types",
-        "/etc/protocols",
-        "/etc/services",
-      ])
-        mounts.push("--ro-bind-try", path, path);
-      // /bin and the like are links into /usr on a merged system, and
-      // directories of their own elsewhere.
-      for (const path of ["/bin", "/sbin", "/lib", "/lib32", "/lib64"]) {
-        const stat = await lstat(path).catch(() => undefined);
-        if (stat?.isSymbolicLink())
-          mounts.push("--symlink", await readlink(path), path);
-        else if (stat?.isDirectory()) bind(path);
-      }
-      bind(process.execPath, "/tools/bun");
+      const binds: Bind[] = [
+        { from: work, to: WORK, write: true },
+        { from: process.execPath, to: `${TOOLS}/bun` },
+      ];
       if (options.droid) {
         await access(options.droid, constants.X_OK);
         const binary = join(parent, "droid");
         await copyFile(options.droid, binary);
         await chmod(binary, 0o555);
-        bind(binary, "/tools/droid");
+        binds.push({ from: binary, to: `${TOOLS}/droid` });
       }
-      // After /tmp and WORK, and outermost first, so nothing covers them.
+      // Outermost first, so that no mount covers one made before it.
       const added = [...(options.mounts ?? [])].sort(
         (a, b) => a.to.length - b.to.length,
       );
       if (!added.every((mount) => validMount(mount.to)))
-        throw unavailable("mount over the sandbox");
-      const extra = added.flatMap((mount) =>
-        "own" in mount
-          ? ["--bind", join(work, mount.own), mount.to]
-          : [
-              mount.optional ? "--ro-bind-try" : "--ro-bind",
-              mount.from,
-              mount.to,
-            ],
-      );
+        throw unavailable("mount over the session's files");
+      for (const mount of added)
+        binds.push(
+          "own" in mount
+            ? { from: join(work, mount.own), to: mount.to, write: true }
+            : { from: mount.from, to: mount.to, optional: mount.optional },
+        );
+      // A /tmp and /dev/shm of the session's own: builds write there, and
+      // the machine's hold files of other accounts.
+      const view = JSON.stringify({
+        cwd: options.cwd ?? WORK,
+        fresh: [
+          ["/tmp", "1777", true],
+          ["/dev/shm", "1777", true],
+          ...jobDirectories().map((path) => [path, "0755", false]),
+        ],
+        binds,
+      });
       const uid = await freeUid(runner);
       await checked([
         "/usr/sbin/useradd",
@@ -557,59 +602,36 @@ export async function isolate<T>(
           ]);
         await checked(["/usr/bin/test", "-x", "/usr/sbin/userdel"]);
         await checked(["/usr/bin/chown", "-Rh", `${user}:${user}`, work]);
-        const cwd = options.cwd ?? WORK;
-        // PID namespace teardown closes pipes even for setsid descendants.
-        // The mount allow-list hides even world-readable checkout credentials.
-        const sandbox = [
-          "/usr/bin/bwrap",
-          "--die-with-parent",
-          "--new-session",
-          "--unshare-pid",
-          "--unshare-ipc",
-          ...mounts,
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
-          "--tmpfs",
-          "/tmp",
-          "--chmod",
-          "1777",
-          "/tmp",
-          "--bind",
-          work,
-          WORK,
-          ...extra,
-          ...[
-            ...new Set(["/etc", "/etc/ssl", "/tools", ...ancestors(added)]),
-          ].flatMap((dir) => ["--chmod", "0755", dir]),
-          "--remount-ro",
-          "/",
-          "--chdir",
-          cwd,
+        // In its view, as the account, and never more than that again: a
+        // set-user-ID file gives the session nothing.
+        const enter = [
+          ...supervise(uid, "run", view),
           ...drop,
           "--no-new-privs",
+          "--pdeathsig",
+          "KILL",
         ];
-        await checked([
-          ...sandbox,
+        const { code } = await runner([
+          ...enter,
           "/bin/sh",
           "-c",
-          'test -r . && test -w /work && test -x "$1" && test -x /usr/bin/python3 && test -x /tools/bun',
+          'test -r . && test -w "$1" && ! test -w /usr/local/bin && test -x "$2" && test -x /usr/bin/python3 && test -x "$3"',
           "sh",
-          options.executable ?? "",
+          WORK,
+          options.executable ?? "/bin/sh",
+          `${TOOLS}/bun`,
         ]);
+        // 70 is the supervisor's own, for a view it could not make.
+        if (code !== 0)
+          throw unavailable(
+            code === 70
+              ? "a view of the file system cannot be mounted"
+              : "the view lacks what the session needs",
+          );
         try {
           result = await session({
             work,
-            command: [
-              ...supervise(uid, "run"),
-              ...sandbox,
-              "/usr/bin/python3",
-              "-I",
-              "-S",
-              "-c",
-              EXEC,
-            ],
+            command: [...enter, "/usr/bin/python3", "-I", "-S", "-c", EXEC],
           });
         } catch (error) {
           failure = new SessionFailure(error);
@@ -642,7 +664,6 @@ export async function isolate<T>(
     throw unavailable("runner setup or cleanup");
   }
 }
-
 type Invocation = {
   source: string;
   command: string[];

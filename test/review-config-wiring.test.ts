@@ -169,14 +169,6 @@ describe("review configuration action wiring", () => {
     expect(validator?.run).toContain(
       'DROID_SESSION_ISOLATION="${DROID_SESSION_ISOLATION:-}"',
     );
-    const install = manifest.runs.steps.findIndex(
-      (step) => step.name === "Install session isolation tools",
-    );
-    expect(install).toBeGreaterThan(-1);
-    expect(install).toBeLessThan(manifest.runs.steps.indexOf(first!));
-    expect(manifest.runs.steps[install]!.if).toContain(
-      "steps.prepare.outputs.session_isolation == 'required'",
-    );
   });
   it("removes the unsupported label trigger default", () => {
     const manifest: Manifest = parse(

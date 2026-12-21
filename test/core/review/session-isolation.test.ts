@@ -214,7 +214,7 @@ echo '{"type":"result","is_error":false,"result":"done","session_id":"sess_isola
       try {
         const droid = await fakeDroid(`
 [ "$(id -u)" != ${process.getuid?.()} ] || fail "runs as the job's user"
-[ "$HOME" = /work/home ] || fail "home is $HOME"
+[ "$HOME" = /tmp/work/home ] || fail "home is $HOME"
 [ -z "\${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || fail "was given the token request"
 if cat /proc/${canary.pid}/environ >/dev/null 2>&1; then fail "read a process of the job"; fi
 if grep -aqs oidc-request-secret /proc/*/environ; then fail "found the token request"; fi
@@ -222,6 +222,8 @@ if grep -aqs oidc-request-secret /proc/*/environ; then fail "found the token req
 if (echo planted > planted.txt) 2>/dev/null; then fail "wrote the checkout"; fi
 if (echo planted > open/planted.txt) 2>/dev/null; then fail "wrote a directory open to all"; fi
 if (echo planted > .git/hooks/post-checkout) 2>/dev/null; then fail "wrote a git hook"; fi
+if (echo planted > /var/tmp/session-planted) 2>/dev/null; then fail "wrote a directory of the machine open to all"; fi
+if (echo planted > /usr/local/bin/git) 2>/dev/null; then fail "wrote a directory of the job's PATH"; fi
 [ -r "${action}/server.ts" ] || fail "cannot read the action"
 if (echo planted >> "${action}/server.ts") 2>/dev/null; then fail "wrote the action"; fi
 [ ! -e "${home}" ] || fail "sees the job's home"

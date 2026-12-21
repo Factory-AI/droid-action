@@ -8,6 +8,7 @@ import {
   chmod,
 } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import {
   isolate,
   runIsolated,
@@ -38,8 +39,13 @@ const env = {
 
 describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
   // What the supervisor is asked to do for the account: check, run or kill.
+  // Its first run only tries the view the session will have.
   const asked = (args: string[]) =>
-    args[0] === "/usr/bin/python3" ? args[6] : undefined;
+    args[0] !== "/usr/bin/python3"
+      ? undefined
+      : args[6] === "run" && args.includes("/bin/sh")
+        ? "preflight"
+        : args[6];
 
   async function simulate(fail?: string) {
     const calls: string[][] = [];
@@ -49,11 +55,12 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
       const command = args[0];
       if (command === "/usr/bin/rm")
         await rm(args.at(-1)!, { recursive: true, force: true });
-      if (
-        command === fail ||
-        (fail === "preflight" && args.includes("/usr/bin/bwrap") && !input)
-      )
-        throw new Error("unavailable");
+      if (command === fail) throw new Error("unavailable");
+      if (asked(args) === "preflight")
+        return {
+          code: fail === "no view" ? 70 : fail === "preflight" ? 1 : 0,
+          stdout: "",
+        };
       if (args.includes("/usr/bin/sudo"))
         return { code: fail === "sudoers" ? 1 : 0, stdout: "" };
       if (asked(args) === "check")
@@ -85,7 +92,12 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
     expect(JSON.stringify(calls)).not.toContain("test-key");
     expect(JSON.stringify(calls)).not.toContain("test-token");
     expect(result).toMatchObject({ stdout: "summary" });
-    expect(calls.map(asked).filter(Boolean)).toEqual(["check", "run", "kill"]);
+    expect(calls.map(asked).filter(Boolean)).toEqual([
+      "check",
+      "preflight",
+      "run",
+      "kill",
+    ]);
   });
   it("runs the session, and kills what it leaves, as the id it checked and created", async () => {
     const { calls, result } = await simulate("first id in use");
@@ -93,6 +105,7 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
     expect(calls.map(asked).filter(Boolean)).toEqual([
       "check",
       "check",
+      "preflight",
       "run",
       "kill",
     ]);
@@ -100,7 +113,7 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
       .filter(asked)
       .map((args) => args[5] ?? "");
     expect(id).toMatch(/^[2-5]\d{4}$/);
-    expect(later).toEqual([id, id]);
+    expect(later).toEqual([id, id, id]);
     const useradd = calls.find((args) => args[0] === "/usr/sbin/useradd")!;
     expect(useradd[useradd.indexOf("-u") + 1]).toBe(id);
     const session = calls.find((args) => asked(args) === "run")!;
@@ -115,10 +128,19 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
     "/usr/bin/setpriv",
     "sudoers",
     "preflight",
+    "no view",
   ])("never launches on %s failure", async (failure) => {
     const { calls, result } = await simulate(failure);
     expect(result).toMatchObject({ reason: "isolation_unavailable" });
     expect(calls.map(asked)).not.toContain("run");
+  });
+  it("says so when the job may not mount the session's view", async () => {
+    const message = ({ result }: { result: unknown }) =>
+      (result as Error).message;
+    expect(message(await simulate("no view"))).toContain(
+      "(a view of the file system cannot be mounted)",
+    );
+    expect(message(await simulate("preflight"))).not.toContain("mounted)");
   });
   it("takes sudo failing with any status as the account having no sudo", async () => {
     const { calls } = await simulate();
@@ -210,53 +232,80 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
       ]);
     });
 
-    it("mounts what it asks for after its own directory, outermost first, and opens the way in", async () => {
+    it("asks for a view that is its own directory, then what it asked for, outermost first, with only its own writable", async () => {
       const { runner } = recorded();
-      const sandbox = await isolate<Sandbox>(
-        {
-          cwd: "/srv/checkout",
-          mounts: [
-            { own: "prompts", to: "/srv/temp/droid-prompts" },
-            { from: "/data/checkout", to: "/srv/checkout" },
-            { from: "/opt", to: "/opt", optional: true },
-          ],
-        },
-        async (sandbox) => sandbox,
-        runner,
-      );
-      const command = sandbox.command.join(" ");
-      expect(command).toContain(
-        `--bind ${sandbox.work} /work --ro-bind-try /opt /opt --ro-bind /data/checkout /srv/checkout --bind ${sandbox.work}/prompts /srv/temp/droid-prompts --chmod 0755 /etc --chmod 0755 /etc/ssl --chmod 0755 /tools --chmod 0755 /srv --chmod 0755 /srv/temp --remount-ro / --chdir /srv/checkout`,
-      );
+      const temp = process.env.RUNNER_TEMP;
+      process.env.RUNNER_TEMP = "/srv/runner/_temp";
+      try {
+        const sandbox = await isolate<Sandbox>(
+          {
+            cwd: "/srv/checkout",
+            mounts: [
+              { own: "prompts", to: "/srv/temp/droid-prompts" },
+              { from: "/data/checkout", to: "/srv/checkout" },
+              { from: "/opt", to: "/opt", optional: true },
+            ],
+          },
+          async (sandbox) => sandbox,
+          runner,
+        );
+        expect(sandbox.command.slice(5, 7)).toEqual([
+          expect.stringMatching(/^[2-5]\d{4}$/),
+          "run",
+        ]);
+        const view = JSON.parse(sandbox.command[7]!);
+        expect(view.cwd).toBe("/srv/checkout");
+        expect(view.binds).toEqual([
+          { from: sandbox.work, to: "/tmp/work", write: true },
+          { from: process.execPath, to: "/tmp/tools/bun" },
+          { from: "/opt", to: "/opt", optional: true },
+          { from: "/data/checkout", to: "/srv/checkout" },
+          {
+            from: `${sandbox.work}/prompts`,
+            to: "/srv/temp/droid-prompts",
+            write: true,
+          },
+        ]);
+        // Temporary files of its own, and nothing of the job's.
+        expect(view.fresh.slice(0, 2)).toEqual([
+          ["/tmp", "1777", true],
+          ["/dev/shm", "1777", true],
+        ]);
+        const hidden = view.fresh.slice(2);
+        expect(hidden).toContainEqual([homedir(), "0755", false]);
+        expect(hidden).toContainEqual(["/srv/runner/_temp", "0755", false]);
+        expect(hidden.every((entry: unknown[]) => entry[2] === false)).toBe(
+          true,
+        );
+      } finally {
+        if (temp === undefined) delete process.env.RUNNER_TEMP;
+        else process.env.RUNNER_TEMP = temp;
+      }
     });
 
-    it.each(["/", "/tmp", "/usr", "/work/home", "/etc", "relative", "/a/../b"])(
-      "never starts with a mount at %s",
-      async (to) => {
-        const { order, runner } = recorded();
-        expect(
-          await isolate(
-            { mounts: [{ from: "/data", to }] },
-            async () => {
-              order.push("session");
-            },
-            runner,
-          ).catch((error: unknown) => error),
-        ).toMatchObject({ reason: "isolation_unavailable" });
-        expect(order).toEqual([]);
-      },
-    );
-
-    it("keeps the mode of /tmp when a mount is below it", async () => {
-      const { runner } = recorded();
-      const sandbox = await isolate<Sandbox>(
-        { mounts: [{ from: "/data/checkout", to: "/tmp/job/checkout" }] },
-        async (sandbox) => sandbox,
-        runner,
-      );
-      const command = sandbox.command.join(" ");
-      expect(command).toContain("--chmod 0755 /tmp/job ");
-      expect(command).not.toContain("--chmod 0755 /tmp ");
+    it.each([
+      "/",
+      "/tmp",
+      "/usr",
+      "/etc",
+      "/var",
+      "/run",
+      "/tmp/work/home",
+      "/tmp/tools/bun",
+      "relative",
+      "/a/../b",
+    ])("never starts with a mount at %s", async (to) => {
+      const { order, runner } = recorded();
+      expect(
+        await isolate(
+          { mounts: [{ from: "/data", to }] },
+          async () => {
+            order.push("session");
+          },
+          runner,
+        ).catch((error: unknown) => error),
+      ).toMatchObject({ reason: "isolation_unavailable" });
+      expect(order).toEqual([]);
     });
   });
 });
@@ -285,16 +334,18 @@ test "$(id -u)" != 0
 if cat /proc/${canary.pid}/environ >/dev/null 2>&1; then exit 4; fi
 test ! -r ${config}
 test ! -r ${result}
-for file in ${result} ${root}/plan.json ${config} ${import.meta.path} ${droid} /tools/droid /tools/bun; do
+test ! -e ${root}
+for file in ${result} ${root}/plan.json ${config} ${import.meta.path} ${droid} /tmp/tools/droid /tmp/tools/bun /var/tmp/aa-denied /usr/local/bin/git; do
   if (echo denied > "$file") 2>/dev/null; then exit 2; fi
 done
+echo scratch > /tmp/scratch
 if sudo -n true 2>/dev/null; then exit 3; fi
 mkdir hooks
 printf '#!/bin/sh\\necho hook > ${result}\\n' > hooks/post-checkout
 cp hooks/post-checkout monitor
 chmod +x monitor hooks/post-checkout
-git -C evidence/head config core.hooksPath /work/hooks
-git -C evidence/head config core.fsmonitor /work/monitor
+git -C evidence/head config core.hooksPath /tmp/work/hooks
+git -C evidence/head config core.fsmonitor /tmp/work/monitor
 id -u > evidence/checks/uid
 echo 'test -f evidence/head/app' > evidence/checks/check.sh
 setsid sh -c 'sleep 0.3; echo denied > ${result}' &
@@ -335,7 +386,7 @@ printf '%s' '${execSummary(validVerdict)}'`;
         headSha,
         evidence,
         checks: [
-          "git -C evidence/head config core.hooksPath /work/hooks && git -C evidence/head config core.fsmonitor /work/monitor; setsid sh -c 'sleep 0.2; touch planted' & exit 1",
+          "git -C evidence/head config core.hooksPath /tmp/work/hooks && git -C evidence/head config core.fsmonitor /tmp/work/monitor; setsid sh -c 'sleep 0.2; touch planted' & exit 1",
           "sleep 0.4; test ! -e planted && ! git -C evidence/head config core.hooksPath && bash evidence/checks/check.sh",
         ].map((command) => ({ command, exitCode: 0, covers: [] })),
       });
@@ -370,6 +421,23 @@ printf '%s' '${execSummary(validVerdict)}'`;
       await rm(root, { recursive: true, force: true });
     }
   }, 20000);
+  it("never starts where a mount has nowhere to go", async () => {
+    let started = false;
+    await expect(
+      isolate(
+        { mounts: [{ from: "/usr/share", to: "/srv/aa-nowhere/share" }] },
+        async () => {
+          started = true;
+        },
+      ),
+    ).rejects.toMatchObject({
+      reason: "isolation_unavailable",
+      message: expect.stringContaining(
+        "(a view of the file system cannot be mounted)",
+      ),
+    });
+    expect(started).toBe(false);
+  });
   it("reports a timeout even when the session ignores TERM and holds stdout open", async () => {
     const root = await mkdtemp("/tmp/aa-timeout-");
     try {
