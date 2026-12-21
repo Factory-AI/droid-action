@@ -8,12 +8,12 @@
 import * as fs from "fs/promises";
 import { generateAzureDevopsValidatorPrompt } from "../azure-devops/prompts";
 import {
-  readCandidateComments,
   readState,
   writeHostedErrorFile,
   writeState,
 } from "../azure-devops/paths";
 import { isAzureDevopsHosted } from "../azure-devops/token";
+import { readCandidateComments } from "../core/review/artifacts/candidates";
 import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 function ensure<T>(value: T | null | undefined, name: string): T {

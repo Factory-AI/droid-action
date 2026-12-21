@@ -12,10 +12,10 @@
 # status) and writes the session's prompt to
 # $RUNNER_TEMP/droid-prompts/droid-prompt.txt. $RUNNER_TEMP/bitbucket-review/
 # state then holds the model prepare chose in its REVIEW_MODEL= and
-# REASONING_EFFORT= lines, and the review base in its REVIEW_BASE_SHA= line:
-# run the session's droid with that commit as FACTORY_REVIEW_BASE_REF (40
-# zeros when it is empty, a commit that never resolves), as validate runs the
-# validator's, so neither reads REVIEW.md from the change under review.
+# REASONING_EFFORT= lines, and the review base in its REVIEW_BASE_SHA= line.
+# Leave FACTORY_REVIEW_BASE_REF unset for the review session so it reads
+# REVIEW.md from the change under review. Only the separate validator uses
+# the review base, or 40 zeros when the base is empty.
 # before then fetches the pull request's source branch, from the fork for a
 # fork, into refs/droid/pr-head, waiting up to BITBUCKET_PR_REF_WAIT_SECONDS
 # (default 60) for BITBUCKET_COMMIT to arrive, and checks that commit out,

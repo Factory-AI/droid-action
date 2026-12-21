@@ -36,6 +36,10 @@ import {
   type ReviewFinding,
 } from "../core/review/validated/parse";
 import { parseBitbucketContext } from "../bitbucket/context";
+import {
+  InvalidCandidateEnvelopeError,
+  readCandidateComments,
+} from "../core/review/artifacts/candidates";
 import { parseHostedValidatedReview } from "../core/review/validated/hosted";
 import { SECURITY_SEVERITY_RANK } from "../core/review/validated/finding";
 import {
@@ -104,18 +108,15 @@ function droppedReason(
 }
 
 async function candidateCount(): Promise<number> {
-  let candidates;
   try {
-    candidates = JSON.parse(await fs.readFile(candidatesFilePath(), "utf8"));
-  } catch {
+    return (await readCandidateComments(candidatesFilePath())).length;
+  } catch (error) {
     throw new InvalidValidatedReviewError(
-      "could not read the review candidates.",
+      error instanceof InvalidCandidateEnvelopeError
+        ? "expected a review candidate array."
+        : "could not read the review candidates.",
     );
   }
-  if (!Array.isArray(candidates?.comments)) {
-    throw new InvalidValidatedReviewError("expected a review candidate array.");
-  }
-  return candidates.comments.length;
 }
 
 export async function run(

@@ -17,13 +17,13 @@ import { reviewHeadCheck } from "../azure-devops/operations/review-status";
 import {
   candidatesFilePath,
   postResultsFilePath,
-  readCandidateComments,
   readState,
   replaceReviewFile,
   skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";
 import type { AdoIterationChange } from "../azure-devops/types";
+import { readCandidateComments } from "../core/review/artifacts/candidates";
 import {
   buildUnifiedDiffIndex,
   type FileLineIndex,

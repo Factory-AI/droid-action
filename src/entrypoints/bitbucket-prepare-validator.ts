@@ -8,6 +8,10 @@
 import * as fs from "fs/promises";
 import { generateBitbucketValidatorPrompt } from "../bitbucket/prompts";
 import { readState, writeState } from "../bitbucket/state";
+import {
+  InvalidCandidateEnvelopeError,
+  readCandidateComments,
+} from "../core/review/artifacts/candidates";
 import { loadStoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 function ensure<T>(value: T | null | undefined, name: string): T {
@@ -37,19 +41,15 @@ export async function run(): Promise<void> {
   const candidatesPath = ensure(state.candidatesPath, "candidatesPath");
 
   try {
-    const parsed = JSON.parse(await fs.readFile(candidatesPath, "utf8"));
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !Array.isArray(parsed.comments)
-    ) {
-      throw new Error("missing or invalid `comments` array");
-    }
-    console.log(
-      `Pass 1 produced ${parsed.comments.length} candidate comments.`,
-    );
+    const comments = await readCandidateComments(candidatesPath);
+    console.log(`Pass 1 produced ${comments.length} candidate comments.`);
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message =
+      e instanceof InvalidCandidateEnvelopeError
+        ? "missing or invalid `comments` array"
+        : e instanceof Error
+          ? e.message
+          : String(e);
     console.error(`Pass 1 candidates JSON is invalid or missing: ${message}`);
     console.error("Skipping Pass 2 (validator).");
     await fs.writeFile(
