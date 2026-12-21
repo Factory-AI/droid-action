@@ -279,6 +279,9 @@ fetch_pr_head() {
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
   local keys key
+  # Even inactive conditional includes may hold credentials inside the clone.
+  git config --local --no-includes --name-only --get-regexp '^include(if\..*)?\.path$' >/dev/null
+  case $? in 1) ;; *) return 1 ;; esac
   # Exit status 1 only means there is no such key.
   keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')"
   case $? in 0 | 1) ;; *) return 1 ;; esac
@@ -319,6 +322,7 @@ before() {
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
   use_work_dir "$BEFORE_DIR"
+  [[ "$BITBUCKET_COMMIT" =~ ^[[:xdigit:]]{40}$ ]] || fail "Expected a full Bitbucket commit SHA."
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   case "${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" in
     '' | *[!0-9]*) fail "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds." ;;
@@ -330,7 +334,7 @@ before() {
 
   # A header the clone kept would go out next to the caller's in every fetch.
   drop_credential_config ||
-    fail "Could not remove credential headers from the clone's git config."
+    fail "The clone must have no local Git includes and allow removal of credential headers."
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
@@ -393,35 +397,37 @@ before() {
 # Bitbucket credential reaches it, kept out of env(1)'s arguments, which any
 # user can read.
 run_validator() {
-  local -a args=(exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS"
-    --output-format stream-json --skip-permissions-unsafe)
-  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
+  # Positional parameters cannot shadow inherited exports while clearing them.
+  set -- "$SESSION_FACTORY_ENV" "${FACTORY_REVIEW_BASE_REF:-$NO_REVIEW_BASE}" \
+    exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS" \
+    --output-format stream-json --skip-permissions-unsafe
+  if [ -n "${RESOLVED_MODEL:-}" ]; then set -- "$@" --model "$RESOLVED_MODEL"; fi
   if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
-    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
+    set -- "$@" --reasoning-effort "$RESOLVED_REASONING_EFFORT"
   fi
-  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
-  local base="${FACTORY_REVIEW_BASE_REF:-}" factory_env="$SESSION_FACTORY_ENV"
+  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then set -- "$@" --tag "$DROID_SESSION_TAG_VALIDATOR"; fi
   (
-    keep='^(PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL)$'
     for name in $(compgen -e); do
-      [[ "$name" =~ $keep ]] || unset "$name"
+      case "$name" in
+        PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL) ;;
+        *) unset "$name" || exit 1 ;;
+      esac
     done
-    export FACTORY_ENV="$factory_env" FACTORY_DROID_AUTO_UPDATE_ENABLED=false \
-      FACTORY_REVIEW_BASE_REF="${base:-$NO_REVIEW_BASE}"
-    exec droid "${args[@]}"
+    export FACTORY_ENV="$1" FACTORY_DROID_AUTO_UPDATE_ENABLED=false FACTORY_REVIEW_BASE_REF="$2"
+    shift 2
+    exec droid "$@"
   )
 }
 
 validate() {
   # after then finds this run's outcome only.
-  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH"
+  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not clear previous validator output."
   use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
     exit 0
   fi
-  local name
   for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
@@ -435,12 +441,17 @@ validate() {
     fail "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi
   run_validator || fail "The validator pass failed with exit status $?."
-  [ -s "$REVIEW_VALIDATED_PATH" ] ||
+  [[ -f "$REVIEW_VALIDATED_PATH" && ! -L "$REVIEW_VALIDATED_PATH" && -s "$REVIEW_VALIDATED_PATH" ]] ||
     fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
 }
 
 after() {
-  use_work_dir "$(mktemp -d)"
+  if [ ! -d "$STATE_DIR" ]; then
+    echo "No prepared run ($STATE_DIR is missing); nothing to do."
+    exit 0
+  fi
+  if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
+  use_work_dir "$(mktemp -d "$STATE_DIR/after.XXXXXXXX")"
   # The session could have planted git config that runs commands, in the
   # clone or a parent directory, and after needs neither.
   export GIT_DIR=/dev/null
@@ -478,8 +489,11 @@ after() {
   run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
     REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
-    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" ||
-    fail "Posting the review failed; see the run's log."
+    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json"
+  local posted=$?
+  # Invalid validator output must not authorize even failure updates.
+  if [ "$posted" -eq 65 ]; then PENDING_STATE=; fi
+  if [ "$posted" -ne 0 ]; then fail "Posting the review failed; see the run's log."; fi
   PENDING_STATE=
   if [ -f "$WORK_DIR/review_post_results.json" ]; then
     cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" &&

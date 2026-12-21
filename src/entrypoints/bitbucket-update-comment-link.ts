@@ -111,7 +111,8 @@ export async function run(
   if (
     ctx.hosted &&
     (state.headSha?.toLowerCase() !== ctx.hosted.headSha ||
-      (review !== null && review.headSha?.toLowerCase() !== ctx.hosted.headSha))
+      ((success || review !== null) &&
+        review?.headSha?.toLowerCase() !== ctx.hosted.headSha))
   ) {
     throw new Error(
       "Could not confirm the reviewed head from the hosted review state and results.",

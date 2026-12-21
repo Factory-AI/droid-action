@@ -108,6 +108,8 @@ env > "__STUB_DIR__/validator.env"
 echo "droid $*" >> "$STUB_LOG"
 [ -z "\${STUB_VALIDATOR_FAIL:-}" ] || exit 4
 while [ $# -gt 0 ]; do [ "$1" = -f ] && prompt="$2"; shift; done
+[ -z "\${STUB_NO_OUTPUT:-}" ] || exit 0
+[ -z "\${STUB_LINK_OUTPUT:-}" ] || { ln -s "$prompt" "$(dirname "$prompt")/review_validated.json"; exit 0; }
 echo approved > "$(dirname "$prompt")/review_validated.json"
 `;
 
@@ -378,6 +380,28 @@ describe("bitbucket/run-review.sh before", () => {
     const r = m.run("before");
     expect(r.status).toBe(0);
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
+  });
+
+  it("rejects included local configuration before prepare", () => {
+    const m = machine();
+    fs.writeFileSync(
+      path.join(m.checkout, ".git", "included"),
+      "[http]\nextraHeader = fixture\n",
+    );
+    git(m.checkout, "config", "include.path", "included");
+    const r = m.run("before");
+    expect(r.status).toBe(1);
+    expect(r.calls).not.toContain("prepare cwd=");
+  });
+
+  it("rejects padded heads before prepare", () => {
+    const m = machine();
+    const r = m.run("before", {
+      BITBUCKET_COMMIT: ` ${m.head} `,
+      BITBUCKET_PR_REF_WAIT_SECONDS: "0",
+    });
+    expect(r.status).toBe(1);
+    expect(r.calls).not.toContain("prepare cwd=");
   });
 
   it("removes a credential header the clone's config kept", () => {
@@ -675,6 +699,41 @@ describe("bitbucket/run-review.sh validate", () => {
     }
   });
 
+  it("preserves validator inputs when local names are exported", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const r = m.run("validate", {
+      factory_env: "other",
+      base: "old",
+      args: "other",
+    });
+    expect(r.status).toBe(0);
+    expect(r.validatorEnv).toContain("FACTORY_ENV=session-env");
+    expect(r.validatorEnv).toContain(`FACTORY_REVIEW_BASE_REF=${BASE_REF}`);
+    expect(r.validatorEnv).not.toContain("factory_env=");
+    expect(r.validatorEnv).not.toContain("args=");
+  });
+
+  it("refuses stale validator output when cleanup fails", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    expect(m.run("validate").status).toBe(0);
+    fs.writeFileSync(
+      path.join(m.root, "bin", "rm"),
+      '#!/bin/bash\nif [[ "$*" == *review_validated.json* ]]; then exit 1; fi\nexec /bin/rm "$@"\n',
+      { mode: 0o755 },
+    );
+    const r = m.run("validate", { STUB_NO_OUTPUT: "1" });
+    expect(r.status).toBe(1);
+    expect(r.calls).not.toContain("droid exec");
+  });
+
+  it("rejects symlink validator output", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    expect(m.run("validate", { STUB_LINK_OUTPUT: "1" }).status).toBe(1);
+  });
+
   it("gives the validator 40 zeros as the review base when there is none", () => {
     const m = machine();
     expect(m.run("before", { STUB_BASE_REF: "" }).status).toBe(0);
@@ -738,13 +797,15 @@ describe("bitbucket/run-review.sh after", () => {
       path.join(m.prompts, "review_candidates.json"),
       "one candidate",
     );
-    const r = m.run("after");
+    const r = m.run("after", { TMPDIR: m.checkout });
     expect(r.stderr).toBe("");
     expect(r.status).toBe(0);
     expect(r.entrypoints).toEqual([
       "bitbucket-post-review.ts",
       "bitbucket-update-comment-link.ts",
     ]);
+    expect(r.calls).toContain(`candidates from=${m.stateDir}/`);
+    expect(r.calls).not.toContain(`from=${m.checkout}/`);
     expect(r.calls).toContain(
       `post token=${TOKEN} state=${m.stateDir}/prepare-state.json`,
     );

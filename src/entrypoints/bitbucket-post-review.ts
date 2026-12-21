@@ -31,14 +31,13 @@ import {
   type FileLineIndex,
 } from "../core/review/validated/diff";
 import {
+  InvalidValidatedReviewError,
   parseValidatedReview,
-  type ValidatedReviewComment,
+  type ReviewFinding,
 } from "../core/review/validated/parse";
 import { parseBitbucketContext } from "../bitbucket/context";
-import {
-  normalizeFinding,
-  SECURITY_SEVERITY_RANK,
-} from "../core/review/validated/finding";
+import { parseHostedValidatedReview } from "../core/review/validated/hosted";
+import { SECURITY_SEVERITY_RANK } from "../core/review/validated/finding";
 import {
   reviewConfigFromEnvironment,
   shouldIgnoreReviewPath,
@@ -77,16 +76,13 @@ async function headChangedReason(
 
 /** Why `config` keeps an approved comment from being posted, if it does. */
 function droppedReason(
-  comment: ValidatedReviewComment,
+  path: string,
+  finding: ReviewFinding,
   config: ReviewUxConfig,
 ): string | null {
-  if (shouldIgnoreReviewPath(comment.path, config)) {
+  if (shouldIgnoreReviewPath(path, config)) {
     return "the path matches review_ignore_paths";
   }
-  // A legacy comment gives its severity as a [P1] prefix of its body.
-  const finding =
-    comment.finding ??
-    normalizeFinding({ path: comment.path, body: comment.body });
   if (
     Number(finding.severity.slice(1)) >
     Number(config.review_severity_threshold.slice(1))
@@ -105,6 +101,16 @@ function droppedReason(
     return `security severity ${finding.securitySeverity} is below security_severity_threshold ${config.security_severity_threshold}`;
   }
   return null;
+}
+
+async function candidateCount(): Promise<number> {
+  const candidates = JSON.parse(
+    await fs.readFile(candidatesFilePath(), "utf8"),
+  );
+  if (!Array.isArray(candidates?.comments)) {
+    throw new Error("Expected a review candidate array.");
+  }
+  return candidates.comments.length;
 }
 
 export async function run(
@@ -151,38 +157,12 @@ export async function run(
         "refusing to report a successful review with no posted findings.",
     );
   }
-  const parsed = parseValidatedReview(raw);
-  if (hosted) {
-    if (
-      parsed.conflictingCommitIds ||
-      (parsed.commitId && parsed.commitId !== state.headSha?.toLowerCase())
-    ) {
-      throw new Error("The validated review names a different head.");
-    }
-    const candidates = JSON.parse(
-      await fs.readFile(candidatesFilePath(), "utf8"),
-    );
-    const { results } = JSON.parse(raw) as {
-      results: Array<{ status?: unknown } | null>;
-    };
-    if (
-      !Array.isArray(candidates?.comments) ||
-      results.length !== candidates.comments.length ||
-      parsed.skipped.some(({ index }) => results[index]?.status !== "approved")
-    ) {
-      throw new Error(
-        "Expected exactly one validator result per review candidate.",
-      );
-    }
-    if (
-      parsed.approvedCount >
-      parsed.approved.length + parsed.outsideDiff.length
-    ) {
-      throw new Error(
-        "The validated review contains unusable approved findings.",
-      );
-    }
-  }
+  const parsed = hosted
+    ? parseHostedValidatedReview(raw, {
+        candidateCount: await candidateCount(),
+        headSha: state.headSha ?? "",
+      })
+    : parseValidatedReview(raw);
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ${parsed.rejectedCount} rejected, ` +
       `${parsed.skipped.length} unusable.`,
@@ -191,8 +171,13 @@ export async function run(
   // A hosted run's settings, as prepare resolved them.
   const config = hosted ? reviewConfigFromEnvironment() : null;
   const approved = config
-    ? parsed.approved.filter((comment) => {
-        const reason = droppedReason(comment, config);
+    ? parsed.approved.filter((comment, index) => {
+        // Hosted approvals all have anchors, so findings and comments align.
+        const reason = droppedReason(
+          comment.path,
+          parsed.findings[index]!,
+          config,
+        );
         if (reason)
           console.log(`Not posting a finding on ${comment.path}: ${reason}.`);
         return !reason;
@@ -289,6 +274,12 @@ export async function run(
 
 if (import.meta.main) {
   run().catch((error) => {
+    if (isBitbucketHosted() && error instanceof InvalidValidatedReviewError) {
+      console.error(
+        "bitbucket-post-review failed: invalid hosted validator output.",
+      );
+      process.exit(65);
+    }
     console.error(
       "bitbucket-post-review failed:",
       error instanceof Error ? error.message : error,

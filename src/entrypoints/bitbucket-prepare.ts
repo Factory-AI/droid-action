@@ -92,7 +92,9 @@ import { downgradeUnsupportedTierAlias } from "./gitlab-prepare";
 export class MissingFactoryApiKeyError extends Error {
   constructor() {
     super(
-      "Missing FACTORY_API_KEY. Add your Factory API key as a secured CI variable named FACTORY_API_KEY.",
+      isBitbucketHosted()
+        ? "Missing FACTORY_API_KEY. Check the hosted runner's Factory API key configuration."
+        : "Missing FACTORY_API_KEY. Add your Factory API key as a secured CI variable named FACTORY_API_KEY.",
     );
     this.name = "MissingFactoryApiKeyError";
   }
