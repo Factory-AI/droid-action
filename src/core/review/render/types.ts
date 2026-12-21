@@ -40,6 +40,12 @@ export type ReviewRenderInput = RenderOptions & {
   state: "findings" | "clean" | "in_progress" | "failed" | "skipped";
   findings?: ReviewFinding[];
   resolved?: ReviewFinding[];
+  githubThreadResolution?: ReadonlyArray<{
+    id: string;
+    status: "resolved" | "unconfirmed" | "disabled" | "unmatched" | "unknown";
+    url?: string;
+  }>;
+  compactGithubThreadResolution?: boolean;
   summary?: ReviewSummaryData;
   candidatesConsidered?: number;
   postedCount?: number;

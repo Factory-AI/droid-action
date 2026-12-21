@@ -103,6 +103,7 @@ export function buildReviewPreviews(raw: string): Record<string, string> {
     ],
   };
   const factoryFixHead = "0123456789012345678901234567890123456789";
+  const resolvedFindingId = "f-resolved-tenant";
   const previews: Record<string, string> = {
     "Summary with findings": summary,
     "Summary with Fix in Factory": renderReviewSummary({
@@ -151,10 +152,17 @@ export function buildReviewPreviews(raw: string): Record<string, string> {
       findings: findings.map((f) => ({ ...f, isNew: false })),
       resolved: findings.slice(0, 1).map((f) => ({
         ...f,
-        id: "f-resolved-tenant",
+        id: resolvedFindingId,
         title: "Cache key ignores the tenant identifier",
         fixedIn: "7f3e2a1",
       })),
+      githubThreadResolution: [
+        {
+          id: resolvedFindingId,
+          status: "unconfirmed",
+          url: "https://github.com/example/repo/pull/42#discussion_r4405524179",
+        },
+      ],
       unchangedSuggestions: 2,
     }),
     "Blocking summary": renderReviewSummary({ ...input, blocked: true }),

@@ -635,6 +635,24 @@ function reviewSummaryBody(
   const inline = findings.filter((f) => !f.outside_diff);
   const outside = findings.filter((f) => f.outside_diff);
   const resolved = input.resolved ?? [];
+  const threadResolution = input.githubThreadResolution;
+  const threadOutcomes = threadResolution ?? [];
+  const threadOutcomeById = new Map(
+    threadOutcomes.map((outcome) => [outcome.id, outcome]),
+  );
+  const threadsToCheck = threadOutcomes.filter(
+    ({ status }) => status === "unconfirmed",
+  ).length;
+  const hasUnconfirmedResolution = threadOutcomes.some(
+    ({ status }) => status !== "resolved",
+  );
+  const verdict = input.blocked
+    ? "🔴 Blocking issues found"
+    : findings.length
+      ? "🟡 Changes recommended"
+      : hasUnconfirmedResolution
+        ? "No open review findings"
+        : "🟢 Looks good to merge";
   const security = findings.filter((f) => f.security);
   const compactRows =
     input.badges === "text" &&
@@ -645,13 +663,14 @@ function reviewSummaryBody(
   );
   return [
     markers,
-    selected(input, "verdict")
-      ? `### ${input.blocked ? "🔴 Blocking issues found" : findings.length ? "🟡 Changes recommended" : "🟢 Looks good to merge"}`
-      : "",
+    selected(input, "verdict") ? `### ${verdict}` : "",
     input.blocked
       ? `> [!CAUTION]\n> The ${prose(reviewCheckNameFromEnvironment() ?? DEFAULT_REVIEW_CHECK_NAME)} check is blocking this change at the configured severity threshold.`
       : "",
     notice,
+    hasUnconfirmedResolution
+      ? "> [!NOTE]\n> GitHub thread resolution is not confirmed for every verified fix."
+      : "",
     findings.length
       ? input.summary?.body
         ? prose(input.summary.body)
@@ -680,12 +699,27 @@ function reviewSummaryBody(
       : "",
     selected(input, "findings") && resolved.length
       ? details(
-          `<strong>${resolved.length} resolved since last review</strong>`,
+          threadResolution
+            ? `<strong>${pluralize(resolved.length, "verified fix", "verified fixes")}</strong>${threadsToCheck ? ` · ${pluralize(threadsToCheck, "GitHub thread")} to check` : ""}`
+            : `<strong>${resolved.length} resolved since last review</strong>`,
           resolved
-            .map(
-              (f) =>
-                `- ~~${title(f)}~~${f.fixedIn ? ` · fixed in ${sha(f.fixedIn)}` : ""}`,
-            )
+            .map((f) => {
+              const row = `- ~~${title(f)}~~${f.fixedIn ? ` · fixed in ${sha(f.fixedIn)}` : ""}`;
+              const thread = threadOutcomeById.get(f.id);
+              if (!thread || input.compactGithubThreadResolution) return row;
+              if (thread.status === "unmatched")
+                return `${row} · Droid did not match this fix to a GitHub thread it owns.`;
+              if (thread.status === "unknown")
+                return `${row} · GitHub threads could not be checked.`;
+              const label = link("GitHub thread", thread.url);
+              const status = {
+                resolved: "resolved.",
+                unconfirmed:
+                  "resolution unconfirmed. Resolve it manually if it is still open.",
+                disabled: "left open (auto-resolve is off).",
+              }[thread.status];
+              return `${row} · ${label}: ${status}`;
+            })
             .join("\n"),
         )
       : "",

@@ -303,6 +303,10 @@ Factory API 401: FACTORY_API_KEY=[REDACTED]
 
 ### 🟡 Changes recommended
 
+<!-- prettier-ignore -->
+> [!NOTE]
+> GitHub thread resolution is not confirmed for every verified fix.
+
 Two issues affect recovery and tenant isolation.
 
 **Merge risk: High** · The change touches cache recovery and signature verification.
@@ -321,9 +325,9 @@ Two issues affect recovery and tenant isolation.
 </details>
 
 <details>
-<summary><strong>1 resolved since last review</strong></summary>
+<summary><strong>1 verified fix</strong> · 1 GitHub thread to check</summary>
 
-- ~~Cache key ignores the tenant identifier~~ · fixed in `7f3e2a1`
+- ~~Cache key ignores the tenant identifier~~ · fixed in `7f3e2a1` · [GitHub thread](https://github.com/example/repo/pull/42#discussion_r4405524179): resolution unconfirmed. Resolve it manually if it is still open.
 
 </details>
 

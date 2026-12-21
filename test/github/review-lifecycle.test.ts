@@ -377,11 +377,14 @@ describe("review lifecycle production boundaries", () => {
       extra: {
         resolvedBy?: Record<string, unknown> | null;
         replies?: Array<{ body: string; author: Record<string, unknown> }>;
+        additionalFindingId?: string;
       } = {},
     ) {
+      const commentId = extra.additionalFindingId ? 83 : 81;
       threads = [
+        ...(extra.additionalFindingId ? threads : []),
         {
-          id: "T81",
+          id: `T${commentId}`,
           isResolved: resolved,
           ...("resolvedBy" in extra ? { resolvedBy: extra.resolvedBy } : {}),
           path: "src/x.ts",
@@ -391,13 +394,13 @@ describe("review lifecycle production boundaries", () => {
           comments: {
             nodes: [
               {
-                databaseId: 81,
+                databaseId: commentId,
                 body: encodeFindingMarker({
-                  id: "f-known",
+                  id: extra.additionalFindingId ?? "f-known",
                   sev: "P1",
                   head: OLD,
                 }),
-                url: "https://github.com/o/r/pull/7#discussion_r81",
+                url: `https://github.com/o/r/pull/7#discussion_r${commentId}`,
                 author: {
                   databaseId: author,
                   login: author === 138933559 ? "factory-droid[bot]" : "human",
@@ -432,8 +435,8 @@ describe("review lifecycle production boundaries", () => {
         };
         body = `${SUMMARY_MARKER}\n${encodeReviewState(state)}`;
       },
-      nextHead: () => {
-        targetHead = "d".repeat(40);
+      nextHead: (head = "d".repeat(40)) => {
+        targetHead = head;
         liveHead = targetHead;
         process.env.REVIEW_HEAD_SHA = targetHead;
       },
@@ -1769,6 +1772,10 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(
         control.state,
       );
+      if (control.state !== "resolved") {
+        expect(f.body()).not.toContain("verified fix");
+        expect(f.body()).not.toContain("GitHub thread to check");
+      }
       expect(
         f.calls.filter((call) => call.method === "createReview"),
       ).toHaveLength(1);
@@ -1969,11 +1976,15 @@ describe("review lifecycle production boundaries", () => {
     f.setThreads(false);
     const graphql = f.octokit.graphql;
     let deny = true;
+    let listingFails = false;
     spyOn(f.octokit, "graphql").mockImplementation((async (
       query: string,
       input: any,
     ) => {
-      if (query.includes("DroidResolveThread") && deny)
+      if (
+        (query.includes("DroidResolveThread") && deny) ||
+        (query.includes("DroidReviewThreads") && listingFails)
+      )
         throw Object.assign(new Error("Synthetic permission denial"), {
           status: 403,
         });
@@ -2000,11 +2011,38 @@ describe("review lifecycle production boundaries", () => {
       f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input
         .conclusion,
     ).toBe("success");
+    expect(f.body()).toContain("1 verified fix");
+    expect(f.body()).toContain("1 GitHub thread to check");
+    expect(f.body()).toContain(
+      "[GitHub thread](https://github.com/o/r/pull/7#discussion_r81): resolution unconfirmed. Resolve it manually if it is still open.",
+    );
+    expect(core.warning).toHaveBeenCalledTimes(1);
+    expect(core.warning).toHaveBeenCalledWith(
+      "Droid could not update all review metadata. Check token permissions (checks: write and pull-requests: write). The review result is unchanged.",
+    );
+    deny = false;
+    listingFails = true;
+    f.nextHead();
+    await f.prepare();
+    await f.post([]);
+    expect(
+      decodeReviewState(f.body())?.findings[0]?.finding?.pendingThreadAction,
+    ).toBe("resolve");
+    expect(f.body()).toContain("1 verified fix");
+    expect(f.body()).toContain("GitHub threads could not be checked.");
+    expect(f.body()).toContain(
+      "GitHub thread resolution is not confirmed for every verified fix.",
+    );
+    expect(f.body()).not.toContain("[GitHub thread](");
+    expect(f.body()).not.toContain("Resolve it manually");
+    expect(
+      render.renderStepSummary((await readReviewLifecycle())!.renderInput!),
+    ).toContain("GitHub threads could not be checked.");
     // A pending retry must not create another reply even if the thread page
     // has not exposed the earlier successful create yet.
     f.setThreads(false);
-    deny = false;
-    f.nextHead();
+    listingFails = false;
+    f.nextHead("e".repeat(40));
     await f.prepare();
     await f.post([]);
     expect(
@@ -2015,11 +2053,120 @@ describe("review lifecycle production boundaries", () => {
       ),
     ).toHaveLength(1);
     expect(f.calls.filter((call) => call.method === "reply")).toHaveLength(1);
+    expect(f.body()).toContain(
+      "[GitHub thread](https://github.com/o/r/pull/7#discussion_r81): resolved.",
+    );
+    expect(f.body()).not.toContain("GitHub thread to check");
+    expect(f.body()).toContain("Looks good to merge");
     expect(
       decodeReviewState(f.body())?.findings[0]?.finding?.pendingThreadAction,
     ).toBeUndefined();
     expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
   });
+  it("reports mixed GitHub outcomes without treating an unconfirmed response as resolved", async () => {
+    const f = fixture([
+      finding(),
+      finding({ id: "f-other", title: "Retries lose their deadline" }),
+    ]);
+    f.setThreads(false);
+    f.setThreads(false, 138933559, 1, "RIGHT", {
+      additionalFindingId: "f-other",
+    });
+    const graphql = f.octokit.graphql;
+    spyOn(f.octokit, "graphql").mockImplementation((async (
+      query: string,
+      input: { id?: string },
+    ) => {
+      if (query.includes("DroidResolveThread") && input.id === "T83")
+        return { resolveReviewThread: { thread: { isResolved: false } } };
+      return graphql(query, input);
+    }) as typeof graphql);
+    await f.prepare();
+    await f.post(
+      [],
+      ["f-known", "f-other"].map((id) => ({
+        id,
+        status: "fixed",
+        evidence: "The deadline guard is restored.",
+      })),
+    );
+    expect(f.body()).toContain(
+      "<strong>2 verified fixes</strong> · 1 GitHub thread to check",
+    );
+    expect(f.body()).not.toContain("Looks good to merge");
+    expect(f.body()).toContain("### No open review findings");
+    expect(f.body()).toContain(
+      "> GitHub thread resolution is not confirmed for every verified fix.",
+    );
+    expect(
+      f.calls.filter((call) => call.method === "checkUpdate").at(-1)?.input
+        .conclusion,
+    ).toBe("success");
+    expect(f.body()).toContain(
+      "[GitHub thread](https://github.com/o/r/pull/7#discussion_r81): resolved.",
+    );
+    expect(f.body()).toContain(
+      "[GitHub thread](https://github.com/o/r/pull/7#discussion_r83): resolution unconfirmed.",
+    );
+    expect(f.calls.filter((call) => call.method === "reply")).toHaveLength(2);
+    expect(
+      decodeReviewState(f.body())?.findings.map(
+        (record) => record.finding?.pendingThreadAction,
+      ),
+    ).toEqual([undefined, "resolve"]);
+  });
+  it.each([
+    {
+      scenario: "disabled",
+      autoResolve: false,
+      author: 138933559,
+      text: "left open (auto-resolve is off).",
+    },
+    {
+      scenario: "unowned",
+      autoResolve: true,
+      author: 42,
+      text: "Droid did not match this fix to a GitHub thread it owns.",
+    },
+  ])(
+    "does not claim resolution for a $scenario thread",
+    async ({ autoResolve, author, text }) => {
+      if (!autoResolve) process.env.REVIEW_AUTO_RESOLVE = "false";
+      const f = fixture();
+      f.setThreads(false, author);
+      await f.prepare();
+      await f.post(
+        [],
+        [
+          {
+            id: "f-known",
+            status: "fixed",
+            evidence: "The timeout guard is restored.",
+          },
+        ],
+      );
+      expect(f.body()).toContain("1 verified fix");
+      expect(f.body()).toContain(text);
+      if (autoResolve) {
+        expect(f.body()).not.toContain("[GitHub thread](");
+        expect(f.body()).not.toContain("Resolve it manually");
+      } else {
+        expect(f.body()).toContain(
+          `[GitHub thread](https://github.com/o/r/pull/7#discussion_r81): ${text}`,
+        );
+      }
+      expect(f.body()).not.toContain("Looks good to merge");
+      expect(
+        f.calls.some(
+          (call) =>
+            call.method === "reply" ||
+            (call.method === "graphql" &&
+              call.input.query.includes("DroidResolveThread")),
+        ),
+      ).toBe(false);
+      expect(core.warning).not.toHaveBeenCalled();
+    },
+  );
   it("incremental safety: retries only native resolution after an ambiguous fixed-reply create", async () => {
     const f = fixture();
     f.setThreads(false);
