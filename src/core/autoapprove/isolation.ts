@@ -99,8 +99,11 @@ function unavailable(stage: string) {
 // such as a directory of the job's PATH that any account may write. Each
 // "fresh" directory is replaced by an empty one, which hides what it held,
 // and each bind shows one file or directory at a path, made first when it
-// lies in a fresh directory. Nothing starts if a step fails, as the first
-// does in a container that may not mount.
+// lies in a fresh directory. A directory on the way to a bind that other
+// accounts may not enter is replaced by an empty one as well: the account
+// could see nothing in it, and could not reach the bind through it. Nothing
+// starts if a step fails, as the first does in a container that may not
+// mount.
 //
 // A process counts as gone once it is a zombie with no thread left: it holds
 // no file or memory and cannot run again, and only its parent can clear it,
@@ -185,14 +188,23 @@ def view(spec):
             sources.append(None)
     fresh=set()
     writable=[]
-    for path,mode,write in spec["fresh"]:
-        if os.path.islink(path) or not os.path.isdir(path): continue
+    def empty(path,mode):
         mount(b"tmpfs",path,b"tmpfs",2|4,("mode="+mode).encode())
         fresh.add(os.stat(path).st_dev)
+    for path,mode,write in spec["fresh"]:
+        if os.path.islink(path) or not os.path.isdir(path): continue
+        empty(path,mode)
         if write: writable.append(path)
     for bind,source in zip(spec["binds"],sources):
         if source is None: continue
         to=bind["to"]
+        at=""
+        for part in to.split("/")[1:-1]:
+            at+="/"+part
+            if not os.path.isdir(at): break
+            if not os.stat(at).st_mode&1:
+                empty(at,"0755")
+                break
         if not os.path.lexists(to):
             above=os.path.dirname(to)
             while not os.path.lexists(above): above=os.path.dirname(above)
@@ -615,8 +627,11 @@ export async function isolate<T>(
           ...enter,
           "/bin/sh",
           "-c",
-          'test -r . && test -w "$1" && ! test -w /usr/local/bin && test -x "$2" && test -x /usr/bin/python3 && test -x "$3"',
+          // By its path, as the session's programs will name it: a
+          // directory entered as root may be one the account cannot reach.
+          'test -r "$1" && test -w "$2" && ! test -w /usr/local/bin && test -x "$3" && test -x /usr/bin/python3 && test -x "$4"',
           "sh",
+          options.cwd ?? WORK,
           WORK,
           options.executable ?? "/bin/sh",
           `${TOOLS}/bun`,

@@ -291,7 +291,9 @@ tests), so the action limits what it is given:
   result are kept there, and on GitHub-hosted runners so are the job
   checkout and the action's sources. A self-hosted runner that keeps those
   two elsewhere leaves them to file permissions: the session reads the files
-  readable by all users. The session sees the rest of the runner as
+  readable by all users. Where the checkout lies below a directory that
+  other users cannot enter, the session sees that directory as empty apart
+  from the checkout. The session sees the rest of the runner as
   installed, and read-only: the system, and tools an earlier step installed
   outside those directories, such as a tool cache under `/opt`. It is given
   Bun and Droid, and writes only its own workspace and temporary storage.

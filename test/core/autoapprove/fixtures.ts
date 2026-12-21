@@ -11,10 +11,13 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
+// Root, or passwordless sudo, that may make a mount namespace: a session's
+// view of the file system needs one, and a container may refuse it.
+const unshare = ["/usr/bin/unshare", "--mount", "/usr/bin/true"];
+const [command = "", ...args] =
+  process.getuid?.() === 0 ? unshare : ["/usr/bin/sudo", "-n", ...unshare];
 export const canIsolate =
-  process.platform === "linux" &&
-  (process.getuid?.() === 0 ||
-    spawnSync("/usr/bin/sudo", ["-n", "/usr/bin/true"]).status === 0);
+  process.platform === "linux" && spawnSync(command, args).status === 0;
 
 export const pullRequest: PullRequestAutoapproveInput = {
   repo: "acme/app",

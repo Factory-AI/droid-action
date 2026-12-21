@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import {
   isolate,
+  privileged,
   runIsolated,
   type Runner,
   type Sandbox,
@@ -421,6 +422,40 @@ printf '%s' '${execSummary(validVerdict)}'`;
       await rm(root, { recursive: true, force: true });
     }
   }, 20000);
+  it("reaches a mount below a directory closed to other accounts, and sees nothing else in it", async () => {
+    // Not under /tmp or the home directory, which a session finds empty.
+    const closed = await mkdtemp("/var/tmp/aa-closed-");
+    try {
+      const checkout = `${closed}/job/checkout`;
+      await mkdir(checkout, { recursive: true });
+      await writeFile(`${checkout}/app`, "original");
+      await writeFile(`${closed}/secret`, "secret");
+      const request = {
+        command: ["/bin/sh", "-c", `cat ${checkout}/app && ls -A ${closed}`],
+        env: { PATH: "/usr/bin:/bin" },
+      };
+      expect(
+        await isolate<string>(
+          {
+            cwd: checkout,
+            executable: "/bin/sh",
+            mounts: [{ from: checkout, to: checkout }],
+          },
+          ({ command }) => {
+            const child = Bun.spawn(privileged(command), {
+              env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
+              stdin: Buffer.from(JSON.stringify(request)),
+              stdout: "pipe",
+              stderr: "ignore",
+            });
+            return new Response(child.stdout).text();
+          },
+        ),
+      ).toBe("originaljob\n");
+    } finally {
+      await rm(closed, { recursive: true, force: true });
+    }
+  });
   it("never starts where a mount has nowhere to go", async () => {
     let started = false;
     await expect(
