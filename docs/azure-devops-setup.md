@@ -308,15 +308,20 @@ pipeline:
   `AUTOMATIC_REVIEW` passed to `before` (default true) decides: the file's
   `review_auto_triggers` is validated but not applied, and its
   `automatic_review` only sets the default for `automatic_security_review`.
-- `DROID_BOT_LOGIN`, when set, must be the identity the token acts as, or
-  `before` fails. `ALLOWED_BOTS` is not read.
+- When there are files to review, `before` checks that `DROID_BOT_LOGIN`,
+  if set, matches the token's identity before writing to Azure DevOps.
+  A mismatch fails `before`. `ALLOWED_BOTS` is not read.
 - Each candidate needs an explicit `approved` or `rejected` result. An
   approval must have a usable path, body and line; outside-diff approvals
   are unsupported. If supplied, `meta.headSha`, an approval's `comment.commit_id`
   and a rejection's `candidate.commit_id` must identify the admitted commit.
   Both candidate and validated files must be readable and at most 16 MiB
-  each. Missing or invalid validator output fails `after`
-  before any thread or status write, so an earlier pending status can remain.
+  each. When `VALIDATE_RESULT=succeeded`, missing or invalid validator
+  output fails `after` before any thread or status write, so an earlier
+  pending status can remain. When validation reports failure, `after`
+  skips reading the review artifacts and posts no findings. It still tries
+  to update the tracking thread and status to failed, subject to the head
+  checks below.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
   `Droid Review`) to pending only after rechecking the head after fetch.
   `after` checks again before submitting review threads and independently
