@@ -14,6 +14,8 @@
  */
 
 import { spawnSync } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import * as fs from "fs/promises";
 import * as path from "path";
 import {
@@ -279,14 +281,26 @@ export type PrepareDeps = {
 
 function defaultDowngrade(model: string | undefined): string | undefined {
   return downgradeUnsupportedTierAlias(model, (m) => {
-    const result = spawnSync("droid", ["exec", "--model", m, "--list-tools"], {
-      encoding: "utf8",
-      timeout: 60_000,
-      env: withoutBitbucketCredentials(process.env, {
-        dropGitConfig: isBitbucketHosted(),
-      }),
-    });
-    return `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    // Tool discovery must not load project MCP config as the hosted runner.
+    const hosted = isBitbucketHosted();
+    const cwd = hosted ? mkdtempSync(path.join(tmpdir(), "probe-")) : undefined;
+    try {
+      const result = spawnSync(
+        "droid",
+        ["exec", "--model", m, "--list-tools"],
+        {
+          cwd,
+          encoding: "utf8",
+          timeout: 60_000,
+          env: withoutBitbucketCredentials(process.env, {
+            dropGitConfig: hosted,
+          }),
+        },
+      );
+      return `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    } finally {
+      if (cwd) rmSync(cwd, { recursive: true, force: true });
+    }
   });
 }
 

@@ -2644,7 +2644,7 @@ describe("Bitbucket hosted review steps", () => {
       await fs.mkdir(bin);
       await fs.writeFile(
         path.join(bin, "droid"),
-        `#!/bin/sh\n{ echo probe; env | grep -E '^GIT_CONFIG_(COUNT|KEY_0|VALUE_0)='; } >> '${log}'\nexit 0\n`,
+        `#!/bin/sh\n{ echo probe; test ! -f .factory/mcp.json || echo project; env | grep -E '^GIT_CONFIG_(COUNT|KEY_0|VALUE_0)='; } >> '${log}'\nexit 0\n`,
         { mode: 0o755 },
       );
       Object.assign(process.env, {
@@ -2655,9 +2655,14 @@ describe("Bitbucket hosted review steps", () => {
       });
       const savedPath = process.env.PATH;
       process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+      const cwd = process.cwd();
+      await fs.mkdir(path.join(tmp, ".factory"), { recursive: true });
+      await fs.writeFile(path.join(tmp, ".factory/mcp.json"), "{}");
+      process.chdir(tmp);
       try {
         await prepare({ setupSettings: async () => {}, retryDelayMs: 0 });
       } finally {
+        process.chdir(cwd);
         process.env.PATH = savedPath;
       }
       const lines = (await fs.readFile(log, "utf8")).trim().split("\n");
@@ -2669,6 +2674,7 @@ describe("Bitbucket hosted review steps", () => {
               "GIT_CONFIG_COUNT=1",
               "GIT_CONFIG_KEY_0=http.extraheader",
               "GIT_CONFIG_VALUE_0=Authorization: Bearer x",
+              "project",
             ],
       );
     },
