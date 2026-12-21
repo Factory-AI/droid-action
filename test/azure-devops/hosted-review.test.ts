@@ -85,6 +85,7 @@ exit 0
 const DROID_STUB = `#!/usr/bin/env bash
 echo "droid $*" >> "__STUB_DIR__/calls.log"
 /usr/bin/env > "__STUB_DIR__/validator.env"
+[ ! -e "__STUB_DIR__/droid-fails" ] || exit 7
 [ -e "__STUB_DIR__/droid-writes-nothing" ] ||
   echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json"
   echo '{"comments":[]}' > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_candidates.json"
@@ -1366,6 +1367,43 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
+  it("checks the candidate size before preparing the validator prompt", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    const file = path.join(m.prompts, "review_candidates.json");
+    fs.writeFileSync(file, '{"comments":[]}'.padEnd(16 * 1024 * 1024));
+    fs.appendFileSync(file, " ");
+    const run = m.run("validate");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      "review_candidates.json exceeds the size limit",
+    );
+    expect(run.entrypoints).toEqual([]);
+    expect(run.calls).not.toContain("droid exec");
+    fs.truncateSync(file, 16 * 1024 * 1024);
+    expect(m.run("validate").status).toBe(0);
+  });
+
+  it("records a failed Droid validator process and posts no findings", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(path.join(m.root, "droid-fails"), "");
+    const validate = m.run("validate");
+    expect(validate.calls).toContain("droid exec");
+    expect(validate.status).toBe(1);
+    expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(
+      "The validator pass failed.",
+    );
+    const after = m.run("after", { VALIDATE_RESULT: "failed" });
+    expect(after.status).toBe(1);
+    expect(after.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-update-comment-link.ts",
+    ]);
+    expect(after.calls).toContain(
+      "finish success=false error=[The validator pass failed.]",
+    );
+  });
+
   it("runs the validator without the token, in an allowlisted environment", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);

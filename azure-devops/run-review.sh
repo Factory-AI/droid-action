@@ -28,6 +28,7 @@ if [ "$#" -gt 0 ]; then
     *) exec "$BASH" hosted-review.sh "$@" ;;
   esac
 fi
+unset AZURE_DEVOPS_HOSTED
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DROID_ACTION_DIR="${DROID_ACTION_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"

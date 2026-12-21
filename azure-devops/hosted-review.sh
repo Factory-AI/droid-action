@@ -473,6 +473,14 @@ validate() {
   for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
+  # Missing candidates are diagnosed by prepare-validator. Reject oversized
+  # files before it reads the JSON, using the same limit as after.
+  if [ -e "$REVIEW_CANDIDATES_PATH" ]; then
+    local size
+    [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
+    size="$(stat -Lc %s -- "$REVIEW_CANDIDATES_PATH")" || fail "Could not measure review_candidates.json."
+    [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || fail "review_candidates.json exceeds the size limit."
+  fi
   WORK_DIR="$(mktemp -d)" || exit 1
   install_bun "$WORK_DIR" || fail "Could not install bun."
   run_entrypoint azure-devops-prepare-validator.ts DROID_ERROR_FILE="$ERROR_FILE" || {

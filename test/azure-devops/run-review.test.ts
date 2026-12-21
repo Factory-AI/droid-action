@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { tempDir } from "./helpers";
+import { SERVICES_ENV, tempDir } from "./helpers";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const SCRIPT = path.join(REPO_ROOT, "azure-devops/run-review.sh");
@@ -20,8 +20,9 @@ echo "bun $*" >> "$STUB_LOG"
 echo "cwd=$PWD sources=\${BUILD_SOURCESDIRECTORY:-unset}" >> "$STUB_LOG"
 case "$*" in
   *azure-devops-prepare.ts)
+    if [ -n "\${STUB_REAL_BUN:-}" ]; then exec "$STUB_REAL_BUN" "$@"; fi
     if [ "\${STUB_PREPARE_EXIT:-0}" != 0 ]; then exit "$STUB_PREPARE_EXIT"; fi
-    printf '{\\n  "shouldRunReview": %s\\n}\\n' "\${STUB_SHOULD_RUN:-true}" > "$DROID_STATE_FILE"
+    printf '{\\n  "shouldRunReview": true\\n}\\n' > "$DROID_STATE_FILE"
     cat > "$(dirname "$DROID_PROMPT_FILE")/resolved-env.sh" <<'SHIM'
 export RESOLVED_MODEL='openai-latest-premium'
 export RESOLVED_REASONING_EFFORT='high'
@@ -185,9 +186,16 @@ describe("azure-devops/run-review.sh", () => {
     );
   });
 
-  it("stops after prepare when the build should not be reviewed", () => {
-    const run = runScript({ STUB_SHOULD_RUN: "false", FACTORY_API_KEY: "" });
+  it("skips a non-PR build even with an inherited hosted flag", () => {
+    const run = runScript({
+      ...SERVICES_ENV,
+      BUILD_REASON: "IndividualCI",
+      AZURE_DEVOPS_HOSTED: "true",
+      STUB_REAL_BUN: process.execPath,
+      FACTORY_API_KEY: "",
+    });
     expect(run.status).toBe(0);
+    expect(run.stdout).toContain("shouldRunReview=false");
     expect(droidCalls(run.calls)).toHaveLength(0);
     expect(run.calls).toContain("update success=true");
   });
