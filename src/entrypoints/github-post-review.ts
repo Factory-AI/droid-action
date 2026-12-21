@@ -532,6 +532,7 @@ async function postReview(
   let resolved: ReviewFinding[] = [];
   let unchangedSuggestions = 0;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
+  let threadListingSucceeded = false;
   if (lifecycle && octokit) {
     failed.finish = (error) => {
       // As in the failed summary tiers: a failed review keeps the previous
@@ -565,6 +566,7 @@ async function postReview(
       throw new Error(
         "github-post-review: Droid could not list the review threads, and the review state no longer holds every closed finding. Nothing was posted; rerun the review.",
       );
+    threadListingSucceeded = listed !== undefined;
     threads = listed ?? [];
     const previous = stateFindings(lifecycle.state);
     for (const thread of threads) {
@@ -879,6 +881,39 @@ async function postReview(
         };
       }),
     };
+    const verifiedIds = new Set(resolved.map((finding) => finding.id));
+    const verifiedFixes = [
+      ...resolved,
+      ...findings.filter(
+        (finding) =>
+          !verifiedIds.has(finding.id) &&
+          finding.state === "resolved" &&
+          finding.fixedIn &&
+          finding.pendingThreadAction === "resolve" &&
+          (finding.threadId || finding.threadUrl),
+      ),
+    ];
+    const githubThreadResolution: NonNullable<
+      ReviewRenderInput["githubThreadResolution"]
+    > = verifiedFixes.flatMap((finding) => {
+      const thread = threads.find((thread) => thread.findingId === finding.id);
+      if (!thread && !finding.threadId && !finding.threadUrl) return [];
+      return [
+        {
+          id: finding.id,
+          status: !thread
+            ? threadListingSucceeded
+              ? "unmatched"
+              : "unknown"
+            : thread.resolved
+              ? "resolved"
+              : config.review_auto_resolve
+                ? "unconfirmed"
+                : "disabled",
+          url: thread?.url,
+        },
+      ];
+    });
     const input: ReviewRenderInput = {
       ...renderOptions,
       state: posted.failures.length
@@ -887,7 +922,8 @@ async function postReview(
           ? "findings"
           : "clean",
       findings,
-      resolved,
+      resolved: verifiedFixes,
+      githubThreadResolution,
       summary: {
         ...parsed.summary,
         security: {

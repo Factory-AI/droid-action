@@ -74,6 +74,31 @@ function oversizedReview(): ReviewRenderInput {
   };
 }
 describe("automatic renderer output budgets", () => {
+  it("keeps verified-fix and unresolved-thread counts when thread details do not fit", () => {
+    const resolved = Array.from({ length: 420 }, (_, index) => ({
+      ...normalizeFinding({ id: `f-${index}`, title: `Guard ${index}` }),
+      fixedIn: "a".repeat(40),
+    }));
+    const body = renderReviewSummary({
+      state: "clean",
+      resolved,
+      githubThreadResolution: resolved.map(({ id }) => ({
+        id,
+        status: "unconfirmed",
+        url: `https://github.com/example/repo/pull/42#discussion_${id}`,
+      })),
+    });
+    expect(outputBytes(body)).toBeLessThanOrEqual(MAX_REVIEW_OUTPUT_BYTES);
+    expect(body).toContain(
+      "<strong>420 verified fixes</strong> · 420 GitHub threads to check",
+    );
+    expect(body).toContain(
+      "GitHub thread resolution is not confirmed for every verified fix.",
+    );
+    expect(body).not.toContain("resolve any that are still open");
+    expect(body).not.toContain("resolution unconfirmed");
+    expect(body.match(/^- ~~Guard /gm)).toHaveLength(420);
+  });
   it("drops optional evidence only at the last stage while preserving all lifecycle identities", () => {
     const input = oversizedReview();
     const finding = input.findings![0]!;

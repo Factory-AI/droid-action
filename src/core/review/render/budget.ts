@@ -138,6 +138,8 @@ function compactInput(
       ),
     ),
     resolved: input.resolved?.map((finding) => compactFinding(finding, 0, 0)),
+    compactGithubThreadResolution:
+      stage === 3 || input.compactGithubThreadResolution,
     summary: compactSummary(input.summary, quota, limit),
     droppedCount: input.droppedCount ?? input.dropped?.length,
     dropped: input.dropped?.slice(0, limit).map((finding) => ({
