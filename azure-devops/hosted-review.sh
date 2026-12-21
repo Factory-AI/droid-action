@@ -156,6 +156,10 @@ if [ "$PART" != validate ]; then
     *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
   esac
   IFS=: read -r -a path_entries <<<"$PATH"
+  if [ "$PART" = before ]; then
+    droid_bin=/usr/local/bin
+    path_entries+=("$droid_bin")
+  fi
   # lib/factory-run.sh puts $HOME/.bun/bin first on PATH.
   for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
     case "$entry" in
@@ -405,7 +409,7 @@ before() {
   local pack="$WORK_DIR/review.pack"
   # Root's PATH leaves out /usr/local/bin, where computers keep droid, which
   # prepare asks which models it can run.
-  PATH="$PATH:/usr/local/bin" run_entrypoint azure-devops-prepare.ts \
+  PATH="$PATH:$droid_bin" run_entrypoint azure-devops-prepare.ts \
     DROID_ACTION_DIR="$DROID_ACTION_DIR" DROID_ERROR_FILE="$BEFORE_ERROR_FILE" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" DROID_REVIEW_PACK="$pack" \
     DROID_CLONE_DIR="$clone" DROID_CLONE_HEAD="$clone_head"

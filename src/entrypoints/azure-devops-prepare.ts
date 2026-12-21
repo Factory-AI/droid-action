@@ -260,7 +260,7 @@ export async function run(
   }
 
   const client = new AzureDevopsClient({
-    checkHead: reviewHeadCheck(env, state.headSha),
+    checkHead: reviewHeadCheck(env, state.headSha, { requireActive: true }),
     collectionUri: ctx.collectionUri,
     project: state.project,
     repositoryId: ctx.repository.id,
@@ -391,7 +391,7 @@ export async function run(
       ),
       sleep: deps.sleep,
     });
-    if (!current) return skip("pull request head moved during fetch");
+    if (!current) return skip("pull request closed or head moved during fetch");
     const range = resolveDiffRange(git, iteration);
     const files = filterDiffFiles(
       diffCommits(git, range.base, range.head),
@@ -432,7 +432,7 @@ export async function run(
     );
     if (!posted) {
       state = { ...state, reviewStatusName: null };
-      return skip("pull request head moved before posting pending");
+      return skip("pull request closed or head moved before posting pending");
     }
   }
 
@@ -463,7 +463,9 @@ export async function run(
   });
   if (!tracking) {
     state = { ...state, reviewStatusName: null };
-    return skip("pull request head moved before writing the tracking thread");
+    return skip(
+      "pull request closed or head moved before writing the tracking thread",
+    );
   }
   console.log(
     `${tracking.created ? "Created" : "Reused"} tracking thread ${tracking.threadId}`,

@@ -29,23 +29,26 @@ export function reviewHead(pr: AdoPullRequest, iterations: AdoIteration[]) {
 export function reviewHeadCheck(
   env: NodeJS.ProcessEnv,
   preparedHead: string | null | undefined,
+  { requireActive = false }: { requireActive?: boolean } = {},
 ): AzureDevopsClientOptions["checkHead"] {
   if (!isAzureDevopsHosted(env)) return null;
   const admitted = env.AZURE_DEVOPS_HEAD_SHA?.toLowerCase();
   return async (client, pullRequestId) =>
     !!admitted &&
     preparedHead?.toLowerCase() === admitted &&
-    (await readReviewHead(client, pullRequestId)) === admitted;
+    (await readReviewHead(client, pullRequestId, requireActive)) === admitted;
 }
 
 async function readReviewHead(
   client: AzureDevopsClient,
   pullRequestId: number,
+  requireActive: boolean,
 ) {
   const pr = await client.getPullRequest(pullRequestId);
-  if (pr?.pullRequestId !== pullRequestId) {
+  if (pr?.pullRequestId !== pullRequestId || (requireActive && !pr.status)) {
     throw new Error("Azure DevOps did not return the requested pull request.");
   }
+  if (requireActive && pr.status !== "active") return null;
   const iterations =
     pr.supportsIterations === false
       ? []

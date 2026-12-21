@@ -977,6 +977,28 @@ PATH="\${PATH#*:}" exec git "$@"
     },
   );
 
+  it.each(["completed", "abandoned"])(
+    "skips a PR that becomes %s during fetch without changing heads",
+    async (status) => {
+      const fx = createHostedRepo();
+      const pr = { status: "active" };
+      const fake = hostedAdo(fx, { pr });
+      const env = hostedEnv(fx);
+      const state = await prepare({
+        ...deps(fx, env, fake),
+        fetchGit: fetchFrom(fx, {
+          intercept(args) {
+            if (args[0] === "fetch") pr.status = status;
+            return undefined;
+          },
+        }),
+      });
+      expect(state.shouldRunReview).toBe(false);
+      expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(false);
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
+
   it("skips before pending when the head moves during packing", async () => {
     const fx = createHostedRepo();
     const iteration = { sourceRefCommit: { commitId: fx.source } };
@@ -2252,6 +2274,8 @@ describe("azure-devops-post-review in hosted mode", () => {
 
   it.each([
     "invalid decision",
+    "invalid severity",
+    "invalid body",
     "missing validated",
     "missing candidates",
     "unreadable candidates",
@@ -2266,7 +2290,20 @@ describe("azure-devops-post-review in hosted mode", () => {
         JSON.stringify({ comments: [{ path: "app.ts" }] }),
       );
       const decision =
-        scenario === "invalid decision" ? {} : { status: "rejected" };
+        scenario === "invalid severity" || scenario === "invalid body"
+          ? {
+              status: "approved",
+              comment: {
+                path: "app.ts",
+                line: 2,
+                body: scenario === "invalid body" ? [] : "bad",
+                severity:
+                  scenario === "invalid severity" ? { toString: null } : "P1",
+              },
+            }
+          : scenario === "invalid decision"
+            ? {}
+            : { status: "rejected" };
       fs.writeFileSync(
         state.validatedPath!,
         JSON.stringify({ results: [decision] }),
