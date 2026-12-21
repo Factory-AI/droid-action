@@ -170,13 +170,14 @@ export function parsePullRequestUrl(url: string): ParsedPrUrl | null {
 
 function parseInputs(env: Env): BitbucketInputs {
   const automaticReview = bool(env, "AUTOMATIC_REVIEW", true);
+  const securityDefault = !isBitbucketHosted(env) && automaticReview;
   return {
     automaticReview,
     automaticSecurityReview: isUnexpandedReference(
       env.AUTOMATIC_SECURITY_REVIEW ?? "",
     )
-      ? automaticReview
-      : bool(env, "AUTOMATIC_SECURITY_REVIEW", automaticReview),
+      ? securityDefault
+      : bool(env, "AUTOMATIC_SECURITY_REVIEW", securityDefault),
     reviewDepth: opt(env, "REVIEW_DEPTH") ?? "deep",
     reviewModel: opt(env, "REVIEW_MODEL") ?? "",
     reasoningEffort: opt(env, "REASONING_EFFORT") ?? "",

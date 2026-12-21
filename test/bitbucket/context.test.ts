@@ -401,6 +401,7 @@ describe("parseBitbucketContext: hosted runs", () => {
     });
     // A hosted run always reports a build status.
     expect(ctx.inputs.buildStatus).toBe(true);
+    expect(ctx.inputs.automaticSecurityReview).toBe(false);
   });
 
   it("keeps a braced bot uuid and leaves optional settings unset", () => {

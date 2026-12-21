@@ -25,6 +25,7 @@ afterAll(() => {
  */
 const BUN_STUB = `#!/usr/bin/env bash
 . "__STUB_DIR__/stub.env"
+if [[ "$3" == -e ]]; then exec "__STUB_DIR__/real-bun" "$@"; fi
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   install*) ;;
@@ -46,12 +47,18 @@ case "$*" in
         [ -n "\${STUB_KILL_BEFORE:-}" ] && { kill -"\${STUB_SIGNAL:-KILL}" "$PPID"; exit 0; }
         mkdir -p "$(dirname "$DROID_PROMPT_FILE")"
         echo "candidates prompt" > "$DROID_PROMPT_FILE"
+        echo '{"comments":[]}' > "$REVIEW_CANDIDATES_PATH"
         echo "the diff" > "$(dirname "$DROID_PROMPT_FILE")/pr.diff"
         printf "export RESOLVED_MODEL='openai-latest-premium'\\nexport RESOLVED_REASONING_EFFORT='high'\\nexport FACTORY_REVIEW_BASE_REF='%s'\\nexport DROID_PR_SOURCE_BRANCH='feature/c'\\nexport DROID_PR_SOURCE_REPO='%s'\\nexport DROID_SESSION_TAG_VALIDATOR='{\\"pass\\":\\"validator\\"}'\\n" "\${STUB_BASE_REF-}" "\${STUB_SOURCE_REPO:-acme/web-app}" > "$DROID_RESOLVED_ENV_FILE"
         ;;
     esac
     ;;
   *bitbucket-prepare-validator.ts)
+    "__STUB_DIR__/real-bun" --config=/dev/null --env-file=/dev/null -e '
+      const state = await Bun.file(process.env.DROID_STATE_FILE).json();
+      if (state.candidatesPath !== process.env.TMPDIR + "/review_candidates.json") process.exit(1);
+      await Bun.file(state.candidatesPath).json();
+    ' || exit 1
     echo "validator-prompt token=\${DROID_BITBUCKET_TOKEN-unset} state=$DROID_STATE_FILE" >> "$STUB_LOG"
     if [ "\${STUB_CANDIDATES:-valid}" = invalid ]; then
       printf '{\\n  "shouldRunReview": true,\\n  "validatorSkippedReason": "no comments"\\n}' > "$DROID_STATE_FILE"
@@ -151,11 +158,15 @@ function machine() {
   dirs.push(root);
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
+  fs.symlinkSync(process.execPath, path.join(root, "real-bun"));
   for (const [name, stub] of Object.entries({
     bun: BUN_STUB,
     git: GIT_STUB,
     droid: DROID_STUB,
     runuser: RUNUSER_STUB,
+    getent: "#!/bin/bash\necho 'session:x:1000:1000::/nonexistent:/bin/bash'\n",
+    chown:
+      '#!/bin/bash\n. "__STUB_DIR__/stub.env"\necho "chown $*" >> "$STUB_LOG"\n',
   }))
     fs.writeFileSync(
       path.join(bin, name),
@@ -165,7 +176,11 @@ function machine() {
   const action = path.join(root, "action");
   fs.mkdirSync(path.join(action, "bitbucket"), { recursive: true });
   fs.mkdirSync(path.join(action, "lib"));
-  for (const file of ["bitbucket/run-review.sh", "lib/factory-run.sh"])
+  for (const file of [
+    "bitbucket/run-review.sh",
+    "lib/factory-run.sh",
+    "lib/hosted-review.sh",
+  ])
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
   fs.cpSync(
     path.join(REPO_ROOT, ".factory/droids"),
@@ -331,6 +346,59 @@ function inClone(m: Machine, name: string) {
 
 describeLinux("bitbucket/run-review.sh search paths", () => {
   it.each([
+    `\u00a0${TOKEN}\u00a0`,
+    ` ${TOKEN}\n`,
+    ` ${TOKEN}`,
+    `${TOKEN} `,
+    `\ufeff${TOKEN}`,
+    `${TOKEN}\u202f`,
+    `${TOKEN}\tcontrol`,
+    `${TOKEN}\u007fcontrol`,
+    `${TOKEN}\u0085control`,
+  ])(
+    "refuses a noncanonical hosted token before inspecting Git config (%#)",
+    (value) => {
+      const m = machine();
+      const basic = Buffer.from(`:${TOKEN}`).toString("base64");
+      git(
+        m.checkout,
+        "config",
+        "http.extraheader",
+        `Authorization: Basic ${basic}`,
+      );
+      const invoked = path.join(m.root, "git-invoked");
+      fs.writeFileSync(
+        path.join(m.bin, "git"),
+        `#!/bin/sh\n: > '${invoked}'\nexec /usr/bin/git "$@"\n`,
+        { mode: 0o755 },
+      );
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, {
+          LC_ALL: "C.UTF-8",
+          DROID_BITBUCKET_TOKEN: value,
+        });
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("DROID_BITBUCKET_TOKEN must");
+        expect(run.stdout + run.stderr + run.calls).not.toContain(TOKEN);
+        expect(run.stdout + run.stderr + run.calls).not.toContain(basic);
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(invoked)).toBe(false);
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
+  it("never searches PATH for a missing hosted library", () => {
+    const m = machine();
+    fs.unlinkSync(path.join(m.root, "action/lib/hosted-review.sh"));
+    fs.writeFileSync(path.join(m.bin, "hosted-review.sh"), "exit 42\n");
+    const r = m.run("before", {}, { closeStderr: true });
+    expect(r.status).toBe(1);
+    expect(r.calls).toBe("");
+    expect(fs.existsSync(m.stateDir)).toBe(false);
+  });
+
+  it.each([
     [
       "an empty PATH entry",
       (m: Machine) => ({ PATH: `${m.bin}::/usr/bin:/bin` }),
@@ -417,12 +485,15 @@ describeLinux("bitbucket/run-review.sh search paths", () => {
     (_name, env, message) => {
       for (const part of ["before", "after"] as const) {
         const m = machine();
-        const run = m.run(part, env(m));
-        expect(run.status).toBe(1);
-        expect(run.calls).toBe("");
-        expect(run.stderr).toContain(message);
-        expect(run.stderr).not.toContain(TOKEN);
-        expect(fs.existsSync(m.stateDir)).toBe(false);
+        const input = env(m);
+        for (const closeStderr of [false, true]) {
+          const run = m.run(part, input, { closeStderr });
+          expect(run.status).toBe(1);
+          expect(run.calls).toBe("");
+          if (!closeStderr) expect(run.stderr).toContain(message);
+          expect(run.stderr).not.toContain(TOKEN);
+          expect(fs.existsSync(m.stateDir)).toBe(false);
+        }
       }
     },
   );
@@ -494,6 +565,38 @@ describeLinux("bitbucket/run-review.sh search paths", () => {
 });
 
 describeLinux("bitbucket/run-review.sh before", () => {
+  it("rejects a sparse clone before installation", () => {
+    const m = machine();
+    git(m.checkout, "config", "core.sparseCheckout", "true");
+    const r = m.run("before");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("sparse checkout");
+    expect(r.entrypoints).toEqual([]);
+  });
+
+  it("rejects the review token in Git config before installation", () => {
+    const m = machine();
+    git(m.checkout, "config", "review.token", TOKEN);
+    const r = m.run("before");
+    expect(r.status).toBe(1);
+    expect(r.stderr).not.toContain(TOKEN);
+    expect(r.entrypoints).toEqual([]);
+  });
+
+  it("checks out the admitted tree as the session user after handoff", () => {
+    const m = machine();
+    git(m.checkout, "update-ref", `refs/replace/${m.head}`, m.base);
+    const r = m.run("before", { SESSION_USER });
+    expect(r.status).toBe(0);
+    expect(r.calls).toMatch(
+      /chown -R .*[\s\S]+runuser env -i .*--no-replace-objects .*core.hooksPath=\/dev\/null .*checkout .*refs\/droid-review\/bitbucket\/head\^\{commit\}/,
+    );
+    expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
+    expect(fs.readFileSync(path.join(m.checkout, "f.txt"), "utf8")).toBe(
+      "change\n",
+    );
+  });
+
   it.each(["7s", "9223372036854775808"])(
     "refuses a fetch wait of %s before installing anything",
     (wait) => {
@@ -733,7 +836,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
     );
     const r = m.run("before");
     expect(r.status).toBe(1);
-    expect(r.entrypoints).toEqual(["bun install --frozen-lockfile"]);
+    expect(r.entrypoints).toEqual([]);
     expect(r.stderr).toContain("remote URL holds credentials");
     expect(r.stderr).not.toContain("secret");
   });
@@ -899,12 +1002,51 @@ describeLinux("bitbucket/run-review.sh before", () => {
 });
 
 describeLinux("bitbucket/run-review.sh validate", () => {
+  it.each([
+    "DROID_BITBUCKET_TOKEN",
+    "DROID_BITBUCKET_USERNAME",
+    "DROID_BITBUCKET_API_TOKEN",
+    "GIT_CONFIG_KEY_0",
+  ])("rejects %s at validate startup", (key) => {
+    const m = machine();
+    fs.mkdirSync(m.prompts);
+    const r = m.run("validate", {
+      [key]: key === "GIT_CONFIG_KEY_0" ? "http.extraheader" : TOKEN,
+    });
+    expect(r.status).toBe(1);
+    expect(r.calls).toBe("");
+    expect(r.stderr).toContain("validate");
+    expect(r.stderr).not.toContain(TOKEN);
+  });
+
+  it.each(["missing", "directory", "FIFO", "oversized"])(
+    "refuses %s candidates before preparing a validator prompt",
+    (kind) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const file = path.join(m.prompts, "review_candidates.json");
+      if (kind === "oversized") fs.truncateSync(file, 16 * 1024 * 1024 + 1);
+      else {
+        fs.unlinkSync(file);
+        if (kind === "directory") fs.mkdirSync(file);
+        if (kind === "FIFO") expect(spawnSync("mkfifo", [file]).status).toBe(0);
+      }
+      const r = m.run("validate");
+      expect(r.status).toBe(1);
+      expect(r.entrypoints).toEqual([]);
+      expect(r.calls).not.toContain("droid exec");
+    },
+  );
+
   it("runs with no Bitbucket token, and gives the validator none, with the review base", () => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
-    for (const token of [undefined, "leaked-token"]) {
+    for (const options of [
+      {},
+      { SHELLOPTS: "braceexpand", BASHOPTS: "extquote" },
+    ]) {
       const r = m.run("validate", {
-        DROID_BITBUCKET_TOKEN: token,
+        ...options,
         BITBUCKET_WORKSPACE: undefined,
         BITBUCKET_PR_ID: undefined,
         SESSION_FACTORY_DIR: undefined,
@@ -920,7 +1062,8 @@ describeLinux("bitbucket/run-review.sh validate", () => {
       expect(r.validatorEnv).toContain("FACTORY_API_KEY=fk-123");
       expect(r.validatorEnv).toContain(`FACTORY_REVIEW_BASE_REF=${BASE_REF}`);
       expect(r.validatorEnv).not.toContain("BITBUCKET");
-      expect(r.validatorEnv).not.toContain("leaked-token");
+      expect(r.validatorEnv).not.toContain("SHELLOPTS=");
+      expect(r.validatorEnv).not.toContain("BASHOPTS=");
       expect(
         fs.readFileSync(`${m.prompts}/review_validated.json`, "utf8"),
       ).toBe("approved\n");

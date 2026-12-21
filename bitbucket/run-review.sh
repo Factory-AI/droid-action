@@ -28,11 +28,11 @@
 # the same in each. before and after need BITBUCKET_WORKSPACE,
 # BITBUCKET_REPO_SLUG, BITBUCKET_PR_ID, BITBUCKET_COMMIT (the head the event
 # was sent for), BITBUCKET_RUN_ID, REVIEW_STATUS_KEY, REVIEW_STATUS_NAME and
-# DROID_BITBUCKET_TOKEN, the same in both; validate never gets the token, and
-# unsets it if it does. Git in before authenticates with the GIT_CONFIG_*
-# variables the caller sets (an http.extraheader), never with credentials in
-# the clone's config or remote URL. before also needs FACTORY_API_KEY and
-# SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
+# DROID_BITBUCKET_TOKEN, the same in both. Never pass Bitbucket credentials
+# or Git authorization headers to validate. Git in before authenticates with
+# the GIT_CONFIG_* variables the caller sets (an http.extraheader), never
+# with credentials in the clone's config or remote URL. before also needs
+# FACTORY_API_KEY and SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
 # `@droid review` comment run), DROID_BOT_LOGIN, REVIEW_MODEL,
 # REASONING_EFFORT and the review settings: each .factory/review.yaml key in
 # upper case (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH,
@@ -68,29 +68,25 @@
 # Run before and after as root and the session and validate as SESSION_USER,
 # with droid-action and RUNNER_TEMP in directories only root can change, and
 # RUNNER_TEMP one SESSION_USER can enter, both outside the clone.
-# before hands the clone and the prompts over to SESSION_USER after its git
-# work. after runs no git in the clone and reads what the session wrote as
-# SESSION_USER.
+# before hands the clone and prompts to SESSION_USER before checking out
+# the head. after runs no git in the clone and reads what the session wrote
+# as SESSION_USER.
 #
 # Start run-review.sh as an absolute bash given the script's absolute path
 # (/bin/bash /path/to/droid-action/bitbucket/run-review.sh before), never
 # through its shebang, which looks bash up in PATH, with a PATH of absolute
 # directories outside the clone. before and after refuse a PATH or HOME in
 # the clone before running any command.
+#
+# Trust boundary: what the hosted caller sets (the environment, root's HOME
+# and PATH directories, the Bun install directory, RUNNER_TEMP and the paths
+# it passes) is trusted to follow this contract, and the checks on it guard
+# against a mistake, not an attacker. The caller must give root a HOME, PATH
+# directories and a Bun directory that SESSION_USER cannot write; this
+# script checks where they are, not who owns them. What is treated as hostile
+# is the clone's config, the clone's work tree and the content under review.
 set -uo pipefail
 unset CDPATH
-
-# Physical absolute paths can still spell the same directory differently.
-# Use builtins only: PATH has not yet been checked.
-inside_directory() {
-  local dir="$1"
-  while :; do
-    [ "$dir" -ef "$2" ] && return 0
-    [ "$dir" -ef / ] && return 1
-    dir="${dir%/*}"
-    dir="${dir:-/}"
-  done
-}
 
 PART="${1:-}"
 case "$PART" in
@@ -100,12 +96,31 @@ case "$PART" in
     exit 2
     ;;
 esac
-: "${RUNNER_TEMP:?must be a directory only this run uses}"
-# Entrypoints start in a directory of their own, not the caller's.
-case "$RUNNER_TEMP" in
-  /*) ;;
-  *) echo "RUNNER_TEMP must be an absolute path." >&2 && exit 1 ;;
+case "${BASH_SOURCE[0]}" in
+  */*) DROID_ACTION_DIR="${BASH_SOURCE[0]%/*}" ;;
+  *) DROID_ACTION_DIR=. ;;
 esac
+DROID_ACTION_DIR="$(cd -P -- "$DROID_ACTION_DIR/.." && pwd -P)" || exit 1
+{
+  # shellcheck source=SCRIPTDIR/../lib/hosted-review.sh
+  [ -f "$DROID_ACTION_DIR/lib/hosted-review.sh" ] &&
+    [ -r "$DROID_ACTION_DIR/lib/hosted-review.sh" ] &&
+    . "$DROID_ACTION_DIR/lib/hosted-review.sh"
+} || {
+  echo "Cannot load hosted review library." >&2 || :
+  exit 1
+}
+
+# Git config checks and token.ts must use exactly the same token.
+check_hosted_token() {
+  local LC_ALL=C
+  case "$DROID_BITBUCKET_TOKEN" in
+    ' '* | *' ' | *[![:print:]]*)
+      hosted_refuse "DROID_BITBUCKET_TOKEN must be printable ASCII without surrounding whitespace." ;;
+  esac
+}
+
+check_hosted_environment
 if [ "$PART" != validate ]; then
   : "${BITBUCKET_WORKSPACE:?must be the workspace slug}" \
     "${BITBUCKET_REPO_SLUG:?must be the target repository slug}" \
@@ -115,63 +130,15 @@ if [ "$PART" != validate ]; then
     "${REVIEW_STATUS_KEY:?is required}" \
     "${REVIEW_STATUS_NAME:?is required}" \
     "${DROID_BITBUCKET_TOKEN:?is required}"
-  # With the token in this environment, every command below is looked up in
-  # PATH and reads its config from HOME, starting in the caller's directory,
-  # the clone. So, using builtins only: no empty or relative PATH entry, and
-  # neither PATH nor HOME inside the repository around this directory, now
-  # or once the checkout has written the pull request's files.
-  top="$(pwd -P)" || exit 1
-  while [ ! "$top" -ef / ] && [ ! -e "$top/.git" ]; do
-    top="${top%/*}"
-    top="${top:-/}"
-  done
-  [ -e "$top/.git" ] || top=
-  case "$PATH${HOME:-}" in
-    *$'\n'*) echo "PATH and HOME must not hold a newline." >&2 && exit 1 ;;
-  esac
-  case ":$PATH:" in
-    *::*) echo "PATH must not hold an empty entry, which names the current directory." >&2 && exit 1 ;;
-  esac
-  IFS=: read -r -a path_entries <<<"$PATH"
-  # lib/factory-run.sh puts $HOME/.bun/bin first on PATH.
-  for entry in "${path_entries[@]}" "${HOME:-/}" ${HOME:+"$HOME/.bun/bin"}; do
-    case "$entry" in
-      /*) ;;
-      *) echo "PATH and HOME must hold absolute directories only, not $entry." >&2 && exit 1 ;;
-    esac
-    # Check the longest existing prefix. The missing suffix must not
-    # change its ancestry.
-    rest=
-    while [ ! -d "$entry" ]; do
-      [ ! -L "$entry" ] ||
-        { echo "PATH and HOME must not hold a link to a missing directory, as $entry is." >&2 && exit 1; }
-      rest="/${entry##*/}$rest"
-      entry="${entry%/*}"
-      entry="${entry:-/}"
-    done
-    case "$rest/" in
-      */./* | */../*) echo "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." >&2 && exit 1 ;;
-    esac
-    # Resolve symlinks before .., just as command lookup does.
-    entry="$(cd -P -- "$entry" && pwd -P)" || exit 1
-    if [ -n "$top" ] && inside_directory "$entry" "$top"; then
-      echo "PATH and HOME must be outside the clone, not $entry$rest." >&2
-      exit 1
-    fi
-  done
-  unset top path_entries entry rest
+  check_hosted_token
+  check_hosted_paths
 fi
-case "$PART" in
-  before)
-    : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
-    ;;
-  validate) unset DROID_BITBUCKET_TOKEN DROID_BITBUCKET_USERNAME DROID_BITBUCKET_API_TOKEN ;;
-esac
+if [ "$PART" = before ]; then
+  : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
+fi
+HOSTED_TOKEN_VARS=(DROID_BITBUCKET_TOKEN DROID_BITBUCKET_USERNAME DROID_BITBUCKET_API_TOKEN)
 # validate reads the prepared run as the session user.
 umask 022
-DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
-. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 
 PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
 # Written by before and after only.
@@ -190,7 +157,6 @@ CLOSED_FILE="$STATE_DIR/closed"
 ERROR_FILE="$PROMPTS_DIR/bitbucket-review-error"
 PR_REF=refs/droid/pr-head
 VALIDATOR_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
-NO_REVIEW_BASE=0000000000000000000000000000000000000000
 WORK_DIR=
 # The prepared state of a review this part opened and has yet to close.
 PENDING_STATE=
@@ -271,6 +237,11 @@ finish() {
   if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
   exit "$code"
 }
+if [ "$PART" = validate ]; then
+  reject_validator_credentials "${HOSTED_TOKEN_VARS[@]}"
+fi
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 trap finish EXIT
 
 load_prepared() {
@@ -397,7 +368,6 @@ before() {
   # Leave room for SECONDS when computing the signed fetch deadline.
   [[ "${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" =~ ^0*[0-9]{1,18}$ ]] ||
     fail "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds."
-  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   # The session gets the clone's config, and the token goes in a header.
   if git config --local --get-regexp '^remote\..*url$' 2>/dev/null | grep -qi 'https\{0,1\}://[^/]*@'; then
     fail "The clone's remote URL holds credentials; clone without them."
@@ -406,6 +376,11 @@ before() {
   # A header the clone kept would go out next to the caller's in every fetch.
   drop_credential_config ||
     fail "The clone must have no local Git includes and allow removal of credential headers."
+  ! token_in_git_config DROID_BITBUCKET_TOKEN ||
+    fail "The clone's Git config must not contain the Bitbucket token."
+  local clone
+  check_hosted_clone
+  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
@@ -440,17 +415,16 @@ before() {
   if [ "$fetched" -ne 0 ]; then
     fail "Branch $DROID_PR_SOURCE_BRANCH of $DROID_PR_SOURCE_REPO did not reach $BITBUCKET_COMMIT within ${BITBUCKET_PR_REF_WAIT_SECONDS:-60}s."
   fi
-  git -c advice.detachedHead=false checkout -q --detach "$BITBUCKET_COMMIT" ||
-    fail "Could not check out $BITBUCKET_COMMIT in the clone."
   cp -- "$PROMPTS_DIR/pr.diff" "$DIFF_FILE" ||
     fail "Could not keep a copy of the pull request diff for posting."
   copy_review_droids ||
     fail "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
   if [ "$SPLIT_USERS" = true ]; then
-    # Git is done, so the session may have the clone and its files.
-    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$(git rev-parse --show-toplevel)" ||
+    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
       fail "Could not hand the clone and prompts over to $SESSION_USER."
   fi
+  checkout_head "$clone" "${BITBUCKET_COMMIT,,}" "" refs/droid-review/bitbucket/head ||
+    fail "Could not check out the pull request head."
   if ! {
     printf 'REVIEW_MODEL=%s\nREASONING_EFFORT=%s\nREVIEW_BASE_SHA=%s\n' \
       "${RESOLVED_MODEL:-}" "${RESOLVED_REASONING_EFFORT:-}" \
@@ -464,54 +438,44 @@ before() {
   echo "Ready for the session: prompt $DROID_PROMPT_FILE."
 }
 
-# Runs the validator pass with only an allowlisted environment, so no
-# Bitbucket credential reaches it, kept out of env(1)'s arguments, which any
-# user can read.
-run_validator() {
-  # Positional parameters cannot shadow inherited exports while clearing them.
-  set -- "$SESSION_FACTORY_ENV" "${FACTORY_REVIEW_BASE_REF:-$NO_REVIEW_BASE}" \
-    exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS" \
-    --output-format stream-json --skip-permissions-unsafe
-  if [ -n "${RESOLVED_MODEL:-}" ]; then set -- "$@" --model "$RESOLVED_MODEL"; fi
-  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
-    set -- "$@" --reasoning-effort "$RESOLVED_REASONING_EFFORT"
-  fi
-  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then set -- "$@" --tag "$DROID_SESSION_TAG_VALIDATOR"; fi
-  (
-    for name in $(compgen -e); do
-      case "$name" in
-        PATH|HOME|FACTORY_API_KEY|FACTORY_API_BASE_URL) ;;
-        *) unset "$name" || exit 1 ;;
-      esac
-    done
-    export FACTORY_ENV="$1" FACTORY_DROID_AUTO_UPDATE_ENABLED=false FACTORY_REVIEW_BASE_REF="$2"
-    shift 2
-    exec droid "$@"
-  )
-}
-
 validate() {
   # after then finds this run's outcome only.
   rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not clear previous validator output."
-  use_work_dir "$(mktemp -d)"
   load_prepared
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
     exit 0
   fi
+  local name
   for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
+  WORK_DIR="$(mktemp -d)" || exit 1
+  WORK_DIR="$(cd -P -- "$WORK_DIR" && pwd -P)" || exit 1
+  [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
+  copy_review_artifact candidates || fail "Could not read review_candidates.json within the size limit."
   install_bun "$WORK_DIR" || fail "Could not install bun."
-  # A copy: the validator prompt step records a skip in its state file.
-  cp -- "$PREPARED_FILE" "$WORK_DIR/prepare-state.json" ||
-    fail "Could not read the prepared run."
+  # Prompt preparation reads candidatesPath from state and can record a skip.
+  bun --config=/dev/null --env-file=/dev/null -e '
+    const [source, dir] = process.argv.slice(1);
+    const state = await Bun.file(source).json();
+    state.candidatesPath = dir + "/review_candidates.json";
+    await Bun.write(dir + "/prepare-state.json", JSON.stringify(state));
+  ' "$PREPARED_FILE" "$WORK_DIR" || fail "Could not read the prepared run."
   run_entrypoint bitbucket-prepare-validator.ts DROID_STATE_FILE="$WORK_DIR/prepare-state.json" ||
     fail "Could not write the validator prompt."
   if grep -q '"validatorSkippedReason"' "$WORK_DIR/prepare-state.json"; then
     fail "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
   fi
-  run_validator || fail "The validator pass failed with exit status $?."
+  local REVIEW_BASE_SHA="${FACTORY_REVIEW_BASE_REF:-}"
+  local -a args=(exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS"
+    --output-format stream-json --skip-permissions-unsafe)
+  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
+  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
+    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
+  fi
+  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
+  run_validator "${args[@]}" || fail "The validator pass failed with exit status $?."
   [[ -f "$REVIEW_VALIDATED_PATH" && ! -L "$REVIEW_VALIDATED_PATH" && -s "$REVIEW_VALIDATED_PATH" ]] ||
     fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
 }
@@ -519,17 +483,12 @@ validate() {
 post_review() {
   # A copy, read as SESSION_USER: root would follow a link the session
   # planted to one of its own files.
-  local name copy size
+  local name
   for name in validated candidates; do
-    copy="$WORK_DIR/review_$name.json"
-    # One extra byte distinguishes an exact fit from a valid JSON prefix.
-    if ! read_session_file "$PROMPTS_DIR/review_$name.json" "$((SESSION_FILE_MAX_BYTES + 1))" \
-      >"$copy" 2>/dev/null; then
-      rm -f "$copy" || return 65
-      continue
-    fi
-    size="$(wc -c <"$copy")" || return 65
-    [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || return 65
+    copy_review_artifact "$name" || case $? in
+      1) continue ;;
+      *) return 65 ;;
+    esac
   done
   run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
     REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
