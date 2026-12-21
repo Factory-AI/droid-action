@@ -562,7 +562,7 @@ after() {
     exit 1
   }
   if [ -n "$error" ]; then
-    echo "$error" >&2
+    echo "Azure DevOps review failed." >&2
     exit 1
   fi
 }

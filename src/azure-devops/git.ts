@@ -146,9 +146,8 @@ export function fetchAuthEnvironment(
 
 /**
  * Fetches the commits a hosted review reads into the new bare repository
- * `dir` (git `bare`), the only git process given the token, and writes
- * what the clone lacks of them to `packFile`, a pack before indexes into
- * the clone. The head is fetched by SHA, then through the merge ref, which
+ * `dir` (git `bare`), the only git process given the token.
+ * The head is fetched by SHA, then through the merge ref, which
  * also carries a fork's commits and can trail a push, so each attempt waits
  * a little longer. The clone is only read: git there runs under config the
  * caller and the pull request's earlier sessions could shape, so no fetch or
@@ -160,7 +159,6 @@ export async function fetchReviewCommits(opts: {
   dir: string;
   url: string;
   authEnv: Record<string, string>;
-  packFile: string;
   pullRequestId: number;
   headSha: string;
   others: string[];
@@ -252,14 +250,21 @@ export async function fetchReviewCommits(opts: {
     fetch(`refs/pull/${opts.pullRequestId}/merge`);
   }
   for (const { sha, name } of unpinned) keep(sha, name);
+}
+
+export function packReviewCommits(
+  bare: GitRunner,
+  dir: string,
+  packFile: string,
+) {
   // Every ref here: the head, the pinned commits and the clone's HEAD, whose
   // objects --local leaves out with everything else the clone has.
   const name = run(
     bare,
-    ["pack-objects", "--all", "--local", "-q", path.join(opts.dir, "review")],
+    ["pack-objects", "--all", "--local", "-q", path.join(dir, "review")],
     "pack-objects",
   ).trim();
-  fs.renameSync(path.join(opts.dir, `review-${name}.pack`), opts.packFile);
+  fs.renameSync(path.join(dir, `review-${name}.pack`), packFile);
 }
 
 /**
