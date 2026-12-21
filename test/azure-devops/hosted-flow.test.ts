@@ -2480,6 +2480,46 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
     },
   );
 
+  it.each(["unreadable", "missing head", "different head"])(
+    "exits nonzero without a provider call for an invalid hosted result: %s",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+      await postHosted({ env, fetch: fake.fetch });
+      const file = postResultsFilePath(env);
+      const results = JSON.parse(fs.readFileSync(file, "utf8"));
+      results.headSha = scenario === "different head" ? fx.target : undefined;
+      fs.writeFileSync(
+        file,
+        scenario === "unreadable" ? "{" : JSON.stringify(results),
+      );
+      const preload = path.join(path.dirname(file), "no-network.js");
+      fs.writeFileSync(
+        preload,
+        `globalThis.fetch = () => { console.error("unexpected provider call"); process.exit(42); };`,
+      );
+      const run = spawnSync(
+        process.execPath,
+        [
+          "--preload",
+          preload,
+          path.resolve(
+            import.meta.dir,
+            "../../src/entrypoints/azure-devops-update-comment-link.ts",
+          ),
+        ],
+        { env, encoding: "utf8" },
+      );
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("Invalid hosted review_post_results.json");
+      expect(run.stderr).not.toContain("unexpected provider call");
+      expect(run.stdout).not.toContain("Set pull request status");
+    },
+  );
+
   it.each(["true", "false"])(
     "checks posted results against the admitted head with DROID_SUCCESS=%s",
     async (success) => {
@@ -2495,12 +2535,16 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       fake.requests.length = 0;
       for (const headSha of [fx.target, undefined]) {
         fs.writeFileSync(file, JSON.stringify({ ...results, headSha }));
-        await updateTracking({ env, fetch: fake.fetch });
+        await expect(
+          updateTracking({ env, fetch: fake.fetch }),
+        ).rejects.toThrow("Invalid hosted review_post_results.json");
         expect(statuses(fake)).toEqual([]);
         expect(patches(fake)).toEqual([]);
       }
       fs.writeFileSync(file, "{");
-      await updateTracking({ env, fetch: fake.fetch });
+      await expect(updateTracking({ env, fetch: fake.fetch })).rejects.toThrow(
+        "Invalid hosted review_post_results.json",
+      );
       expect(statuses(fake)).toEqual([]);
       expect(patches(fake)).toEqual([]);
       fs.writeFileSync(file, JSON.stringify(results));

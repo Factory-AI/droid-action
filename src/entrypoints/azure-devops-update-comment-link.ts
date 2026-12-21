@@ -96,10 +96,15 @@ export async function run(
     fetch: deps.fetch,
   });
 
-  let review: ReviewPostOutcome | null | undefined;
+  let review: ReviewPostOutcome | null = null;
   try {
     review = await readReviewPostOutcome(postResultsFilePath(env));
   } catch (error) {
+    if (isAzureDevopsHosted(env)) {
+      throw new Error(
+        "Invalid hosted review_post_results.json: could not read the result.",
+      );
+    }
     console.warn(
       "Ignoring unreadable review_post_results.json:",
       error instanceof Error ? error.message : error,
@@ -110,12 +115,12 @@ export async function run(
   // identify the admitted commit before reporting either terminal outcome.
   if (
     isAzureDevopsHosted(env) &&
-    (state.shouldRunReview || statusName) &&
     review !== null &&
-    review?.headSha?.toLowerCase() !== env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase()
+    review.headSha?.toLowerCase() !== env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase()
   ) {
-    console.log("Skipping review outcome: could not confirm the posted head.");
-    return null;
+    throw new Error(
+      "Invalid hosted review_post_results.json: missing or mismatched headSha.",
+    );
   }
 
   let body: string | null = null;
@@ -125,7 +130,7 @@ export async function run(
       body = await updateTrackingThread(env, state, target, client, {
         success,
         jobUrl,
-        review: review ?? null,
+        review,
       });
     } catch (error) {
       if (error instanceof ReviewHeadCheckError) {
