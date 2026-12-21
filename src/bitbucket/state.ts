@@ -9,6 +9,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { BitbucketTarget } from "./api/client";
+import type { ReviewUxConfig } from "../core/review/config";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 export type BitbucketPrepareState = {
@@ -20,6 +21,8 @@ export type BitbucketPrepareState = {
   prWebUrl: string | null;
   trackingCommentId: number | null;
   postingAccountId?: string | null;
+  /** Resolved hosted settings may exceed the per-entry environment limit. */
+  reviewConfig?: ReviewUxConfig;
   headSha: string | null;
   /** Target branch head when the diff was fetched (Data Center anchors). */
   baseSha?: string | null;

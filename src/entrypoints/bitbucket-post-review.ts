@@ -179,7 +179,9 @@ export async function run(
   );
 
   // A hosted run's settings, as prepare resolved them.
-  const config = hosted ? reviewConfigFromEnvironment() : null;
+  const config = hosted
+    ? (state.reviewConfig ?? reviewConfigFromEnvironment())
+    : null;
   const approved = config
     ? parsed.approved.filter((comment, index) => {
         // Hosted approvals all have anchors, so findings and comments align.

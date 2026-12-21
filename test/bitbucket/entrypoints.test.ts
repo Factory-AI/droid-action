@@ -2842,6 +2842,28 @@ describe("Bitbucket hosted review steps", () => {
     expect(existsSync(path.join(tmp, "resolved-env.sh"))).toBe(false);
   });
 
+  it("keeps expanded settings out of the child process environment", async () => {
+    useHosted({
+      reviewYaml: `review_auto_triggers:\n${Array.from(
+        { length: 10 },
+        (_, i) =>
+          `  - &trigger${i} ${"界".repeat(500)}\n${`  - *trigger${i}\n`.repeat(9)}`,
+      ).join("")}`,
+    });
+    const state = await prepare(deps);
+    expect(
+      Buffer.byteLength(JSON.stringify(state.reviewConfig)),
+    ).toBeGreaterThan(128 * 1024);
+    const child = Bun.spawnSync([
+      "/bin/bash",
+      "-c",
+      '. "$1" && exec /usr/bin/true',
+      "test",
+      path.join(tmp, "resolved-env.sh"),
+    ]);
+    expect(child.exitCode).toBe(0);
+  });
+
   it("leaves files matching review_ignore_paths out of the diff, and hands the settings on", async () => {
     const docs = [
       "diff --git a/docs/a.md b/docs/a.md",
@@ -2862,11 +2884,7 @@ describe("Bitbucket hosted review steps", () => {
     });
     const state = await prepare(deps);
     expect(await fs.readFile(state.diffPath!, "utf8")).toBe(APP_TS_DIFF);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    const settings = JSON.parse(
-      /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(shim)![1]!,
-    );
-    expect(settings).toMatchObject({
+    expect(state.reviewConfig).toMatchObject({
       review_ignore_paths: ["docs/**"],
       review_severity_threshold: "P1",
     });
@@ -2878,10 +2896,6 @@ describe("Bitbucket hosted review steps", () => {
         "review_ignore_paths: ['lib/**']\nreview_severity_threshold: P1\n",
     });
     await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
     await writeValidated([
       ...VALIDATED,
       {
@@ -2912,10 +2926,6 @@ describe("Bitbucket hosted review steps", () => {
   it("applies security_severity_threshold only to findings that carry a security severity (the Bitbucket passes emit none today), and counts only what it posts", async () => {
     const f = useHosted({ reviewYaml: "security_severity_threshold: high\n" });
     await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
     const security = (severity: string) => ({
       status: "approved",
       comment: {
@@ -2961,12 +2971,8 @@ describe("Bitbucket hosted review steps", () => {
     const f = useHosted({
       reviewYaml: "security_severity_threshold: critical\n",
     });
-    await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
-    expect(JSON.parse(process.env.REVIEW_CONFIG_JSON)).toMatchObject({
+    const state = await prepare(deps);
+    expect(state.reviewConfig).toMatchObject({
       security_severity_threshold: "critical",
     });
     await writeValidated([
