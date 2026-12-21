@@ -59,6 +59,7 @@ describe("autoapprove steps, begin to settle", () => {
   let headRepo: { full_name: string } | null;
   let liveHead: string;
   let settleAnswer: unknown = { status: "published", outcome: "approve" };
+  let actorRequests: string[] = [];
 
   beforeAll(async () => {
     work = await realpath(
@@ -115,6 +116,7 @@ describe("autoapprove steps, begin to settle", () => {
     outputs = {};
     failed = [];
     received = [];
+    actorRequests = [];
     headRepo = { full_name: "acme/app" };
     liveHead = headSha;
     settleAnswer = { status: "published", outcome: "approve" };
@@ -132,6 +134,20 @@ describe("autoapprove steps, begin to settle", () => {
       port: 0,
       async fetch(request) {
         const path = new URL(request.url).pathname;
+        if (request.method === "GET" && path !== "/repos/acme/app/pulls/123") {
+          actorRequests.push(path);
+          if (request.headers.get("authorization") !== "token workflow-token")
+            return new Response(null, { status: 401 });
+          if (path === "/users/unavailable")
+            return new Response(null, { status: 503 });
+          if (path.startsWith("/users/"))
+            return Response.json({
+              type: path === "/users/robot" ? "Bot" : "User",
+            });
+          if (path === "/repos/acme/app/collaborators/writer/permission")
+            return Response.json({ permission: "write" });
+          return Response.json({ permission: "read" });
+        }
         if (path === "/repos/acme/app/pulls/123" && request.method === "GET") {
           if (request.headers.get("authorization") !== "token read-token")
             return new Response(null, { status: 401 });
@@ -189,7 +205,6 @@ describe("autoapprove steps, begin to settle", () => {
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_RUN_ID: "77",
       GITHUB_RUN_ATTEMPT: "2",
-      GITHUB_WORKSPACE: checkoutDir,
       FACTORY_API_KEY: "factory-key",
       FACTORY_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
       AUTOAPPROVE_DROID_BIN: riskDroidPath,
@@ -282,6 +297,67 @@ describe("autoapprove steps, begin to settle", () => {
   }, 30_000);
 
   it.each([
+    ["reader", "true"],
+    ["reader", "false"],
+    ["robot", "true"],
+    ["unavailable", "true"],
+  ])(
+    "does not ask Factory about a comment from %s (manual=%s)",
+    async (actor, manual) => {
+      await runSteps(
+        jobEnv({
+          GITHUB_EVENT_NAME: "issue_comment",
+          GITHUB_ACTOR: actor,
+          GITHUB_TRIGGERING_ACTOR: "writer",
+          GITHUB_TOKEN: "workflow-token",
+          AUTOAPPROVE_MANUAL: manual,
+          ALLOWED_BOTS: "*",
+          ALLOWED_NON_WRITE_USERS: "*",
+          TRUSTED_TAIL_PREFROZEN: "",
+        }),
+      );
+      expect(actorRequests[0]).toBe(`/users/${actor}`);
+      expect(received).toEqual([]);
+      expect(outputs).toEqual({ action: "skip" });
+    },
+  );
+
+  it("allows a human writer's comment and binds review evidence to the commented PR", async () => {
+    beginAnswer = { action: "skip", reason: "draft" };
+    const eventPath = join(dir, "comment.json");
+    await writeFile(
+      eventPath,
+      JSON.stringify({ issue: { number: 123, pull_request: {} } }),
+    );
+    const env = jobEnv({
+      GITHUB_EVENT_NAME: "issue_comment",
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_ACTOR: "writer",
+      GITHUB_TOKEN: "workflow-token",
+      AUTOAPPROVE_MANUAL: "true",
+      AUTOAPPROVE_REVIEW_OUTCOME: "success",
+      AUTOAPPROVE_REVIEW_BASE_SHA: baseSha,
+      AUTOAPPROVE_REVIEW_HAS_RULES: "true",
+      TRUSTED_TAIL_PREFROZEN: "",
+    });
+    await begin(env);
+    expect(actorRequests).toEqual([
+      "/users/writer",
+      "/repos/acme/app/collaborators/writer/permission",
+    ]);
+    expect(received[0]?.body).toMatchObject({
+      pr: 123,
+      manual: true,
+      reviewOutcome: "success",
+      reviewConfig: { baseSha, hasRules: true },
+    });
+    await begin({ ...env, AUTOAPPROVE_PR_NUMBER: "456" });
+    expect(received[1]?.body).toMatchObject({ pr: 456 });
+    expect(received[1]?.body).not.toHaveProperty("reviewOutcome");
+    expect(received[1]?.body).not.toHaveProperty("reviewConfig");
+  });
+
+  it.each([
     ["issue_comment", { full_name: "fork/app" }, "cross_repository_head"],
     ["workflow_dispatch", null, "cross_repository_head"],
     ["workflow_run", { full_name: "acme/app" }, "stale_head"],
@@ -302,7 +378,12 @@ describe("autoapprove steps, begin to settle", () => {
         ),
       );
       await runSteps(
-        jobEnv({ GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: eventPath }),
+        jobEnv({
+          GITHUB_EVENT_NAME: event,
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_ACTOR: "writer",
+          GITHUB_TOKEN: "workflow-token",
+        }),
       );
       expect(received[1]?.body).toMatchObject({
         leaseToken: "lease-1",

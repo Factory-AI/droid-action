@@ -420,7 +420,6 @@ describe("autoapprove action entrypoints", () => {
 
     it.each([
       ["pull_request", pullRequestEvent],
-      ["issue_comment", { issue: { number: 123, pull_request: {} } }],
       ["workflow_run", { workflow_run: { pull_requests: [{ number: 123 }] } }],
     ])(
       "only sends %s review evidence for the reviewed PR",

@@ -16,7 +16,21 @@ and are never printed to the job log.
 **Never use autoapprove with `pull_request_target`.** The judge can install
 dependencies, build and run tests with the Factory API key and a read-only
 GitHub token. Only enable it for authors you trust with those credentials.
+Factory must enable the repository and trust the workflow on the server.
+Adding the action to a workflow does not grant approval rights.
 
+- **Only the autoapprove job should have `id-token: write`.** OIDC proves
+  which workflow file ran, not which code ran in the job. Any step in that
+  job can request a token and call begin and settle directly. Run no repository
+  or PR code in the job outside the judge and its cited checks. Do not run a
+  local action, install project dependencies, build, or run the `review` or
+  `security` sub-action before autoapprove. Even an earlier step can change
+  the downloaded action before it starts. Use [separate jobs](#after-a-review).
+- **Use a fresh, throwaway runner for every autoapprove job.** Do not reuse
+  a self-hosted runner, its home, workspace or tool caches across runs. Avoid
+  passwordless `sudo`. Do not run credentialed steps after this action in the
+  same job: PR code can affect later steps and post-job hooks through runner
+  files even without `GITHUB_ENV` or `GITHUB_PATH` in its environment.
 - The action refuses to judge cross-repository (fork) or deleted heads.
   A maintainer's `@droid autoapprove` or `@droid review` comment runs in
   the base repository's context, not the fork's. Running fork code there
@@ -24,11 +38,6 @@ GitHub token. Only enable it for authors you trust with those credentials.
   before begin. Before fetching code, the action verifies the assigned head
   and repository with GitHub, including for comments and dispatches. If it
   cannot verify them, it reports a failed assessment without running the judge.
-- Use a dedicated job on an ephemeral runner, preferably without passwordless
-  `sudo`. Do not run credentialed steps after this action in the same job.
-  Even without `GITHUB_ENV` or `GITHUB_PATH` in its environment, PR code can
-  modify files under `_runner_file_commands` that affect later steps, including
-  post-job hooks.
 - **The judge and checks are not sandboxed.** They run as the job's OS user.
   A process that outlives them could read other processes' credentials or
   change the plan or result before settlement. A fresh home and restricted
@@ -44,10 +53,10 @@ GitHub token. Only enable it for authors you trust with those credentials.
    subdomain of it. Factory answers `skip`, `hold` or `judge`. For `skip` and `hold` the
    action stops there and succeeds.
 2. **Judge.** For `judge`, the action mints a
-   read-only GitHub token, fetches the exact base and head commits into the
-   job's checkout, and runs one `droid exec` session over a temporary
-   workspace that holds the diff, the changed-file list, the head checked out
-   as a detached worktree, and the default branch's
+   read-only GitHub token, and fetches the exact base and head commits into
+   a fresh blobless Git repository. Git downloads file contents as needed.
+   The judge runs in a temporary workspace that holds the diff, the
+   changed-file list, a detached checkout of the head and the default branch's
    `.factory/pr-risk/guidelines.md` when the repository has one. The
    changed-file list and its counts are computed from the same two commits
    as the diff; it names at most 3,000 files and counts the rest.
@@ -89,12 +98,12 @@ concern is resolved.
   the action runs each check it cited
   again before settling, and Factory takes the exit codes from that run
   (`checkRuns`), never from the verdict. Each check runs from the root of a
-  clean workspace laid out like the judge's: a fresh worktree of the head at
+  clean workspace laid out like the judge's: a fresh checkout of the head at
   `evidence/head`, and the scripts the judge saved under `evidence/checks/`,
   where each mention of the judge's workspace names the clean one. Each
-  check after the first starts from that layout again: the head tree is reset
-  and cleaned (ignored files, such as installed dependencies, are kept) and
-  the saved files are copied afresh. A check gets `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
+  check gets a separate copy of the repository saved before the judge ran.
+  Neither Git configuration nor installed dependencies carry over from one
+  check to the next. A check gets `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
   `GIT_NO_REPLACE_OBJECTS=1` and `CI=true`, none of the job's credentials, and at most 5 minutes (10 for all
   of them). Its output is discarded. A command that names a file in the temp
   or home directory (a script the judge did not save), or a path built from
@@ -119,10 +128,6 @@ on:
         description: Pull request to assess
         required: true
 
-permissions:
-  contents: read
-  id-token: write
-
 concurrency:
   group: pr-autoapprove-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
@@ -130,34 +135,74 @@ concurrency:
 jobs:
   autoapprove:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: Factory-AI/droid-action/autoapprove@main
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
           pr_number: ${{ inputs.pr_number }}
 ```
 
-`persist-credentials: false` keeps the workflow token out of the checkout's
-git configuration. The action does not use it, and removes it before the
-judge runs when it finds it there (see
-[What the judge can reach](#what-the-judge-can-reach)).
+No `actions/checkout` step is needed. The action fetches the repository
+named in the plan, not the job's checkout.
 
-When the action runs after a review step in the same job, pass that step's
-conclusion so Factory can tell whether the pull request is ready to assess:
+### After a review
+
+If your PR workflow already has a `review` job, add this job alongside it.
+Pass the job result, not files or caches from the review. Give the review
+job its own GitHub token for review rather than `id-token: write`.
 
 ```yaml
-- uses: Factory-AI/droid-action/autoapprove@main
-  if: ${{ !cancelled() }}
-  with:
-    factory_api_key: ${{ secrets.FACTORY_API_KEY }}
-    review_outcome: ${{ steps.review.outcome }}
+jobs:
+  # Keep your existing review job here.
+  autoapprove:
+    needs: review
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: Factory-AI/droid-action/autoapprove@main
+        with:
+          factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          review_outcome: ${{ needs.review.result }}
 ```
 
 `review_base_sha` and `review_has_rules` are deprecated. Factory no longer
 reads them, and ignores them when they are passed.
+
+### Manual requests by PR comment
+
+The standalone action does not parse commands. Filter for a new comment on
+a pull request and pass its issue number explicitly. For `issue_comment`,
+before contacting Factory the action uses the workflow token to verify the
+original actor is a human with write or admin access, even on reruns.
+It does not honor review exceptions for bots or non-writers. `manual: true`
+requests an assessment even for a draft, not an automatic approval.
+
+```yaml
+name: Request PR autoapprove
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  autoapprove:
+    if: ${{ github.event.issue.pull_request && github.event.comment.body == '@droid autoapprove' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: Factory-AI/droid-action/autoapprove@main
+        with:
+          factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          pr_number: ${{ github.event.issue.number }}
+          manual: true
+```
 
 ## Autoapprove settings
 
@@ -169,16 +214,11 @@ the workflow.
 
 ## Bundled with the review
 
-The full action runs the same steps after its review when
-`automatic_approve` is `true`, so one step does both:
-
-```yaml
-- uses: Factory-AI/droid-action@main
-  with:
-    factory_api_key: ${{ secrets.FACTORY_API_KEY }}
-    automatic_review: true
-    automatic_approve: true
-```
+The full action still supports `automatic_approve: true` for bundled
+workflows. **Bundled review and autoapprove share a job and OS user.**
+Freezing scripts does not prevent a review process from outliving the review
+or using the job's OIDC credentials. Use the [separate job](#after-a-review)
+to keep review code out of the autoapprove job.
 
 Its `run` input chooses, per event, which capabilities run (`auto`, `all`, or a comma-separated list of `review`, `autoapprove`); naming `autoapprove` explicitly enables autoapprove without requiring `automatic_approve: true`. An `@droid autoapprove` comment, or a dispatch with `autoapprove_pr_number`, runs a manual assessment. The root README's "Autoapprove and run modes" section has the table.
 
@@ -212,17 +252,17 @@ request of a `workflow_run` event, or from `pr_number`.
 
 ## Inputs
 
-| Input                | Required | Default                       | Description                                                                                             |
-| -------------------- | -------- | ----------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.                       |
-| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                                 |
-| `review_outcome`     | no       |                               | Conclusion of the review step that ran before this one: `success`, `failure`, `cancelled` or `skipped`. |
-| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
-| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                                 |
-| `api_base_url`       | no       |                               | Deprecated and ignored, with a warning when set. The Droid CLI picks the Factory host.                  |
-| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only. Must be https on factory.ai or a subdomain of it.          |
-| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                                 |
-| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                         |
+| Input                | Required | Default                       | Description                                                                                    |
+| -------------------- | -------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.              |
+| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                        |
+| `review_outcome`     | no       |                               | Conclusion of the preceding review job: `success`, `failure`, `cancelled` or `skipped`.        |
+| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                        |
+| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                        |
+| `api_base_url`       | no       |                               | Deprecated and ignored, with a warning when set. The Droid CLI picks the Factory host.         |
+| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only. Must be https on factory.ai or a subdomain of it. |
+| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                        |
+| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                |
 
 ## Outputs
 
@@ -248,11 +288,10 @@ that this version does not know is likewise a `skip` with a warning.
 
 - `id-token: write`. The job's OIDC token proves to Factory which workflow is
   asking, and is exchanged for the read-only GitHub token the judge uses.
-- `contents: read`, and a checkout of the repository earlier in the job, made
-  over HTTPS and not with an SSH key. Any fetch depth works: the action
-  fetches the commits it needs and deepens a shallow checkout itself.
+- `contents: read`. For `issue_comment`, the workflow token must be able
+  to read the actor's repository permission.
 - The Factory Droid GitHub App installed on the repository.
-- A Linux or macOS runner with `bash` and `git`. `gh` and `ripgrep` are used
+- A throwaway Linux or macOS runner with `bash` and `git`. `gh` and `ripgrep` are used
   by the judge when present; on Linux the action installs whichever is
   missing.
 
@@ -267,18 +306,13 @@ tests), so the action limits what it is given:
   The session receives the Factory API key and a GitHub token for `gh`.
 - That GitHub token is minted for this run with read access to contents,
   pull requests, issues, checks and statuses, and is revoked when the run
-  ends. Neither the workflow token nor any token input reaches the session,
-  and a `GITHUB_TOKEN` or `GH_TOKEN` set in the job's environment is not
-  read.
+  ends. The judge also uses it for Git history. The action does not pass
+  the workflow token or a caller-supplied GitHub token to the session.
 - The OIDC request credentials are removed from the step before the session
   starts.
-- A token the checkout left in the repository's git configuration, as
-  `actions/checkout` does unless it is given `persist-credentials: false`, is
-  removed before the session starts: from the checkout, from any file its
-  configuration includes, and from its submodules. It is not put back.
-  A checkout that keeps an SSH key is not judged, because the key
-  file would stay readable; the run fails with
-  `checkout_credentials_persisted`.
+- The judge's repository does not share Git configuration or objects with
+  the job's checkout. The action no longer removes checkout credentials.
+  Do not leave credentials or keys on disk: the job user can still read them.
 - The two steps that run after the judge (revoking the token and reporting
   to Factory) do not run from the action's checkout or look anything up on
   `PATH`. Each runs a copy of its script bundled before the judge started,
@@ -298,7 +332,7 @@ whatever the judge left, so it never approves; Factory publishes nothing for
 it once the pull request has moved to a newer commit or a newer run holds
 the head. A failed result carries one short reason,
 for example `github_token_missing`, `evidence_git_failed`,
-`checkout_credentials_persisted`, `judge_timeout`, `judge_exec_failed`,
+`judge_timeout`, `judge_exec_failed`,
 `invalid_pr_risk_verdict`, `runner_died` or `unexpected`. The job log names
 the reason; it never contains the judge's instructions or its answer.
 
@@ -334,7 +368,7 @@ was produced. `--droid-binary` selects a Droid CLI other than the one on
 `FACTORY_API_BASE_URL` points the judge session at another host.
 
 `--head <sha> --base <sha>` judge an earlier revision of the pull request
-instead of its live head; both commits must already be in the clone.
+instead of its live head; both commits must be fetchable from the origin.
 `--prior <file>` makes the run an enforced re-check of an earlier verdict:
 the file is JSON with `headSha`, `baseSha`, `brief`, `details` and either
 a boolean `verdict` or a risk `level`. It can also include `outcome`,
