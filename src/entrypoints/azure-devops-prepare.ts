@@ -31,10 +31,12 @@ import {
 } from "../azure-devops/token";
 import {
   automaticReviewSkipReason,
-  shouldIgnoreReviewPath,
   type ReviewUxConfig,
 } from "../core/review/config";
-import { loadAzureDevopsReviewConfig } from "../azure-devops/operations/review-config";
+import {
+  loadAzureDevopsReviewConfig,
+  shouldIgnoreGitPath,
+} from "../azure-devops/operations/review-config";
 import {
   postReviewStatus,
   reviewHeadCheck,
@@ -395,7 +397,7 @@ export async function run(
     const range = resolveDiffRange(git, iteration);
     const files = filterDiffFiles(
       diffCommits(git, range.base, range.head),
-      (p) => shouldIgnoreReviewPath(p, reviewUx),
+      (p) => shouldIgnoreGitPath(p, reviewUx),
     );
     if (files.ignored) {
       console.log(

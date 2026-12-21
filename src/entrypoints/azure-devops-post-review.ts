@@ -28,7 +28,7 @@ import {
   type FileLineIndex,
 } from "../core/review/validated/diff";
 import { parseValidatedReview } from "../core/review/validated/parse";
-import { shouldIgnoreReviewPath } from "../core/review/config";
+import { shouldIgnoreGitPath } from "../azure-devops/operations/review-config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
@@ -157,16 +157,8 @@ export async function run(
   }
 
   const reviewConfig = hosted ? state.reviewConfig : null;
-  // Backslashes in an exact diff path can be literal filename characters.
   const ignoredPath = (p: string) =>
-    reviewConfig !== null &&
-    reviewConfig !== undefined &&
-    shouldIgnoreReviewPath(
-      diffIndex?.has(p)
-        ? p
-        : path.posix.normalize(p.replace(/\\/g, "/")).replace(/^\/+/, ""),
-      reviewConfig,
-    );
+    reviewConfig && shouldIgnoreGitPath(p, reviewConfig);
   // A LEFT finding on a rename anchors to the old path; a RIGHT one is on
   // the new file, which prepare reviewed.
   const comments = parsed.approved.filter(

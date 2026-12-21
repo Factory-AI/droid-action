@@ -10,6 +10,16 @@ import type { AzureDevopsClient } from "../api/client";
 import { shortRefName } from "../context";
 import type { AdoPullRequest } from "../types";
 
+/** Git paths use slash separators. A backslash is a literal filename character. */
+export function shouldIgnoreGitPath(
+  filePath: string,
+  config: ReviewUxConfig,
+): boolean {
+  return config.review_ignore_paths.some((pattern) =>
+    new Bun.Glob(pattern).match(filePath),
+  );
+}
+
 /**
  * Configuration is read through the API at the target branch's commit, never
  * from the checkout, which holds the change under review.
@@ -40,9 +50,10 @@ export async function loadAzureDevopsReviewConfig(
     fileConfig = parseReviewConfigYaml(item.content);
   }
   const inputs = reviewInputsFromEnvironment(env);
+  // Hosted admission is separate from the repository's security default.
+  delete inputs.automatic_review;
   // Azure's flag inputs are case-insensitive; shared config is strict.
   for (const key of [
-    "automatic_review",
     "automatic_security_review",
     "review_drafts",
     "security_block_on_critical",

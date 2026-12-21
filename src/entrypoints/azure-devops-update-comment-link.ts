@@ -113,8 +113,8 @@ export async function run(
   // identify the admitted commit before reporting either terminal outcome.
   if (
     isAzureDevopsHosted(env) &&
-    review !== null &&
-    review.headSha?.toLowerCase() !== env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase()
+    (success || review !== null) &&
+    review?.headSha?.toLowerCase() !== env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase()
   ) {
     throw new Error(
       "Invalid hosted review_post_results.json: missing or mismatched headSha.",

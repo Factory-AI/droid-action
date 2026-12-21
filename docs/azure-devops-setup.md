@@ -291,7 +291,9 @@ pipeline:
   `review_drafts` decides whether drafts are reviewed, and its
   `review_ignore_paths` is applied: ignored files are left out of the diff, a
   pull request with only ignored files is skipped, and findings on ignored
-  paths are dropped. Pipeline runs are unchanged and read neither.
+  paths are dropped. Both phases match repository-relative Git paths as
+  written. Backslashes are literal characters, not directory separators.
+  Pipeline runs are unchanged and read neither.
 - Fork and same-repository pull requests take the same path, and
   `FORK_PULL_REQUESTS` is not read: `before` fetches the head from the target
   repository by SHA, then through `refs/pull/<id>/merge`, in up to four
@@ -312,8 +314,9 @@ pipeline:
   `after` checks again before submitting review threads and independently
   before setting the final status. It posts only
   when the prepared head and the current pull request head match
-  `AZURE_DEVOPS_HEAD_SHA`. If a posting result exists, it must also name
-  that head. A push can still race the status request.
+  `AZURE_DEVOPS_HEAD_SHA`. Success requires a posting result naming that
+  head, even for an empty review. Failure before posting needs no result;
+  any existing result must name that head. A push can still race the status request.
 - `before` exits 78 when there is nothing to review, including a head the
   pull request has moved on from; skip the session then. After any other
   failure, still run `after`: once `before` has saved the status name, `after`
