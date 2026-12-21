@@ -72,7 +72,7 @@ case "$*" in
     [ -z "\${STUB_VALIDATOR_FAIL:-}" ] || { echo "no candidates" > "$DROID_ERROR_FILE"; exit 1; }
     ;;
   *azure-devops-post-review.ts)
-    echo "post pat=\${AZURE_DEVOPS_PAT:+set} validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH") git_dir=$GIT_DIR" >> "$STUB_LOG"
+    echo "post pat=\${AZURE_DEVOPS_PAT:+set} validated=$(head -c 32 "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH") git_dir=$GIT_DIR" >> "$STUB_LOG"
     [ -z "\${STUB_POST_FAIL:-}" ] || exit "$STUB_POST_FAIL"
     ;;
   *azure-devops-update-comment-link.ts)
@@ -87,6 +87,7 @@ echo "droid $*" >> "__STUB_DIR__/calls.log"
 /usr/bin/env > "__STUB_DIR__/validator.env"
 [ -e "__STUB_DIR__/droid-writes-nothing" ] ||
   echo approved > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_validated.json"
+  echo '{"comments":[]}' > "$RUNNER_TEMP_FOR_STUB/droid-prompts/review_candidates.json"
 exit 0
 `;
 
@@ -891,6 +892,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     const m = machine();
     const missing = path.join(m.root, "no-such-tmp");
     expect(m.run("before", { TMPDIR: missing }).status).toBe(0);
+    expect(m.run("validate").status).toBe(0);
     expect(m.run("after", { TMPDIR: missing }).status).toBe(0);
     // Nor does one the session user could change stop a split run.
     const s = machine();
@@ -1574,7 +1576,7 @@ exec "$@"
         success
           ? ["validated", "candidates"].map(
               (name) =>
-                `${prefix} 16777216 -- ${m.prompts}/review_${name}.json`,
+                `${prefix} 16777217 -- ${m.prompts}/review_${name}.json`,
             )
           : [`${prefix} 2000 -- ${m.errorFile}`],
       );
@@ -1582,6 +1584,23 @@ exec "$@"
         expect(run.calls).toContain(
           "finish success=false error=[validation failed]",
         );
+    },
+  );
+
+  it.each(["validated", "candidates"])(
+    "rejects a truncated %s artifact but accepts the exact size limit",
+    (name) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      expect(m.run("validate").status).toBe(0);
+      const file = path.join(m.prompts, `review_${name}.json`);
+      const json = name === "validated" ? '{"results":[]}' : '{"comments":[]}';
+      fs.writeFileSync(file, json.padEnd(16 * 1024 * 1024));
+      expect(m.run("after").status).toBe(0);
+      fs.appendFileSync(file, "!");
+      const run = m.run("after");
+      expect(run.status).toBe(1);
+      expect(run.entrypoints).toEqual([]);
     },
   );
 
@@ -1624,7 +1643,8 @@ exec "$@"
   ])("sets the status to failed instead of posting (%p)", (env, error) => {
     const m = machine();
     expect(m.run("before").status).toBe(0);
-    m.run("validate", { STUB_VALIDATOR_FAIL: "1" });
+    if ("STUB_POST_FAIL" in env) expect(m.run("validate").status).toBe(0);
+    else m.run("validate", { STUB_VALIDATOR_FAIL: "1" });
     const run = m.run("after", env);
     expect(run.status).toBe(1);
     expect(run.calls).toContain(`finish success=false error=[${error}]`);
@@ -1697,6 +1717,11 @@ describeLinux("azure-devops/run-review.sh fixes (hosted)", () => {
     fs.writeFileSync(path.join(m.root, "droid-writes-nothing"), "");
     expect(m.run("validate").status).toBe(0);
     expect(fs.existsSync(m.validatedFile)).toBe(false);
-    expect(m.run("after").calls).toContain("post pat=set validated= ");
+    const run = m.run("after", { STUB_POST_FAIL: "65" });
+    expect(run.status).toBe(1);
+    expect(run.calls).toContain("post pat=set validated= ");
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-post-review.ts",
+    ]);
   });
 });

@@ -541,10 +541,17 @@ after() {
     error="${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
     code="${VALIDATE_ERROR_CODE:-}"
   else
-    local name
+    local name copy size
     for name in validated candidates; do
-      read_session_file "$PROMPTS_DIR/review_$name.json" "$SESSION_FILE_MAX_BYTES" \
-        >"$WORK_DIR/review_$name.json" 2>/dev/null || rm -f "$WORK_DIR/review_$name.json"
+      copy="$WORK_DIR/review_$name.json"
+      # A truncated JSON prefix can be valid. Probe one byte past the limit.
+      if ! read_session_file "$PROMPTS_DIR/review_$name.json" "$((SESSION_FILE_MAX_BYTES + 1))" \
+        >"$copy" 2>/dev/null; then
+        rm -f "$copy" || exit 1
+        continue
+      fi
+      size="$(wc -c <"$copy")" || fail "Could not measure review_$name.json."
+      [ "$size" -le "$SESSION_FILE_MAX_BYTES" ] || fail "review_$name.json exceeds the size limit."
     done
     run_entrypoint azure-devops-post-review.ts \
       REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \

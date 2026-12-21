@@ -41,7 +41,9 @@ export function parseHostedValidatedReview(
     const decision = record(result);
     if (decision?.status !== "approved" && decision?.status !== "rejected")
       continue;
-    checkHead(record(decision.comment)?.commit_id);
+    const payload =
+      decision.status === "approved" ? decision.comment : decision.candidate;
+    checkHead(record(payload)?.commit_id);
     answered++;
   }
   if (answered !== candidateCount) {

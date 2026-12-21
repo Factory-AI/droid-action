@@ -36,16 +36,6 @@ import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
 
-async function candidateCount(file: string): Promise<number> {
-  try {
-    return (await readCandidateComments(file)).length;
-  } catch {
-    throw new Error(
-      `azure-devops-post-review: could not read the review candidates from ${file}.`,
-    );
-  }
-}
-
 export async function run(
   deps: {
     env?: NodeJS.ProcessEnv;
@@ -90,9 +80,17 @@ export async function run(
     ? (env.REVIEW_DIFF_PATH ?? state.diffPath)
     : state.diffPath;
   let raw: string;
+  let candidateCount = 0;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
+    if (hosted)
+      candidateCount = (await readCandidateComments(candidatesFilePath(env)))
+        .length;
   } catch {
+    if (hosted)
+      throw new InvalidValidatedReviewError(
+        "could not read the validated review or its candidates.",
+      );
     throw new Error(
       `azure-devops-post-review: Pass 2 did not write ${validatedPath}; ` +
         "refusing to report a successful review with no posted findings.",
@@ -100,7 +98,7 @@ export async function run(
   }
   const parsed = hosted
     ? parseHostedValidatedReview(raw, {
-        candidateCount: await candidateCount(candidatesFilePath(env)),
+        candidateCount,
         headSha: env.AZURE_DEVOPS_HEAD_SHA!,
       })
     : parseValidatedReview(raw);
@@ -132,19 +130,11 @@ export async function run(
   }
 
   const reviewConfig = hosted ? state.reviewConfig : null;
-  const ignoredPath = (p: string) =>
-    reviewConfig && shouldIgnoreReviewPath(p, reviewConfig);
-  // A LEFT finding on a rename anchors to the old path; a RIGHT one is on
-  // the new file, which prepare reviewed.
-  const comments = parsed.approved.filter(
-    (comment) =>
-      !ignoredPath(comment.path) &&
-      !(
-        comment.side === "LEFT" &&
-        comment.old_path &&
-        ignoredPath(comment.old_path)
-      ),
-  );
+  const comments = reviewConfig
+    ? parsed.approved.filter(
+        (comment) => !shouldIgnoreReviewPath(comment.path, reviewConfig),
+      )
+    : parsed.approved;
   const ignored = parsed.approved.length - comments.length;
   if (ignored) {
     console.log(

@@ -292,7 +292,8 @@ pipeline:
   `review_ignore_paths` is applied: ignored files are left out of the diff, a
   pull request with only ignored files is skipped, and findings on ignored
   paths are dropped. Both phases pass paths directly to the shared matcher,
-  which treats backslashes as directory separators.
+  which treats backslashes as directory separators. For a rename, the
+  destination is reviewed on both sides; `old_path` only positions the comment.
   Pipeline runs are unchanged and read neither.
 - Fork and same-repository pull requests take the same path, and
   `FORK_PULL_REQUESTS` is not read: `before` fetches the head from the target
@@ -311,8 +312,10 @@ pipeline:
   `before` fails. `ALLOWED_BOTS` is not read.
 - Each candidate needs an explicit `approved` or `rejected` result. An
   approval must have a usable path, body and line; outside-diff approvals
-  are unsupported. If supplied, `meta.headSha` and `comment.commit_id`
-  must identify the admitted commit. Invalid validator output fails `after`
+  are unsupported. If supplied, `meta.headSha`, an approval's `comment.commit_id`
+  and a rejection's `candidate.commit_id` must identify the admitted commit.
+  Both candidate and validated files must be readable and at most 16 MiB
+  each. Missing or invalid validator output fails `after`
   before any thread or status write, so an earlier pending status can remain.
 - `before` sets the pull request status `REVIEW_STATUS_NAME` (default
   `Droid Review`) to pending only after rechecking the head after fetch.

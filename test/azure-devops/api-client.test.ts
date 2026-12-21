@@ -116,6 +116,20 @@ describe("AzureDevopsClient writes", () => {
 });
 
 describe("AzureDevopsClient pagination", () => {
+  it("stops strict iteration pagination on a nonconsecutive token cycle", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/pullRequests/17/iterations", (_, url) => {
+      const token = url.searchParams.get("continuationToken");
+      return json({ value: [] }, 200, {
+        "x-ms-continuationtoken": token === "A" ? "B" : "A",
+      });
+    });
+    await expect(
+      client(fake).listIterations(17, { strict: true }),
+    ).rejects.toThrow("incomplete list");
+    expect(fake.requests).toHaveLength(3);
+  });
+
   it("stops at the exact branch after a prefix match on an earlier page", async () => {
     const fake = createFakeAdo();
     fake.on("GET", "/refs", (_req, url) => {
