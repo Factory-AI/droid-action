@@ -52,6 +52,9 @@ check_hosted_paths() {
   case "$PATH${HOME:-}" in
     *$'\n'*) hosted_refuse 1 "PATH and HOME must not hold a newline." ;;
   esac
+  case "${HOME:-}" in
+    *:*) hosted_refuse 1 "HOME must not hold a colon: lib/factory-run.sh puts \$HOME/.bun/bin on PATH." ;;
+  esac
   case ":$PATH:" in
     *::*) hosted_refuse 1 "PATH must not hold an empty entry, which names the current directory." ;;
   esac

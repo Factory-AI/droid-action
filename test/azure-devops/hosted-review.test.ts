@@ -310,6 +310,43 @@ function machine() {
 }
 
 describeLinux("hosted startup", () => {
+  it.each(["before", "after"] as const)(
+    "refuses a colon in HOME during %s startup",
+    (part) => {
+      const m = machine();
+      const home = path.join(m.root, "review:profile");
+      fs.mkdirSync(home);
+      const bin = path.join(m.checkout, "profile/.bun/bin");
+      fs.mkdirSync(bin, { recursive: true });
+      const marker = path.join(m.root, "called");
+      fs.writeFileSync(
+        path.join(bin, part === "before" ? "mkdir" : "mktemp"),
+        `#!/bin/sh\n: > ${shellQuote(marker)}\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      if (part === "after") {
+        fs.mkdirSync(m.stateDir);
+        fs.writeFileSync(path.join(m.stateDir, "prepare.json"), "{}");
+      }
+      for (const closeStderr of [false, true]) {
+        const run = m.run(part, { HOME: home }, { closeStderr });
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(run.status).toBe(1);
+        if (!closeStderr)
+          expect(run.stderr).toContain(
+            "HOME must not hold a colon: lib/factory-run.sh puts $HOME/.bun/bin on PATH.",
+          );
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateFile)).toBe(false);
+        if (part === "after")
+          expect(fs.readdirSync(m.stateDir)).toEqual(["prepare.json"]);
+        else expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
   it("accepts a bare launcher name from the Azure script directory", () => {
     const m = machine();
     const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
