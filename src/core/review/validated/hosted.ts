@@ -11,7 +11,14 @@ export function parseHostedValidatedReview(
   raw: string,
   { candidateCount, headSha }: { candidateCount: number; headSha: string },
 ): ParsedValidatedReview {
-  const parsed = parseValidatedReview(raw);
+  let parsed: ParsedValidatedReview;
+  try {
+    parsed = parseValidatedReview(raw);
+  } catch (error) {
+    if (error instanceof InvalidValidatedReviewError) throw error;
+    // Legacy normalization can throw on malformed fields before returning skips.
+    throw new InvalidValidatedReviewError("could not decode validator output.");
+  }
   // The legacy parser verifies the envelope but treats unknown decisions as
   // rejections and malformed commit declarations as if they were omitted.
   const { results, meta } = JSON.parse(raw) as {

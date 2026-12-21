@@ -344,6 +344,22 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     ).toBe(true);
   });
 
+  it("applies the directory checks to the extra Droid search directory", () => {
+    const m = machine();
+    // Substitute the system installation directory in this isolated action copy.
+    const extra = path.join(m.root, "extra-bin");
+    fs.symlinkSync(m.checkout, extra);
+    const script = path.join(m.root, "action/azure-devops/hosted-review.sh");
+    fs.writeFileSync(
+      script,
+      fs.readFileSync(script, "utf8").replaceAll("/usr/local/bin", extra),
+    );
+    const run = m.run("before");
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("must be outside the clone");
+    expect(run.entrypoints).toEqual([]);
+  });
+
   it("refuses a HOME whose .bun/bin, which PATH gets first, links into the clone", () => {
     const m = machine();
     const tools = inClone(m, "tools");
