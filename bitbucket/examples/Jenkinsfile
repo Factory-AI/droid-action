@@ -29,7 +29,7 @@ pipeline {
   environment {
     DROID_ACTION_REF = 'main'
     REVIEW_DEPTH = 'deep'
-    AUTOMATIC_SECURITY_REVIEW = 'false'
+    AUTOMATIC_SECURITY_REVIEW = 'true'
     // Set to 'true' and require the `droid-review` build in Bitbucket to
     // enforce the review through a Required builds merge check.
     BUILD_STATUS = 'false'
