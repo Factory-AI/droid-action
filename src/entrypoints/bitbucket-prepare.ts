@@ -49,7 +49,10 @@ import {
   isOwnComment,
   isTrackingComment,
 } from "../bitbucket/operations/tracking-comment";
-import { computeReviewArtifacts } from "../bitbucket/data/review-artifacts";
+import {
+  computeReviewArtifacts,
+  withoutIgnoredFiles,
+} from "../bitbucket/data/review-artifacts";
 import { prepareReviewGuidelines } from "../core/review/artifacts/guidelines";
 import {
   prepareReviewBaseRef,
@@ -410,6 +413,25 @@ export async function run(
     throw new MissingFactoryApiKeyError();
   }
 
+  let hostedDiff: BitbucketDiff | undefined;
+  if (hostedConfig) {
+    const diff = await client.getDiff();
+    const filtered = withoutIgnoredFiles(diff.text, (file) =>
+      shouldIgnoreReviewPath(file, hostedConfig),
+    );
+    if (filtered.skipped.length > 0) {
+      console.log(
+        `Left ${filtered.skipped.length} file(s) matching review_ignore_paths out of the review.`,
+      );
+      if (!filtered.diff.trim())
+        return skip(
+          "all-files-ignored",
+          "All changed files match review_ignore_paths.",
+        );
+    }
+    hostedDiff = { ...diff, text: filtered.diff };
+  }
+
   try {
     await (deps.setupSettings ?? setupDroidSettings)(
       ctx.inputs.settings || undefined,
@@ -420,12 +442,6 @@ export async function run(
       err,
     );
   }
-
-  // The diff endpoint serves the pull request's head at the time of the
-  // request, which the checkout of the event's head must match. Checked
-  // before the tracking comment and status, so a moved head is skipped.
-  let hostedDiff: BitbucketDiff | undefined;
-  if (hosted) hostedDiff = await client.getDiff();
 
   const securityReviewEnabled = base.securityReviewEnabled;
   const runningBody = buildTrackingCommentBody({
@@ -497,9 +513,6 @@ export async function run(
     comments,
     postingAccountId,
     outDir: promptsDir(),
-    ignorePath: hostedConfig
-      ? (filePath) => shouldIgnoreReviewPath(filePath, hostedConfig)
-      : undefined,
     diff: hostedDiff,
   });
   if (artifacts.diffTruncated) {

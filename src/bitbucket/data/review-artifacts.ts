@@ -72,27 +72,15 @@ export async function computeReviewArtifacts(opts: {
   comments: BitbucketComment[];
   postingAccountId: string | null;
   outDir: string;
-  /** Files to leave out of the diff the review sees. */
-  ignorePath?: (filePath: string) => boolean;
   /** A diff already fetched; fetched here when absent. */
   diff?: BitbucketDiff;
 }): Promise<BitbucketReviewArtifacts> {
-  const { client, pr, comments, postingAccountId, outDir, ignorePath } = opts;
+  const { client, pr, comments, postingAccountId, outDir } = opts;
   const diff = opts.diff ?? (await client.getDiff());
-  let text = diff.text;
-  if (ignorePath) {
-    const filtered = withoutIgnoredFiles(text, ignorePath);
-    text = filtered.diff;
-    if (filtered.skipped.length > 0) {
-      console.log(
-        `Left ${filtered.skipped.length} file(s) matching review_ignore_paths out of the review.`,
-      );
-    }
-  }
   const paths = await writeReviewArtifacts(
     outDir,
     {
-      diff: text,
+      diff: diff.text,
       comments: comments.filter((comment) =>
         isOwnComment(comment, postingAccountId),
       ),

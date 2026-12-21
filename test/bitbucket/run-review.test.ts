@@ -750,6 +750,8 @@ describe("bitbucket/run-review.sh after", () => {
     expect(r.entrypoints).toEqual(["bitbucket-update-comment-link.ts"]);
     expect(r.calls).toContain("finalize success=false");
     expect(r.calls).toContain("error=session timed out");
+    expect(r.stderr).not.toContain("session timed out");
+    expect(r.stderr).toContain("Bitbucket review failed.");
   });
 
   it("closes the review with the caller's reason when validate died silently", () => {
@@ -761,6 +763,8 @@ describe("bitbucket/run-review.sh after", () => {
     });
     expect(r.status).toBe(1);
     expect(r.calls).toContain("error=validate was killed");
+    expect(r.stderr).not.toContain("validate was killed");
+    expect(r.stderr).toContain("Bitbucket review failed.");
     expect(r.calls).not.toContain("post token");
   });
 

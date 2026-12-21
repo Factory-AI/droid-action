@@ -151,7 +151,12 @@ run_entrypoint() {
 }
 
 fail() {
-  [ -z "$1" ] || echo "$1" >&2
+  if [ "$PART" = after ]; then
+    # Session and validator errors belong in the redacted tracking comment.
+    echo "Bitbucket review failed." >&2
+  else
+    [ -z "$1" ] || echo "$1" >&2
+  fi
   if [ "$PART" = validate ]; then
     printf '%s\n' "${1:-The validator pass failed.}" >"$ERROR_FILE"
   else

@@ -2514,6 +2514,26 @@ describe("Bitbucket hosted review steps", () => {
     }
   });
 
+  it("skips an ignored-only diff before setup, tracking or checkout", async () => {
+    const f = useHosted({ reviewYaml: "review_ignore_paths: ['src/**']\n" });
+    let setup = false;
+    const state = await prepare({
+      ...deps,
+      setupSettings: async () => {
+        setup = true;
+      },
+    });
+    expect(state).toMatchObject({
+      shouldRunReview: false,
+      reason: "all-files-ignored",
+    });
+    expect(setup).toBe(false);
+    expect(reqs(f, "GET", "/comments")).toHaveLength(0);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+    expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    expect(existsSync(path.join(tmp, "resolved-env.sh"))).toBe(false);
+  });
+
   it("leaves files matching review_ignore_paths out of the diff, and hands the settings on", async () => {
     const docs = [
       "diff --git a/docs/a.md b/docs/a.md",
