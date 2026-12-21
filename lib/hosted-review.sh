@@ -13,8 +13,8 @@ without_hosted_credentials() (
 )
 
 hosted_refuse() {
-  echo "$2" >&2 || :
-  exit "$1"
+  echo "$1" >&2 || :
+  exit 1
 }
 
 # Physical absolute paths can still spell the same directory differently.
@@ -37,14 +37,14 @@ check_hosted_environment() {
     GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
     GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_CEILING_DIRECTORIES)
   for name in "${GIT_LOCATION_VARS[@]}"; do
-    [ -z "${!name+set}" ] || hosted_refuse 1 "$name must not be set: every part runs git on the clone or on a repository of its own."
+    [ -z "${!name+set}" ] || hosted_refuse "$name must not be set: every part runs git on the clone or on a repository of its own."
   done
   unset name
   : "${RUNNER_TEMP:?must be a directory only this run uses}"
   # Entrypoints start in a directory of their own, not the caller's.
   case "$RUNNER_TEMP" in
     /*) ;;
-    *) hosted_refuse 1 "RUNNER_TEMP must be an absolute path." ;;
+    *) hosted_refuse "RUNNER_TEMP must be an absolute path." ;;
   esac
 }
 
@@ -60,15 +60,15 @@ check_hosted_paths() {
     top="${top:-/}"
   done
   [ -e "$top/.git" ] || top=
-  [ -n "${HOME:-}" ] || hosted_refuse 1 "HOME must be set: lib/factory-run.sh puts \$HOME/.bun/bin on PATH."
+  [ -n "${HOME:-}" ] || hosted_refuse "HOME must be set: lib/factory-run.sh puts \$HOME/.bun/bin on PATH."
   case "$PATH${HOME:-}" in
-    *$'\n'*) hosted_refuse 1 "PATH and HOME must not hold a newline." ;;
+    *$'\n'*) hosted_refuse "PATH and HOME must not hold a newline." ;;
   esac
   case "${HOME:-}" in
-    *:*) hosted_refuse 1 "HOME must not hold a colon: lib/factory-run.sh puts \$HOME/.bun/bin on PATH." ;;
+    *:*) hosted_refuse "HOME must not hold a colon: lib/factory-run.sh puts \$HOME/.bun/bin on PATH." ;;
   esac
   case ":$PATH:" in
-    *::*) hosted_refuse 1 "PATH must not hold an empty entry, which names the current directory." ;;
+    *::*) hosted_refuse "PATH must not hold an empty entry, which names the current directory." ;;
   esac
   IFS=: read -r -a path_entries <<<"$PATH"
   if [ "$PART" = before ]; then
@@ -79,20 +79,20 @@ check_hosted_paths() {
   for entry in "${path_entries[@]}" "$HOME" "$HOME/.bun/bin"; do
     case "$entry" in
       /*) ;;
-      *) hosted_refuse 1 "PATH and HOME must hold absolute directories only, not $entry." ;;
+      *) hosted_refuse "PATH and HOME must hold absolute directories only, not $entry." ;;
     esac
     # Check the longest existing prefix. The missing suffix must not
     # change its ancestry.
     rest=
     while [ ! -d "$entry" ]; do
       [ ! -L "$entry" ] ||
-        hosted_refuse 1 "PATH and HOME must not hold a link to a missing directory, as $entry is."
+        hosted_refuse "PATH and HOME must not hold a link to a missing directory, as $entry is."
       rest="/${entry##*/}$rest"
       entry="${entry%/*}"
       entry="${entry:-/}"
     done
     case "$rest/" in
-      */./* | */../*) hosted_refuse 1 "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." ;;
+      */./* | */../*) hosted_refuse "PATH and HOME must not hold . or .. where a directory does not exist yet, as $entry$rest does." ;;
     esac
     # Resolve symlinks before .., just as command lookup does.
     entry="$(cd -P -- "$entry" && pwd -P)" || exit 1
