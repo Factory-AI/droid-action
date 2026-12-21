@@ -184,7 +184,6 @@ describe("autoapprove steps, begin to settle", () => {
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_RUN_ID: "77",
       GITHUB_RUN_ATTEMPT: "2",
-      GITHUB_WORKSPACE: checkoutDir,
       FACTORY_API_KEY: "factory-key",
       AUTOAPPROVE_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
       AUTOAPPROVE_DRY_RUN: "true",

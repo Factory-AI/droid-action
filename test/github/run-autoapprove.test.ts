@@ -104,27 +104,25 @@ describe("github/run-autoapprove.sh", () => {
       GH_TOKEN: "ghs_read_token",
       FACTORY_API_KEY: "fk-run",
       AUTOAPPROVE_JUDGE_API_BASE_URL: "https://dev.example",
-      GITHUB_WORKSPACE: path.join(judgeDir, "checkout"),
       AUTOAPPROVE_PLAN_PATH: path.join(runnerTemp, "pr-risk/plan.json"),
       AUTOAPPROVE_RESULT_PATH: path.join(judgeDir, "result.json"),
     });
   });
 
-  it("judge leaves an empty repository that names the plan's remote and holds no token", () => {
-    const { run, runnerTemp } = setup();
+  it("leaves repository creation to assess and ignores the caller's repository", () => {
+    const { run, runnerTemp, read } = setup();
     expect(run("prepare").status).toBe(0);
     // The plan decides, whatever repository the caller's environment names.
     const result = run("judge", {
       ...JUDGE_ENV,
       GITHUB_REPOSITORY: "fork/widgets",
+      GITHUB_WORKSPACE: "/other/checkout",
+      GITHUB_SERVER_URL: "https://other.example",
     });
     expect(result.status).toBe(0);
     const checkout = path.join(runnerTemp, "pr-risk-judge/checkout");
-    const config = fs.readFileSync(path.join(checkout, ".git/config"), "utf8");
-    expect(config).toContain("url = https://github.com/acme/widgets.git");
-    expect(config).not.toContain("fork/widgets");
-    expect(config).not.toContain("ghs_read_token");
-    expect(config).not.toContain("extraheader");
+    expect(fs.existsSync(checkout)).toBe(false);
+    expect(read("bun.env")).not.toContain("GITHUB_");
   });
 
   it("judge puts no credential on a command line", () => {
@@ -145,8 +143,8 @@ describe("github/run-autoapprove.sh", () => {
     expect(commandLines).not.toContain("fk-run");
   });
 
-  it("judge sets up its own repository when the caller's git points elsewhere", () => {
-    const { run, runnerTemp, dir } = setup();
+  it("drops the caller's Git directory before assess", () => {
+    const { run, read, dir } = setup();
     const other = path.join(dir, "other");
     spawnSync("git", ["init", "-q", other]);
     expect(run("prepare").status).toBe(0);
@@ -158,12 +156,7 @@ describe("github/run-autoapprove.sh", () => {
     expect(
       fs.readFileSync(path.join(other, ".git/config"), "utf8"),
     ).not.toContain("acme/widgets");
-    expect(
-      fs.readFileSync(
-        path.join(runnerTemp, "pr-risk-judge/checkout/.git/config"),
-        "utf8",
-      ),
-    ).toContain("url = https://github.com/acme/widgets.git");
+    expect(read("bun.env")).not.toContain("GIT_DIR=");
   });
 
   it.each(['{"repo":"acme"}', '{"repo":"acme/widgets --upload-pack=x"}', "{}"])(

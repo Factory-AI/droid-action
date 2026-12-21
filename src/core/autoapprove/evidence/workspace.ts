@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { GITHUB_SERVER_URL } from "../../../github/api/config";
 import { buildAutoapproveSnapshot } from "../snapshot";
 import {
   AUTOAPPROVE_JUDGE_SKILL_NAME,
@@ -20,6 +21,8 @@ import { readGuidelines, resolveDefaultBranchTip } from "./guidelines";
 import { writeIncrementalEvidence } from "./incremental-evidence";
 import { DIFF_OPTIONS, listChangedFiles } from "./inventory";
 
+const JUDGE_CREDENTIAL_HELPER =
+  '!f() { test "$1" = get && test -n "$GH_TOKEN" && printf \'username=x-access-token\\npassword=%s\\n\' "$GH_TOKEN"; }; f';
 /** Where a judge saves a script it wrote for a check, under the workspace root. */
 const CHECKS_DIR = join("evidence", "checks");
 // The judge is shown this many changed files by name, which is as many as
@@ -37,21 +40,25 @@ export const REMOVE_WORKSPACE_OPTIONS = {
  * Creates the evidence workspace a judge reads: the merge-base diff written
  * straight to disk, the changed-file inventory, the default branch's
  * autoapprove guidelines when it has them, and the exact head checked out as a
- * detached worktree. The inventory and the snapshot's counts are read from the
- * same two commits as the diff, so nothing GitHub says about the pull request
- * while the run is under way can make them describe another comparison. The
- * worktree's `.git` is a pointer file into the repository, so git commands
- * run inside it (history, blame) resolve against the caller's checkout. The
- * base revision is used only to compute the diff and is not named to the
- * model.
+ * detached checkout in its own repository. The job checkout is never mutated.
+ *
+ * The repository is a blobless clone: all of the history's commits and trees,
+ * and the files of only the commits read here. Fetching every version of
+ * every file takes minutes on a large repository.
  */
 export async function createAutoapproveEvidenceWorkspace(
   pullRequest: PullRequestAutoapproveTarget,
   options: {
-    repoDir: string;
+    repoDir?: string;
+    githubServerUrl?: string;
     githubToken: string;
     priorDeclines?: readonly AutoapprovePriorDecline[];
     incremental?: AutoapproveIncremental;
+    /**
+     * The head tree of a workspace already built for this pull request. Its
+     * objects are copied, so the same commits are not downloaded twice.
+     */
+    seedFrom?: string;
   },
 ): Promise<{
   snapshot: PullRequestAutoapproveSnapshot;
@@ -60,76 +67,108 @@ export async function createAutoapproveEvidenceWorkspace(
   incrementalFallback?: string;
 }> {
   const { baseSha, headSha, prNumber } = pullRequest;
-  const repo = { cwd: options.repoDir, githubToken: options.githubToken };
-  const guidelinesSha = await resolveDefaultBranchTip(repo);
-  // actions/checkout clones one commit deep by default, and a merge base
-  // cannot be found across a shallow boundary.
-  const shallow =
-    (await git(["rev-parse", "--is-shallow-repository"], repo)) === "true";
-  await git(
-    [
-      "fetch",
-      "--no-tags",
-      ...(shallow ? ["--unshallow"] : []),
-      "origin",
-      baseSha,
-      `refs/pull/${prNumber}/head`,
-      guidelinesSha,
-    ],
-    repo,
-  );
-  const resolvedBase = await git(
-    ["rev-parse", "--verify", `${baseSha}^{commit}`],
-    repo,
-  );
-  const resolvedHead = await git(
-    ["rev-parse", "--verify", `${headSha}^{commit}`],
-    repo,
-  );
-  const resolvedGuidelines = await git(
-    ["rev-parse", "--verify", `${guidelinesSha}^{commit}`],
-    repo,
-  );
-  if (
-    resolvedBase !== baseSha ||
-    resolvedHead !== headSha ||
-    resolvedGuidelines !== guidelinesSha
-  ) {
-    throw new AutoapproveError(
-      "pr_risk_revision_mismatch",
-      "Autoapprove revisions did not resolve exactly",
-    );
-  }
-  const mergeBase = await git(["merge-base", baseSha, headSha], repo);
-  const { text: guidelines, blobSha: guidelinesBlobSha } = await readGuidelines(
-    guidelinesSha,
-    repo,
-  );
-  const changed = await listChangedFiles(mergeBase, headSha, repo);
-  const linesChanged = (kind: "additions" | "deletions") =>
-    changed.reduce((total, file) => total + file[kind], 0);
-  const snapshot = buildAutoapproveSnapshot(
-    {
-      ...pullRequest,
-      additions: linesChanged("additions"),
-      deletions: linesChanged("deletions"),
-      changedFiles: changed.length,
-    },
-    changed.slice(0, MAX_LISTED_FILES),
-    options.priorDeclines,
-  );
-
-  // Paths handed to the judge (cwd, skill, settings) are canonical so the
-  // CLI's own realpath comparisons match them.
   const rootDir = await realpath(
     await mkdtemp(join(tmpdir(), "autoapprove-evidence-")),
   );
   try {
     const evidenceDir = join(rootDir, "evidence");
     const headTreeDir = join(evidenceDir, "head");
+    await mkdir(headTreeDir, { recursive: true });
+    const repo = {
+      cwd: headTreeDir,
+      githubToken: options.githubToken,
+      lazy: true,
+    };
+    await git(["init", "--quiet", "--template="], repo);
+    // Each blob fetched on demand arrives as its own pack. A repack started
+    // in the background would still be writing while the workspace is copied.
+    await git(["config", "gc.auto", "0"], repo);
+    if (options.seedFrom) {
+      await cp(
+        join(options.seedFrom, ".git", "objects"),
+        join(headTreeDir, ".git", "objects"),
+        { recursive: true },
+      );
+    }
+    // Local fixtures and offline clones can use a file origin. Never copy an
+    // HTTPS remote from a checkout: it may contain embedded credentials.
+    const serverUrl = options.githubServerUrl || GITHUB_SERVER_URL;
+    const origin = options.repoDir
+      ? await git(["config", "--get", "remote.origin.url"], {
+          cwd: options.repoDir,
+        })
+      : "";
+    const url =
+      isAbsolute(origin) || origin.startsWith("file://")
+        ? origin
+        : `${serverUrl}/${pullRequest.repo}.git`;
+    await git(["remote", "add", "origin", url], repo);
+    const guidelinesSha = await resolveDefaultBranchTip(repo);
+    await git(
+      [
+        "fetch",
+        "--no-tags",
+        "--filter=blob:none",
+        "origin",
+        baseSha,
+        headSha,
+        `refs/pull/${prNumber}/head`,
+        guidelinesSha,
+      ],
+      repo,
+    );
+    const resolvedBase = await git(
+      ["rev-parse", "--verify", `${baseSha}^{commit}`],
+      repo,
+    );
+    const resolvedHead = await git(
+      ["rev-parse", "--verify", `${headSha}^{commit}`],
+      repo,
+    );
+    const resolvedGuidelines = await git(
+      ["rev-parse", "--verify", `${guidelinesSha}^{commit}`],
+      repo,
+    );
+    if (
+      resolvedBase !== baseSha ||
+      resolvedHead !== headSha ||
+      resolvedGuidelines !== guidelinesSha
+    ) {
+      throw new AutoapproveError(
+        "pr_risk_revision_mismatch",
+        "Autoapprove revisions did not resolve exactly",
+      );
+    }
+    // First, so the head's files arrive in one fetch: a search of the head
+    // would otherwise fetch them one at a time.
+    await git(["checkout", "--quiet", "--detach", headSha], repo);
+    // The session's git reads history through the read-only token the session
+    // already holds: a file version that was not fetched here is fetched when
+    // a command first reads it. A cited check has no token and reads only
+    // the head.
+    await git(
+      ["config", `credential.${serverUrl}.helper`, JUDGE_CREDENTIAL_HELPER],
+      repo,
+    );
+    const mergeBase = await git(["merge-base", baseSha, headSha], repo);
+    const { text: guidelines, blobSha: guidelinesBlobSha } =
+      await readGuidelines(guidelinesSha, repo);
+    const changed = await listChangedFiles(mergeBase, headSha, repo);
+    const linesChanged = (kind: "additions" | "deletions") =>
+      changed.reduce((total, file) => total + file[kind], 0);
+    const snapshot = buildAutoapproveSnapshot(
+      {
+        ...pullRequest,
+        additions: linesChanged("additions"),
+        deletions: linesChanged("deletions"),
+        changedFiles: changed.length,
+      },
+      changed.slice(0, MAX_LISTED_FILES),
+      options.priorDeclines,
+    );
+
     const diffPath = join(evidenceDir, "pr.diff");
     const inventoryPath = join(evidenceDir, "changed-files.json");
-    await mkdir(evidenceDir, { recursive: true });
     await git(
       [
         "--no-pager",
@@ -187,7 +226,6 @@ export async function createAutoapproveEvidenceWorkspace(
         );
       }
     }
-    await git(["worktree", "add", "--detach", headTreeDir, headSha], repo);
     const hash = createHash("sha256")
       .update(headSha)
       .update("\0")
@@ -226,24 +264,9 @@ export async function createAutoapproveEvidenceWorkspace(
   }
 }
 
-/**
- * Unregisters the head worktree from its repository, then removes the
- * workspace. The worktree is found through its own pointer file, so the
- * caller need not know which repository produced the evidence.
- *
- * When git refuses to remove the worktree (a lock, or a judge subprocess that
- * outlived its session still writing into it), the refusal propagates and
- * nothing else is deleted: git's refusal is the safeguard, and the directory
- * stays for whoever owns the checkout to inspect. In particular no path read
- * from the worktree's `.git` pointer is ever deleted, because head code the
- * judge ran can rewrite that file.
- */
 export async function removeAutoapproveEvidenceWorkspace(
   evidence: AutoapproveEvidenceWorkspace,
 ): Promise<void> {
-  await git(["worktree", "remove", "--force", evidence.headTreeDir], {
-    cwd: evidence.headTreeDir,
-  });
   await rm(evidence.rootDir, REMOVE_WORKSPACE_OPTIONS);
 }
 

@@ -86,7 +86,7 @@ judge() {
     esac
   done
   install_bun "$JUDGE_DIR" || exit 1
-  export TMPDIR="$JUDGE_DIR" GITHUB_WORKSPACE="$JUDGE_DIR/checkout" \
+  export TMPDIR="$JUDGE_DIR" \
     AUTOAPPROVE_PLAN_PATH="$PLAN_DIR/plan.json" AUTOAPPROVE_RESULT_PATH="$JUDGE_DIR/result.json"
   # The plan names the repository it is for: fetching any other would judge
   # one repository's commits as this one's.
@@ -97,10 +97,6 @@ judge() {
     echo "The plan at $AUTOAPPROVE_PLAN_PATH names no repository." >&2
     exit 1
   }
-  # Empty: autoapprove-assess.ts fetches the exact base and head with GH_TOKEN,
-  # which therefore never enters the repository's configuration.
-  git init -q "$GITHUB_WORKSPACE" &&
-    git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/$repo.git" || exit 1
   cd "$JUDGE_DIR" || exit 1
   exec "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/autoapprove-assess.ts"
 }

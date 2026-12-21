@@ -54,7 +54,14 @@ export async function writeIncrementalEvidence(input: {
   const { priorHeadSha, priorBaseSha } = incremental;
   try {
     await git(
-      ["fetch", "--no-tags", "origin", priorBaseSha, priorHeadSha],
+      [
+        "fetch",
+        "--no-tags",
+        "--filter=blob:none",
+        "origin",
+        priorBaseSha,
+        priorHeadSha,
+      ],
       repo,
     );
   } catch {
