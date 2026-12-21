@@ -337,7 +337,7 @@ describe("bitbucket/run-review.sh search paths", () => {
     ],
     [
       "a relative PATH entry",
-      () => ({ PATH: "bin:/usr/bin:/bin" }),
+      (m: Machine) => ({ PATH: `bin:${m.bin}:/usr/bin:/bin` }),
       "PATH and HOME must hold absolute directories only, not bin.",
     ],
     [
