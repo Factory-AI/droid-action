@@ -301,11 +301,13 @@ check_searchable() {
 # before hands the clone over to SESSION_USER, so neither droid-action nor
 # RUNNER_TEMP may be inside it.
 check_outside_clone() {
-  local top dir
+  local top dir bun_bin
   top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
   # Only the clone itself changes ownership, not its ancestors.
   check_searchable "$(dirname -- "$top")" || return 1
-  for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP"; do
+  # factory-run.sh prepends this directory even before Bun is installed.
+  bun_bin="$(realpath -m -- "$HOME/.bun/bin")" || return 1
+  for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP" "$bun_bin"; do
     case "$dir/" in "$top"/*)
       {
         echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2

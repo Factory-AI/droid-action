@@ -347,6 +347,7 @@ export async function run(
   const client = createBitbucketClient(target, auth, {
     retryDelayMs: deps.retryDelayMs,
     hostedHead: hosted?.headSha,
+    requireOpen: true,
   });
 
   const pr: BitbucketPullRequest =
@@ -371,8 +372,10 @@ export async function run(
     pr.draft && !ctx.inputs.reviewDrafts ? "draft" : null;
   if (hosted) {
     try {
-      await checkReviewHead(client, ctx.prId, hosted.headSha, pr);
+      await checkReviewHead(client, ctx.prId, hosted.headSha, pr, true);
     } catch (error) {
+      if (error instanceof ReviewHeadError && error.closed)
+        return skip("pr-closed", error.message);
       if (!(error instanceof ReviewHeadError && error.moved)) throw error;
       return skip(
         "head-moved",
@@ -505,6 +508,7 @@ export async function run(
     // Neither recovery nor a later return to the original head may close this run.
     base.trackingCommentId = null;
     base.buildStatus = false;
+    if (error.closed) return skip("pr-closed", error.message);
     if (!error.moved) {
       await writeState({ ...base, reason: "head-unreadable" });
       throw error;
@@ -661,13 +665,14 @@ async function checkFetchedHead() {
     targetFromContext(ctx, ctx.prId),
     resolveBitbucketAuth(),
   );
-  await checkReviewHead(client, ctx.prId, ctx.hosted.headSha);
+  await checkReviewHead(client, ctx.prId, ctx.hosted.headSha, undefined, true);
 }
 
 if (import.meta.main) {
   const step = process.argv[2] === "--check-head" ? checkFetchedHead : run;
   step().catch(async (error) => {
-    if (error instanceof ReviewHeadError && error.moved) process.exit(78);
+    if (error instanceof ReviewHeadError && (error.moved || error.closed))
+      process.exit(78);
     console.error(
       "bitbucket-prepare failed:",
       error instanceof Error ? error.message : error,

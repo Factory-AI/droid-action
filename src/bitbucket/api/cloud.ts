@@ -134,6 +134,7 @@ export class BitbucketCloudClient implements BitbucketClient {
     );
     return {
       id: pr.id,
+      ...(!resolveCommits && { state: pr.state }),
       title: pr.title ?? "",
       description: pr.description ?? "",
       draft: pr.draft === true,
@@ -150,13 +151,15 @@ export class BitbucketCloudClient implements BitbucketClient {
   // abbreviation rather than assuming a particular commit list order.
   async getPullRequestHead(prefix: string): Promise<string | null> {
     let url = `${this.prUrl}/commits?pagelen=100&fields=next,values.hash`;
+    let match: string | null = null;
     for (let page = 0; page < 100; page++) {
       const data = await this.http.json<CloudPage<{ hash: string }>>(url);
-      const match = data.values.find(({ hash }) =>
-        hash.toLowerCase().startsWith(prefix),
-      );
-      if (match) return match.hash;
-      if (!data.next) return null;
+      for (const { hash } of data.values) {
+        if (!hash.toLowerCase().startsWith(prefix)) continue;
+        if (match !== null) return null;
+        match = hash;
+      }
+      if (!data.next) return match;
       url = data.next;
     }
     throw new Error("Too many Bitbucket pull request commit pages.");

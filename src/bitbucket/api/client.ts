@@ -4,16 +4,19 @@ import type { BitbucketAuth } from "./http";
 import type { BitbucketClient, BitbucketPullRequest } from "../types";
 
 export class ReviewHeadError extends Error {
-  constructor(
-    readonly moved: boolean,
-    cause?: unknown,
-  ) {
+  readonly moved: boolean;
+  readonly closed: boolean;
+  constructor(reason: boolean | "closed", cause?: unknown) {
     super(
-      moved
-        ? "The pull request head moved."
-        : "Could not read the Bitbucket pull request head.",
+      reason === "closed"
+        ? "The pull request is no longer open."
+        : reason
+          ? "The pull request head moved."
+          : "Could not read the Bitbucket pull request head.",
       { cause },
     );
+    this.moved = reason === true;
+    this.closed = reason === "closed";
   }
 }
 
@@ -22,6 +25,7 @@ export async function checkReviewHead(
   prId: number,
   expected: string,
   snapshot?: BitbucketPullRequest,
+  requireOpen = false,
 ): Promise<void> {
   if (
     !(client instanceof BitbucketCloudClient) ||
@@ -32,12 +36,18 @@ export async function checkReviewHead(
   try {
     const pr =
       snapshot ?? (await client.getPullRequest({ resolveCommits: false }));
+    if (pr.id !== prId) throw new ReviewHeadError(false);
+    if (requireOpen && pr.state !== "OPEN") {
+      if (
+        pr.state === "MERGED" ||
+        pr.state === "DECLINED" ||
+        pr.state === "SUPERSEDED"
+      )
+        throw new ReviewHeadError("closed");
+      throw new ReviewHeadError(false);
+    }
     const head = pr.headSha?.toLowerCase();
-    if (
-      pr.id !== prId ||
-      !head ||
-      !/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(head)
-    )
+    if (!head || !/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(head))
       throw new ReviewHeadError(false);
     // An abbreviation can disprove a match, never authorize a write.
     if (!admitted.startsWith(head)) throw new ReviewHeadError(true);
@@ -72,7 +82,11 @@ export type BitbucketTarget =
 export function createBitbucketClient(
   target: BitbucketTarget,
   auth: BitbucketAuth,
-  options: { retryDelayMs?: number; hostedHead?: string } = {},
+  options: {
+    retryDelayMs?: number;
+    hostedHead?: string;
+    requireOpen?: boolean;
+  } = {},
 ): BitbucketClient {
   if (target.variant === "cloud") {
     const expected = options.hostedHead;
@@ -81,7 +95,14 @@ export function createBitbucketClient(
       auth,
       ...options,
       beforeWrite: expected
-        ? () => checkReviewHead(client, target.prId, expected)
+        ? () =>
+            checkReviewHead(
+              client,
+              target.prId,
+              expected,
+              undefined,
+              options.requireOpen,
+            )
         : undefined,
     });
     return client;

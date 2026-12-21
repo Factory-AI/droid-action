@@ -8,6 +8,8 @@ export type BitbucketVariant = "cloud" | "datacenter";
 
 export type BitbucketPullRequest = {
   id: number;
+  /** Present on the raw Cloud snapshots used for hosted head checks. */
+  state?: string;
   title: string;
   description: string;
   /** Cloud `draft`; DC 8.18+ `draft`. False when the server has no drafts. */

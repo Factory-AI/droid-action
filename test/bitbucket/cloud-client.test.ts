@@ -134,6 +134,28 @@ describe("BitbucketCloudClient", () => {
       expect(server.requests.at(-1)?.path).toBe(`${PR_PATH}/second`);
     },
   );
+  it.each(["same page", "later page"])(
+    "refuses ambiguous abbreviated heads on the %s",
+    async (kind) => {
+      const collision = { hash: "abcdef123456" + "3".repeat(28) };
+      server = startFakeServer((req) => {
+        if (req.path === PR_PATH) return json(CLOUD_PR);
+        if (req.path.startsWith(`${PR_PATH}/commits`))
+          return kind === "same page"
+            ? json({ values: [{ hash: FULL_HEAD }, collision] })
+            : json({
+                values: [{ hash: FULL_HEAD }],
+                next: `${server.url}${PR_PATH}/second`,
+              });
+        if (req.path === `${PR_PATH}/second`)
+          return json({ values: [collision] });
+        return notFound();
+      });
+      await expect(
+        checkReviewHead(client(), 7, FULL_HEAD),
+      ).rejects.toMatchObject({ moved: false });
+    },
+  );
   it("fetches and normalizes a pull request with a Bearer token", async () => {
     server = startFakeServer((req) => {
       if (req.path === PR_PATH) return json(CLOUD_PR);

@@ -1665,7 +1665,11 @@ const configReads = (f: Fake) =>
 describe("Bitbucket hosted head checks", () => {
   const live = `${CLOUD_REPO}/pullrequests/42`;
   const moved = () =>
-    json({ id: 42, source: { commit: { hash: "b".repeat(40) } } });
+    json({
+      id: 42,
+      state: "OPEN",
+      source: { commit: { hash: "b".repeat(40) } },
+    });
   const statuses = (f: Fake) =>
     reqs(f, "POST", "/statuses/build").map((r) => r.body.state);
   const results = () => path.join(tmp, "review_post_results.json");
@@ -1885,6 +1889,7 @@ describe("Bitbucket hosted head checks", () => {
     "different",
     "broken",
     "invalid validator",
+    "malformed severity",
     "missing validated",
     "missing candidates",
     "malformed candidates",
@@ -1907,7 +1912,19 @@ describe("Bitbucket hosted head checks", () => {
       const prompts = path.join(tmp, "droid-prompts");
       await fs.mkdir(prompts);
       await writeValidated(
-        kind === "invalid validator" ? [VALIDATED[0], {}] : [],
+        kind === "malformed severity"
+          ? [
+              {
+                status: "approved",
+                comment: {
+                  ...VALIDATED[0]!.comment,
+                  severity: { toString: null },
+                },
+              },
+            ]
+          : kind === "invalid validator"
+            ? [VALIDATED[0], {}]
+            : [],
       );
       for (const file of ["review_candidates.json", "review_validated.json"]) {
         if (kind === "missing validated" && file === "review_validated.json")
@@ -1997,7 +2014,27 @@ describe("Bitbucket hosted head checks", () => {
     expect(statuses(f)).toEqual(["INPROGRESS"]);
   });
 
-  it.each(["current", "moved", "unreadable"])(
+  it.each(["MERGED", "DECLINED"])(
+    "skips before opening tracking if the PR becomes %s",
+    async (state) => {
+      let reads = 0;
+      const f = useHosted({
+        override: (req) => {
+          if (req.path === live && ++reads > 1)
+            return json({
+              id: 42,
+              state,
+              source: { commit: { hash: FULL_SHA } },
+            });
+        },
+      });
+      expect((await prepare(deps)).shouldRunReview).toBe(false);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+      expect(statuses(f)).toEqual([]);
+    },
+  );
+
+  it.each(["current", "moved", "unreadable", "MERGED", "DECLINED"])(
     "checks the hosted head after fetch without reopening the review: %s",
     async (kind) => {
       const f = useHosted({
@@ -2005,6 +2042,12 @@ describe("Bitbucket hosted head checks", () => {
           if (req.path !== live) return;
           if (kind === "moved") return moved();
           if (kind === "unreadable") return json({}, 403);
+          if (kind === "MERGED" || kind === "DECLINED")
+            return json({
+              id: 42,
+              state: kind,
+              source: { commit: { hash: FULL_SHA } },
+            });
         },
       });
       const proc = Bun.spawn(
@@ -2020,7 +2063,7 @@ describe("Bitbucket hosted head checks", () => {
         { env: { ...process.env }, stdout: "ignore", stderr: "inherit" },
       );
       expect(await proc.exited).toBe(
-        kind === "moved" ? 78 : kind === "unreadable" ? 1 : 0,
+        kind === "current" ? 0 : kind === "unreadable" ? 1 : 78,
       );
       expect(
         f.server.requests.filter((r) => r.path === live && r.method === "GET"),
@@ -2158,6 +2201,7 @@ describe("Bitbucket hosted head checks", () => {
         if (req.path === `${CLOUD_REPO}/pullrequests/43`) {
           return json({
             id: 43,
+            state: "OPEN",
             source: {
               branch: { name: "feature/c" },
               commit: { hash: FULL_SHA },

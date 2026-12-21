@@ -422,6 +422,17 @@ describe("bitbucket/run-review.sh before", () => {
     expect(git(m.checkout, "config", "--list")).not.toContain("secret");
   });
 
+  it("rejects a prepended Bun search directory pointing into the checkout", () => {
+    const m = machine();
+    const home = path.join(m.root, "home");
+    fs.mkdirSync(path.join(home, ".bun"), { recursive: true });
+    fs.symlinkSync(m.checkout, path.join(home, ".bun", "bin"));
+    const r = m.run("before", { SESSION_USER });
+    expect(r.status).toBe(1);
+    expect(r.entrypoints).toEqual([]);
+    expect(r.stderr).toContain("inside the clone");
+  });
+
   it("refuses inaccessible checkout ancestors before opening a review", () => {
     const m = machine();
     const r = m.run("before", {
