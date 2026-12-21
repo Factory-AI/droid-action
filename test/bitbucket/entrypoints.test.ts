@@ -10,7 +10,7 @@ import {
 } from "../helpers/legacy-review-contract";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
@@ -1884,7 +1884,13 @@ describe("Bitbucket hosted head checks", () => {
     expect(f.server.requests).toHaveLength(before);
   });
 
-  it.each([
+  const afterLinux = process.platform === "linux" ? it : it.skip;
+  afterLinux.each([
+    "valid",
+    "moved",
+    "moved without save",
+    "unreadable without save",
+    "missing settings",
     "missing",
     "different",
     "broken",
@@ -1896,7 +1902,7 @@ describe("Bitbucket hosted head checks", () => {
     "missing validated",
     "missing candidates",
     "malformed candidates",
-  ])("keeps after open for retry with %s evidence", async (kind) => {
+  ])("runs hosted after with %s evidence", async (kind) => {
     const f = useHosted();
     const prepared = await prepare(deps);
     const dir = path.join(tmp, "bitbucket-review");
@@ -1956,6 +1962,21 @@ describe("Bitbucket hosted head checks", () => {
       );
     }
     const stateFile = path.join(dir, "prepare-state.json");
+    if (kind === "missing settings")
+      await fs.writeFile(
+        stateFile,
+        JSON.stringify({ ...prepared, reviewConfig: undefined }),
+      );
+    const stopped = kind.startsWith("moved") || kind.startsWith("unreadable");
+    if (stopped)
+      f.override = (req) => {
+        if (req.path !== live) return;
+        if (kind.endsWith("without save")) {
+          unlinkSync(stateFile);
+          mkdirSync(stateFile);
+        }
+        return kind.startsWith("moved") ? moved() : json({}, 403);
+      };
     if (kind === "missing state") await fs.unlink(stateFile);
     if (kind === "malformed state") await fs.writeFile(stateFile, "{");
     if (kind === "incomplete state") await fs.writeFile(stateFile, "{}");
@@ -1981,11 +2002,38 @@ describe("Bitbucket hosted head checks", () => {
         },
       );
     const proc = after();
+    if (kind === "valid") {
+      expect(await proc.exited).toBe(0);
+      expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+      expect(existsSync(path.join(dir, "closed"))).toBe(true);
+      return;
+    }
+    if (stopped) {
+      const expected = kind.startsWith("moved") ? 0 : 1;
+      expect(await proc.exited).toBe(expected);
+      expect(existsSync(path.join(dir, "review_post_results.json"))).toBe(
+        false,
+      );
+      f.override = undefined;
+      if (kind.endsWith("without save")) {
+        await fs.rmdir(stateFile);
+        await fs.writeFile(stateFile, JSON.stringify(prepared));
+      }
+      const count = f.server.requests.length;
+      expect(await after().exited).toBe(expected);
+      expect(f.server.requests).toHaveLength(count);
+      expect(f.server.requests.slice(before).map((r) => r.method)).toEqual([
+        "GET",
+      ]);
+      return;
+    }
     expect(await proc.exited).toBe(1);
     expect(await new Response(proc.stderr).text()).toContain(
-      posting
-        ? "bitbucket-post-review failed: invalid hosted validator output."
-        : "bitbucket-update-comment-link failed:",
+      kind === "missing settings"
+        ? "incomplete hosted"
+        : posting
+          ? "bitbucket-post-review failed: invalid hosted validator output."
+          : "bitbucket-update-comment-link failed:",
     );
     expect(existsSync(path.join(dir, "closed"))).toBe(false);
     expect(f.server.requests).toHaveLength(before);

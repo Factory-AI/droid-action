@@ -72,7 +72,10 @@ export async function run(
   if (
     isBitbucketHosted() &&
     process.env.DROID_SUCCESS === "true" &&
-    (!state?.shouldRunReview || !state.target || !state.trackingCommentId)
+    (!state?.shouldRunReview ||
+      !state.target ||
+      !state.trackingCommentId ||
+      !state.reviewConfig)
   ) {
     throw new Error(
       "Missing or incomplete hosted Bitbucket preparation state.",

@@ -43,7 +43,6 @@ import {
 import { parseHostedValidatedReview } from "../core/review/validated/hosted";
 import { SECURITY_SEVERITY_RANK } from "../core/review/validated/finding";
 import {
-  reviewConfigFromEnvironment,
   shouldIgnoreReviewPath,
   type ReviewUxConfig,
 } from "../core/review/config";
@@ -119,9 +118,11 @@ async function candidateCount(): Promise<number> {
   }
 }
 
+class IncompletePreparationError extends Error {}
+
 export async function run(
   options: { retryDelayMs?: number } = {},
-): Promise<void> {
+): Promise<void | "not-published"> {
   const state = await readState();
   if (!state) {
     throw new Error(
@@ -132,7 +133,7 @@ export async function run(
     console.log(
       `Review was skipped (${state.reason ?? "unknown"}); nothing to post.`,
     );
-    return;
+    return isBitbucketHosted() ? "not-published" : undefined;
   }
   if (state.validatorSkippedReason) {
     throw new Error(
@@ -147,6 +148,10 @@ export async function run(
   }
 
   const hosted = isBitbucketHosted();
+  if (hosted && !state.reviewConfig)
+    throw new IncompletePreparationError(
+      "Missing or incomplete hosted review settings.",
+    );
   // A hosted run passes its own copies of what the session wrote and of
   // the diff prepare fetched, kept where the session cannot write. Any
   // other run reads the paths prepare saved.
@@ -180,9 +185,7 @@ export async function run(
   );
 
   // A hosted run's settings, as prepare resolved them.
-  const config = hosted
-    ? (state.reviewConfig ?? reviewConfigFromEnvironment())
-    : null;
+  const config = hosted ? state.reviewConfig : null;
   const approved = config
     ? parsed.approved.filter((comment, index) => {
         // Hosted approvals all have anchors, so findings and comments align.
@@ -241,17 +244,19 @@ export async function run(
     });
   } catch (error) {
     if (!(error instanceof ReviewHeadError)) throw error;
-    // The shell finalizes even on error. A later push back must not authorize it.
+    // The launcher also receives the outcome independently of this write.
     await writeState({
       ...state,
       shouldRunReview: false,
       trackingCommentId: null,
       buildStatus: false,
       reason: error.moved ? "head-moved" : "head-unreadable",
+    }).catch(() => {
+      console.warn("Could not save the head check outcome.");
     });
     if (!error.moved) throw error;
     console.log("Skipping review: could not confirm the reviewed head.");
-    return;
+    return "not-published";
   }
 
   const results: ReviewPostResults = {
@@ -291,17 +296,29 @@ export async function run(
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
-    if (isBitbucketHosted() && error instanceof InvalidValidatedReviewError) {
+  run()
+    .then((outcome) => {
+      if (outcome === "not-published") process.exit(78);
+    })
+    .catch((error) => {
+      if (
+        isBitbucketHosted() &&
+        (error instanceof ReviewHeadError ||
+          error instanceof IncompletePreparationError)
+      ) {
+        console.error(error.message);
+        process.exit(error instanceof ReviewHeadError ? 66 : 65);
+      }
+      if (isBitbucketHosted() && error instanceof InvalidValidatedReviewError) {
+        console.error(
+          "bitbucket-post-review failed: invalid hosted validator output.",
+        );
+        process.exit(65);
+      }
       console.error(
-        "bitbucket-post-review failed: invalid hosted validator output.",
+        "bitbucket-post-review failed:",
+        error instanceof Error ? error.message : error,
       );
-      process.exit(65);
-    }
-    console.error(
-      "bitbucket-post-review failed:",
-      error instanceof Error ? error.message : error,
-    );
-    process.exit(1);
-  });
+      process.exit(1);
+    });
 }

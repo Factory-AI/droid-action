@@ -517,6 +517,10 @@ after() {
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
   load_prepared
+  if [ -f "$STATE_DIR/not-published" ]; then
+    grep -qx "$NOTHING_TO_REVIEW" "$STATE_DIR/not-published" || exit 1
+    exit 0
+  fi
   if [ -f "$CLOSED_FILE" ]; then
     echo "This run's review is already closed; nothing to do."
     exit 0
@@ -541,16 +545,21 @@ after() {
   fi
   post_review
   local posted=$?
-  # Invalid validator output must not authorize even failure updates.
+  # Never retry a stopped publication even if the PR later moves back.
+  if [ "$posted" -eq "$NOTHING_TO_REVIEW" ] || [ "$posted" -eq 66 ]; then
+    PENDING_STATE=
+    printf '%s\n' "$posted" >"$STATE_DIR/not-published" || exit 1
+    [ "$posted" -eq "$NOTHING_TO_REVIEW" ] || exit 1
+    exit 0
+  fi
+  # Invalid validator output or incomplete settings cannot authorize updates.
   if [ "$posted" -eq 65 ]; then PENDING_STATE=; fi
   if [ "$posted" -ne 0 ]; then fail "Posting the review failed; see the run's log."; fi
   PENDING_STATE=
-  if [ -f "$WORK_DIR/review_post_results.json" ]; then
-    cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" &&
-      mv -- "$POSTED_FILE.tmp" "$POSTED_FILE"
-  else
-    : >"$POSTED_FILE"
-  fi || echo "warning: could not record that the review was posted." >&2
+  [ -s "$WORK_DIR/review_post_results.json" ] || fail "Missing publication results."
+  cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" &&
+    mv -- "$POSTED_FILE.tmp" "$POSTED_FILE" ||
+    echo "warning: could not record that the review was posted." >&2
   finalize true "$PREPARED_FILE" || {
     echo "Could not update the review's tracking comment." >&2
     exit 1
