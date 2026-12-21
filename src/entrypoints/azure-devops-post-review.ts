@@ -110,15 +110,22 @@ export async function run(
     // unvalidated, which the review would report as found nothing; more are
     // findings no candidate proposed.
     const candidates = await candidateCount(candidatesFilePath(env));
-    const results = (JSON.parse(raw) as { results: unknown[] }).results.length;
-    if (results < candidates) {
+    const { results } = JSON.parse(raw) as {
+      results: Array<{ status?: unknown } | null>;
+    };
+    if (results.length > candidates) {
       throw new Error(
-        `azure-devops-post-review: the validator answered ${results} of ${candidates} candidates; refusing to report the review complete.`,
+        `azure-devops-post-review: the validator returned ${results.length} results for ${candidates} candidates; refusing to post findings no candidate proposed.`,
       );
     }
-    if (results > candidates) {
+    // Approved comments with unusable anchors are handled at posting time.
+    const unanswered = parsed.skipped.filter(
+      ({ index }) => results[index]?.status !== "approved",
+    );
+    const answered = results.length - unanswered.length;
+    if (answered < candidates) {
       throw new Error(
-        `azure-devops-post-review: the validator returned ${results} results for ${candidates} candidates; refusing to post findings no candidate proposed.`,
+        `azure-devops-post-review: the validator answered ${answered} of ${candidates} candidates; refusing to report the review complete.`,
       );
     }
   }

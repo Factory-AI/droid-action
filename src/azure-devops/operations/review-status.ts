@@ -15,9 +15,6 @@ import type {
 export function reviewHead(pr: AdoPullRequest, iterations: AdoIteration[]) {
   // lastMergeSourceCommit can lag a push. Without iteration tracking,
   // however, iterations need not follow pushes at all.
-  if (iterations.some((it) => !Number.isSafeInteger(it?.id) || it.id <= 0)) {
-    throw new Error("Azure DevOps returned an invalid iteration.");
-  }
   const head =
     pr.supportsIterations !== false &&
     iterations.some((it) => it.sourceRefCommit?.commitId != null)
