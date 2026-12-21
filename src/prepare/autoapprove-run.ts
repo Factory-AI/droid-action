@@ -70,6 +70,24 @@ export function autoapproveEnabledForInputs(
 }
 
 /**
+ * Whether the review's sessions must run as an account of their own. A
+ * session runs the pull request with a shell. As this job's user, in a job
+ * that can mint identity tokens, it could read the token request out of
+ * another process and report an approval to Factory as this workflow. Where
+ * autoapprove is off, or the job cannot mint a token, there is nothing to
+ * report, so the session runs as it always has.
+ */
+export function sessionIsolationFor(
+  inputs: AutoapproveRunInputs,
+  env: NodeJS.ProcessEnv = process.env,
+): "required" | "" {
+  return autoapproveEnabledForInputs(inputs) &&
+    env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim()
+    ? "required"
+    : "";
+}
+
+/**
  * Whether this run may run autoapprove, so prepare freezes the autoapprove
  * scripts. A dispatch with autoapprove_pr_number asks for an assessment
  * whatever the automatic setting says.

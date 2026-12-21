@@ -534,6 +534,48 @@ runs:
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ inputs.path_to_droid_executable }}
         REVIEW_SINGLE_PASS_READY: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
 
+    # Where autoapprove is on, the review's sessions run as an account made
+    # for them (DROID_SESSION_ISOLATION below), which needs bubblewrap.
+    # GitHub-hosted images ship it. A session that cannot be isolated does not
+    # start, so a failed install is only a warning here.
+    - name: Install session isolation tools
+      if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.session_isolation == 'required'
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
+      run: |
+        set -euo pipefail
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        if [ -x /usr/bin/bwrap ]; then
+          exit 0
+        fi
+        if [ "${RUNNER_OS:-}" != "Linux" ] || [ ! -x /usr/bin/apt-get ]; then
+          echo "::warning::bubblewrap is not installed on this runner, so the review session cannot be isolated."
+          exit 0
+        fi
+        apt_prefix=()
+        if [ "$(/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/id -u)" != "0" ]; then
+          if [ ! -x /usr/bin/sudo ]; then
+            echo "::warning::Could not install bubblewrap, so the review session cannot be isolated."
+            exit 0
+          fi
+          apt_prefix=(/usr/bin/sudo -n)
+        fi
+        if ! {
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get update -qq &&
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin ${apt_prefix[@]+"${apt_prefix[@]}"} /usr/bin/apt-get install -y -qq bubblewrap
+        }; then
+          echo "::warning::Could not install bubblewrap, so the review session cannot be isolated."
+        fi
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+        RUNNER_OS: ${{ runner.os }}
+
     - name: Review lifecycle candidates
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true'
       continue-on-error: true
@@ -655,9 +697,13 @@ runs:
       run: |
 
         # Run the base-action
-        bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/base-action/src/index.ts
+        bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/src/entrypoints/run-droid-exec.ts
       env:
         FACTORY_DROID_AUTO_UPDATE_ENABLED: "false"
+        # Where autoapprove is on, a review session runs as an account made
+        # for it, or not at all: as this job's user it could take the job's
+        # identity token and ask Factory for the approval itself.
+        DROID_SESSION_ISOLATION: ${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.session_isolation || '' }}
         LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         LD_PRELOAD: ""
@@ -1090,6 +1136,7 @@ runs:
           PATH="$PATH" \
           GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
           DROID_COMMAND_MODE="${DROID_COMMAND_MODE:-}" \
+          DROID_SESSION_ISOLATION="${DROID_SESSION_ISOLATION:-}" \
           FACTORY_DROID_AUTO_UPDATE_ENABLED="${FACTORY_DROID_AUTO_UPDATE_ENABLED:-}" \
           HOME="${HOME:-}" \
           REVIEW_CLI_SHA256="${REVIEW_CLI_SHA256:-}" \
@@ -1131,6 +1178,7 @@ runs:
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
         DROID_COMMAND_MODE: ""
+        DROID_SESSION_ISOLATION: ${{ steps.prepare.outputs.session_isolation }}
         FACTORY_DROID_AUTO_UPDATE_ENABLED: "false"
         HOME: ${{ steps.review_cli.outputs.review_home }}
         PATH: ${{ steps.review_cli.outputs.review_path }}
@@ -1180,9 +1228,10 @@ runs:
 
         # No GITHUB_TOKEN here: the validator only reads files and writes
         # review_validated.json, and the post_review step below does the write.
-        # This narrows what a prompt injection in the diff can reach, but it is
-        # not a boundary: the validator keeps `Execute` and runs as the same
-        # user as the rest of the job, whose processes still hold credentials.
+        # This narrows what a prompt injection in the diff can reach. It is a
+        # boundary only where DROID_SESSION_ISOLATION is required: elsewhere
+        # the validator keeps `Execute` and runs as the same user as the rest
+        # of the job, whose processes still hold credentials.
         NODE_VERSION: ${{ env.NODE_VERSION }}
         DETAILED_PERMISSION_MESSAGES: "1"
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}

@@ -1,5 +1,6 @@
 import * as core from "@actions/core";
-import { exec, spawn } from "child_process";
+import { exec, spawn, type ChildProcess } from "child_process";
+import type { Readable } from "stream";
 import { promisify } from "util";
 import { rm, stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
@@ -170,6 +171,8 @@ export type DroidOptions = {
   showFullOutput?: string;
   singlePassOutput?: string;
   isolatedProfile?: { cwd: string; env: Record<string, string> };
+  /** Ignored with `isolatedProfile`, which runs in its own directory. */
+  launch?: SessionLauncher;
 };
 
 export class IsolatedDroidError extends Error {
@@ -180,6 +183,24 @@ export class IsolatedDroidError extends Error {
   ) {
     super(message);
     this.name = "IsolatedDroidError";
+  }
+}
+
+/**
+ * Starts the session somewhere other than this process's own account, such as
+ * a sandbox. `start` runs the command that does, writes `input` to it, and
+ * resolves with the session's exit code.
+ */
+export type SessionLauncher = (
+  session: { executable: string; args: string[]; env: Record<string, string> },
+  start: (command: string[], input: string) => Promise<number>,
+) => Promise<number>;
+
+/** The launcher could not run the session the way it must, so it is not retried. */
+export class SessionLaunchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionLaunchError";
   }
 }
 
@@ -516,6 +537,36 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     if (options.singlePassOutput) {
       await rm(options.singlePassOutput, { force: true });
     }
+    const env =
+      options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env);
+    if (!options.launch || options.isolatedProfile)
+      return watchDroid(
+        spawn(droidExecutable, currentDroidArgs, {
+          stdio: ["ignore", "pipe", "pipe"],
+          env,
+          ...(options.isolatedProfile
+            ? { cwd: options.isolatedProfile.cwd }
+            : {}),
+        }),
+      );
+    return options.launch(
+      { executable: droidExecutable, args: currentDroidArgs, env },
+      (command, input) => {
+        // The session's environment travels in `input`, not in this one.
+        const launcher = spawn(command[0]!, command.slice(1), {
+          stdio: ["pipe", "pipe", "pipe"],
+          env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
+        });
+        launcher.stdin.on("error", () => undefined);
+        launcher.stdin.end(input);
+        return watchDroid(launcher);
+      },
+    );
+  };
+
+  const watchDroid = (
+    droidProcess: ChildProcess & { stdout: Readable; stderr: Readable },
+  ): Promise<number> => {
     lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
@@ -525,12 +576,6 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     lastErrorCode = undefined;
     const turns = createTurnCounter();
     let turnLimitHit = false;
-    const droidProcess = spawn(droidExecutable, currentDroidArgs, {
-      stdio: ["ignore", "pipe", "pipe"],
-      env:
-        options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env),
-      ...(options.isolatedProfile ? { cwd: options.isolatedProfile.cwd } : {}),
-    });
 
     const stopForTurnLimit = () => {
       if (turnLimitHit) return;
@@ -725,6 +770,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getTurnCapError = (): MaxTurnsExceededError | null => turnCapError;
   let usageLimitError: UsageLimitError | null = null;
   const getUsageLimitError = (): UsageLimitError | null => usageLimitError;
+  let launchError: SessionLaunchError | null = null;
+  const getLaunchError = (): SessionLaunchError | null => launchError;
 
   try {
     await retryWithBackoff(
@@ -749,6 +796,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         } catch (error) {
           if (error instanceof MaxTurnsExceededError) {
             turnCapError = error;
+            lastExitCode = 1;
+          }
+          if (error instanceof SessionLaunchError) {
+            launchError = error;
             lastExitCode = 1;
           }
           throw error;
@@ -817,7 +868,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         shouldRetry: (error) =>
           !(
             error instanceof MaxTurnsExceededError ||
-            error instanceof UsageLimitError
+            error instanceof UsageLimitError ||
+            error instanceof SessionLaunchError
           ),
       },
     );
@@ -831,7 +883,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   } catch (_) {
     await unregisterMcpServers(registeredMcpServers);
     const capError = getTurnCapError();
-    const limitError = getUsageLimitError();
+    const limitError = getUsageLimitError() ?? getLaunchError();
     if (!capError && !limitError) {
       // All retry attempts exhausted
       console.error(
@@ -863,7 +915,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         ? `${redactedErrorMessage.slice(0, 2000)}…`
         : redactedErrorMessage;
     const finalErrorCode: DroidErrorCode | undefined =
-      capError?.errorCode ?? limitError?.errorCode ?? getLastErrorCode();
+      capError?.errorCode ??
+      getUsageLimitError()?.errorCode ??
+      getLastErrorCode();
     console.error(`Droid Exec failed: ${errorMessage}`);
     const finalSessionId = getLastSessionId();
     if (finalSessionId) {

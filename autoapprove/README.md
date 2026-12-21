@@ -29,8 +29,17 @@ GitHub token. Only enable it for authors you trust with those credentials.
   unprivileged user with private process and filesystem views. The runner
   kills and verifies that user's processes are gone before using its output.
   Missing isolation fails the assessment (`isolation_unavailable`).
-- This does not restrict network access, prevent resource exhaustion, protect
-  credentials deliberately given to the judge, or isolate earlier review steps.
+- In the full action, a review that runs before the assessment in the same
+  job runs its sessions the same way: as a new unprivileged user that reads
+  the checkout, the action and the system, and writes only its own home and a
+  copy of the review's prompt directory. Such a session cannot read the job's
+  identity token out of another process, change the files later steps run, or
+  leave a process behind for them. A runner that cannot do this fails the
+  review instead of running the session as the job's user. The `review` and
+  `security` sub-actions do not isolate their sessions, so do not run them
+  before `autoapprove` in the same job.
+- This does not restrict network access, prevent resource exhaustion, or
+  protect credentials deliberately given to a session.
 
 ## How a run goes
 

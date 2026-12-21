@@ -9,8 +9,10 @@ import {
 } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import {
+  isolate,
   runIsolated,
   type Runner,
+  type Sandbox,
 } from "../../../src/core/autoapprove/isolation";
 import { runAutoapproveJudge } from "../../../src/core/autoapprove/judge";
 import { rerunCitedChecks } from "../../../src/core/autoapprove/checks";
@@ -97,6 +99,123 @@ describe.skipIf(process.platform !== "linux")("isolation lifecycle", () => {
   it("discards output on verification failure", async () => {
     expect((await simulate("/usr/bin/pgrep")).result).toMatchObject({
       reason: "isolation_unavailable",
+    });
+  });
+  describe("a session with files to hand back", () => {
+    // Every privileged command succeeds, and no process is ever left.
+    function recorded() {
+      const order: string[] = [];
+      const runner: Runner = async (args) => {
+        if (args[0] === "/usr/bin/rm")
+          await rm(args.at(-1)!, { recursive: true, force: true });
+        if (args[2]?.includes("exit 42")) order.push("no process left");
+        if (args[0] === "/usr/bin/chown")
+          order.push(args[2]!.startsWith("aa-") ? "given" : "taken back");
+        if (args[0] === "/usr/sbin/userdel") order.push("account removed");
+        return { code: 0, stdout: "" };
+      };
+      return { order, runner };
+    }
+    const takenBack = process.getuid?.() === 0 ? [] : ["taken back"];
+
+    it("offers them only once the account has no process left", async () => {
+      const { order, runner } = recorded();
+      expect(
+        await isolate<number>(
+          {
+            collect: async (_work, result) => {
+              order.push(`collected ${result}`);
+            },
+          },
+          async () => {
+            order.push("session");
+            return 7;
+          },
+          runner,
+        ),
+      ).toBe(7);
+      expect(order).toEqual([
+        "given",
+        "session",
+        "no process left",
+        ...takenBack,
+        "collected 7",
+        "account removed",
+      ]);
+    });
+
+    it("offers them without a result, then fails as the session did", async () => {
+      const { order, runner } = recorded();
+      const failure = new Error("session failed");
+      expect(
+        await isolate<number>(
+          {
+            collect: async (_work, result) => {
+              order.push(`collected ${result}`);
+            },
+          },
+          async () => {
+            throw failure;
+          },
+          runner,
+        ).catch((error: unknown) => error),
+      ).toBe(failure);
+      expect(order).toEqual([
+        "given",
+        "no process left",
+        ...takenBack,
+        "collected undefined",
+        "account removed",
+      ]);
+    });
+
+    it("mounts what it asks for after its own directory, outermost first, and opens the way in", async () => {
+      const { runner } = recorded();
+      const sandbox = await isolate<Sandbox>(
+        {
+          cwd: "/srv/checkout",
+          mounts: [
+            { own: "prompts", to: "/srv/temp/droid-prompts" },
+            { from: "/data/checkout", to: "/srv/checkout" },
+            { from: "/opt", to: "/opt", optional: true },
+          ],
+        },
+        async (sandbox) => sandbox,
+        runner,
+      );
+      const command = sandbox.command.join(" ");
+      expect(command).toContain(
+        `--bind ${sandbox.work} /work --ro-bind-try /opt /opt --ro-bind /data/checkout /srv/checkout --bind ${sandbox.work}/prompts /srv/temp/droid-prompts --chmod 0755 /etc --chmod 0755 /etc/ssl --chmod 0755 /tools --chmod 0755 /srv --chmod 0755 /srv/temp --remount-ro / --chdir /srv/checkout`,
+      );
+    });
+
+    it.each(["/", "/tmp", "/usr", "/work/home", "/etc", "relative", "/a/../b"])(
+      "never starts with a mount at %s",
+      async (to) => {
+        const { order, runner } = recorded();
+        expect(
+          await isolate(
+            { mounts: [{ from: "/data", to }] },
+            async () => {
+              order.push("session");
+            },
+            runner,
+          ).catch((error: unknown) => error),
+        ).toMatchObject({ reason: "isolation_unavailable" });
+        expect(order).toEqual([]);
+      },
+    );
+
+    it("keeps the mode of /tmp when a mount is below it", async () => {
+      const { runner } = recorded();
+      const sandbox = await isolate<Sandbox>(
+        { mounts: [{ from: "/data/checkout", to: "/tmp/job/checkout" }] },
+        async (sandbox) => sandbox,
+        runner,
+      );
+      const command = sandbox.command.join(" ");
+      expect(command).toContain("--chmod 0755 /tmp/job ");
+      expect(command).not.toContain("--chmod 0755 /tmp ");
     });
   });
 });

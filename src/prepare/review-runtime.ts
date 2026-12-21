@@ -10,7 +10,7 @@ const entrypoints = {
   post: "../entrypoints/github-post-review.ts",
   tracking: "../entrypoints/update-comment-link.ts",
   validator: "../entrypoints/prepare-validator.ts",
-  runner: "../../base-action/src/index.ts",
+  runner: "../entrypoints/run-droid-exec.ts",
   debug: "../entrypoints/collect-debug-artifacts.ts",
   revoke: "../entrypoints/revoke-github-token.ts",
   steward: "../steward/postrun.ts",

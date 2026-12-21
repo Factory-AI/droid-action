@@ -2,7 +2,11 @@
 
 import * as core from "@actions/core";
 import { preparePrompt } from "./prepare-prompt";
-import { IsolatedDroidError, runDroid } from "./run-droid";
+import {
+  IsolatedDroidError,
+  runDroid,
+  type SessionLauncher,
+} from "./run-droid";
 import { setupDroidSettings } from "./setup-droid-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { createCommandProfile, type CommandProfile } from "./command-profile";
@@ -10,7 +14,8 @@ import { parseDroidErrorCode } from "./utils/error-codes";
 import { redactCredentials } from "./utils/redact-credentials";
 import { resolve } from "path";
 
-async function run() {
+/** `launch` starts the session of a run that is not a fix or question command. */
+export async function run(launch?: SessionLauncher) {
   let profile: CommandProfile | undefined;
   try {
     validateEnvironmentVariables();
@@ -51,6 +56,7 @@ async function run() {
         ? undefined
         : process.env.INPUT_SINGLE_PASS_OUTPUT?.trim() || undefined,
       isolatedProfile: profile,
+      launch,
     });
   } catch (error) {
     const errorCode =

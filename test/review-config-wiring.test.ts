@@ -21,6 +21,14 @@ type Manifest = {
   runs: { steps: Step[] };
 };
 
+// The step that starts a review's first session: the base action directly,
+// or through the entrypoint that can isolate it.
+const startsSession = (step: Step) =>
+  Boolean(
+    step.run?.includes("base-action/src/index.ts") ||
+      step.run?.includes("src/entrypoints/run-droid-exec.ts"),
+  );
+
 describe("review configuration action wiring", () => {
   for (const file of [
     "action.yml",
@@ -72,9 +80,7 @@ describe("review configuration action wiring", () => {
       );
       if (post)
         expect(post.env?.WORKFLOW_GITHUB_TOKEN).toBe("${{ github.token }}");
-      for (const step of manifest.runs.steps.filter((step) =>
-        step.run?.includes("base-action/src/index.ts"),
-      )) {
+      for (const step of manifest.runs.steps.filter(startsSession)) {
         expect(step.env?.WORKFLOW_GITHUB_TOKEN).toBeUndefined();
       }
     });
@@ -124,9 +130,7 @@ describe("review configuration action wiring", () => {
       // A run without a base commit gets one that never resolves, so the CLI
       // skips REVIEW.md instead of reading the change's copy.
       const baseRef = `steps.${source}.outputs.review_base_sha || '${UNRESOLVABLE_REVIEW_BASE_REF}'`;
-      const candidates = manifest.runs.steps.filter((step) =>
-        step.run?.includes("base-action/src/index.ts"),
-      );
+      const candidates = manifest.runs.steps.filter(startsSession);
       // The validator runs the verified Droid executable directly.
       const validators = manifest.runs.steps.filter(
         (step) => step.env?.REVIEW_CLI_PATH,
@@ -145,6 +149,35 @@ describe("review configuration action wiring", () => {
       );
     });
   }
+  it("isolates both review sessions of the full action where prepare requires it", () => {
+    const manifest: Manifest = parse(
+      readFileSync(join(import.meta.dir, "../action.yml"), "utf8"),
+    );
+    const first = manifest.runs.steps.find((step) => step.id === "droid");
+    const validator = manifest.runs.steps.find(
+      (step) => step.id === "droid_validator",
+    );
+    // Only a review: fix and question commands run from a command profile.
+    expect(first?.env?.DROID_SESSION_ISOLATION).toBe(
+      "${{ steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.session_isolation || '' }}",
+    );
+    expect(first?.run).toContain("src/entrypoints/run-droid-exec.ts");
+    expect(validator?.env?.DROID_SESSION_ISOLATION).toBe(
+      "${{ steps.prepare.outputs.session_isolation }}",
+    );
+    // The validator's runner gets only an allowlisted environment.
+    expect(validator?.run).toContain(
+      'DROID_SESSION_ISOLATION="${DROID_SESSION_ISOLATION:-}"',
+    );
+    const install = manifest.runs.steps.findIndex(
+      (step) => step.name === "Install session isolation tools",
+    );
+    expect(install).toBeGreaterThan(-1);
+    expect(install).toBeLessThan(manifest.runs.steps.indexOf(first!));
+    expect(manifest.runs.steps[install]!.if).toContain(
+      "steps.prepare.outputs.session_isolation == 'required'",
+    );
+  });
   it("removes the unsupported label trigger default", () => {
     const manifest: Manifest = parse(
       readFileSync(join(import.meta.dir, "../action.yml"), "utf8"),

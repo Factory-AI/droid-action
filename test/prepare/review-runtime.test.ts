@@ -85,6 +85,29 @@ describe("trusted review publisher artifacts", () => {
           if (["lifecycle", "post", "tracking"].includes(kind))
             expect(typeof module.run).toBe("function");
         }
+        // The frozen runner is the entrypoint that can isolate a session: it
+        // refuses a setting it does not know before any session starts.
+        const runner = Bun.spawnSync(
+          [
+            outputs.review_runtime_path!,
+            "--config=/dev/null",
+            "--env-file=/dev/null",
+            "run",
+            outputs.review_runner_publisher_path!,
+          ],
+          {
+            env: {
+              PATH: "/usr/bin:/bin",
+              DROID_SESSION_ISOLATION: "sometimes",
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        expect(runner.exitCode).toBe(1);
+        expect(runner.stderr.toString()).toContain(
+          'DROID_SESSION_ISOLATION must be "required" or empty',
+        );
         const summaryFile = summaryOutputs.review_run_summary_publisher_path!;
         const summaryBytes = await readFile(summaryFile);
         expect(createHash("sha256").update(summaryBytes).digest("hex")).toBe(

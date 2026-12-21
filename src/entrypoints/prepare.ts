@@ -34,6 +34,7 @@ import {
   planRun,
   publishRunPlan,
   readAutoapproveRunInputs,
+  sessionIsolationFor,
   replyAutoapproveNeedsIdToken,
   warnAutoapproveSkippedForWorkflow,
   type AutoapproveRunInputs,
@@ -53,6 +54,7 @@ export async function run() {
     // authorization failure, a missing trigger, or a preparation error.
     await freezeReviewRuntime();
     autoapproveInputs = readAutoapproveRunInputs();
+    core.setOutput("session_isolation", sessionIsolationFor(autoapproveInputs));
     // Freeze the optional full-action run_summary publisher in isolation so a
     // summary-only build/write failure never blocks mandatory review setup.
     if (autoapproveInputs.available) {
