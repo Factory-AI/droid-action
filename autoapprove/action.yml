@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ""
   review_outcome:
-    description: "Conclusion of the review step that ran before this one: success, failure, cancelled or skipped (for example steps.review.outcome). Factory uses it to decide whether the pull request is ready to assess."
+    description: "Conclusion of the review job: success, failure, cancelled or skipped (for example needs.review.result). Factory uses it to decide whether the pull request is ready to assess."
     required: false
     default: ""
   review_base_sha:
@@ -91,6 +91,7 @@ runs:
         NODE_OPTIONS: ""
         ENV: ""
         BASH_ENV: ""
+        GITHUB_TOKEN: ${{ github.event_name == 'issue_comment' && github.token || '' }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         AUTOAPPROVE_API_BASE_URL: ${{ inputs.api_base_url }}
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.pr_number }}

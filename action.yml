@@ -1883,6 +1883,7 @@ runs:
           AUTOAPPROVE_PLAN_PATH="${AUTOAPPROVE_PLAN_PATH:-}" AUTOAPPROVE_RESULT_PATH="${AUTOAPPROVE_RESULT_PATH:-}" \
           TRUSTED_TAIL_PREFROZEN=true \
           GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" GITHUB_EVENT_PATH="${GITHUB_EVENT_PATH:-}" \
+          GITHUB_ACTOR="${GITHUB_ACTOR:-}" GITHUB_TOKEN="${GITHUB_TOKEN:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" \
           GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-}" GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
           GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" RUNNER_TEMP="${RUNNER_TEMP:-}" \
           ACTIONS_ID_TOKEN_REQUEST_URL="${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ACTIONS_ID_TOKEN_REQUEST_TOKEN="${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" \
@@ -1903,6 +1904,7 @@ runs:
         BASH_ENV: ""
         FACTORY_API_KEY: ${{ inputs.autoapprove_factory_api_key || inputs.factory_api_key }}
         AUTOAPPROVE_API_BASE_URL: ${{ inputs.autoapprove_api_base_url }}
+        GITHUB_TOKEN: ${{ github.event_name == 'issue_comment' && github.token || '' }}
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}

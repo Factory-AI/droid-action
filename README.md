@@ -376,7 +376,7 @@ jobs:
 
 Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
 
-The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Read the [runner and job security requirements](autoapprove/README.md#security) before enabling it.
+The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Use a [separate autoapprove job](autoapprove/README.md#after-a-review) on a fresh throwaway runner and grant `id-token: write` only to that job. Bundled mode shares the review's job and OS user. Read the [security requirements](autoapprove/README.md#security) before enabling it.
 
 Set `automatic_approve: true` to assess automatically with `run: auto` (the default). You can also select capabilities explicitly with `run`:
 
@@ -406,7 +406,7 @@ Without `automatic_approve: true` and with the default `run: auto`, the step rev
 
 **Manual requests.** Two requests run autoapprove and nothing else, whatever `run` says:
 
-- an `@droid autoapprove` comment on a pull request, from someone with write access, where `automatic_approve` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
+- an `@droid autoapprove` comment on a pull request, from a human with write access, where `automatic_approve` is `true` (or `run` explicitly names `autoapprove`). Elsewhere the comment gets a one-line reply that autoapprove isn't available in the workflow;
 - a `workflow_dispatch` that sets `autoapprove_pr_number`, whatever `automatic_approve` says.
 
 Factory treats both as explicit requests to assess. `@droid autoapprove` in a pull request description is not a request.

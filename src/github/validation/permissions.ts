@@ -12,7 +12,7 @@ import type { Octokit } from "@octokit/rest";
  */
 export async function checkWritePermissions(
   octokit: Octokit,
-  context: ParsedGitHubContext,
+  context: Pick<ParsedGitHubContext, "repository" | "actor">,
   allowedNonWriteUsers?: string,
   githubTokenProvided?: boolean,
 ): Promise<boolean> {

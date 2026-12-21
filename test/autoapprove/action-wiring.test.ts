@@ -90,6 +90,19 @@ describe.each(variants)(
       });
     });
 
+    it("provides the workflow token to begin only for comment authorization", () => {
+      const begin = step("begin");
+      expect(begin.env?.GITHUB_TOKEN).toBe(
+        "${{ github.event_name == 'issue_comment' && github.token || '' }}",
+      );
+      if (p) {
+        for (const key of ["GITHUB_ACTOR", "GITHUB_TOKEN", "GITHUB_API_URL"]) {
+          expect(begin.run).toContain(`${key}="\${${key}:-}"`);
+        }
+      }
+      expect(step("assess").run).not.toContain("GITHUB_WORKSPACE");
+    });
+
     // A token the job's environment provides is the caller's. Taken as the
     // judge's, it would reach pull request code and then be revoked.
     it("mints the judge's token itself, whatever token the job's environment provides", () => {
