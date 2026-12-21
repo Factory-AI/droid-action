@@ -1888,6 +1888,9 @@ describe("Bitbucket hosted head checks", () => {
     "missing",
     "different",
     "broken",
+    "missing state",
+    "malformed state",
+    "incomplete state",
     "invalid validator",
     "malformed severity",
     "missing validated",
@@ -1907,7 +1910,9 @@ describe("Bitbucket hosted head checks", () => {
       path.join(tmp, "resolved-env.sh"),
       path.join(dir, "resolved-env.sh"),
     );
-    const posting = !["missing", "different", "broken"].includes(kind);
+    const damagedState = kind.endsWith(" state");
+    const posting =
+      !damagedState && !["missing", "different", "broken"].includes(kind);
     if (posting) {
       const prompts = path.join(tmp, "droid-prompts");
       await fs.mkdir(prompts);
@@ -1940,34 +1945,42 @@ describe("Bitbucket hosted head checks", () => {
       const result = JSON.parse(await fs.readFile(results(), "utf8"));
       await fs.writeFile(
         path.join(dir, "review_post_results.json"),
-        kind === "broken"
-          ? "{"
-          : JSON.stringify({
-              ...result,
-              headSha: kind === "missing" ? undefined : "b".repeat(40),
-            }),
+        damagedState
+          ? JSON.stringify(result)
+          : kind === "broken"
+            ? "{"
+            : JSON.stringify({
+                ...result,
+                headSha: kind === "missing" ? undefined : "b".repeat(40),
+              }),
       );
     }
+    const stateFile = path.join(dir, "prepare-state.json");
+    if (kind === "missing state") await fs.unlink(stateFile);
+    if (kind === "malformed state") await fs.writeFile(stateFile, "{");
+    if (kind === "incomplete state") await fs.writeFile(stateFile, "{}");
     const before = f.server.requests.length;
-    const proc = Bun.spawn(
-      [
-        "bash",
-        path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
-        "after",
-      ],
-      {
-        env: {
-          ...process.env,
-          RUNNER_TEMP: tmp,
-          VALIDATE_RESULT: "succeeded",
-          HOME: tmp,
-          SESSION_USER: "",
-          PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+    const after = () =>
+      Bun.spawn(
+        [
+          "bash",
+          path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
+          "after",
+        ],
+        {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: tmp,
+            VALIDATE_RESULT: "succeeded",
+            HOME: tmp,
+            SESSION_USER: "",
+            PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+          },
+          stdout: "ignore",
+          stderr: "pipe",
         },
-        stdout: "ignore",
-        stderr: "pipe",
-      },
-    );
+      );
+    const proc = after();
     expect(await proc.exited).toBe(1);
     expect(await new Response(proc.stderr).text()).toContain(
       posting
@@ -1976,6 +1989,13 @@ describe("Bitbucket hosted head checks", () => {
     );
     expect(existsSync(path.join(dir, "closed"))).toBe(false);
     expect(f.server.requests).toHaveLength(before);
+    if (damagedState) {
+      await fs.writeFile(stateFile, JSON.stringify(prepared));
+      expect(await after().exited).toBe(0);
+      expect(existsSync(path.join(dir, "closed"))).toBe(true);
+      expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+    }
   });
 
   it.each(["wrong PR", "unresolved", "missing"])(
@@ -2341,6 +2361,25 @@ async function postEmptyReview() {
 }
 
 describe("Bitbucket hosted review steps", () => {
+  it.each(["hosted", "pipeline"])(
+    "leaves settings setup to the correct owner in a %s run",
+    async (mode) => {
+      if (mode === "hosted") useHosted();
+      else useCloud();
+      const settings = '{"theme":"dark"}';
+      process.env.DROID_SETTINGS = settings;
+      const calls: (string | undefined)[] = [];
+      const state = await prepare({
+        ...deps,
+        setupSettings: async (input) => {
+          calls.push(input);
+        },
+      });
+      expect(state.shouldRunReview).toBe(true);
+      expect(calls).toEqual(mode === "hosted" ? [] : [settings]);
+    },
+  );
+
   it("reviews with the hosted status key, name and link, and no CI variables", async () => {
     const f = useHosted();
     const state = await prepare(deps);
@@ -2422,13 +2461,17 @@ describe("Bitbucket hosted review steps", () => {
       reason: "draft",
     });
     expect(configReads(f).length).toBeGreaterThan(0);
+    expect(reqs(f, "GET", "/commit/0123456789ab")).toHaveLength(0);
     expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
     expect(reqs(f, "POST", "/comments")).toHaveLength(0);
   });
 
   it("reviews a draft when the file sets review_drafts", async () => {
     useHosted({ draft: true, reviewYaml: "review_drafts: true\n" });
-    expect(await prepare(deps)).toMatchObject({ shouldRunReview: true });
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: true,
+      baseSha: FULL_BASE_SHA,
+    });
   });
 
   it("reviews a draft for a @droid review comment", async () => {
@@ -2443,6 +2486,7 @@ describe("Bitbucket hosted review steps", () => {
       reason: "automatic-review-disabled",
     });
     expect(reqs(automatic, "POST", "/statuses/build")).toHaveLength(0);
+    expect(reqs(automatic, "GET", "/commit/0123456789ab")).toHaveLength(0);
     automatic.server.stop();
 
     useHosted({
@@ -2524,17 +2568,12 @@ describe("Bitbucket hosted review steps", () => {
     const f = useHosted({
       reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
     });
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        securityReviewEnabled: true,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=shallow",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      securityReviewEnabled: true,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-fast'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT=''");
     expect(reqs(f, "GET", CONFIG).map((r) => r.path)).toEqual([
       `${CONFIG}?format=meta`,
       CONFIG,
@@ -2546,33 +2585,23 @@ describe("Bitbucket hosted review steps", () => {
       reviewYaml: "review_depth: shallow\nautomatic_security_review: true\n",
       env: { REVIEW_DEPTH: "deep", AUTOMATIC_SECURITY_REVIEW: "false" },
     });
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        securityReviewEnabled: false,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=deep",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      securityReviewEnabled: false,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT='medium'");
   });
 
   it("uses the defaults without a file", async () => {
     useHosted();
-    const log = spyOn(console, "log");
-    try {
-      expect(await prepare(deps)).toMatchObject({
-        shouldRunReview: true,
-        securityReviewEnabled: false,
-      });
-      expect(log.mock.calls.flat().join("\n")).toContain(
-        "Resolved review config: depth=deep",
-      );
-    } finally {
-      log.mockRestore();
-    }
+    expect(await prepare(deps)).toMatchObject({
+      shouldRunReview: true,
+      securityReviewEnabled: false,
+    });
+    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
+    expect(shim).toContain("export RESOLVED_MODEL='openai-latest-balanced'");
+    expect(shim).toContain("export RESOLVED_REASONING_EFFORT='medium'");
   });
 
   it("finds its tracking comment by DROID_BOT_LOGIN when the token cannot say who it is", async () => {
@@ -2836,10 +2865,33 @@ describe("Bitbucket hosted review steps", () => {
       reason: "all-files-ignored",
     });
     expect(setup).toBe(false);
+    expect(reqs(f, "GET", "/commit/0123456789ab")).toHaveLength(0);
     expect(reqs(f, "GET", "/comments")).toHaveLength(0);
     expect(reqs(f, "POST", "/comments")).toHaveLength(0);
     expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
     expect(existsSync(path.join(tmp, "resolved-env.sh"))).toBe(false);
+  });
+
+  it("keeps expanded settings out of the child process environment", async () => {
+    useHosted({
+      reviewYaml: `review_auto_triggers:\n${Array.from(
+        { length: 10 },
+        (_, i) =>
+          `  - &trigger${i} ${"界".repeat(500)}\n${`  - *trigger${i}\n`.repeat(9)}`,
+      ).join("")}`,
+    });
+    const state = await prepare(deps);
+    expect(
+      Buffer.byteLength(JSON.stringify(state.reviewConfig)),
+    ).toBeGreaterThan(128 * 1024);
+    const child = Bun.spawnSync([
+      "/bin/bash",
+      "-c",
+      '. "$1" && exec /usr/bin/true',
+      "test",
+      path.join(tmp, "resolved-env.sh"),
+    ]);
+    expect(child.exitCode).toBe(0);
   });
 
   it("leaves files matching review_ignore_paths out of the diff, and hands the settings on", async () => {
@@ -2862,11 +2914,7 @@ describe("Bitbucket hosted review steps", () => {
     });
     const state = await prepare(deps);
     expect(await fs.readFile(state.diffPath!, "utf8")).toBe(APP_TS_DIFF);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    const settings = JSON.parse(
-      /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(shim)![1]!,
-    );
-    expect(settings).toMatchObject({
+    expect(state.reviewConfig).toMatchObject({
       review_ignore_paths: ["docs/**"],
       review_severity_threshold: "P1",
     });
@@ -2878,10 +2926,6 @@ describe("Bitbucket hosted review steps", () => {
         "review_ignore_paths: ['lib/**']\nreview_severity_threshold: P1\n",
     });
     await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
     await writeValidated([
       ...VALIDATED,
       {
@@ -2912,10 +2956,6 @@ describe("Bitbucket hosted review steps", () => {
   it("applies security_severity_threshold only to findings that carry a security severity (the Bitbucket passes emit none today), and counts only what it posts", async () => {
     const f = useHosted({ reviewYaml: "security_severity_threshold: high\n" });
     await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
     const security = (severity: string) => ({
       status: "approved",
       comment: {
@@ -2961,12 +3001,8 @@ describe("Bitbucket hosted review steps", () => {
     const f = useHosted({
       reviewYaml: "security_severity_threshold: critical\n",
     });
-    await prepare(deps);
-    const shim = await fs.readFile(path.join(tmp, "resolved-env.sh"), "utf8");
-    process.env.REVIEW_CONFIG_JSON = /^export REVIEW_CONFIG_JSON='(.*)'$/m.exec(
-      shim,
-    )![1]!;
-    expect(JSON.parse(process.env.REVIEW_CONFIG_JSON)).toMatchObject({
+    const state = await prepare(deps);
+    expect(state.reviewConfig).toMatchObject({
       security_severity_threshold: "critical",
     });
     await writeValidated([

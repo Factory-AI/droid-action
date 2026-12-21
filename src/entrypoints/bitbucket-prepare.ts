@@ -27,7 +27,6 @@ import { loadBitbucketReviewConfig } from "../bitbucket/operations/review-config
 import {
   automaticReviewSkipReason,
   ReviewConfigError,
-  reviewConfigEnvironment,
   shouldIgnoreReviewPath,
   type ReviewUxConfig,
 } from "../core/review/config";
@@ -387,7 +386,6 @@ export async function run(
         "Hosted Bitbucket runs support Bitbucket Cloud only.",
       );
     }
-    if (pr.baseSha) base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
     const config = await loadBitbucketReviewConfig(client, pr.targetBranch);
     hostedConfig = config;
     if (!config.automatic_review && !manual) {
@@ -439,17 +437,22 @@ export async function run(
         );
     }
     hostedDiff = { ...diff, text: filtered.diff };
+    if (pr.baseSha && client instanceof BitbucketCloudClient)
+      base.baseSha = await client.resolveCommitOrKeep(pr.baseSha);
   }
 
-  try {
-    await (deps.setupSettings ?? setupDroidSettings)(
-      ctx.inputs.settings || undefined,
-    );
-  } catch (err) {
-    console.warn(
-      "Failed to set up droid settings; continuing with defaults:",
-      err,
-    );
+  // A hosted session's droid settings are the caller's, in its own directory.
+  if (!hosted) {
+    try {
+      await (deps.setupSettings ?? setupDroidSettings)(
+        ctx.inputs.settings || undefined,
+      );
+    } catch (err) {
+      console.warn(
+        "Failed to set up droid settings; continuing with defaults:",
+        err,
+      );
+    }
   }
 
   const securityReviewEnabled = base.securityReviewEnabled;
@@ -568,13 +571,11 @@ export async function run(
     RESOLVED_REASONING_EFFORT: resolved.reasoningEffort ?? null,
     DROID_SESSION_TAG_CANDIDATES: sessionTag("candidates"),
     DROID_SESSION_TAG_VALIDATOR: sessionTag("validator"),
-    // What run-review.sh fetches and the settings the post step applies.
+    // What run-review.sh fetches.
     ...(hostedConfig
       ? {
           DROID_PR_SOURCE_BRANCH: pr.sourceBranch,
           DROID_PR_SOURCE_REPO: pr.sourceRepoFullName ?? ctx.repoFullName,
-          REVIEW_CONFIG_JSON:
-            reviewConfigEnvironment(hostedConfig).REVIEW_CONFIG_JSON,
         }
       : {}),
     // Jenkins and Bamboo clones keep no credentials, so the fetch of a base
@@ -623,6 +624,7 @@ export async function run(
 
   const state: BitbucketPrepareState = {
     ...base,
+    ...(hostedConfig && { reviewConfig: hostedConfig }),
     shouldRunReview: true,
     reason: undefined,
     promptPath,

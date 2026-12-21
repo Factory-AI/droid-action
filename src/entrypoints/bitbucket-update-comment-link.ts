@@ -22,7 +22,12 @@ import {
   isOwnComment,
   isTrackingComment,
 } from "../bitbucket/operations/tracking-comment";
-import { postResultsFilePath, readState, writeState } from "../bitbucket/state";
+import {
+  isBitbucketHosted,
+  postResultsFilePath,
+  readState,
+  writeState,
+} from "../bitbucket/state";
 import { collectExecTelemetry } from "../gitlab/data/exec-telemetry";
 import { readErrorDetails } from "../gitlab/operations/error-details";
 import { readReviewPostOutcome } from "../core/review/tracking/results";
@@ -64,6 +69,15 @@ export async function run(
   options: { retryDelayMs?: number } = {},
 ): Promise<void> {
   const state = await readState();
+  if (
+    isBitbucketHosted() &&
+    process.env.DROID_SUCCESS === "true" &&
+    (!state?.shouldRunReview || !state.target || !state.trackingCommentId)
+  ) {
+    throw new Error(
+      "Missing or incomplete hosted Bitbucket preparation state.",
+    );
+  }
   if (!state) {
     console.log("No droid state available; nothing to update.");
     return;

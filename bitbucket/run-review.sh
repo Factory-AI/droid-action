@@ -3,9 +3,9 @@
 # Pipelines, for Factory's hosted runs: bitbucket/droid-review.sh with its two
 # droid exec passes split around a session the caller runs.
 #
-#   bitbucket/run-review.sh before     # before the session
-#   bitbucket/run-review.sh validate   # after the session, also when it failed
-#   bitbucket/run-review.sh after      # after validate, also when it failed
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh before     # before the session
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh validate   # after the session, also when it failed
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh after      # after validate, also when it failed
 #
 # Run before from the target repository's clone. It runs
 # bitbucket-prepare.ts, which opens the review (tracking comment, build
@@ -394,10 +394,10 @@ before() {
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
   use_work_dir "$BEFORE_DIR"
   [[ "$BITBUCKET_COMMIT" =~ ^[[:xdigit:]]{40}$ ]] || fail "Expected a full Bitbucket commit SHA."
+  # Leave room for SECONDS when computing the signed fetch deadline.
+  [[ "${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" =~ ^0*[0-9]{1,18}$ ]] ||
+    fail "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds."
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
-  case "${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" in
-    '' | *[!0-9]*) fail "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds." ;;
-  esac
   # The session gets the clone's config, and the token goes in a header.
   if git config --local --get-regexp '^remote\..*url$' 2>/dev/null | grep -qi 'https\{0,1\}://[^/]*@'; then
     fail "The clone's remote URL holds credentials; clone without them."
