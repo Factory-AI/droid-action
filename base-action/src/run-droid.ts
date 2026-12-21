@@ -498,6 +498,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // `{type:"error",source:"agent_loop",message,error_code?}` before the
   // process exits non-zero; there is no result event carrying it.
   let lastAgentLoopError: string | null = null;
+  let lastSessionId: string | undefined;
   let lastCliError: string | null = null;
   let lastErrorCode: DroidErrorCode | undefined;
   // Indirection defeats TS control-flow narrowing: the variables are only
@@ -507,6 +508,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getStderrTail = (): string => stderrTail;
   const getInvalidModelSeen = (): boolean => invalidModelSeen;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
+  const getLastSessionId = (): string | undefined => lastSessionId;
   const getLastCliError = (): string | null => lastCliError;
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
 
@@ -518,6 +520,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     stderrTail = "";
     invalidModelSeen = false;
     lastAgentLoopError = null;
+    lastSessionId = undefined;
     lastCliError = null;
     lastErrorCode = undefined;
     const turns = createTurnCounter();
@@ -591,7 +594,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             typeof detectedSessionId === "string" &&
             detectedSessionId.trim()
           ) {
-            sessionId = detectedSessionId;
+            sessionId = detectedSessionId.trim();
+            lastSessionId = sessionId;
             console.log(`Detected Droid session: ${sessionId}`);
           }
         }
@@ -818,6 +822,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       },
     );
     await unregisterMcpServers(registeredMcpServers);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     core.setOutput("conclusion", "success");
     return;
   } catch (_) {
@@ -857,6 +865,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     const finalErrorCode: DroidErrorCode | undefined =
       capError?.errorCode ?? limitError?.errorCode ?? getLastErrorCode();
     console.error(`Droid Exec failed: ${errorMessage}`);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     if (finalErrorCode) {
       core.setOutput("error_code", finalErrorCode);
     }
