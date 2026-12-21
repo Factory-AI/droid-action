@@ -47,6 +47,9 @@ async function run() {
         : process.env.INPUT_APPEND_SYSTEM_PROMPT,
       pathToDroidExecutable: process.env.INPUT_PATH_TO_DROID_EXECUTABLE,
       showFullOutput: process.env.INPUT_SHOW_FULL_OUTPUT,
+      singlePassOutput: profile
+        ? undefined
+        : process.env.INPUT_SINGLE_PASS_OUTPUT?.trim() || undefined,
       isolatedProfile: profile,
     });
   } catch (error) {

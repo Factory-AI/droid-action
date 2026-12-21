@@ -165,7 +165,8 @@ export async function fetchReviewCommits(opts: {
   authEnv: Record<string, string>;
   pullRequestId: number;
   headSha: string;
-  others: string[];
+  commonSha?: string;
+  targetSha: string;
   /** The clone's HEAD as before read it, as the session user. */
   cloneHead?: string;
   sleep?: (ms: number) => Promise<void>;
@@ -220,7 +221,12 @@ export async function fetchReviewCommits(opts: {
     run(bare, ["update-ref", `refs/droid/${name}`, sha], "update-ref");
     return true;
   };
-  const unpinned = opts.others.flatMap((sha, i) => {
+  const others =
+    opts.commonSha &&
+    opts.commonSha.toLowerCase() !== opts.targetSha.toLowerCase()
+      ? [opts.commonSha, opts.targetSha]
+      : [opts.targetSha];
+  const unpinned = others.flatMap((sha, i) => {
     const name = `commit-${i}`;
     if (!hasCommit(bare, sha)) fetch(sha);
     return keep(sha, name) ? [] : [{ sha, name }];
@@ -253,7 +259,14 @@ export async function fetchReviewCommits(opts: {
   if (unpinned.some(({ sha }) => !hasCommit(bare, sha))) {
     fetch(`refs/pull/${opts.pullRequestId}/merge`);
   }
-  for (const { sha, name } of unpinned) keep(sha, name);
+  for (const { sha, name } of unpinned) {
+    if (!keep(sha, name)) {
+      throw new CommitNotAvailableError(
+        sha,
+        sha === opts.targetSha ? "target commit" : "commit",
+      );
+    }
+  }
 }
 
 export function packReviewCommits(

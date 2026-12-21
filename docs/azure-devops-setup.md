@@ -117,7 +117,7 @@ steps:
       SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       AZURE_DEVOPS_PAT: $(AZURE_DEVOPS_PAT)
       AUTOMATIC_REVIEW: "true"
-      AUTOMATIC_SECURITY_REVIEW: "false"
+      AUTOMATIC_SECURITY_REVIEW: "true"
       REVIEW_DEPTH: deep
       INCLUDE_SUGGESTIONS: "true"
       REVIEW_DRAFTS: "false"
@@ -222,7 +222,7 @@ Set these in the review step's `env:`:
 | Variable                                                               | Default                              | Description                                                                                                                                             |
 | ---------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AUTOMATIC_REVIEW`                                                     | `"true"`                             | Run code review on PR builds.                                                                                                                           |
-| `AUTOMATIC_SECURITY_REVIEW`                                            | `"false"`                            | Also run the security-reviewer subagent. Findings are prefixed `[security]`.                                                                            |
+| `AUTOMATIC_SECURITY_REVIEW`                                            | Follows `AUTOMATIC_REVIEW`           | Also run the security-reviewer subagent. Findings are prefixed `[security]`. Set `"false"` to opt out.                                                  |
 | `REVIEW_DEPTH`                                                         | `deep`                               | `deep` (thorough) or `shallow` (fast).                                                                                                                  |
 | `REVIEW_MODEL` / `REASONING_EFFORT`                                    | `""`                                 | Advanced overrides of the depth preset.                                                                                                                 |
 | `INCLUDE_SUGGESTIONS`                                                  | `"true"`                             | Allow suggestion blocks in review comments.                                                                                                             |

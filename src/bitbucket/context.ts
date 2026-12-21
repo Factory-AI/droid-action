@@ -5,6 +5,7 @@ import {
   BUILD_STATUS_NAME,
   isBitbucketHosted,
 } from "./state";
+import { isUnexpandedReference } from "./token";
 
 /**
  * Resolves which pull request to review from the CI environment. Bitbucket
@@ -168,9 +169,14 @@ export function parsePullRequestUrl(url: string): ParsedPrUrl | null {
 }
 
 function parseInputs(env: Env): BitbucketInputs {
+  const automaticReview = bool(env, "AUTOMATIC_REVIEW", true);
   return {
-    automaticReview: bool(env, "AUTOMATIC_REVIEW", true),
-    automaticSecurityReview: bool(env, "AUTOMATIC_SECURITY_REVIEW", false),
+    automaticReview,
+    automaticSecurityReview: isUnexpandedReference(
+      env.AUTOMATIC_SECURITY_REVIEW ?? "",
+    )
+      ? automaticReview
+      : bool(env, "AUTOMATIC_SECURITY_REVIEW", automaticReview),
     reviewDepth: opt(env, "REVIEW_DEPTH") ?? "deep",
     reviewModel: opt(env, "REVIEW_MODEL") ?? "",
     reasoningEffort: opt(env, "REASONING_EFFORT") ?? "",

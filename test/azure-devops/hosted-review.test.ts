@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { UNRESOLVABLE_REVIEW_BASE_REF } from "../../src/core/review/base-ref";
+import { CHILD_ENV, CHILD_MARKER } from "./helpers";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const PAT = "ado_bot_pat_secret";
@@ -37,6 +38,7 @@ const BUN_STUB = `#!/usr/bin/env bash
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   install*)
+    /usr/bin/env > "__STUB_DIR__/install.env"
     echo "install pat=\${AZURE_DEVOPS_PAT:+set} git=\${GIT_CONFIG_COUNT:-}\${GIT_CONFIG_PARAMETERS:-}" >> "$STUB_LOG"
     ;;
   *azure-devops-prepare.ts)
@@ -163,6 +165,7 @@ function machine() {
   for (const file of [
     "azure-devops/run-review.sh",
     "azure-devops/hosted-review.sh",
+    "lib/hosted-review.sh",
     "lib/factory-run.sh",
   ])
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
@@ -206,7 +209,13 @@ function machine() {
   const run = (
     part: "before" | "validate" | "after",
     env: Record<string, string> = {},
-    options: { tty?: boolean; cwd?: string } = {},
+    options: {
+      tty?: boolean;
+      cwd?: string;
+      closeStderr?: boolean;
+      unsetHome?: boolean;
+      timeout?: number;
+    } = {},
   ) => {
     const script = path.join(action, "azure-devops/run-review.sh");
     fs.writeFileSync(log, "");
@@ -226,13 +235,16 @@ function machine() {
             `${shellQuote(BASH)} ${shellQuote(script)} ${part}`,
             "/dev/null",
           ]
-        : [script, part],
+        : options.closeStderr
+          ? ["-c", 'exec "$@" 2>&-', "launcher", BASH, script, part]
+          : [script, part],
       {
         encoding: "utf8",
         cwd: options.cwd ?? checkout,
+        timeout: options.timeout,
         env: {
           PATH: `${bin}:/usr/bin:/bin`,
-          HOME: home,
+          ...(options.unsetHome ? {} : { HOME: home }),
           TMPDIR: tmp,
           RUNNER_TEMP: runnerTemp,
           // Never sent to validate.
@@ -306,12 +318,164 @@ function machine() {
   };
 }
 
+describeLinux("hosted startup", () => {
+  it("keeps caller credentials out of the installer", () => {
+    const m = machine();
+    const run = m.run("before", { ...CHILD_ENV, STUB_RUN: "skip" });
+    expect(run.status).toBe(78);
+    const env = fs.readFileSync(path.join(m.root, "install.env"), "utf8");
+    expect(env.includes(CHILD_MARKER)).toBe(false);
+    expect(env).not.toMatch(
+      /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)=/m,
+    );
+    expect(env).toContain("GIT_CONFIG_GLOBAL=/dev/null\n");
+    expect(env).toContain("GIT_CONFIG_SYSTEM=/dev/null\n");
+    expect(env).toContain("GIT_CONFIG_NOSYSTEM=1\n");
+  });
+
+  it.each(["empty", "unset"])(
+    "refuses %s HOME in both token phases",
+    (mode) => {
+      const m = machine();
+      for (const part of ["after", "before"] as const) {
+        for (const closeStderr of [false, true]) {
+          const run = m.run(part, mode === "empty" ? { HOME: "" } : {}, {
+            unsetHome: mode === "unset",
+            closeStderr,
+          });
+          expect(run.status).toBe(1);
+          if (!closeStderr)
+            expect(run.stderr).toContain(
+              "HOME must be set: lib/factory-run.sh puts $HOME/.bun/bin on PATH.",
+            );
+          expect(run.calls).toBe("");
+          expect(fs.existsSync(m.stateDir)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "refuses a colon in HOME during %s startup",
+    (part) => {
+      const m = machine();
+      const home = path.join(m.root, "review:profile");
+      fs.mkdirSync(home);
+      const bin = path.join(m.checkout, "profile/.bun/bin");
+      fs.mkdirSync(bin, { recursive: true });
+      const marker = path.join(m.root, "called");
+      fs.writeFileSync(
+        path.join(bin, part === "before" ? "mkdir" : "mktemp"),
+        `#!/bin/sh\n: > ${shellQuote(marker)}\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      if (part === "after") {
+        fs.mkdirSync(m.stateDir);
+        fs.writeFileSync(path.join(m.stateDir, "prepare.json"), "{}");
+      }
+      for (const closeStderr of [false, true]) {
+        const run = m.run(part, { HOME: home }, { closeStderr });
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(run.status).toBe(1);
+        if (!closeStderr)
+          expect(run.stderr).toContain(
+            "HOME must not hold a colon: lib/factory-run.sh puts $HOME/.bun/bin on PATH.",
+          );
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateFile)).toBe(false);
+        if (part === "after")
+          expect(fs.readdirSync(m.stateDir)).toEqual(["prepare.json"]);
+        else expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
+  it("never searches PATH when a bare launcher is missing its sibling", () => {
+    const m = machine();
+    const cwd = path.join(m.root, "action/azure-devops");
+    fs.unlinkSync(path.join(cwd, "hosted-review.sh"));
+    fs.writeFileSync(path.join(m.bin, "hosted-review.sh"), "echo namesake\n");
+    const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
+      cwd,
+      env: {
+        PATH: `${m.bin}:/usr/bin:/bin`,
+        HOME: m.home,
+        RUNNER_TEMP: m.runnerTemp,
+      },
+      encoding: "utf8",
+    });
+    expect(run.stdout).not.toContain("namesake");
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("./hosted-review.sh");
+  });
+
+  it("accepts a bare launcher name from the Azure script directory", () => {
+    const m = machine();
+    const run = spawnSync("/bin/bash", ["run-review.sh", "validate"], {
+      cwd: path.join(m.root, "action/azure-devops"),
+      env: { PATH: "/usr/bin:/bin", HOME: m.home, RUNNER_TEMP: m.runnerTemp },
+      encoding: "utf8",
+    });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(`No prepared run (${m.stateFile} is missing)`);
+  });
+
+  it.each(["before", "validate", "after"] as const)(
+    "refuses %s without the action library even when PATH has a namesake",
+    (part) => {
+      const m = machine();
+      fs.rmSync(path.join(m.root, "action/lib/hosted-review.sh"), {
+        force: true,
+      });
+      fs.writeFileSync(path.join(m.bin, "hosted-review.sh"), "exit 42\n");
+      for (const closeStderr of [true, false]) {
+        const run = m.run(part, {}, { closeStderr });
+        expect(run.status).toBe(1);
+        if (!closeStderr)
+          expect(run.stderr).toContain("Cannot load hosted review library");
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    ["GIT_DIR", ".", "GIT_DIR must not be set"],
+    ["RUNNER_TEMP", "relative", "RUNNER_TEMP must be an absolute path"],
+    ["HOME", "/tmp/\n", "must not hold a newline"],
+    ["PATH", "/usr/bin::/bin", "must not hold an empty entry"],
+    ["HOME", "..", "must hold absolute directories only"],
+    ["HOME", "link", "must not hold a link to a missing directory"],
+    ["HOME", "missing/../bin", "must not hold . or .."],
+  ])("refuses %s=%s even with closed stderr", (key, value, message) => {
+    const m = machine();
+    fs.symlinkSync(path.join(m.root, "missing"), path.join(m.root, "link"));
+    const env = {
+      [key]:
+        value === "link" || value.startsWith("missing/")
+          ? `${m.root}/${value}`
+          : value,
+    };
+    for (const part of ["after", "before"] as const) {
+      for (const closeStderr of [false, true]) {
+        const run = m.run(part, env, { closeStderr });
+        expect(run.status).toBe(1);
+        if (!closeStderr) expect(run.stderr).toContain(message);
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    }
+  });
+});
+
 describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   it("prepares the review and leaves the token nowhere the session can read", () => {
     const m = machine();
     const run = m.run("before");
     expect(run.status).toBe(0);
-    // Nor does bun install, which runs droid-action's own scripts.
+    // Nor does bun install, which also skips lifecycle scripts.
     expect(run.calls).toContain("install pat= git=\n");
     expect(run.entrypoints).toEqual([
       "bun install --frozen-lockfile --ignore-scripts",
@@ -414,7 +578,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     // Substitute the system installation directory in this isolated action copy.
     const extra = path.join(m.root, "extra-bin");
     fs.symlinkSync(m.checkout, extra);
-    const script = path.join(m.root, "action/azure-devops/hosted-review.sh");
+    const script = path.join(m.root, "action/lib/hosted-review.sh");
     fs.writeFileSync(
       script,
       fs.readFileSync(script, "utf8").replaceAll("/usr/local/bin", extra),
@@ -609,6 +773,30 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(run.entrypoints).toEqual([]);
   });
 
+  it("requires HOME only when validate needs the tooling", () => {
+    const m = machine();
+    const opts = { unsetHome: true };
+    fs.mkdirSync(m.prompts, { recursive: true });
+    fs.writeFileSync(m.validatedFile, "stale");
+    fs.writeFileSync(m.errorFile, "stale");
+    const refused = m.run("validate", { AZURE_DEVOPS_PAT: PAT }, opts);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("AZURE_DEVOPS_PAT must not be passed");
+    expect(fs.existsSync(m.validatedFile)).toBe(true);
+    const skipped = m.run("validate", {}, opts);
+    expect(skipped.status).toBe(0);
+    expect(skipped.stdout).toContain("No prepared run");
+    expect(fs.existsSync(m.validatedFile)).toBe(false);
+    expect(fs.existsSync(m.errorFile)).toBe(false);
+
+    const prepared = machine();
+    expect(prepared.run("before").status).toBe(0);
+    const run = prepared.run("validate", {}, opts);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("HOME is required for the validator pass");
+    expect(run.entrypoints).toEqual([]);
+  });
+
   it("does nothing in validate with no clone and no prepared run, after refusing a token first", () => {
     const m = machine();
     fs.writeFileSync(
@@ -660,6 +848,43 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
   const header = `AUTHORIZATION: Basic ${BASIC}`;
   const gitIn = (dir: string, ...args: string[]) =>
     spawnSync("git", ["-C", dir, ...args]);
+
+  it.each([
+    `\u00a0${PAT}\u00a0`,
+    ` ${PAT}\n`,
+    ` ${PAT}`,
+    `${PAT} `,
+    `\ufeff${PAT}`,
+    `${PAT}\u202f`,
+    `${PAT}\tcontrol`,
+    `${PAT}\u007fcontrol`,
+    `${PAT}\u0085control`,
+  ])(
+    "refuses a noncanonical hosted PAT before inspecting Git config (%#)",
+    (value) => {
+      const m = machine();
+      expect(
+        gitIn(m.checkout, "config", "http.extraheader", header).status,
+      ).toBe(0);
+      const invoked = path.join(m.root, "git-invoked");
+      fs.writeFileSync(
+        path.join(m.bin, "git"),
+        `#!/bin/sh\n: > '${invoked}'\nexec ${GIT} "$@"\n`,
+        { mode: 0o755 },
+      );
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, { LC_ALL: "C.UTF-8", AZURE_DEVOPS_PAT: value });
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("AZURE_DEVOPS_PAT must");
+        expect(run.stdout + run.stderr + run.calls).not.toContain(PAT);
+        expect(run.stdout + run.stderr + run.calls).not.toContain(BASIC);
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(invoked)).toBe(false);
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
   // How a caller could leave the token where the session reads it; each
   // returns the environment before runs with.
   const tokenPlaces: Array<
@@ -748,13 +973,6 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
           included,
         );
         return {};
-      },
-    ],
-    [
-      "only the Basic form, with the token passed padded",
-      (m) => {
-        gitIn(m.checkout, "config", "http.extraheader", header);
-        return { AZURE_DEVOPS_PAT: ` ${PAT}\n` };
       },
     ],
     [
@@ -1117,7 +1335,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     ).toEqual([
       "index-pack --stdin",
       `update-ref refs/droid-review/pull/17/head ${m.head}`,
-      "checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head --",
+      "checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head^{commit} --",
       "rev-parse --verify --quiet HEAD^{commit}",
     ]);
     expect(
@@ -1132,6 +1350,25 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(filesUnder(m.runnerTemp).filter((f) => f.endsWith(".pack"))).toEqual(
       [],
     );
+  });
+
+  it("ignores the passwd home and its broken Git config in same-user mode", () => {
+    const m = machine();
+    const other = path.join(m.root, "other-home");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, ".gitconfig"), "[broken\n");
+    fs.writeFileSync(
+      path.join(m.bin, "getent"),
+      `#!/bin/sh\necho 'user:x:1000:1000::${other}:/bin/sh'\n`,
+      { mode: 0o755 },
+    );
+    const run = m.run("before");
+    expect(run.status).toBe(0);
+    expect(run.calls).not.toContain(` HOME=${other} `);
+    expect(run.calls).toContain(` HOME=${m.home} git `);
+    expect(
+      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+    ).toBe(m.head);
   });
 
   it("checks out with the runner's HOME when the same user has no passwd entry", () => {
@@ -1383,27 +1620,31 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     ).toBe(m.head);
   });
 
-  it("checks out the head, not a branch named like its SHA", () => {
-    const m = machine();
-    gitIn(
-      m.checkout,
-      "-c",
-      "user.email=t@example.com",
-      "-c",
-      "user.name=T",
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "other",
-    );
-    gitIn(m.checkout, "branch", m.head, "HEAD");
-    const run = m.run("before");
-    expect(run.status).toBe(0);
-    expect(
-      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
-    ).toBe(m.head);
-  });
+  it.each(["SHA", "review ref"])(
+    "checks out the head, not a branch named like its %s",
+    (kind) => {
+      const m = machine();
+      gitIn(
+        m.checkout,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "other",
+      );
+      const branch = kind === "SHA" ? m.head : "refs/droid-review/pull/17/head";
+      expect(gitIn(m.checkout, "branch", branch, "HEAD").status).toBe(0);
+      const run = m.run("before");
+      expect(run.status).toBe(0);
+      expect(
+        gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+      ).toBe(m.head);
+    },
+  );
 
   it("fails when the checkout leaves HEAD anywhere but the head", () => {
     const m = machine();
@@ -1628,7 +1869,26 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
     );
   });
 
+  it("refuses an oversized Git config count without scanning the declared range", () => {
+    const m = machine();
+    const run = m.run(
+      "validate",
+      { GIT_CONFIG_COUNT: "2147483648" },
+      { timeout: 2000 },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("GIT_CONFIG_");
+  });
+
   it.each([
+    [
+      "an index beyond the declared count",
+      {
+        GIT_CONFIG_COUNT: "0",
+        GIT_CONFIG_KEY_7: "http.extraheader",
+        GIT_CONFIG_VALUE_7: "AUTHORIZATION: Basic header-value-xyz",
+      },
+    ],
     [
       "a GIT_CONFIG_KEY",
       {

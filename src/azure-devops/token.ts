@@ -124,10 +124,17 @@ export const AZURE_DEVOPS_TOKEN_ENV_VARS = [
 
 export function withoutAzureDevopsTokens(
   env: NodeJS.ProcessEnv,
+  { stripGitConfig = false } = {},
 ): NodeJS.ProcessEnv {
   const rest = { ...env };
   for (const name of AZURE_DEVOPS_TOKEN_ENV_VARS) {
     delete rest[name];
+  }
+  if (stripGitConfig) {
+    for (const name of Object.keys(rest)) {
+      if (/^GIT_CONFIG_(COUNT|PARAMETERS|KEY_[0-9]+|VALUE_[0-9]+)$/.test(name))
+        delete rest[name];
+    }
   }
   return rest;
 }

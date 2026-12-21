@@ -290,7 +290,7 @@ PR-level `@droid fix` selects open inline Droid finding threads, not summary-onl
 
 - Mention `@droid review` in a PR comment.
 - Droid inspects the diff, prioritizes potential bugs or high-impact issues, and leaves inline comments directly on the changed lines.
-- One sticky summary comment holds the verdict, linked findings, resolved findings, and outside-diff findings, without a Review details dropdown.
+- One sticky summary comment holds the verdict, linked findings, resolved findings, and outside-diff findings, without a Review details dropdown. Each GitHub App keeps its own summary comment, review threads and security-review receipt, so a pull request reviewed by two Apps (for example a hosted Factory review and a CI workflow) shows one summary per App, and switching a repository to another App or token starts a new summary.
 
 ### `@droid fix`
 
@@ -500,6 +500,8 @@ fix_mode: commit
 ```
 
 The shorter aliases `depth`, `severity_threshold`, `ignore_paths`, `summary_sections`, `badges`, `incremental`, `auto_resolve`, and `max_auto_runs` are accepted. Do not specify an alias and its full key together. Model and reasoning inputs still override the selected depth preset.
+
+The file may also carry a top-level `rules` key. It holds Factory's pull request rules, which Factory reads and validates itself. Reviews ignore the key and whatever it holds, so it changes no review setting and cannot fail a review. Any other key that is not a setting above still fails explicitly.
 
 ### Review Depth
 

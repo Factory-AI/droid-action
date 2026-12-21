@@ -122,7 +122,7 @@ export type AzureDevopsPrepareState = {
   validatorSkippedReason?: string;
   /** Hosted runs: the resolved `.factory/review.yaml` settings. */
   reviewConfig?: ReviewUxConfig | null;
-  /** Hosted runs: the name of the pull request status prepare set to pending. */
+  /** Hosted runs: status name saved for recovery before requesting pending. */
   reviewStatusName?: string | null;
   /** Hosted runs: the random id this run marks the tracking comment with. */
   trackingRunId?: string | null;
@@ -134,10 +134,20 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  // Replaced whole, so a step stopped mid-write never leaves a truncated file.
+  const serialized = JSON.stringify(state, null, 2);
+  if (isAzureDevopsHosted(env)) await replaceReviewFile(filePath, serialized);
+  else await fs.writeFile(filePath, serialized);
+}
+
+export async function replaceReviewFile(filePath: string, serialized: string) {
   const partial = path.join(path.dirname(filePath), `${randomUUID()}.partial`);
-  await fs.writeFile(partial, JSON.stringify(state, null, 2));
-  await fs.rename(partial, filePath);
+  try {
+    await fs.writeFile(partial, serialized);
+    await fs.rename(partial, filePath);
+  } catch (error) {
+    await fs.rm(partial, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /** A later finalizer must not resume a skipped run even if the head moves back. */

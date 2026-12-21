@@ -47,7 +47,7 @@ describe("azure-devops/droid-review.yml", () => {
     expect(step.env.AZURE_DEVOPS_PAT).toBe("$(AZURE_DEVOPS_PAT)");
     expect(step.env).toMatchObject({
       AUTOMATIC_REVIEW: "true",
-      AUTOMATIC_SECURITY_REVIEW: "false",
+      AUTOMATIC_SECURITY_REVIEW: "true",
       REVIEW_DEPTH: "deep",
       // Off by default; the skill turns it on for blocking policies.
       REVIEW_DRAFTS: "false",

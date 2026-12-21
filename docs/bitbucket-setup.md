@@ -12,7 +12,7 @@ What you get, matching the GitLab and GitHub integrations:
 - A two-pass review (candidate generation, then validation) on every pull request update.
 - Inline comments anchored to the changed lines. A finding on a line outside the diff is posted as a regular PR comment instead.
 - One sticky tracking comment that shows progress, the review summary, comment counts, and run telemetry.
-- An optional security reviewer running in parallel (`AUTOMATIC_SECURITY_REVIEW=true`); its findings are prefixed `[security]`.
+- An optional security reviewer running in parallel (on by default with automatic review; `AUTOMATIC_SECURITY_REVIEW=false` opts out); its findings are prefixed `[security]`.
 - `REVIEW_DEPTH=deep` (default) or `shallow`.
 - Draft pull requests are skipped unless `REVIEW_DRAFTS=true`. A skipped draft gets no `droid-review` build status.
 - An optional `droid-review` commit build status for merge enforcement (`BUILD_STATUS=true`).
@@ -82,7 +82,7 @@ All inputs are environment variables; set them as CI variables or `export` them 
 | Variable                                                               | Default                                | Meaning                                                                                                                                                                                 |
 | ---------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AUTOMATIC_REVIEW`                                                     | `true`                                 | `false` turns the job into a no-op.                                                                                                                                                     |
-| `AUTOMATIC_SECURITY_REVIEW`                                            | `false`                                | Run the security reviewer in parallel.                                                                                                                                                  |
+| `AUTOMATIC_SECURITY_REVIEW`                                            | Follows `AUTOMATIC_REVIEW`             | Run the security reviewer in parallel. Set `false` to opt out.                                                                                                                          |
 | `REVIEW_DEPTH`                                                         | `deep`                                 | `deep` or `shallow`.                                                                                                                                                                    |
 | `REVIEW_MODEL` / `REASONING_EFFORT`                                    | empty                                  | Advanced overrides of the depth preset.                                                                                                                                                 |
 | `INCLUDE_SUGGESTIONS`                                                  | `true`                                 | Allow suggestion blocks in comments.                                                                                                                                                    |
@@ -159,6 +159,8 @@ The plugin builds each pull request as `PR-<id>` and sets `CHANGE_URL`, `CHANGE_
 ### Bamboo
 
 Link the Data Center repository, enable plan branches for pull requests, and use [`bitbucket/examples/bamboo-specs.yml`](../bitbucket/examples/bamboo-specs.yml) as `bamboo-specs/bamboo.yml`. Fill in the server URL, project key, and repository slug variables, and add secret variables `FACTORY_API_KEY_SECRET` and `DROID_BITBUCKET_TOKEN_SECRET`. The example clones the action into a fresh `mktemp -d` directory per build and removes it afterwards, so concurrent builds on one agent never collide.
+
+To opt out of the security reviewer, set the Bamboo plan variable `AUTOMATIC_SECURITY_REVIEW` to `false`. Set it to `true` to enable it explicitly. If the plan variable is unset or empty, the example leaves any existing `AUTOMATIC_SECURITY_REVIEW` environment value untouched; if none is set, the security reviewer follows `AUTOMATIC_REVIEW`.
 
 ### Other CI systems
 

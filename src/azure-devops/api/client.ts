@@ -211,9 +211,11 @@ export class AzureDevopsClient {
 
   async isReviewCurrent(pullRequestId: number): Promise<boolean> {
     if (this.checkHead === null) return true;
-    return this.checkHead(this, pullRequestId).catch((cause) => {
+    try {
+      return await this.checkHead(this, pullRequestId);
+    } catch (cause) {
       throw new ReviewHeadCheckError(false, cause);
-    });
+    }
   }
 
   private async send<T>(
@@ -403,6 +405,15 @@ export class AzureDevopsClient {
       return item;
     } catch (error) {
       if (error instanceof AzureDevopsApiError && error.status === 404) {
+        const { body } = error;
+        if (
+          body !== null &&
+          typeof body === "object" &&
+          "typeKey" in body &&
+          body.typeKey === "GitUnresolvableToCommitException"
+        ) {
+          throw error;
+        }
         return null;
       }
       throw error;

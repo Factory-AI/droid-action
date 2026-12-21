@@ -93,9 +93,14 @@ function flag(env: NodeJS.ProcessEnv, name: string, fallback: boolean) {
 function parseInputs(
   env: NodeJS.ProcessEnv,
 ): ParsedAzureDevopsContext["inputs"] {
+  const automaticReview = flag(env, "AUTOMATIC_REVIEW", true);
   return {
-    automaticReview: flag(env, "AUTOMATIC_REVIEW", true),
-    automaticSecurityReview: flag(env, "AUTOMATIC_SECURITY_REVIEW", false),
+    automaticReview,
+    automaticSecurityReview: flag(
+      env,
+      "AUTOMATIC_SECURITY_REVIEW",
+      isAzureDevopsHosted(env) ? false : automaticReview,
+    ),
     reviewDepth: optional(env, "REVIEW_DEPTH") ?? "deep",
     reviewModel: optional(env, "REVIEW_MODEL") ?? "",
     reasoningEffort: optional(env, "REASONING_EFFORT") ?? "",

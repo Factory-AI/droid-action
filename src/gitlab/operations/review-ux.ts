@@ -1,3 +1,5 @@
+import * as fs from "fs/promises";
+import * as path from "path";
 import { GitlabApiError, type GitlabClient } from "../api/client";
 import type { GitlabDiscussion, GitlabMr } from "../types";
 import {
@@ -22,6 +24,7 @@ import {
   proseFreeState,
   lastFixedIn,
 } from "../../core/review/state-retention";
+import { isGitlabHosted } from "../context";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -199,6 +202,80 @@ export function stateOnlyNote(input: ReviewRenderInput): string {
   return renderReviewStateNote(input.reviewState);
 }
 
+/** A positive integer field of a GitLab response, else null. */
+function positiveField(response: unknown, key: string): number | null {
+  if (!response || typeof response !== "object") return null;
+  const value: unknown = Reflect.get(response, key);
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : null;
+}
+
+/** The marker's job: where it is, and whether its last write left it open. */
+type StatusJob = {
+  job: number;
+  pipeline: number | null;
+  ref?: string;
+  open: boolean;
+};
+
+/**
+ * Tells the hosted caller which job this run's statuses are on (see
+ * gitlab/run-review.sh), replacing the file only when the job changed. When
+ * the job changed because a newer pipeline appeared, the earlier job would
+ * stay open in its pipeline, so it is closed first.
+ */
+async function recordStatusWritten(
+  write: StatusJob,
+  close: (pipeline: number, ref?: string) => Promise<unknown>,
+): Promise<void> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  if (!file) return;
+  const jobFile = path.join(path.dirname(file), "status-pipeline");
+  const earlier: StatusJob | null = await fs
+    .readFile(jobFile, "utf8")
+    .then((text) => JSON.parse(text))
+    .catch(() => null);
+  // Writing to a closed job would add a second, canceled job beside it, and
+  // in the same pipeline the cancel would land on the new job.
+  if (
+    earlier?.pipeline &&
+    write.pipeline &&
+    earlier.pipeline !== write.pipeline &&
+    earlier.job !== write.job &&
+    earlier.open
+  )
+    await close(earlier.pipeline, earlier.ref).catch((error) =>
+      warnCapability("closing the earlier commit status", error),
+    );
+  const content = `${process.env.GITLAB_RUN_ID ?? ""}\n${write.job}\n`;
+  try {
+    if ((await fs.readFile(file, "utf8").catch(() => null)) !== content) {
+      await fs.writeFile(`${file}.tmp`, content);
+      await fs.rename(`${file}.tmp`, file);
+    }
+    await fs.writeFile(`${jobFile}.tmp`, JSON.stringify(write));
+    await fs.rename(`${jobFile}.tmp`, jobFile);
+  } catch (error) {
+    console.warn(
+      `Could not write the status-written marker: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Whether the status-written marker names this run and a job. */
+export async function statusWrittenByThisRun(): Promise<boolean> {
+  const file = process.env.DROID_STATUS_WRITTEN_FILE;
+  const runId = process.env.GITLAB_RUN_ID;
+  if (!file || !runId) return false;
+  const content = await fs.readFile(file, "utf8").catch(() => "");
+  return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
+}
+
+/**
+ * Resolves the job id when GitLab accepted the status with one, else null.
+ * An accepted status also updates the status-written marker.
+ */
 export async function updateReviewStatus(
   client: GitlabClient,
   projectId: string | number,
@@ -206,32 +283,75 @@ export async function updateReviewStatus(
   input: ReviewRenderInput,
   enabled = true,
   phase?: "queued" | "in_progress",
-): Promise<void> {
-  if (!enabled || !sha) return;
+  mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
+): Promise<number | null> {
+  if (!enabled || !sha) return null;
+  const env = process.env;
+  const hosted = isGitlabHosted();
+  if (
+    hosted &&
+    env.FACTORY_SKIP_FORK_STATUS === "true" &&
+    mr &&
+    String(mr.source_project_id) !== String(mr.target_project_id)
+  ) {
+    console.log(
+      "Skipping the commit status: FACTORY_SKIP_FORK_STATUS is set and this merge request comes from a fork.",
+    );
+    return null;
+  }
+  const ref =
+    hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
+      ? `refs/merge-requests/${mr.iid}/head`
+      : undefined;
   const resolvedPhase =
     phase ?? (input.state === "in_progress" ? "in_progress" : "completed");
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
   // Commit statuses have no neutral result or markdown text. Nonblocking
   // findings/errors are successful statuses; the sticky note carries detail.
+  // In GitLab CI the failed job shows a failed run; a hosted run has no such
+  // job, so the status has to show it.
   const state =
     resolvedPhase === "queued"
       ? "pending"
       : resolvedPhase === "in_progress"
         ? "running"
-        : input.blocked
+        : input.blocked || (hosted && input.state === "failed")
           ? "failed"
           : input.state === "skipped"
             ? "skipped"
             : "success";
+  const name = env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
   try {
-    await client.setCommitStatus(projectId, sha, {
+    const response = await client.setCommitStatus(projectId, sha, {
       state,
-      name: "Droid Review",
+      name,
       description: rendered.title.slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
+      ...(ref ? { ref } : {}),
     });
+    const id = positiveField(response, "id");
+    if (id !== null)
+      await recordStatusWritten(
+        {
+          job: id,
+          pipeline: positiveField(response, "pipeline_id"),
+          ref,
+          open: state === "pending" || state === "running",
+        },
+        // GitLab reuses the open job only for the ref parameter it was given.
+        (pipeline, earlierRef) =>
+          client.setCommitStatus(projectId, sha, {
+            state: "canceled",
+            name,
+            description: "Moved to a newer pipeline",
+            pipeline_id: pipeline,
+            ...(earlierRef ? { ref: earlierRef } : {}),
+          }),
+      );
+    return id;
   } catch (error) {
     warnCapability("commit status", error);
+    return null;
   }
 }
 

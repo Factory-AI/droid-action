@@ -19,6 +19,7 @@ import {
   postResultsFilePath,
   readCandidateComments,
   readState,
+  replaceReviewFile,
   skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";
@@ -35,6 +36,8 @@ import {
 import { shouldIgnoreReviewPath } from "../core/review/config";
 import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
+
+class SkipPersistenceError extends Error {}
 
 export async function run(
   deps: {
@@ -168,7 +171,14 @@ export async function run(
     result.stale ||
     (!comments.length && !(await client.isReviewCurrent(pullRequestId)))
   ) {
-    await skipMovedReview(state, env);
+    try {
+      await skipMovedReview(state, env);
+    } catch (cause) {
+      if (!hosted) throw cause;
+      throw new SkipPersistenceError("Could not save the moved-head skip.", {
+        cause,
+      });
+    }
     return null;
   }
 
@@ -185,7 +195,14 @@ export async function run(
   };
   const resultsPath = postResultsFilePath(env);
   await fs.mkdir(path.dirname(resultsPath), { recursive: true });
-  await fs.writeFile(resultsPath, JSON.stringify(results, null, 2));
+  const serialized = JSON.stringify(results, null, 2);
+  if (hosted) {
+    // The failure finalizer accepts an absent result, never a partial one.
+    await replaceReviewFile(resultsPath, serialized);
+  } else {
+    // Preserve permissions on a precreated Pipelines output file.
+    await fs.writeFile(resultsPath, serialized);
+  }
   console.log(
     `Posted ${results.posted}/${comments.length} inline threads ` +
       `(${results.fallbackPosted} as general comments) on PR !${pullRequestId}.`,
@@ -222,6 +239,11 @@ export async function run(
 
 if (import.meta.main) {
   run().catch((error) => {
+    // The old state may still authorize writes if the branch moves back.
+    if (error instanceof SkipPersistenceError) {
+      console.error(error.message);
+      process.exit(65);
+    }
     if (
       isAzureDevopsHosted(process.env) &&
       error instanceof InvalidValidatedReviewError

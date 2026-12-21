@@ -25,7 +25,7 @@ set -uo pipefail
 if [ "$#" -gt 0 ]; then
   case "${BASH_SOURCE[0]}" in
     */*) exec "$BASH" "${BASH_SOURCE[0]%/*}/hosted-review.sh" "$@" ;;
-    *) exec "$BASH" hosted-review.sh "$@" ;;
+    *) exec "$BASH" ./hosted-review.sh "$@" ;;
   esac
 fi
 unset AZURE_DEVOPS_HOSTED

@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
+import * as fsPromises from "fs/promises";
 import * as path from "path";
 import { run as prepare } from "../../src/entrypoints/azure-devops-prepare";
 import { run as prepareValidator } from "../../src/entrypoints/azure-devops-prepare-validator";
@@ -10,6 +11,7 @@ import {
   candidatesFilePath,
   postResultsFilePath,
   readState,
+  stateFilePath,
   validatedFilePath,
   writeState,
   type AzureDevopsPrepareState,
@@ -22,6 +24,8 @@ import {
 } from "../../src/utils/git";
 import {
   SERVICES_ENV,
+  CHILD_ENV,
+  CHILD_MARKER,
   createFakeAdo,
   git,
   json,
@@ -496,6 +500,26 @@ PATH="\${PATH#*:}" exec git "$@"
     },
   );
 
+  // Azure's documented error shapes, not responses from a live tenant.
+  it.each([
+    ["GitUnresolvableToCommitException", "TF401175"],
+    ["GitItemNotFoundException", "TF401174"],
+  ])("handles a configuration Items 404 for %s", async (typeKey, message) => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx, { config: "review_drafts: true" });
+    const fetch = (url: string, init: RequestInit) =>
+      url.includes("/items?")
+        ? Promise.resolve(json({ typeKey, message }, 404))
+        : fake.fetch(url, init);
+    const run = prepare({ ...deps(fx, hostedEnv(fx), fake), fetch });
+    if (typeKey === "GitUnresolvableToCommitException") {
+      await expect(run).rejects.toThrow("TF401175");
+      expect(statuses(fake)).toEqual([]);
+    } else {
+      expect((await run).reviewConfig?.review_drafts).toBe(false);
+    }
+  });
+
   it.each(["", "null", '{"gitObjectType":"blob"}'])(
     "refuses an unreadable configuration response: %j",
     async (response) => {
@@ -573,7 +597,7 @@ PATH="\${PATH#*:}" exec git "$@"
     expectPackCompletes(fx.clone, env, later);
   });
 
-  it("fetches the merge ref for a target commit the server will not serve by SHA, when the head came by SHA", async () => {
+  it("tries a shared common and target SHA once before merge-ref recovery when the head came by SHA", async () => {
     const fx = createHostedRepo();
     write(fx.origin, "later.ts", "pushed after the clone\n");
     git(fx.origin, "add", ".");
@@ -589,7 +613,12 @@ PATH="\${PATH#*:}" exec git "$@"
       ...deps(
         fx,
         env,
-        hostedAdo(fx, { iteration: { targetRefCommit: { commitId: later } } }),
+        hostedAdo(fx, {
+          iteration: {
+            commonRefCommit: { commitId: later },
+            targetRefCommit: { commitId: later },
+          },
+        }),
       ),
       fetchGit: fetchFrom(fx, {
         calls,
@@ -602,10 +631,7 @@ PATH="\${PATH#*:}" exec git "$@"
     const fetched = calls
       .filter((c) => c.args[0] === "fetch")
       .map((c) => c.args.at(-1));
-    expect(fetched).toContain(fx.source);
-    expect(fetched.indexOf("refs/pull/17/merge")).toBeGreaterThan(
-      fetched.indexOf(fx.source),
-    );
+    expect(fetched).toEqual([later, fx.source, "refs/pull/17/merge"]);
     expect(state.shouldRunReview).toBe(true);
     expectPackCompletes(fx.clone, env, later);
   });
@@ -754,29 +780,39 @@ PATH="\${PATH#*:}" exec git "$@"
     );
   });
 
-  it("names an unavailable target commit when the merge ref is stale", async () => {
-    const fx = createHostedRepo();
-    git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
-    const target = git(fx.origin, "rev-parse", "HEAD");
-    const fake = hostedAdo(fx, {
-      iteration: {
-        targetRefCommit: { commitId: target },
-        commonRefCommit: undefined,
-      },
-    });
-    await expect(
-      prepare({
-        ...deps(fx, hostedEnv(fx), fake),
-        fetchGit: fetchFrom(fx, {
-          intercept: (args) =>
-            args[0] === "fetch" && args.at(-1) === target
-              ? { status: 128, stdout: "", stderr: "not our ref" }
-              : undefined,
+  it.each([true, false])(
+    "names an unavailable target commit when the merge ref is stale (common present: %s)",
+    async (hasCommon) => {
+      const fx = createHostedRepo();
+      git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
+      const target = git(fx.origin, "rev-parse", "HEAD");
+      const fake = hostedAdo(fx, {
+        iteration: {
+          targetRefCommit: { commitId: target },
+          commonRefCommit: hasCommon ? { commitId: fx.common } : undefined,
+        },
+      });
+      const calls: GitCall[] = [];
+      await expect(
+        prepare({
+          ...deps(fx, hostedEnv(fx), fake),
+          fetchGit: fetchFrom(fx, {
+            calls,
+            intercept: (args) =>
+              args[0] === "fetch" && args.at(-1) === target
+                ? { status: 128, stdout: "", stderr: "not our ref" }
+                : undefined,
+          }),
         }),
-      }),
-    ).rejects.toThrow(`target commit ${target} is not available`);
-    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
-  });
+      ).rejects.toThrow(`target commit ${target} is not available`);
+      const refs = calls
+        .filter(({ args }) => args[0] === "fetch")
+        .map(({ args }) => args.at(-1));
+      expect(refs).toEqual([target, fx.source, "refs/pull/17/merge"]);
+      expect(calls.some(({ args }) => args[0] === "pack-objects")).toBe(false);
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
 
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
@@ -1033,6 +1069,87 @@ PATH="\${PATH#*:}" exec git "$@"
       expect(state.shouldRunReview).toBe(false);
       expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(false);
       expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
+
+  it.each(["write", "rename", "cleanup"])(
+    "preserves the original save error on state %s failure",
+    async (failure) => {
+      const fx = createHostedRepo();
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      const error = new Error("cannot replace state");
+      const save =
+        failure === "write"
+          ? spyOn(fsPromises, "writeFile").mockImplementationOnce(
+              async (file) => {
+                if (typeof file !== "string")
+                  throw new Error("unexpected file");
+                fs.writeFileSync(file, "{");
+                throw error;
+              },
+            )
+          : spyOn(fsPromises, "rename").mockRejectedValueOnce(error);
+      const remove = spyOn(fsPromises, "rm");
+      if (failure === "cleanup")
+        remove.mockRejectedValueOnce(new Error("cannot remove partial"));
+      try {
+        await expect(
+          writeState({ ...state, shouldRunReview: false }, env),
+        ).rejects.toBe(error);
+        const files = fs.readdirSync(path.dirname(stateFilePath(env)));
+        expect(files.filter((file) => file.endsWith(".partial"))).toHaveLength(
+          failure === "cleanup" ? 1 : 0,
+        );
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect((await readState(env))?.shouldRunReview).toBe(true);
+      } finally {
+        save.mockRestore();
+        remove.mockRestore();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "preserves a moved-head save error and attempts cleanup once (unlink fails: %p)",
+    async (unlinkFails) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      const env = hostedEnv(fx, { DROID_SUCCESS: "false" });
+      const saveError = new Error("cannot save skip");
+      const rename = spyOn(fsPromises, "rename");
+      const unlink = spyOn(fsPromises, "unlink");
+      const fetch = (url: string, init: RequestInit) => {
+        if (
+          iteration.sourceRefCommit.commitId === fx.source &&
+          fs.existsSync(env.DROID_REVIEW_PACK!)
+        ) {
+          iteration.sourceRefCommit.commitId = fx.target;
+          rename.mockRejectedValueOnce(saveError);
+          if (unlinkFails)
+            unlink.mockRejectedValueOnce(new Error("cannot remove state"));
+        }
+        return fake.fetch(url, init);
+      };
+      try {
+        await expect(prepare({ ...deps(fx, env, fake), fetch })).rejects.toBe(
+          saveError,
+        );
+        if (!unlinkFails) {
+          iteration.sourceRefCommit.commitId = fx.source;
+          fake.requests.length = 0;
+          await updateTracking({ env, fetch: fake.fetch });
+          expect(fake.requests).toHaveLength(0);
+          expect(await readState(env)).toBeNull();
+        } else {
+          expect((await readState(env))?.reviewStatusName).toBeTruthy();
+        }
+        expect(unlink.mock.calls).toEqual([[stateFilePath(env)]]);
+      } finally {
+        rename.mockRestore();
+        unlink.mockRestore();
+      }
     },
   );
 
@@ -1367,6 +1484,7 @@ PATH="\${PATH#*:}" exec git "$@"
     process.env.DROID_TEST_IN_CLONE = `/usr/bin:${fx.clone}/node_modules/.bin`;
     // Names the clone's path, but not a path in it.
     process.env.DROID_TEST_SIBLING = `${fx.clone}-other`;
+    Object.assign(process.env, CHILD_ENV);
     delete process.env.FACTORY_API_KEY;
     try {
       const { resolveModel: _, ...rest } = deps(
@@ -1389,6 +1507,13 @@ PATH="\${PATH#*:}" exec git "$@"
     const clone = fs.realpathSync(fx.clone);
     expect(`${probeCwd}/`.startsWith(`${clone}/`)).toBe(false);
     expect(probeEnv).toContain(`DROID_TEST_SIBLING=${fx.clone}-other`);
+    expect(probeEnv.some((line) => line.includes(CHILD_MARKER))).toBe(false);
+    expect(probeEnv.join("\n")).not.toMatch(
+      /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)=/m,
+    );
+    expect(probeEnv).toContain("GIT_CONFIG_GLOBAL=/dev/null");
+    expect(probeEnv).toContain("GIT_CONFIG_SYSTEM=/dev/null");
+    expect(probeEnv).toContain("GIT_CONFIG_NOSYSTEM=1");
     expect(
       probeEnv.filter(
         (l) =>
@@ -1701,11 +1826,14 @@ PATH="\${PATH#*:}" exec git "$@"
 
 describe("writeState", () => {
   it.each(["prepare.json", "x".repeat(250)])(
-    "replaces the state file whole instead of rewriting it in place (%#)",
+    "replaces the hosted state file whole instead of rewriting it in place (%#)",
     async (name) => {
       const dir = tempDir("ado-state-");
       dirs.push(dir);
-      const env = { DROID_STATE_FILE: path.join(dir, name) };
+      const env = {
+        AZURE_DEVOPS_HOSTED: "true",
+        DROID_STATE_FILE: path.join(dir, name),
+      };
       const state = { shouldRunReview: true } as AzureDevopsPrepareState;
       await writeState(state, env);
       const first = fs.statSync(env.DROID_STATE_FILE).ino;
@@ -1832,6 +1960,39 @@ async function postHosted(
 }
 
 describe("azure-devops-post-review in hosted mode", () => {
+  it("leaves no partial posting result and allows failure finalization", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const dir = tempDir("ado-results-");
+    dirs.push(dir);
+    const env = hostedEnv(fx, {
+      DROID_SUCCESS: "false",
+      REVIEW_POST_RESULTS_PATH: path.join(dir, "results.json"),
+    });
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+    const write = spyOn(fsPromises, "writeFile").mockImplementationOnce(
+      async (file) => {
+        if (typeof file !== "string" || path.dirname(file) !== dir)
+          throw new Error("unexpected write");
+        fs.writeFileSync(file, "{");
+        throw new Error("interrupted result write");
+      },
+    );
+    try {
+      await expect(postHosted({ env, fetch: fake.fetch })).rejects.toThrow(
+        "interrupted result write",
+      );
+    } finally {
+      write.mockRestore();
+    }
+    expect(fs.readdirSync(dir)).toEqual([]);
+    fake.requests.length = 0;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(fake.requests.filter((r) => r.method === "PATCH")).toHaveLength(1);
+    expect(statuses(fake).map((s) => s.state)).toEqual(["failed"]);
+  });
+
   it.each([
     "pending",
     "succeeded",
@@ -2342,6 +2503,82 @@ describe("azure-devops-post-review in hosted mode", () => {
     );
     expect(posts(fake, "/threads")).toEqual([]);
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "does not finalize after a moved head returns when saving the skip fails",
+    async () => {
+      const fx = createHostedRepo();
+      const root = tempDir("ado-skip-");
+      dirs.push(root);
+      const dir = path.join(root, "azure-devops-review");
+      const env = hostedEnv(fx, {
+        RUNNER_TEMP: root,
+        HOME: root,
+        PATH: `${root}:/usr/bin:/bin`,
+        DROID_STATE_FILE: path.join(dir, "prepare.json"),
+        DROID_PROMPT_FILE: path.join(root, "droid-prompts/droid-prompt.txt"),
+        VALIDATE_RESULT: "succeeded",
+        REAL_BUN: process.execPath,
+      });
+      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      fs.writeFileSync(path.join(dir, "state"), "");
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+      fs.writeFileSync(state.candidatesPath!, JSON.stringify({ comments: [] }));
+      const log = path.join(root, "events");
+      fs.writeFileSync(
+        path.join(root, "bun"),
+        `#!/bin/bash
+"$REAL_BUN" --preload "$RUNNER_TEMP/provider.js" "\${!#}"
+status=$?
+echo "\${!#} $status" >> "$RUNNER_TEMP/events"
+exit "$status"
+`,
+        { mode: 0o755 },
+      );
+      // Block the atomic state rename only while the poster is running.
+      fs.writeFileSync(
+        path.join(root, "provider.js"),
+        `
+        import fs from "node:fs";
+        const state = process.env.DROID_STATE_FILE;
+        const log = ${JSON.stringify(log)};
+        globalThis.fetch = async (url, init) => {
+          const moved = !fs.existsSync(log);
+          fs.appendFileSync(log, init.method + " " + (moved ? "B" : "A") + "\\n");
+          if (moved) {
+            fs.renameSync(state, state + ".saved");
+            fs.mkdirSync(state);
+            process.on("exit", () => {
+              fs.rmdirSync(state);
+              fs.renameSync(state + ".saved", state);
+              fs.appendFileSync(log, "back to A\\n");
+            });
+          }
+          return Response.json({
+            pullRequestId: 17, supportsIterations: false,
+            lastMergeSourceCommit: { commitId: moved ? "${fx.target}" : "${fx.source}" }
+          });
+        };
+      `,
+      );
+      const run = spawnSync(
+        "/bin/bash",
+        [
+          path.resolve(import.meta.dir, "../../azure-devops/run-review.sh"),
+          "after",
+        ],
+        { cwd: fx.clone, env, encoding: "utf8" },
+      );
+      expect(fs.readFileSync(log, "utf8").split("\n")).toEqual([
+        "GET B",
+        "back to A",
+        expect.stringMatching(/azure-devops-post-review\.ts 65$/),
+        "",
+      ]);
+      expect(run.status).toBe(1);
+      expect(await readState(env)).toEqual(state);
+    },
+  );
 
   it.each([
     "invalid decision",
