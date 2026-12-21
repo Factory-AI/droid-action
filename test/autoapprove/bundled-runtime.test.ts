@@ -677,7 +677,7 @@ describe("full action autoapprove steps before the judge", () => {
           "#!/bin/sh",
           'if [ "${1:-}" = "--version" ]; then echo "9.9.9"; exit 0; fi',
           'case " $* " in *" exec "*) ;; *) exit 2 ;; esac',
-          'test "$PATH" = "/tools:/usr/bin:/bin" || exit 3',
+          'test "$PATH" = "/tools:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin" || exit 3',
           `test "\${FACTORY_API_BASE_URL-UNSET}" = '${expected}' || exit 4`,
           `printf '%s' '${execSummary(validVerdict)}'`,
         ].join("\n");

@@ -61,9 +61,14 @@ export async function assessPullRequest(
     plan.incremental?.mode === "shadow" ? plan.incremental : undefined;
   const primaryIncremental = shadowed ? undefined : plan.incremental;
   const primary = await prepareJudgment(options, primaryIncremental);
+  // One after the other: the second copies what the first fetched.
   const shadow =
     shadowed && "prepared" in primary
-      ? await prepareJudgment(options, shadowed)
+      ? await prepareJudgment(
+          options,
+          shadowed,
+          primary.prepared.evidence.headTreeDir,
+        )
       : undefined;
   const [result, shadowResult] = await Promise.all([
     finishJudgment(options, primary),
@@ -87,6 +92,7 @@ type JudgmentStart = { startedAt: number } & (
 async function prepareJudgment(
   options: AssessPullRequestOptions,
   incremental: AutoapproveIncremental | undefined,
+  seedFrom?: string,
 ): Promise<JudgmentStart> {
   const { plan } = options;
   const startedAt = Date.now();
@@ -112,6 +118,7 @@ async function prepareJudgment(
         githubToken: token,
         priorDeclines: plan.priorDeclines,
         incremental,
+        seedFrom,
       },
     );
     return { startedAt, prepared: { ...built, token, incremental } };

@@ -44,7 +44,12 @@ GitHub token. Only enable it for authors you trust with those credentials.
    at a detached HEAD, and the default branch's
    `.factory/pr-risk/guidelines.md` when the repository has one. The
    changed-file list and its counts are computed from the same two commits
-   as the diff; it names at most 3,000 files and counts the rest.
+   as the diff; it names at most 3,000 files and counts the rest. The
+   repository is fetched from GitHub on every run, whatever the job checked
+   out, as a blobless clone: the whole history's commits and directories,
+   and the files of the head. Git fetches an older version of a file with
+   the read-only token when a command first reads it, which makes
+   `git blame` slow on a large repository.
 3. **Settle.** The action reports the judged head and the judge's answer to
    Factory. The answer includes `brief`, `details`, any declared `scores`
    and a boolean `verdict` unless the judge sets `"verdictField": "omitted"`.
@@ -87,7 +92,9 @@ concern is resolved.
   `evidence/head`, and the scripts the judge saved under `evidence/checks/`,
   where each mention of the judge's workspace names the clean one. Each
   check starts from the same pristine repository and saved files; no
-  installed dependencies or other edits carry over. A check gets a fixed
+  installed dependencies or other edits carry over. A check holds no token,
+  so in a private repository it can read the head but not a file version
+  the judge's run did not fetch. A check gets a fixed
   `PATH`, `LANG` when set, its own `HOME` and `TMPDIR`,
   `GIT_NO_REPLACE_OBJECTS=1` and `CI=true`, none of the job's credentials, and at most 5 minutes (10 for all
   of them). Its output is discarded. A command that names a file in the temp
@@ -256,8 +263,11 @@ tests), so the action limits what it is given:
 - The OIDC request credentials are removed from the step before the session
   starts.
 - The job checkout, action sources, plan, result and runner home are not
-  mounted. The session sees read-only system tools, Bun and Droid, its own
-  workspace and temporary storage. The checkout's Git config is never changed.
+  mounted. The session sees `/usr` and the few files of `/etc` that system
+  tools need, all read-only, Bun and Droid, its own workspace and temporary
+  storage. A tool installed elsewhere by an earlier step (under the runner's
+  home or `/opt`, such as a tool cache) is not there. The checkout's Git
+  config is never changed.
 
 - The two steps that run after the judge (revoking the token and reporting
   to Factory) do not run from the action's checkout or look anything up on

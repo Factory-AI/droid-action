@@ -1,4 +1,4 @@
-import { runIsolated, WORK } from "./isolation";
+import { runIsolated, SANDBOX_PATH, WORK } from "./isolation";
 import {
   cp,
   lstat,
@@ -29,6 +29,7 @@ const CHECK_TIMEOUT_MS = 300_000;
 const ALL_CHECKS_TIMEOUT_MS = 600_000;
 
 type RerunCitedChecksOptions = {
+  /** The judge's head tree as the runner fetched it; its repository is copied. */
   repoDir: string;
   headSha: string;
   /** The judge's workspace, still on disk: its saved check scripts are copied. */
@@ -129,7 +130,7 @@ function checkEnvironment(
 ): NodeJS.ProcessEnv {
   return {
     ...pickEnv(source, ["LANG"]),
-    PATH: "/tools:/usr/bin:/bin",
+    PATH: SANDBOX_PATH,
     HOME: tempDir,
     TMPDIR: tempDir,
     GIT_NO_REPLACE_OBJECTS: "1",
@@ -167,12 +168,16 @@ export async function rerunCitedChecks(
     const headTreeDir = join(evidenceDir, "head");
     await mkdir(headTreeDir, { recursive: true });
     const headTree = { cwd: headTreeDir };
-    await git(["init", "--quiet", "--template="], headTree);
+    // A copy, not a fetch: a blobless clone cannot serve its own history, and
+    // already holds every file of the head. The judge ran in a copy of its
+    // workspace, so this repository is as the runner fetched it.
+    await cp(join(options.repoDir, ".git"), join(headTreeDir, ".git"), {
+      recursive: true,
+    });
     await git(
-      ["fetch", "--no-tags", options.repoDir, options.headSha],
+      ["checkout", "--quiet", "--force", "--detach", options.headSha],
       headTree,
     );
-    await git(["checkout", "--quiet", "--detach", options.headSha], headTree);
     const judgeRoots = [
       ...new Set([
         options.evidence.rootDir,

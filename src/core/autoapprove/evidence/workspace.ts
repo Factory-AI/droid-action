@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { GITHUB_SERVER_URL } from "../../../github/api/config";
@@ -21,6 +21,8 @@ import { readGuidelines, resolveDefaultBranchTip } from "./guidelines";
 import { writeIncrementalEvidence } from "./incremental-evidence";
 import { DIFF_OPTIONS, listChangedFiles } from "./inventory";
 
+const JUDGE_CREDENTIAL_HELPER =
+  '!f() { test "$1" = get && test -n "$GH_TOKEN" && printf \'username=x-access-token\\npassword=%s\\n\' "$GH_TOKEN"; }; f';
 /** Where a judge saves a script it wrote for a check, under the workspace root. */
 const CHECKS_DIR = join("evidence", "checks");
 // The judge is shown this many changed files by name, which is as many as
@@ -39,6 +41,10 @@ export const REMOVE_WORKSPACE_OPTIONS = {
  * straight to disk, the changed-file inventory, the default branch's
  * autoapprove guidelines when it has them, and the exact head checked out as a
  * detached checkout in its own repository. The job checkout is never mutated.
+ *
+ * The repository is a blobless clone: all of the history's commits and trees,
+ * and the files of only the commits read here. Fetching every version of
+ * every file takes minutes on a large repository.
  */
 export async function createAutoapproveEvidenceWorkspace(
   pullRequest: PullRequestAutoapproveTarget,
@@ -48,6 +54,11 @@ export async function createAutoapproveEvidenceWorkspace(
     githubToken: string;
     priorDeclines?: readonly AutoapprovePriorDecline[];
     incremental?: AutoapproveIncremental;
+    /**
+     * The head tree of a workspace already built for this pull request. Its
+     * objects are copied, so the same commits are not downloaded twice.
+     */
+    seedFrom?: string;
   },
 ): Promise<{
   snapshot: PullRequestAutoapproveSnapshot;
@@ -63,8 +74,22 @@ export async function createAutoapproveEvidenceWorkspace(
     const evidenceDir = join(rootDir, "evidence");
     const headTreeDir = join(evidenceDir, "head");
     await mkdir(headTreeDir, { recursive: true });
-    const repo = { cwd: headTreeDir, githubToken: options.githubToken };
+    const repo = {
+      cwd: headTreeDir,
+      githubToken: options.githubToken,
+      lazy: true,
+    };
     await git(["init", "--quiet", "--template="], repo);
+    // Each blob fetched on demand arrives as its own pack. A repack started
+    // in the background would still be writing while the workspace is copied.
+    await git(["config", "gc.auto", "0"], repo);
+    if (options.seedFrom) {
+      await cp(
+        join(options.seedFrom, ".git", "objects"),
+        join(headTreeDir, ".git", "objects"),
+        { recursive: true },
+      );
+    }
     // Local fixtures and offline clones can use a file origin. Never copy an
     // HTTPS remote from a checkout: it may contain embedded credentials.
     const origin =
@@ -82,6 +107,7 @@ export async function createAutoapproveEvidenceWorkspace(
       [
         "fetch",
         "--no-tags",
+        "--filter=blob:none",
         "origin",
         baseSha,
         headSha,
@@ -112,6 +138,14 @@ export async function createAutoapproveEvidenceWorkspace(
         "Autoapprove revisions did not resolve exactly",
       );
     }
+    // First, so the head's files arrive in one fetch: a search of the head
+    // would otherwise fetch them one at a time.
+    await git(["checkout", "--quiet", "--detach", headSha], repo);
+    // The session's git reads history through the read-only token the session
+    // already holds: a file version that was not fetched here is fetched when
+    // a command first reads it. A cited check has no token and reads only
+    // the head.
+    await git(["config", "credential.helper", JUDGE_CREDENTIAL_HELPER], repo);
     const mergeBase = await git(["merge-base", baseSha, headSha], repo);
     const { text: guidelines, blobSha: guidelinesBlobSha } =
       await readGuidelines(guidelinesSha, repo);
@@ -189,7 +223,6 @@ export async function createAutoapproveEvidenceWorkspace(
         );
       }
     }
-    await git(["checkout", "--quiet", "--detach", headSha], repo);
     const hash = createHash("sha256")
       .update(headSha)
       .update("\0")

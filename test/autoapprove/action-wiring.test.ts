@@ -96,7 +96,7 @@ describe.each(variants)(
       const token = step("token");
       if (p) {
         // The full action starts its script from an empty environment.
-        expect(token.run).toContain('export -n "$name"');
+        expect(token.run).toContain("/usr/bin/env -i \\\n");
         expect(token.run).not.toContain("OVERRIDE_GITHUB_TOKEN");
       } else {
         expect(token.env?.OVERRIDE_GITHUB_TOKEN).toBe("");
@@ -108,16 +108,13 @@ describe.each(variants)(
       const assess = step("assess");
       if (!p)
         expect(assess.run).toContain("src/entrypoints/autoapprove-assess.ts");
-      // The shell drops every export before explicitly exporting the allow-list.
+      // The one command that starts a script is an `exec` through env, so no
+      // shell is left holding the credentials.
       const launches = assess.run
         ?.split("\n")
         .filter((line) => /^\s*exec\s/.test(line));
       expect(launches).toHaveLength(1);
-      expect(assess.run).toContain('export -n "$name"');
-      expect(assess.run).toContain("compgen -e");
-      expect(assess.run?.split("compgen -e").at(-1)).not.toContain(
-        "/usr/bin/env",
-      );
+      expect(launches?.[0]?.trimStart()).toBe("exec /usr/bin/env -i \\");
       expect(assess.run).not.toContain("env -u");
       for (const name of [
         ...OIDC_AND_RUNTIME_CREDENTIALS,

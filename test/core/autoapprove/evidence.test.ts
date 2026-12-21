@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   access,
   chmod,
@@ -274,6 +274,133 @@ describe("createAutoapproveEvidenceWorkspace", () => {
     }
   });
 
+  it("fetches no old file version until a command reads one, and copies what an earlier workspace fetched", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
+    const workspaces: AutoapproveEvidenceWorkspace[] = [];
+    try {
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      // GitHub serves a filtered fetch; a bare fixture has to be told to.
+      await git(
+        join(repoDir, "origin.git"),
+        "config",
+        "uploadpack.allowFilter",
+        "true",
+      );
+      await writeFile(
+        join(checkoutDir, "app.ts"),
+        "export const oldest = 1;\n",
+      );
+      const oldSha = await commit(checkoutDir, "long ago");
+      const oldBlob = await git(checkoutDir, "rev-parse", `${oldSha}:app.ts`);
+      await writeFile(join(checkoutDir, "app.ts"), "export const old = 1;\n");
+      const baseSha = await commit(checkoutDir, "base");
+      await writeFile(
+        join(checkoutDir, "app.ts"),
+        "export const changed = 1;\n",
+      );
+      const headSha = await commit(checkoutDir, "head");
+      await git(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      const missing = (dir: string) =>
+        git(dir, "rev-list", "--objects", "--missing=print", oldSha);
+
+      const first = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        { repoDir: checkoutDir, githubToken: "test-token" },
+      );
+      workspaces.push(first.evidence);
+      const firstHead = first.evidence.headTreeDir;
+      expect(await readFile(join(firstHead, "app.ts"), "utf8")).toBe(
+        "export const changed = 1;\n",
+      );
+      expect(await missing(firstHead)).toContain(`?${oldBlob}`);
+      // As a judge reads history: git fetches the version it lacks.
+      expect(await git(firstHead, "show", `${oldSha}:app.ts`)).toBe(
+        "export const oldest = 1;",
+      );
+      expect(await missing(firstHead)).not.toContain(`?${oldBlob}`);
+
+      const second = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        {
+          repoDir: checkoutDir,
+          githubToken: "test-token",
+          seedFrom: firstHead,
+        },
+      );
+      workspaces.push(second.evidence);
+      expect(second.evidence.snapshotHash).toBe(first.evidence.snapshotHash);
+      expect(await missing(second.evidence.headTreeDir)).not.toContain(
+        `?${oldBlob}`,
+      );
+    } finally {
+      for (const workspace of workspaces)
+        await removeAutoapproveEvidenceWorkspace(workspace);
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers the judge's git with the session's read token, and with nothing when it holds none", async () => {
+    const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
+    let workspace: AutoapproveEvidenceWorkspace | undefined;
+    try {
+      const checkoutDir = await createOriginAndCheckout(repoDir);
+      await writeFile(join(checkoutDir, "app.ts"), "export const old = 1;\n");
+      const baseSha = await commit(checkoutDir, "base");
+      await writeFile(
+        join(checkoutDir, "app.ts"),
+        "export const changed = 1;\n",
+      );
+      const headSha = await commit(checkoutDir, "head");
+      await git(
+        checkoutDir,
+        "push",
+        "-q",
+        "origin",
+        `${baseSha}:refs/heads/dev`,
+        `${headSha}:refs/pull/123/head`,
+      );
+      ({ evidence: workspace } = await createAutoapproveEvidenceWorkspace(
+        { ...pullRequest, baseSha, headSha },
+        { repoDir: checkoutDir, githubToken: "test-token" },
+      ));
+      const fill = (env: NodeJS.ProcessEnv) =>
+        spawnSync("git", ["credential", "fill"], {
+          cwd: workspace?.headTreeDir,
+          input: "protocol=https\nhost=github.com\n\n",
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_TERMINAL_PROMPT: "0",
+            ...env,
+          },
+        });
+
+      const held = fill({ GH_TOKEN: "session-read-token" });
+      expect(held.status).toBe(0);
+      expect(held.stdout).toContain("username=x-access-token\n");
+      expect(held.stdout).toContain("password=session-read-token\n");
+
+      const none = fill({});
+      expect(none.status).not.toBe(0);
+      expect(none.stdout).not.toContain("password=");
+      // The token the workspace was fetched with is not left in it.
+      expect(
+        await readFile(join(workspace.headTreeDir, ".git", "config"), "utf8"),
+      ).not.toContain("test-token");
+    } finally {
+      if (workspace) await removeAutoapproveEvidenceWorkspace(workspace);
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
   it("lists what the diff changes, with what happened to each file and its line counts", async () => {
     const repoDir = await mkdtemp(join(tmpdir(), "autoapprove-evidence-repo-"));
     let workspace: AutoapproveEvidenceWorkspace | undefined;

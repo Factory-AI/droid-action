@@ -10,6 +10,7 @@ import {
   mkdtemp,
   open,
   opendir,
+  readlink,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -19,6 +20,9 @@ import { AutoapproveError } from "./types";
 const SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin";
 const LIMIT = 16 * 1024 * 1024;
 export const WORK = "/work";
+/** The action's runtime, then the system directories the job's judge had. */
+export const SANDBOX_PATH =
+  "/tools:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin";
 type Output = { code: number; stdout: string; timedOut?: boolean };
 export type Runner = (
   args: string[],
@@ -207,10 +211,12 @@ export async function runIsolated(
       const mounts: string[] = [];
       const bind = (path: string, target = path) =>
         mounts.push("--ro-bind", path, target);
+      // The system as installed: a toolchain is spread over /usr (headers,
+      // libexec, /usr/local), and Debian reaches awk, cc and which through
+      // /etc/alternatives. Of /etc, only files that configure those tools:
+      // the rest can hold a machine's registry or git credentials.
       for (const path of [
-        "/usr/bin",
-        "/usr/lib",
-        "/usr/share",
+        "/usr",
         "/etc/passwd",
         "/etc/group",
         "/etc/resolv.conf",
@@ -218,6 +224,27 @@ export async function runIsolated(
         "/etc/ssl/certs",
       ])
         bind(path);
+      for (const path of [
+        "/etc/alternatives",
+        "/etc/ssl/openssl.cnf",
+        "/etc/pki",
+        "/etc/ld.so.cache",
+        "/etc/nsswitch.conf",
+        "/etc/localtime",
+        "/etc/os-release",
+        "/etc/mime.types",
+        "/etc/protocols",
+        "/etc/services",
+      ])
+        mounts.push("--ro-bind-try", path, path);
+      // /bin and the like are links into /usr on a merged system, and
+      // directories of their own elsewhere.
+      for (const path of ["/bin", "/sbin", "/lib", "/lib32", "/lib64"]) {
+        const stat = await lstat(path).catch(() => undefined);
+        if (stat?.isSymbolicLink())
+          mounts.push("--symlink", await readlink(path), path);
+        else if (stat?.isDirectory()) bind(path);
+      }
       bind(process.execPath, "/tools/bun");
       if (options.droid) {
         await access(options.droid, constants.X_OK);
@@ -246,6 +273,7 @@ export async function runIsolated(
           `--reuid=${user}`,
           `--regid=${user}`,
           "--clear-groups",
+          "--bounding-set=-all",
         ];
         await checked([
           ...drop,
@@ -284,23 +312,11 @@ export async function runIsolated(
           "--unshare-pid",
           "--unshare-ipc",
           ...mounts,
-          ...["/usr", "/etc", "/etc/ssl", "/tools"].flatMap((dir) => [
+          ...["/etc", "/etc/ssl", "/tools"].flatMap((dir) => [
             "--chmod",
             "0755",
             dir,
           ]),
-          "--ro-bind-try",
-          "/usr/lib64",
-          "/usr/lib64",
-          "--symlink",
-          "usr/bin",
-          "/bin",
-          "--symlink",
-          "usr/lib",
-          "/lib",
-          "--symlink",
-          "usr/lib64",
-          "/lib64",
           "--proc",
           "/proc",
           "--dev",
