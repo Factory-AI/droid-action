@@ -33,6 +33,9 @@ case "$*" in
   *bitbucket-prepare.ts)
     echo "prepare cwd=$PWD workdir=$DROID_WORK_DIR token=\${DROID_BITBUCKET_TOKEN-unset} hosted=\${BITBUCKET_HOSTED-unset} prompt=$DROID_PROMPT_FILE" >> "$STUB_LOG"
     echo "prepare clone-headers=$(/usr/bin/git config --local --get-regexp 'extraheader' >/dev/null && echo kept || echo none)" >> "$STUB_LOG"
+    if [ -n "\${STUB_FETCH_BASE:-}" ]; then
+      (cd "$DROID_WORK_DIR" && git fetch -q --no-tags origin "$STUB_BASE_REF") || exit 1
+    fi
     case "\${STUB_RUN:-review}" in
       draft)
         printf '{\\n  "shouldRunReview": false,\\n  "reason": "draft",\\n  "trackingCommentId": null\\n}' > "$DROID_STATE_FILE"
@@ -633,7 +636,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
       "bitbucket-prepare.ts --check-head",
     ]);
     expect(r.calls).toContain(
-      `prepare cwd=${m.checkout} workdir=${m.checkout} token=${TOKEN} hosted=true prompt=${m.prompts}/droid-prompt.txt`,
+      `prepare cwd=${m.checkout} workdir=${m.stateDir}/before/fetch.git token=${TOKEN} hosted=true prompt=${m.prompts}/droid-prompt.txt`,
     );
     // The source branch, into a ref of its own, with the caller's header.
     expect(r.fetches).toHaveLength(1);
@@ -681,6 +684,24 @@ describeLinux("bitbucket/run-review.sh before", () => {
     expect(r.status).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
+  });
+
+  it("isolates the base fetch and imports a base outside the source history", () => {
+    const m = machine();
+    git(
+      m.origin,
+      "fetch",
+      "-q",
+      path.join(m.root, "work"),
+      `+${m.later}:refs/heads/main`,
+    );
+    const marker = markCloneCallbacks(m);
+    git(m.checkout, "remote", "set-url", "origin", "unused");
+    const r = m.run("before", { STUB_FETCH_BASE: "1", STUB_BASE_REF: m.later });
+    expect(r.status).toBe(0);
+    expect(r.fetches).toHaveLength(2);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(git(m.checkout, "show", `${m.later}:f.txt`)).toBe("later");
   });
 
   it("fetches a fork's branch from the fork", () => {

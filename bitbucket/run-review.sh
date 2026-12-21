@@ -282,7 +282,10 @@ repo_url() {
 }
 
 init_fetch_repo() (
-  cd "$WORK_DIR" && git init -q --bare --template= "$fetch_repo"
+  local target
+  target="$(repo_url "$BITBUCKET_WORKSPACE/$BITBUCKET_REPO_SLUG")" &&
+    cd "$WORK_DIR" && git init -q --bare --template= "$fetch_repo" &&
+    git -C "$fetch_repo" remote add origin "$target"
 )
 
 # Fetches the pull request's source branch into $PR_REF until
@@ -300,7 +303,12 @@ fetch_pr_head() (
     GIT_TERMINAL_PROMPT=0 timeout -k 5 "$limit" \
       git fetch -q --no-tags "$url" "+refs/heads/$DROID_PR_SOURCE_BRANCH:$PR_REF"
     if git cat-file -e "$BITBUCKET_COMMIT^{commit}" 2>/dev/null; then
-      git pack-objects --stdout --revs <<<"$BITBUCKET_COMMIT" >"$pack"
+      local -a commits=("$BITBUCKET_COMMIT")
+      if [[ "${FACTORY_REVIEW_BASE_REF:-}" =~ ^[[:xdigit:]]{40}$ ]] &&
+        git cat-file -e "$FACTORY_REVIEW_BASE_REF^{commit}" 2>/dev/null; then
+        commits+=("$FACTORY_REVIEW_BASE_REF")
+      fi
+      printf '%s\n' "${commits[@]}" | git pack-objects --stdout --revs >"$pack"
       return $?
     fi
     remaining=$((deadline - SECONDS))
@@ -380,10 +388,12 @@ before() {
   check_hosted_clone
   unset -f git
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+  local fetch_repo="$WORK_DIR/fetch.git" pack="$WORK_DIR/review.pack"
+  init_fetch_repo || fail "Could not initialize the fetch repository."
   local prepared="$WORK_DIR/prepare-state.json"
   run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
     DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
-    DROID_PREPARE_ERROR_FILE="$WORK_DIR/prepare-error" DROID_WORK_DIR="$PWD"
+    DROID_PREPARE_ERROR_FILE="$WORK_DIR/prepare-error" DROID_WORK_DIR="$fetch_repo"
   local status=$?
   if opened "$prepared"; then PENDING_STATE="$prepared"; fi
   if [ "$status" -ne 0 ]; then
@@ -399,8 +409,6 @@ before() {
   # shellcheck disable=SC1091
   . "$WORK_DIR/resolved-env.sh" || fail "bitbucket-prepare.ts left no resolved settings."
 
-  local fetch_repo="$WORK_DIR/fetch.git" pack="$WORK_DIR/review.pack"
-  init_fetch_repo || fail "Could not initialize the fetch repository."
   fetch_pr_head
   local fetched=$?
   # A force push can make the admitted commit unreachable during fetch.
