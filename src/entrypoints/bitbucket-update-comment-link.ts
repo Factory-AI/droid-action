@@ -97,24 +97,25 @@ export async function run(
     pass1LogPath: process.env.DROID_PASS1_LOG || null,
     pass2LogPath: process.env.DROID_PASS2_LOG || null,
   });
-  let review: Awaited<ReturnType<typeof readReviewPostOutcome>> | undefined;
+  const ctx = parseBitbucketContext();
+  let review = null;
   try {
     review = await readReviewPostOutcome(postResultsFilePath());
   } catch (error) {
+    if (ctx.hosted) throw error;
     console.warn(
       `Ignoring unreadable post results: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 
-  const ctx = parseBitbucketContext();
   if (
     ctx.hosted &&
     (state.headSha?.toLowerCase() !== ctx.hosted.headSha ||
-      (review !== null &&
-        review?.headSha?.toLowerCase() !== ctx.hosted.headSha))
+      (review !== null && review.headSha?.toLowerCase() !== ctx.hosted.headSha))
   ) {
-    console.log("Skipping finalization: could not confirm the reviewed head.");
-    return;
+    throw new Error(
+      "Could not confirm the reviewed head from the hosted review state and results.",
+    );
   }
   const postingAccountId = ctx.hosted ? state.postingAccountId : undefined;
   if (ctx.hosted && !postingAccountId) {
@@ -124,7 +125,7 @@ export async function run(
   const jobUrl = (ctx.hosted ? ctx.buildUrl : null) ?? state.buildUrl;
   const body = buildTrackingCommentBody({
     state: success ? "success" : "failure",
-    review: review ?? null,
+    review,
     pipelineUrl: jobUrl,
     errorDetails,
     errorCode: success

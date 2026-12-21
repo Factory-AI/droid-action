@@ -1752,7 +1752,9 @@ describe("Bitbucket hosted head checks", () => {
           );
         }
         process.env.DROID_SUCCESS = String(status === "SUCCESSFUL");
-        await updateComment(deps);
+        const before = f.server.requests.length;
+        await expect(updateComment(deps)).rejects.toThrow();
+        expect(f.server.requests).toHaveLength(before);
         expect(statuses(f)).toEqual(["INPROGRESS"]);
       },
     );
@@ -1766,6 +1768,62 @@ describe("Bitbucket hosted head checks", () => {
       expect(statuses(f)).toEqual(["INPROGRESS"]);
     });
   }
+
+  it.each(["missing", "different", "broken"])(
+    "keeps after open for retry with %s result head",
+    async (kind) => {
+      const f = useHosted();
+      const prepared = await prepare(deps);
+      await writeValidated([]);
+      await postReview(deps);
+      const result = JSON.parse(await fs.readFile(results(), "utf8"));
+      const dir = path.join(tmp, "bitbucket-review");
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, "state"), "");
+      await fs.writeFile(
+        path.join(dir, "prepare-state.json"),
+        JSON.stringify(prepared),
+      );
+      await fs.copyFile(
+        path.join(tmp, "resolved-env.sh"),
+        path.join(dir, "resolved-env.sh"),
+      );
+      await fs.writeFile(
+        path.join(dir, "review_post_results.json"),
+        kind === "broken"
+          ? "{"
+          : JSON.stringify({
+              ...result,
+              headSha: kind === "missing" ? undefined : "b".repeat(40),
+            }),
+      );
+      const before = f.server.requests.length;
+      const proc = Bun.spawn(
+        [
+          "bash",
+          path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
+          "after",
+        ],
+        {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: tmp,
+            HOME: tmp,
+            SESSION_USER: "",
+            PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+          },
+          stdout: "ignore",
+          stderr: "pipe",
+        },
+      );
+      expect(await proc.exited).toBe(1);
+      expect(await new Response(proc.stderr).text()).toContain(
+        "bitbucket-update-comment-link failed:",
+      );
+      expect(existsSync(path.join(dir, "closed"))).toBe(false);
+      expect(f.server.requests).toHaveLength(before);
+    },
+  );
 
   it.each(["wrong PR", "unresolved", "missing"])(
     "fails on unreadable live head: %s",
