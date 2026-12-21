@@ -451,9 +451,13 @@ after() {
   fi
   # A copy, read as SESSION_USER: root would follow a link the session
   # planted to one of its own files.
-  read_session_file "$PROMPTS_DIR/review_validated.json" "$SESSION_FILE_MAX_BYTES" \
-    >"$WORK_DIR/review_validated.json" 2>/dev/null || rm -f "$WORK_DIR/review_validated.json"
+  local name
+  for name in validated candidates; do
+    read_session_file "$PROMPTS_DIR/review_$name.json" "$SESSION_FILE_MAX_BYTES" \
+      >"$WORK_DIR/review_$name.json" 2>/dev/null || rm -f "$WORK_DIR/review_$name.json"
+  done
   run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
+    REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
     REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" ||
     fail "Posting the review failed; see the run's log."

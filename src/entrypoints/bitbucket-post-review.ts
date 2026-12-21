@@ -19,6 +19,7 @@ import { resolveBitbucketAuth } from "../bitbucket/token";
 import { postReview } from "../bitbucket/operations/post-review";
 import type { BitbucketClient } from "../bitbucket/types";
 import {
+  candidatesFilePath,
   isBitbucketHosted,
   postResultsFilePath,
   readState,
@@ -151,6 +152,26 @@ export async function run(
     );
   }
   const parsed = parseValidatedReview(raw);
+  if (hosted) {
+    if (
+      parsed.conflictingCommitIds ||
+      (parsed.commitId && parsed.commitId !== state.headSha?.toLowerCase())
+    ) {
+      throw new Error("The validated review names a different head.");
+    }
+    const candidates = JSON.parse(
+      await fs.readFile(candidatesFilePath(), "utf8"),
+    );
+    const count = (JSON.parse(raw) as { results: unknown[] }).results.length;
+    if (
+      !Array.isArray(candidates?.comments) ||
+      count !== candidates.comments.length
+    ) {
+      throw new Error(
+        "Expected exactly one validator result per review candidate.",
+      );
+    }
+  }
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ${parsed.rejectedCount} rejected, ` +
       `${parsed.skipped.length} unusable.`,
@@ -251,6 +272,14 @@ export async function run(
     throw new Error(
       `bitbucket-post-review: all ${approved.length} approved comments failed to post. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
+    );
+  }
+  if (
+    hosted &&
+    parsed.approvedCount > parsed.approved.length + parsed.outsideDiff.length
+  ) {
+    throw new Error(
+      "The validated review contains unusable approved findings.",
     );
   }
 }

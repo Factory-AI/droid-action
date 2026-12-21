@@ -57,6 +57,7 @@ case "$*" in
     echo "validator prompt" > "$DROID_PROMPT_FILE"
     ;;
   *bitbucket-post-review.ts)
+    echo "candidates from=$REVIEW_CANDIDATES_PATH data=$(cat "$REVIEW_CANDIDATES_PATH" 2>/dev/null)" >> "$STUB_LOG"
     echo "post token=$DROID_BITBUCKET_TOKEN state=$DROID_STATE_FILE from=$REVIEW_VALIDATED_PATH validated=$(cat "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(cat "$REVIEW_DIFF_PATH" 2>/dev/null) git=$(git config --get droid.planted || echo unreadable)" >> "$STUB_LOG"
     echo posted-results > "$REVIEW_POST_RESULTS_PATH"
     [ -z "\${STUB_POST_ERROR:-}" ] || exit 1
@@ -713,6 +714,10 @@ describe("bitbucket/run-review.sh after", () => {
     git(m.checkout, "config", "droid.planted", "yes");
     // The session can rewrite its own diff; after posts against before's copy.
     fs.writeFileSync(path.join(m.prompts, "pr.diff"), "tampered\n");
+    fs.writeFileSync(
+      path.join(m.prompts, "review_candidates.json"),
+      "one candidate",
+    );
     const r = m.run("after");
     expect(r.stderr).toBe("");
     expect(r.status).toBe(0);
@@ -727,6 +732,7 @@ describe("bitbucket/run-review.sh after", () => {
       `validated=approved diff=${m.stateDir}/pr.diff:the diff git=unreadable`,
     );
     expect(r.calls).not.toContain(`from=${m.prompts}`);
+    expect(r.calls).toContain("data=one candidate");
     expect(r.calls).toContain(
       "finalize success=true state=" +
         `${m.stateDir}/prepare-state.json key=factory-droid-review`,

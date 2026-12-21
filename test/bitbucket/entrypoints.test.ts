@@ -405,6 +405,12 @@ async function writeValidated(
   results: unknown[],
   summary = "Two real issues.",
 ) {
+  if (process.env.BITBUCKET_HOSTED === "true") {
+    await fs.writeFile(
+      path.join(tmp, "review_candidates.json"),
+      JSON.stringify({ comments: results.map(() => ({})) }),
+    );
+  }
   await fs.writeFile(
     path.join(tmp, "review_validated.json"),
     JSON.stringify({
@@ -1795,6 +1801,40 @@ describe("Bitbucket hosted head checks", () => {
     expect(statuses(f)).toEqual(["INPROGRESS"]);
   });
 
+  it("fails a hosted review with an unusable approved answer", async () => {
+    const f = useHosted();
+    await prepare(deps);
+    await writeValidated([
+      { status: "approved", comment: { path: "src/app.ts", line: 3 } },
+    ]);
+    await expect(postReview(deps)).rejects.toThrow(/unusable/);
+    expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+  });
+
+  it.each(["wrong head", "missing answer", "extra answer"])(
+    "rejects a validator mismatch: %s",
+    async (kind) => {
+      const f = useHosted();
+      await prepare(deps);
+      await writeValidated([VALIDATED[0]]);
+      await fs.writeFile(
+        path.join(tmp, "review_validated.json"),
+        JSON.stringify({
+          meta: { headSha: kind === "wrong head" ? "e".repeat(40) : FULL_SHA },
+          results:
+            kind === "wrong head"
+              ? [VALIDATED[0]]
+              : kind === "missing answer"
+                ? []
+                : [VALIDATED[0], VALIDATED[0]],
+        }),
+      );
+      await expect(postReview(deps)).rejects.toThrow(/head|candidate/);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+      expect(existsSync(results())).toBe(false);
+    },
+  );
+
   it("checks the right PR when two reviews share a commit and status key", async () => {
     let movedFirst = false;
     const f = useHosted({
@@ -2279,6 +2319,11 @@ describe("Bitbucket hosted review steps", () => {
       }),
     );
     process.env.REVIEW_DIFF_PATH = path.join(own, "pr.diff");
+    process.env.REVIEW_CANDIDATES_PATH = path.join(own, "candidates.json");
+    await fs.writeFile(
+      process.env.REVIEW_CANDIDATES_PATH,
+      JSON.stringify({ comments: [{}] }),
+    );
     process.env.REVIEW_VALIDATED_PATH = path.join(own, "validated.json");
     await postReview({ retryDelayMs: 0 });
     const inline = reqs(f, "POST", "/pullrequests/42/comments").filter(
