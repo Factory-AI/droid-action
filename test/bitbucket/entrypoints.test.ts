@@ -1888,6 +1888,9 @@ describe("Bitbucket hosted head checks", () => {
     "missing",
     "different",
     "broken",
+    "missing state",
+    "malformed state",
+    "incomplete state",
     "invalid validator",
     "malformed severity",
     "missing validated",
@@ -1907,7 +1910,9 @@ describe("Bitbucket hosted head checks", () => {
       path.join(tmp, "resolved-env.sh"),
       path.join(dir, "resolved-env.sh"),
     );
-    const posting = !["missing", "different", "broken"].includes(kind);
+    const damagedState = kind.endsWith(" state");
+    const posting =
+      !damagedState && !["missing", "different", "broken"].includes(kind);
     if (posting) {
       const prompts = path.join(tmp, "droid-prompts");
       await fs.mkdir(prompts);
@@ -1940,34 +1945,42 @@ describe("Bitbucket hosted head checks", () => {
       const result = JSON.parse(await fs.readFile(results(), "utf8"));
       await fs.writeFile(
         path.join(dir, "review_post_results.json"),
-        kind === "broken"
-          ? "{"
-          : JSON.stringify({
-              ...result,
-              headSha: kind === "missing" ? undefined : "b".repeat(40),
-            }),
+        damagedState
+          ? JSON.stringify(result)
+          : kind === "broken"
+            ? "{"
+            : JSON.stringify({
+                ...result,
+                headSha: kind === "missing" ? undefined : "b".repeat(40),
+              }),
       );
     }
+    const stateFile = path.join(dir, "prepare-state.json");
+    if (kind === "missing state") await fs.unlink(stateFile);
+    if (kind === "malformed state") await fs.writeFile(stateFile, "{");
+    if (kind === "incomplete state") await fs.writeFile(stateFile, "{}");
     const before = f.server.requests.length;
-    const proc = Bun.spawn(
-      [
-        "bash",
-        path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
-        "after",
-      ],
-      {
-        env: {
-          ...process.env,
-          RUNNER_TEMP: tmp,
-          VALIDATE_RESULT: "succeeded",
-          HOME: tmp,
-          SESSION_USER: "",
-          PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+    const after = () =>
+      Bun.spawn(
+        [
+          "bash",
+          path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
+          "after",
+        ],
+        {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: tmp,
+            VALIDATE_RESULT: "succeeded",
+            HOME: tmp,
+            SESSION_USER: "",
+            PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+          },
+          stdout: "ignore",
+          stderr: "pipe",
         },
-        stdout: "ignore",
-        stderr: "pipe",
-      },
-    );
+      );
+    const proc = after();
     expect(await proc.exited).toBe(1);
     expect(await new Response(proc.stderr).text()).toContain(
       posting
@@ -1976,6 +1989,13 @@ describe("Bitbucket hosted head checks", () => {
     );
     expect(existsSync(path.join(dir, "closed"))).toBe(false);
     expect(f.server.requests).toHaveLength(before);
+    if (damagedState) {
+      await fs.writeFile(stateFile, JSON.stringify(prepared));
+      expect(await after().exited).toBe(0);
+      expect(existsSync(path.join(dir, "closed"))).toBe(true);
+      expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+    }
   });
 
   it.each(["wrong PR", "unresolved", "missing"])(
