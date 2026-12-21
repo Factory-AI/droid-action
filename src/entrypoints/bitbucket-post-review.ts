@@ -162,10 +162,13 @@ export async function run(
     const candidates = JSON.parse(
       await fs.readFile(candidatesFilePath(), "utf8"),
     );
-    const count = (JSON.parse(raw) as { results: unknown[] }).results.length;
+    const { results } = JSON.parse(raw) as {
+      results: Array<{ status?: unknown } | null>;
+    };
     if (
       !Array.isArray(candidates?.comments) ||
-      count !== candidates.comments.length
+      results.length !== candidates.comments.length ||
+      parsed.skipped.some(({ index }) => results[index]?.status !== "approved")
     ) {
       throw new Error(
         "Expected exactly one validator result per review candidate.",

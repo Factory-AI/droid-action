@@ -27,6 +27,7 @@ const BUN_STUB = `#!/usr/bin/env bash
 echo "bun $*" >> "$STUB_LOG"
 case "$*" in
   install*) ;;
+  *"bitbucket-prepare.ts --check-head") exit "\${STUB_HEAD_CHECK:-0}" ;;
   *bitbucket-prepare.ts)
     echo "prepare cwd=$PWD workdir=$DROID_WORK_DIR token=\${DROID_BITBUCKET_TOKEN-unset} hosted=\${BITBUCKET_HOSTED-unset} prompt=$DROID_PROMPT_FILE" >> "$STUB_LOG"
     echo "prepare clone-headers=$(/usr/bin/git config --local --get-regexp 'extraheader' >/dev/null && echo kept || echo none)" >> "$STUB_LOG"
@@ -318,6 +319,7 @@ describe("bitbucket/run-review.sh before", () => {
     expect(r.entrypoints).toEqual([
       "bun install --frozen-lockfile",
       "bitbucket-prepare.ts",
+      "bitbucket-prepare.ts --check-head",
     ]);
     expect(r.calls).toContain(
       `prepare cwd=${m.checkout} workdir=${m.checkout} token=${TOKEN} hosted=true prompt=${m.prompts}/droid-prompt.txt`,
@@ -495,6 +497,24 @@ describe("bitbucket/run-review.sh before", () => {
     expect(r.fetches).toHaveLength(2);
     expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.head);
   }, 20_000);
+
+  it.each(["fetched", "unreachable", "unreadable"])(
+    "rechecks the head before checkout: %s",
+    (kind) => {
+      const m = machine();
+      if (kind === "unreachable")
+        git(m.origin, "update-ref", "refs/heads/feature/c", m.base);
+      const r = m.run("before", {
+        STUB_HEAD_CHECK: kind === "unreadable" ? "1" : "78",
+        BITBUCKET_PR_REF_WAIT_SECONDS: "0",
+      });
+      expect(r.status).toBe(kind === "unreadable" ? 1 : 78);
+      expect(r.fetches).toHaveLength(1);
+      expect(r.calls).not.toContain("finalize success=");
+      expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.base);
+      expect(m.run("after").entrypoints).toEqual([]);
+    },
+  );
 
   it("fails with the reason when the head never arrives, and closes the review", () => {
     const m = machine();

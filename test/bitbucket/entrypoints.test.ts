@@ -1859,6 +1859,51 @@ describe("Bitbucket hosted head checks", () => {
     expect(statuses(f)).toEqual(["INPROGRESS"]);
   });
 
+  it.each(["current", "moved", "unreadable"])(
+    "checks the hosted head after fetch without reopening the review: %s",
+    async (kind) => {
+      const f = useHosted({
+        override: (req) => {
+          if (req.path !== live) return;
+          if (kind === "moved") return moved();
+          if (kind === "unreadable") return json({}, 403);
+        },
+      });
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "run",
+          path.resolve(
+            import.meta.dir,
+            "../../src/entrypoints/bitbucket-prepare.ts",
+          ),
+          "--check-head",
+        ],
+        { env: { ...process.env }, stdout: "ignore", stderr: "inherit" },
+      );
+      expect(await proc.exited).toBe(
+        kind === "moved" ? 78 : kind === "unreadable" ? 1 : 0,
+      );
+      expect(reqs(f, "GET", "/pullrequests/42")).toHaveLength(1);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(0);
+      expect(reqs(f, "POST", "/statuses/build")).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["null", null],
+    ["invalid fixed", { status: "fixed" }],
+  ] as const)(
+    "rejects an unanswered %s validator slot before posting",
+    async (_, entry) => {
+      const f = useHosted();
+      await prepare(deps);
+      await writeValidated([VALIDATED[0], entry]);
+      await expect(postReview(deps)).rejects.toThrow(/candidate/);
+      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+    },
+  );
+
   it("rejects mixed usable and unusable approvals before any finding write", async () => {
     const f = useHosted();
     await prepare(deps);

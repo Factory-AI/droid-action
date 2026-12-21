@@ -647,8 +647,21 @@ export async function writePrepareError(error: unknown): Promise<void> {
   await fs.writeFile(file, message + "\n").catch(() => {});
 }
 
+async function checkFetchedHead() {
+  const ctx = parseBitbucketContext();
+  if (!ctx.hosted || ctx.prId === null)
+    throw new Error("Expected a hosted Bitbucket pull request.");
+  const client = createBitbucketClient(
+    targetFromContext(ctx, ctx.prId),
+    resolveBitbucketAuth(),
+  );
+  await checkReviewHead(client, ctx.prId, ctx.hosted.headSha);
+}
+
 if (import.meta.main) {
-  run().catch(async (error) => {
+  const step = process.argv[2] === "--check-head" ? checkFetchedHead : run;
+  step().catch(async (error) => {
+    if (error instanceof ReviewHeadError && error.moved) process.exit(78);
     console.error(
       "bitbucket-prepare failed:",
       error instanceof Error ? error.message : error,

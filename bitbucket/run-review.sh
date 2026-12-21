@@ -273,7 +273,7 @@ fetch_pr_head() {
     limit=$((deadline - SECONDS))
     [ "$limit" -gt 0 ] || break
   done
-  fail "Branch $DROID_PR_SOURCE_BRANCH of $DROID_PR_SOURCE_REPO did not reach $BITBUCKET_COMMIT within ${wait}s."
+  return 1
 }
 
 # The session gets the clone: no credential header may stay in its config.
@@ -351,6 +351,20 @@ before() {
   . "$WORK_DIR/resolved-env.sh" || fail "bitbucket-prepare.ts left no resolved settings."
 
   fetch_pr_head
+  local fetched=$?
+  # A force push can make the admitted commit unreachable during fetch.
+  TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/bitbucket-prepare.ts" --check-head
+  local checked=$?
+  if [ "$checked" -eq "$NOTHING_TO_REVIEW" ]; then exit "$NOTHING_TO_REVIEW"; fi
+  if [ "$checked" -ne 0 ]; then
+    # Never let recovery close the review after an unreadable head.
+    PENDING_STATE=
+    rm -f "$prepared"
+    fail "Could not verify the pull request head after fetch."
+  fi
+  if [ "$fetched" -ne 0 ]; then
+    fail "Branch $DROID_PR_SOURCE_BRANCH of $DROID_PR_SOURCE_REPO did not reach $BITBUCKET_COMMIT within ${BITBUCKET_PR_REF_WAIT_SECONDS:-60}s."
+  fi
   git -c advice.detachedHead=false checkout -q --detach "$BITBUCKET_COMMIT" ||
     fail "Could not check out $BITBUCKET_COMMIT in the clone."
   cp -- "$PROMPTS_DIR/pr.diff" "$DIFF_FILE" ||
