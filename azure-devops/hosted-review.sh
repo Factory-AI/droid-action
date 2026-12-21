@@ -549,8 +549,11 @@ after() {
     run_entrypoint azure-devops-post-review.ts \
       REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
       REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
-      REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" ||
+      REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" || {
+      # Invalid validator output (EX_DATAERR) permits no terminal write.
+      if [ "$?" -eq 65 ]; then exit 1; fi
       error="Posting the review failed; see the run log."
+    }
   fi
   printf '%s\n' "$error" >"$WORK_DIR/error"
   local success=true

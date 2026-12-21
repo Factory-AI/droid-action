@@ -1948,6 +1948,17 @@ describe("azure-devops-post-review in hosted mode", () => {
 
   it.each([
     [[{ path: "app.ts" }], [], "the validator answered 0 of 1 candidates"],
+    [[{ path: "app.ts" }], [{}], "the validator answered 0 of 1 candidates"],
+    [
+      [{ path: "app.ts" }],
+      [{ status: "unknown" }],
+      "the validator answered 0 of 1 candidates",
+    ],
+    [
+      [{ path: "app.ts" }],
+      [{ status: "fixed", id: "1", evidence: "fixed" }],
+      "the validator answered 0 of 1 candidates",
+    ],
     [[{ path: "app.ts" }], [null], "the validator answered 0 of 1 candidates"],
     [
       [{ path: "app.ts" }],
@@ -2264,6 +2275,86 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
+  it("signals invalid hosted decisions to the after script without contacting Azure", async () => {
+    const fx = createHostedRepo();
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
+    fs.writeFileSync(
+      candidatesFilePath(env),
+      JSON.stringify({ comments: [{ path: "app.ts" }] }),
+    );
+    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [{}] }));
+    const preload = path.join(
+      path.dirname(state.validatedPath!),
+      "no-network.js",
+    );
+    fs.writeFileSync(preload, "globalThis.fetch = () => process.exit(42);");
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--preload",
+        preload,
+        path.resolve(
+          import.meta.dir,
+          "../../src/entrypoints/azure-devops-post-review.ts",
+        ),
+      ],
+      { env, encoding: "utf8" },
+    );
+    expect(run.status).toBe(65);
+    expect(run.stderr).toContain("invalid hosted validator output");
+    expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+  });
+
+  it.each(["outside diff", "malformed metadata", "malformed comment", "mixed"])(
+    "checks the whole hosted output before any write: %s",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      const comment = { path: "app.ts", line: 2, body: "[P1] Bad" };
+      const second =
+        scenario === "mixed"
+          ? { status: "rejected" }
+          : {
+              status: "approved",
+              comment:
+                scenario === "outside diff"
+                  ? { path: "app.ts", title: "Outside", body: "Bad" }
+                  : {
+                      ...comment,
+                      ...(scenario === "malformed comment" && {
+                        commit_id: null,
+                      }),
+                    },
+            };
+      fs.writeFileSync(
+        state.validatedPath!,
+        JSON.stringify({
+          meta: {
+            headSha: scenario === "malformed metadata" ? "bad" : fx.source,
+          },
+          results: [{ status: "approved", comment }, second],
+        }),
+      );
+      fake.requests.length = 0;
+      const post = postHosted({ env, fetch: fake.fetch });
+      if (scenario === "mixed") {
+        expect(await post).toMatchObject({
+          approved: 1,
+          rejected: 1,
+          posted: 1,
+        });
+        expect(posts(fake, "/threads")).toHaveLength(1);
+      } else {
+        await expect(post).rejects.toThrow("Invalid validated review file");
+        expect(fake.requests).toEqual([]);
+        expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+      }
+    },
+  );
+
   it("fails when some approved findings could not be posted, which Azure Pipelines only warns about", async () => {
     const fx = createHostedRepo();
     const fake = hostedAdo(fx);
@@ -2316,8 +2407,7 @@ describe("azure-devops-post-review in hosted mode", () => {
     await expect(postHosted({ env, fetch: fake.fetch })).rejects.toThrow(
       "1 approved finding(s) had no usable path, body or line",
     );
-    // The usable one is still posted.
-    expect(posts(fake, "/threads")).toHaveLength(1);
+    expect(posts(fake, "/threads")).toEqual([]);
 
     const { AZURE_DEVOPS_HOSTED: _, ...ciEnv } = env;
     Object.assign(ciEnv, {
