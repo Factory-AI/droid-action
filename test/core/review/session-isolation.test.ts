@@ -25,6 +25,7 @@ const ENVIRONMENT = [
   "GITHUB_ACTION_PATH",
   "INPUT_SINGLE_PASS_OUTPUT",
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "GITHUB_TOKEN",
 ] as const;
 
 describe("isolated review session", () => {
@@ -53,6 +54,7 @@ describe("isolated review session", () => {
     process.env.HOME = home;
     process.env.GITHUB_ACTION_PATH = action;
     delete process.env.INPUT_SINGLE_PASS_OUTPUT;
+    delete process.env.GITHUB_TOKEN;
     process.chdir(workspace);
     outputs = {};
     setOutputSpy = spyOn(core, "setOutput").mockImplementation(
@@ -114,6 +116,44 @@ describe("isolated review session", () => {
       expect(await refusal(launchIsolatedSession(session(), start))).toContain(
         "review_validated_path",
       );
+    });
+
+    it("a two-pass review, whose session would be given a GitHub token", async () => {
+      const message = await refusal(
+        launchIsolatedSession(
+          {
+            ...session(),
+            env: { PATH: "/usr/bin:/bin", GITHUB_TOKEN: "ghs_review_token" },
+          },
+          start,
+        ),
+      );
+      expect(message).toContain("must not be given a GitHub token");
+      expect(message).toContain("Droid CLI 1.36.0 or newer");
+      expect(message).not.toContain("ghs_review_token");
+    });
+
+    it("and reports that as the review's failure, without retrying", async () => {
+      exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => {
+        throw new Error(`process.exit(${code})`);
+      }) as never);
+      process.env.GITHUB_TOKEN = "ghs_review_token";
+      const droid = join(root, "droid");
+      await writeFile(droid, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      await expect(
+        runDroid(join(prompts, "droid-prompt.txt"), {
+          pathToDroidExecutable: droid,
+          showFullOutput: "false",
+          launch: launchIsolatedSession,
+        }),
+      ).rejects.toThrow("process.exit(1)");
+
+      expect(outputs.conclusion).toBe("failure");
+      expect(outputs.error_message).toContain(
+        "must not be given a GitHub token",
+      );
+      expect(outputs.error_message).not.toContain("ghs_review_token");
     });
 
     it("a Droid executable that is not installed", async () => {

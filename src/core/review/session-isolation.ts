@@ -23,6 +23,7 @@ import {
   type SandboxRequest,
 } from "../autoapprove/isolation";
 import { AutoapproveError } from "../autoapprove/types";
+import { MIN_SINGLE_PASS_CLI_VERSION } from "../../utils/cli-version";
 
 const MIB = 1024 * 1024;
 // What configures a session in ~/.factory. Not its logs, sessions, caches or
@@ -84,6 +85,14 @@ export const launchIsolatedSession: SessionLauncher = async (
   const refuse = (reason: string) =>
     new SessionLaunchError(
       `Autoapprove is on for this workflow, so the review session must run isolated, and it cannot: ${reason}`,
+    );
+
+  // A two-pass review gives its first session the token the review is posted
+  // with, which can also approve the pull request. An account of its own does
+  // not keep a session from using what it was handed.
+  if (session.env.GITHUB_TOKEN?.trim())
+    throw new SessionLaunchError(
+      `Autoapprove is on for this workflow, so the review session must not be given a GitHub token that could approve the pull request, and a two-pass review gives it one. A code review runs in a single pass on Droid CLI ${MIN_SINGLE_PASS_CLI_VERSION} or newer. A security-only review always runs in two passes.`,
     );
 
   const promptFile = session.args[session.args.indexOf("-f") + 1];

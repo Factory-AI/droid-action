@@ -35,9 +35,13 @@ GitHub token. Only enable it for authors you trust with those credentials.
   copy of the review's prompt directory. Such a session cannot read the job's
   identity token out of another process, change the files later steps run, or
   leave a process behind for them. A runner that cannot do this fails the
-  review instead of running the session as the job's user. The `review` and
-  `security` sub-actions do not isolate their sessions, so do not run them
-  before `autoapprove` in the same job.
+  review instead of running the session as the job's user. A review that
+  runs in two passes fails too, because its first session is given the token
+  the review is posted with, which could approve the pull request: a code
+  review on a Droid CLI older than 1.36.0, and every security-only review
+  (`@droid security`, or `automatic_security_review` without
+  `automatic_review`). The `review` and `security` sub-actions do not isolate
+  their sessions, so do not run them before `autoapprove` in the same job.
 - This does not restrict network access, prevent resource exhaustion, or
   protect credentials deliberately given to a session.
 
