@@ -1519,6 +1519,28 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh after (hosted)", () => {
+  it.each(["session", "validator", "caller"])(
+    "does not log raw %s errors",
+    (source) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const detail = "synthetic-private-diagnostic";
+      if (source === "validator") fs.writeFileSync(m.errorFile, detail);
+      const run = m.run(
+        "after",
+        source === "session"
+          ? { SESSION_ERROR_MESSAGE: detail }
+          : {
+              VALIDATE_RESULT: "failed",
+              VALIDATE_ERROR_MESSAGE: source === "caller" ? detail : "fallback",
+            },
+      );
+      expect(run.status).toBe(1);
+      expect(run.calls).toContain(`finish success=false error=[${detail}]`);
+      expect(run.stdout + run.stderr).not.toContain(detail);
+    },
+  );
+
   it.each(["succeeded", "failed"])(
     "uses bounded session-user reads before privileged finalization (%s)",
     (result) => {

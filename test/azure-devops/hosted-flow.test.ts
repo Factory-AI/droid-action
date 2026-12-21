@@ -790,7 +790,14 @@ PATH="\${PATH#*:}" exec git "$@"
     const fake = hostedAdo(fx, {
       config: 'review_ignore_paths: ["**/*.ts", "dist/**"]\n',
     });
-    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    const env = hostedEnv(fx);
+    const calls: GitCall[] = [];
+    const state = await prepare({
+      ...deps(fx, env, fake),
+      fetchGit: fetchFrom(fx, { calls }),
+    });
+    expect(calls.some(({ args }) => args.includes("pack-objects"))).toBe(false);
+    expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(false);
     expect(state.shouldRunReview).toBe(false);
     expect(state.reason).toBe(
       "all changed files are excluded by review_ignore_paths",
@@ -918,7 +925,12 @@ PATH="\${PATH#*:}" exec git "$@"
         lastMergeSourceCommit: { commitId: fx.target },
       },
     });
-    const state = await prepare(deps(fx, hostedEnv(fx), fake));
+    const fetch = (url: string, init: RequestInit) => {
+      if (url.includes("/iterations?"))
+        throw new Error("unnecessary iteration request");
+      return fake.fetch(url, init);
+    };
+    const state = await prepare({ ...deps(fx, hostedEnv(fx), fake), fetch });
     expect(statuses(fake)).toEqual([]);
     expect(state.shouldRunReview).toBe(false);
   });
@@ -2352,6 +2364,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
 
   it.each([
     "empty response",
+    "repeated continuation",
     "missing value",
     "missing merge SHA",
     "missing latest SHA",
@@ -2374,6 +2387,13 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
           ),
         );
       if (endpoint.endsWith("/iterations")) {
+        if (scenario === "repeated continuation")
+          return Promise.resolve(
+            Response.json(
+              { value: [{ id: 2, sourceRefCommit: { commitId: fx.source } }] },
+              { headers: { "x-ms-continuationtoken": "repeat" } },
+            ),
+          );
         if (scenario === "empty response")
           return Promise.resolve(new Response(""));
         if (scenario === "missing value") return Promise.resolve(json({}));
@@ -2394,6 +2414,7 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       return fake.fetch(url, init);
     };
     await expect(updateTracking({ env, fetch })).rejects.toThrow();
+    expect(patches(fake)).toEqual([]);
     expect(statuses(fake)).toEqual([]);
   });
   it("leaves the newer run's marker untouched on a shared tracking thread", async () => {

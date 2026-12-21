@@ -75,7 +75,7 @@ describe("the fetch that carries the token", () => {
           "-e",
           `const { bareGitRunner } = require(${JSON.stringify(path.resolve(import.meta.dir, "../../src/azure-devops/git"))});
            const r = bareGitRunner(process.argv[1], JSON.parse(process.argv[2]))(
-             ["-c", "protocol.http.allow=always", "fetch", "--quiet", process.argv[3], "HEAD"],
+             [...(process.argv[3].startsWith("http:") ? ["-c", "protocol.http.allow=always"] : []), "fetch", "--quiet", process.argv[3], "HEAD"],
              JSON.parse(process.argv[4]));
            process.exit(r.status);`,
           dir,
@@ -127,6 +127,27 @@ describe("the fetch that carries the token", () => {
       expect(request.slice(request.indexOf(" ") + 1)).toBe(BOT);
     expect(elsewhere.length).toBeGreaterThan(0);
     for (const request of elsewhere) expect(request).toEndWith(" ");
+  });
+
+  it("allows HTTPS to start TLS under the default transport policy", async () => {
+    let handshake = false;
+    const listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket, bytes) {
+          handshake ||= bytes[0] === 0x16;
+          socket.end();
+        },
+      },
+    });
+    try {
+      const org = `https://127.0.0.1:${listener.port}/org`;
+      await fetchAs(org, `${org}/repo`, { PATH: process.env.PATH });
+      expect(handshake).toBe(true);
+    } finally {
+      listener.stop(true);
+    }
   });
 
   it("fetches over https only, whatever transport the URL names", () => {

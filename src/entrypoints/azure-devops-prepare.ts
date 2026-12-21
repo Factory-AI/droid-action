@@ -66,6 +66,7 @@ import {
   diffCommits,
   fetchAuthEnvironment,
   fetchReviewCommits,
+  packReviewCommits,
   repositoryFetchUrl,
 } from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
@@ -256,7 +257,7 @@ export async function run(
 
   const pr = await client.getPullRequest(pullRequestId);
   const hosted = ctx.hosted;
-  let hostedIterations: AdoIteration[] = [];
+  let hostedIterations: AdoIteration[] | undefined;
   let reviewUx: ReviewUxConfig | null = null;
   if (hosted) {
     if (pr?.pullRequestId !== pullRequestId || !pr.status) {
@@ -271,10 +272,12 @@ export async function run(
     }
     // A finished pull request needs no config, and its target may be gone.
     if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
-    hostedIterations = await client.listIterations(pullRequestId, {
-      strict: true,
-    });
-    const latest = reviewHead(pr, hostedIterations);
+    if (pr.supportsIterations !== false) {
+      hostedIterations = await client.listIterations(pullRequestId, {
+        strict: true,
+      });
+    }
+    const latest = reviewHead(pr, hostedIterations ?? []);
     if (latest !== ctx.pullRequest!.sourceCommitId) {
       return skip(
         `pull request head moved on to ${latest}; a newer run reviews it`,
@@ -316,7 +319,11 @@ export async function run(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
-    const iteration = selectIteration(hostedIterations, headSha);
+    const iteration = selectIteration(
+      hostedIterations ??
+        (await client.listIterations(pullRequestId, { strict: true })),
+      headSha,
+    );
     // One git process gets the token: a fetch into a new bare repository
     // that reads no config but its own. The diff and the review's rules
     // are read there too. The clone, whose config the caller and earlier
@@ -361,7 +368,6 @@ export async function run(
         ctx.collectionUri,
         authorizationHeader(auth),
       ),
-      packFile,
       pullRequestId,
       headSha,
       cloneHead: env.DROID_CLONE_HEAD,
@@ -388,6 +394,7 @@ export async function run(
           : "pull request has no changed files",
       );
     }
+    packReviewCommits(git, dir, packFile);
     hostedReview = { git, iteration, range, diff: files.diff };
     // Saved before the status is set, so after can end a pending status even
     // when prepare stops while setting it.
