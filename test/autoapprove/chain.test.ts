@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { run as assess } from "../../src/entrypoints/autoapprove-assess";
 import { run as begin } from "../../src/entrypoints/autoapprove-begin";
 import { run as settle } from "../../src/entrypoints/autoapprove-settle";
+import { AUTOAPPROVE_DEFAULT_API_BASE_URL } from "../../src/core/autoapprove/types";
 import {
   commit,
   execSummary,
@@ -164,6 +165,19 @@ describe("autoapprove steps, begin to settle", () => {
         );
       },
     });
+    // The autoapprove client only sends to Factory hosts, so its default host
+    // is routed to the stand-in here instead of being pointed at it.
+    const realFetch = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(((input, init) => {
+      const url = String(input);
+      if (!url.startsWith(`${AUTOAPPROVE_DEFAULT_API_BASE_URL}/`)) {
+        return realFetch(input, init);
+      }
+      return realFetch(
+        `http://127.0.0.1:${server?.port}${url.slice(AUTOAPPROVE_DEFAULT_API_BASE_URL.length)}`,
+        init,
+      );
+    }) as typeof fetch);
     const { graphql } = client.createOctokit("read-token");
     spyOn(client, "createOctokit").mockImplementation((auth) => ({
       rest: new Octokit({ auth, baseUrl: `http://127.0.0.1:${server?.port}` }),
@@ -201,7 +215,6 @@ describe("autoapprove steps, begin to settle", () => {
       GITHUB_RUN_ID: "77",
       GITHUB_RUN_ATTEMPT: "2",
       FACTORY_API_KEY: "factory-key",
-      AUTOAPPROVE_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_PR_NUMBER: "123",
       AUTOAPPROVE_PLAN_PATH: join(dir, "pr-risk", "plan.json"),

@@ -86,6 +86,8 @@ describe("autoapprove action entrypoints", () => {
   let outputs: Record<string, unknown> = {};
   let failed: string[] = [];
   let factory: ReturnType<typeof fakeFactory> | undefined;
+  /** The Factory host each routed request was addressed to. */
+  let hosts: string[] = [];
   const frozen: string[] = [];
 
   function serve(answer: unknown, status?: number) {
@@ -106,7 +108,6 @@ describe("autoapprove action entrypoints", () => {
       GITHUB_RUN_ID: "77",
       GITHUB_RUN_ATTEMPT: "2",
       FACTORY_API_KEY: "factory-key",
-      AUTOAPPROVE_API_BASE_URL: factory?.url,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_PLAN_PATH: planPath,
       AUTOAPPROVE_RESULT_PATH: resultPath,
@@ -128,6 +129,22 @@ describe("autoapprove action entrypoints", () => {
     });
     spyOn(core, "notice").mockImplementation(() => {});
     spyOn(core, "warning").mockImplementation(() => {});
+    // The autoapprove client only sends to Factory hosts, so those are routed
+    // to the stand-in here instead of the stand-in being named as the host.
+    hosts = [];
+    const realFetch = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(((input, init) => {
+      const url = new URL(String(input));
+      if (
+        url.protocol !== "https:" ||
+        (url.hostname !== "factory.ai" && !url.hostname.endsWith(".factory.ai"))
+      ) {
+        return realFetch(input, init);
+      }
+      if (!factory) throw new Error(`unexpected request to ${url.origin}`);
+      hosts.push(url.origin);
+      return realFetch(factory.url + url.pathname + url.search, init);
+    }) as typeof fetch);
   });
 
   afterEach(async () => {
@@ -304,6 +321,22 @@ describe("autoapprove action entrypoints", () => {
         manual: true,
         run: { ...plan.run, trigger: "workflow_dispatch" },
       });
+    });
+
+    it("sends nothing to an API host that is not Factory's", async () => {
+      const { received } = serve({ action: "judge", ...assignment });
+
+      await expect(
+        begin(
+          jobEnv({
+            GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+            AUTOAPPROVE_API_BASE_URL: factory?.url,
+          }),
+        ),
+      ).rejects.toMatchObject({ reason: "untrusted_api_url" });
+
+      expect(received).toEqual([]);
+      expect(await exists(planPath)).toBe(false);
     });
 
     it("hands the settle step Factory's lease token as a masked output, and keeps it out of the plan", async () => {
@@ -605,6 +638,25 @@ describe("autoapprove action entrypoints", () => {
   });
 
   describe("autoapprove-assess", () => {
+    it("leaves a failed result, and runs no judge, for a judge API URL that is not Factory's", async () => {
+      await mkdir(join(dir, "pr-risk"));
+      await writeFile(planPath, JSON.stringify(planFor()));
+
+      await assess(
+        [],
+        jobEnv({
+          GITHUB_WORKSPACE: dir,
+          DROID_BIN: join(dir, "no-such-droid"),
+          GH_TOKEN: "read-token",
+          AUTOAPPROVE_JUDGE_API_BASE_URL: "https://evilfactory.ai",
+        }),
+      );
+
+      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+        result: { status: "failed", reason: "untrusted_api_url" },
+      });
+    });
+
     it("leaves a failed result when the plan cannot be read", async () => {
       await assess([], jobEnv({ GITHUB_WORKSPACE: dir }));
 
@@ -968,6 +1020,29 @@ describe("autoapprove action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    it("hands Factory a direct risk level without a boolean or scores", async () => {
+      const { received } = serve({
+        status: "published",
+        outcome: "doNotApprove",
+      });
+      const verdict = {
+        level: "high",
+        brief: "- Changes behavior.",
+        details: "Review needed.",
+      };
+      await writeFile(
+        resultPath,
+        JSON.stringify({ ...judged, result: { ...judged.result, verdict } }),
+      );
+
+      await settle(jobEnv());
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.path).toBe("/api/internal/pr-risk/settle");
+      const sent = (received[0]?.body as { result: { verdict: unknown } })
+        .result.verdict;
+      expect(sent).toStrictEqual(verdict);
+    });
     it("hands back the lease token begin passed on", async () => {
       const { received } = serve({ status: "published", outcome: "approve" });
       await writeFile(resultPath, JSON.stringify(judged));
@@ -984,6 +1059,19 @@ describe("autoapprove action entrypoints", () => {
         run: { ...plan.run, droidCliVersion: "1.2.3" },
         result: judged.result,
       });
+    });
+
+    it("sends nothing to an API host that is not Factory's", async () => {
+      const { received } = serve({ status: "published", outcome: "approve" });
+      await writeFile(resultPath, JSON.stringify(judged));
+
+      await expect(
+        settle(
+          jobEnv({ AUTOAPPROVE_API_BASE_URL: "https://factory.ai.evil.com" }),
+        ),
+      ).rejects.toMatchObject({ reason: "untrusted_api_url" });
+
+      expect(received).toEqual([]);
     });
 
     it("sends no lease token when begin passed none on", async () => {

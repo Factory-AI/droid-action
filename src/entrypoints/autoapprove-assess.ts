@@ -51,6 +51,7 @@ import {
   type AutoapproveResultFile,
 } from "../core/autoapprove/types";
 import { createOctokit } from "../github/api/client";
+import { assertFactoryApiBaseUrl } from "../github/autoapprove/client";
 import {
   autoapprovePlanPath,
   autoapproveResultPath,
@@ -95,6 +96,13 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       "The Droid CLI for the judge could not be installed",
     );
   }
+  // Checked before anything is fetched, so a refused host stops the step
+  // before the read token is used.
+  const judgeApiBaseUrlInput =
+    env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined;
+  const judgeApiBaseUrl = judgeApiBaseUrlInput
+    ? assertFactoryApiBaseUrl(judgeApiBaseUrlInput)
+    : undefined;
   const droidBinary = env.DROID_BIN?.trim() || undefined;
   if (
     (install === "success" && !droidBinary) ||
@@ -132,7 +140,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
       githubServerUrl: env.GITHUB_SERVER_URL,
       githubToken,
       droidBinary,
-      judgeApiBaseUrl: env.AUTOAPPROVE_JUDGE_API_BASE_URL?.trim() || undefined,
+      judgeApiBaseUrl,
     },
     resultPath: autoapproveResultPath(env),
   };
