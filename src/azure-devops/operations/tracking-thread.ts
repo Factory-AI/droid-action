@@ -28,7 +28,10 @@ export const DROID_TRACKING_PROPERTY = "Factory.DroidTracking";
 export const SECURITY_BADGE =
   "![security](https://img.shields.io/badge/security%20review-enabled-blue?style=flat-square&logo=shield)";
 
-const STATE_HEADER: Record<ReviewTrackingFields["state"], string> = {
+type TrackingState = ReviewTrackingFields["state"] | "skipped";
+const STATE_HEADER: Record<TrackingState, string> = {
+  skipped:
+    "**Droid skipped this review because the pull request head changed.**",
   running: "**Droid is reviewing this pull request...** :hourglass:",
   success: "**Droid finished reviewing this pull request** :white_check_mark:",
   failure: "**Droid encountered an error reviewing this pull request** :x:",
@@ -39,7 +42,10 @@ function plural(n: number, one: string, many: string): string {
 }
 
 export function buildTrackingCommentBody(
-  options: ReviewTrackingFields & { hosted?: boolean },
+  options: Omit<ReviewTrackingFields, "state"> & {
+    state: TrackingState;
+    hosted?: boolean;
+  },
 ): string {
   const lines: string[] = [DROID_TRACKING_MARKER];
   if (options.securityReviewRan) lines.push(SECURITY_BADGE);

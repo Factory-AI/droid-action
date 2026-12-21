@@ -715,17 +715,21 @@ describe("azure-devops-prepare in hosted mode", () => {
     expect(git(fx.clone, "for-each-ref", "refs/droid-review/").trim()).toBe("");
   });
 
-  it("fails with the re-queue reason when no iteration has the head", async () => {
-    const fx = createHostedRepo();
-    const newer = "c".repeat(40);
-    const fake = hostedAdo(fx, {
-      iterations: [{ id: 3, sourceRefCommit: { commitId: newer } }],
-    });
-    await expect(prepare(deps(fx, hostedEnv(fx), fake))).rejects.toThrow(
-      "re-queue the build",
-    );
-    expect(statuses(fake)).toEqual([]);
-  });
+  it.each([true, false])(
+    "skips a moved head even without the admitted iteration (tracking=%s)",
+    async (supportsIterations) => {
+      const fx = createHostedRepo();
+      const newer = "c".repeat(40);
+      const fake = hostedAdo(fx, {
+        pr: { supportsIterations, lastMergeSourceCommit: { commitId: newer } },
+        iterations: [{ id: 3, sourceRefCommit: { commitId: newer } }],
+      });
+      const state = await prepare(deps(fx, hostedEnv(fx), fake));
+      expect(state.shouldRunReview).toBe(false);
+      expect(state.reason).toContain(`moved on to ${newer}`);
+      expect(statuses(fake)).toEqual([]);
+    },
+  );
 
   it("reviews the head it was sent while lastMergeSourceCommit still names the one before", async () => {
     const fx = createHostedRepo();
@@ -1510,6 +1514,57 @@ async function postHosted(
 }
 
 describe("azure-devops-post-review in hosted mode", () => {
+  it.each(["next finding", "fallback", "unreadable", "new marker"])(
+    "rechecks between distinct thread writes: %s",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const fake = hostedAdo(fx);
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      const { results } = JSON.parse(VALIDATED(fx));
+      fs.writeFileSync(
+        state.validatedPath!,
+        JSON.stringify({ results: [results[0], results[0]] }),
+      );
+      fake.requests.length = 0;
+      let attempts = 0;
+      const fetch = (url: string, init: RequestInit) => {
+        const endpoint = new URL(url).pathname;
+        if (init.method === "POST" && endpoint.endsWith("/threads")) {
+          attempts++;
+          if (scenario === "fallback")
+            return Promise.resolve(json({ message: "anchor failed" }, 400));
+        }
+        if (attempts && endpoint.endsWith("/iterations")) {
+          return Promise.resolve(
+            scenario === "unreadable"
+              ? json({ message: "read failed" }, 400)
+              : json({
+                  value: [{ id: 3, sourceRefCommit: { commitId: fx.target } }],
+                }),
+          );
+        }
+        return fake.fetch(url, init);
+      };
+      const post = postHosted({ env, fetch });
+      if (scenario === "unreadable") {
+        await expect(post).rejects.toThrow("read failed");
+      } else {
+        await post;
+        if (scenario === "new marker") {
+          fake.threads.get(51)!.comments[0]!.content +=
+            "\n<!-- droid-run: 00000000-0000-4000-8000-000000000000 -->";
+        }
+        const body = await updateTracking({ env, fetch: fake.fetch });
+        if (scenario === "new marker") expect(body).toBeNull();
+        else expect(body).toContain("skipped");
+      }
+      expect(attempts).toBe(1);
+      expect(statuses(fake)).toEqual([]);
+      expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+    },
+  );
+
   it.each(["moved", "unreadable", "unchanged"])(
     "checks the head just before posting threads: %s",
     async (scenario) => {
@@ -1554,7 +1609,14 @@ describe("azure-devops-post-review in hosted mode", () => {
         expect(statuses(fake).map((s) => s.state)).toEqual(["succeeded"]);
       } else {
         expect(posts(fake, "/threads")).toEqual([]);
-        expect(fake.requests.some((r) => r.method === "PATCH")).toBe(false);
+        const edits = fake.requests.filter((r) => r.method === "PATCH");
+        if (scenario === "moved") {
+          expect(edits).toHaveLength(1);
+          expect(JSON.stringify(edits[0]!.body)).toContain("skipped");
+          expect(JSON.stringify(edits[0]!.body)).not.toContain(
+            "finished reviewing",
+          );
+        } else expect(edits).toEqual([]);
         expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
         expect(statuses(fake)).toEqual([]);
       }
@@ -1909,6 +1971,52 @@ describe("azure-devops-prepare-validator in hosted mode", () => {
 });
 
 describe("azure-devops-update-comment-link in hosted mode", () => {
+  it.each([
+    "empty response",
+    "missing value",
+    "missing merge SHA",
+    "missing latest SHA",
+    "invalid SHA",
+  ])("fails on an unreadable live head: %s", async (scenario) => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const env = hostedEnv(fx);
+    await prepare(deps(fx, env, fake));
+    fake.requests.length = 0;
+    const fetch = (url: string, init: RequestInit) => {
+      const endpoint = new URL(url).pathname;
+      if (scenario === "missing merge SHA" && endpoint.endsWith(PR_PATH))
+        return Promise.resolve(
+          json(
+            pullRequest(fx, {
+              supportsIterations: false,
+              lastMergeSourceCommit: null,
+            }),
+          ),
+        );
+      if (endpoint.endsWith("/iterations")) {
+        if (scenario === "empty response")
+          return Promise.resolve(new Response(""));
+        if (scenario === "missing value") return Promise.resolve(json({}));
+        return Promise.resolve(
+          json({
+            value: [
+              { id: 2, sourceRefCommit: { commitId: fx.source } },
+              {
+                id: 3,
+                sourceRefCommit: {
+                  commitId: scenario === "invalid SHA" ? "short" : undefined,
+                },
+              },
+            ],
+          }),
+        );
+      }
+      return fake.fetch(url, init);
+    };
+    await expect(updateTracking({ env, fetch })).rejects.toThrow();
+    expect(statuses(fake)).toEqual([]);
+  });
   it("can replace a newer comment run's status on the same head, but not after a push", async () => {
     const fx = createHostedRepo();
     const iteration = { sourceRefCommit: { commitId: fx.source } };

@@ -1,4 +1,5 @@
 import type { AzureDevopsClient } from "../api/client";
+import { FULL_COMMIT_SHA } from "../../utils/git";
 import { selectIteration } from "../data/review-artifacts";
 import type {
   AdoIteration,
@@ -9,16 +10,18 @@ import type {
 export function reviewHead(pr: AdoPullRequest, iterations: AdoIteration[]) {
   // lastMergeSourceCommit can lag a push. Without iteration tracking,
   // however, iterations need not follow pushes at all.
-  if (
-    pr.supportsIterations !== false &&
-    iterations.some((it) => it.sourceRefCommit?.commitId)
-  ) {
-    return selectIteration(
-      iterations,
-      null,
-    ).sourceRefCommit?.commitId?.toLowerCase();
+  if (iterations.some((it) => !Number.isSafeInteger(it?.id) || it.id <= 0)) {
+    throw new Error("Azure DevOps returned an invalid iteration.");
   }
-  return pr.lastMergeSourceCommit?.commitId?.toLowerCase();
+  const head =
+    pr.supportsIterations !== false &&
+    iterations.some((it) => it.sourceRefCommit?.commitId != null)
+      ? selectIteration(iterations, null).sourceRefCommit?.commitId
+      : pr.lastMergeSourceCommit?.commitId;
+  if (typeof head !== "string" || !FULL_COMMIT_SHA.test(head)) {
+    throw new Error("Azure DevOps did not return a usable pull request head.");
+  }
+  return head.toLowerCase();
 }
 
 export async function readReviewHead(
@@ -26,10 +29,13 @@ export async function readReviewHead(
   pullRequestId: number,
 ) {
   const pr = await client.getPullRequest(pullRequestId);
+  if (pr?.pullRequestId !== pullRequestId) {
+    throw new Error("Azure DevOps did not return the requested pull request.");
+  }
   const iterations =
     pr.supportsIterations === false
       ? []
-      : await client.listIterations(pullRequestId);
+      : await client.listIterations(pullRequestId, { strict: true });
   return reviewHead(pr, iterations);
 }
 

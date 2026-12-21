@@ -21,6 +21,7 @@ import type {
 } from "../types";
 
 export type PostReviewResult = {
+  stale?: true;
   posted: number;
   fallbackPosted: number;
   failures: Array<{ path: string; line: number | null; error: string }>;
@@ -111,6 +112,7 @@ export async function postReview(opts: {
   changes: AdoIterationChange[];
   diffIndex: Map<string, FileLineIndex> | null;
   comments: ValidatedReviewComment[];
+  isCurrent?: () => Promise<boolean>;
 }): Promise<PostReviewResult> {
   const { client, pullRequestId, iterationId, comments } = opts;
   const result: PostReviewResult = {
@@ -166,6 +168,9 @@ export async function postReview(opts: {
         ranges.push([line, line]);
 
         for (const [start, end] of ranges) {
+          // A failed head read is not a rejected anchor. Never retry it as a fallback.
+          if (opts.isCurrent && !(await opts.isCurrent()))
+            return { ...result, stale: true };
           try {
             await client.createThread(
               pullRequestId,
@@ -189,6 +194,8 @@ export async function postReview(opts: {
       continue;
     }
 
+    if (opts.isCurrent && !(await opts.isCurrent()))
+      return { ...result, stale: true };
     try {
       await client.createThread(
         pullRequestId,

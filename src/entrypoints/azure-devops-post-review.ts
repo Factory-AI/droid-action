@@ -190,24 +190,13 @@ export async function run(
     }
   }
 
-  if (hosted) {
+  const isCurrent = async () => {
     const head = env.AZURE_DEVOPS_HEAD_SHA!.toLowerCase();
-    if (
-      state.headSha?.toLowerCase() !== head ||
-      (await readReviewHead(client, pullRequestId)) !== head
-    ) {
-      // A skipped post must not look like a successful review to the
-      // finalizer, even if the branch moves back to the admitted head.
-      const reason = "could not confirm the reviewed head";
-      await writeState(
-        { ...state, shouldRunReview: false, reviewStatusName: null, reason },
-        env,
-      );
-      console.log(`Skipping review threads: ${reason}.`);
-      return null;
-    }
-  }
-
+    return (
+      state.headSha?.toLowerCase() === head &&
+      (await readReviewHead(client, pullRequestId)) === head
+    );
+  };
   const result = await postReview({
     client,
     pullRequestId,
@@ -215,7 +204,19 @@ export async function run(
     changes,
     diffIndex,
     comments,
+    isCurrent: hosted ? isCurrent : undefined,
   });
+  if (result.stale || (hosted && !comments.length && !(await isCurrent()))) {
+    // A skipped post must not look like a successful review to the
+    // finalizer, even if the branch moves back to the admitted head.
+    const reason = "could not confirm the reviewed head";
+    await writeState(
+      { ...state, shouldRunReview: false, reviewStatusName: null, reason },
+      env,
+    );
+    console.log(`Skipping review threads: ${reason}.`);
+    return null;
+  }
 
   const results: ReviewPostResults = {
     ...(hosted && state.headSha && { headSha: state.headSha }),

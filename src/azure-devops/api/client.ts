@@ -270,6 +270,7 @@ export class AzureDevopsClient {
   private async listAll<T>(
     base: string,
     query: RequestOptions["query"] = {},
+    strict = false,
   ): Promise<T[]> {
     const items: T[] = [];
     let continuationToken: string | undefined;
@@ -277,8 +278,14 @@ export class AzureDevopsClient {
       const { data, headers } = await this.send<AdoListResponse<T>>(base, {
         query: { ...query, continuationToken },
       });
+      if (strict && !Array.isArray(data?.value)) {
+        throw new Error("Azure DevOps returned an invalid list response.");
+      }
       items.push(...(data?.value ?? []));
       const next = headers.get(CONTINUATION_HEADER);
+      if (strict && next && next === continuationToken) {
+        throw new Error("Azure DevOps returned an incomplete list.");
+      }
       if (!next || next === continuationToken) return items;
       continuationToken = next;
     }
@@ -363,9 +370,14 @@ export class AzureDevopsClient {
     });
   }
 
-  listIterations(pullRequestId: number): Promise<AdoIteration[]> {
+  listIterations(
+    pullRequestId: number,
+    options?: { strict: boolean },
+  ): Promise<AdoIteration[]> {
     return this.listAll<AdoIteration>(
       `${this.pullRequestUrl(pullRequestId)}/iterations`,
+      {},
+      options?.strict,
     );
   }
 

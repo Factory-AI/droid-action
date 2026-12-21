@@ -254,6 +254,11 @@ export async function run(
   const hosted = ctx.hosted;
   let reviewUx: ReviewUxConfig | null = null;
   if (hosted) {
+    if (pr?.pullRequestId !== pullRequestId || !pr.status) {
+      throw new Error(
+        "Azure DevOps did not return the requested pull request.",
+      );
+    }
     // The hosted variables name the project and repository by id only.
     if (pr.repository?.project) {
       repository = `${pr.repository.project.name}/${pr.repository.name}`;
@@ -292,7 +297,7 @@ export async function run(
     const headSha = ctx.pullRequest!.sourceCommitId!;
     const [ids, iterations] = await Promise.all([
       resolvePrepareIdentities(client),
-      client.listIterations(pullRequestId),
+      client.listIterations(pullRequestId, { strict: true }),
     ]);
     identities = ids;
     const botId = hosted.botId && normalizeAzureIdentityId(hosted.botId);
@@ -301,14 +306,13 @@ export async function run(
         `DROID_BOT_LOGIN is ${hosted.botId}, but AZURE_DEVOPS_PAT acts as ${identities.postingAccountId ?? "an unverified identity"}.`,
       );
     }
-    const iteration = selectIteration(iterations, headSha);
     const latest = reviewHead(pr, iterations);
-    if (!latest) return skip("could not confirm the pull request head");
     if (latest !== headSha) {
       return skip(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
+    const iteration = selectIteration(iterations, headSha);
     // One git process gets the token: a fetch into a new bare repository
     // that reads no config but its own. The diff and the review's rules
     // are read there too. The clone, whose config the caller and earlier

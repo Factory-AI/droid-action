@@ -66,7 +66,10 @@ export async function run(
   // Set only on hosted runs, once prepare put the status at pending.
   const statusName = isAzureDevopsHosted(env) ? state?.reviewStatusName : null;
   const hasTrackingThread = Boolean(
-    state?.shouldRunReview && state.trackingThreadId && state.trackingCommentId,
+    (state?.shouldRunReview ||
+      (isAzureDevopsHosted(env) && state?.trackingRunId)) &&
+      state.trackingThreadId &&
+      state.trackingCommentId,
   );
   if (!state || !state.pullRequestId || (!hasTrackingThread && !statusName)) {
     console.log("No tracking thread to update.");
@@ -167,9 +170,14 @@ async function updateTrackingThread(
       env.DROID_PASS2_LOG || path.join(promptsDir(env), "pass2-output.jsonl"),
   });
 
+  const outcome = !state.shouldRunReview
+    ? "skipped"
+    : success
+      ? "success"
+      : "failure";
   const body = buildTrackingCommentBody({
-    state: success ? "success" : "failure",
-    review,
+    state: outcome,
+    review: outcome === "skipped" ? null : review,
     pipelineUrl: jobUrl,
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
@@ -186,7 +194,6 @@ async function updateTrackingThread(
     },
   });
 
-  const outcome = success ? "success" : "failure";
   if (isAzureDevopsHosted(env)) {
     // Not resolveTrackingOwner, which turns a failed request into "no
     // owner": this run could then never own its comment and would leave it
