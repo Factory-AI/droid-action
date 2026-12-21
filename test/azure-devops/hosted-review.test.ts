@@ -163,6 +163,7 @@ function machine() {
   for (const file of [
     "azure-devops/run-review.sh",
     "azure-devops/hosted-review.sh",
+    "lib/hosted-review.sh",
     "lib/factory-run.sh",
   ])
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
@@ -309,6 +310,25 @@ function machine() {
 }
 
 describeLinux("hosted startup", () => {
+  it.each(["before", "validate", "after"] as const)(
+    "refuses %s without the action library even when PATH has a namesake",
+    (part) => {
+      const m = machine();
+      fs.rmSync(path.join(m.root, "action/lib/hosted-review.sh"), {
+        force: true,
+      });
+      fs.writeFileSync(path.join(m.bin, "hosted-review.sh"), "exit 42\n");
+      for (const closeStderr of [true, false]) {
+        const run = m.run(part, {}, { closeStderr });
+        expect(run.status).toBe(1);
+        if (!closeStderr)
+          expect(run.stderr).toContain("Cannot load hosted review library");
+        expect(run.calls).toBe("");
+        expect(fs.existsSync(m.stateDir)).toBe(false);
+      }
+    },
+  );
+
   it.each([
     ["GIT_DIR", ".", "GIT_DIR must not be set"],
     ["RUNNER_TEMP", "relative", "RUNNER_TEMP must be an absolute path"],
@@ -446,7 +466,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     // Substitute the system installation directory in this isolated action copy.
     const extra = path.join(m.root, "extra-bin");
     fs.symlinkSync(m.checkout, extra);
-    const script = path.join(m.root, "action/azure-devops/hosted-review.sh");
+    const script = path.join(m.root, "action/lib/hosted-review.sh");
     fs.writeFileSync(
       script,
       fs.readFileSync(script, "utf8").replaceAll("/usr/local/bin", extra),
