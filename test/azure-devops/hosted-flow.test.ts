@@ -2162,78 +2162,53 @@ describe("azure-devops-post-review in hosted mode", () => {
     },
   );
 
-  it("drops a LEFT finding whose old path is ignored, though the new one is not", async () => {
-    const fx = createHostedRepo();
-    const fake = hostedAdo(fx, {
-      config: "review_ignore_paths:\n  - dist/**\n",
-    });
-    const env = hostedEnv(fx);
-    const state = await prepare(deps(fx, env, fake));
-    fs.writeFileSync(
-      state.validatedPath!,
-      JSON.stringify({
-        meta: { headSha: fx.source },
-        results: [
-          {
-            status: "approved",
-            comment: {
-              path: "app.ts",
-              line: 2,
-              side: "RIGHT",
-              body: "[P1] Bad",
-            },
+  it.each([true, false])(
+    "reviews both sides of a rename out of an ignored path (old_path supplied: %s)",
+    async (explicit) => {
+      const fx = createHostedRepo((origin) => {
+        git(origin, "mv", "app.ts", "worker.ts");
+        write(origin, "worker.ts", "line1\nnew\nline3\n");
+        git(origin, "add", "-A");
+        git(origin, "commit", "-q", "-m", "rename");
+      });
+      const fake = hostedAdo(fx, { config: "review_ignore_paths: [app.ts]\n" });
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, fake));
+      expect(fs.readFileSync(state.diffPath!, "utf8")).toContain(
+        "rename from app.ts",
+      );
+      const results = ["LEFT", "RIGHT"].map((side) => ({
+        status: "approved",
+        comment: {
+          path: "worker.ts",
+          ...(explicit && { old_path: "app.ts" }),
+          side,
+          line: 2,
+          body: `[P1] ${side}`,
+        },
+      }));
+      fs.writeFileSync(state.validatedPath!, JSON.stringify({ results }));
+      fake.requests.length = 0;
+      expect(await postHosted({ env, fetch: fake.fetch })).toMatchObject({
+        posted: 2,
+        skipped: 0,
+      });
+      expect(posts(fake, "/threads").map((r) => r.body)).toMatchObject([
+        {
+          threadContext: {
+            filePath: explicit ? "/app.ts" : "/worker.ts",
+            leftFileStart: { line: 2 },
           },
-          {
-            status: "approved",
-            comment: {
-              path: "src/worker.ts",
-              old_path: "dist/worker.ts",
-              old_line: 1,
-              line: 1,
-              side: "LEFT",
-              body: "[P1] Removed",
-            },
+        },
+        {
+          threadContext: {
+            filePath: "/worker.ts",
+            rightFileStart: { line: 2 },
           },
-        ],
-      }),
-    );
-    fake.requests.length = 0;
-    const results = await postHosted({ env, fetch: fake.fetch });
-    expect(results).toMatchObject({ approved: 2, skipped: 1 });
-    expect(posts(fake, "/threads")).toHaveLength(1);
-    expect(JSON.stringify(posts(fake, "/threads"))).not.toContain("worker");
-  });
-
-  it("keeps a RIGHT finding on a file renamed out of an ignored directory", async () => {
-    const fx = createHostedRepo();
-    const fake = hostedAdo(fx, {
-      config: "review_ignore_paths:\n  - dist/**\n",
-    });
-    const env = hostedEnv(fx);
-    const state = await prepare(deps(fx, env, fake));
-    fs.writeFileSync(
-      state.validatedPath!,
-      JSON.stringify({
-        meta: { headSha: fx.source },
-        results: [
-          {
-            status: "approved",
-            comment: {
-              path: "src/worker.ts",
-              old_path: "dist/worker.ts",
-              line: 1,
-              side: "RIGHT",
-              body: "[P1] Added",
-            },
-          },
-        ],
-      }),
-    );
-    fake.requests.length = 0;
-    const results = await postHosted({ env, fetch: fake.fetch });
-    expect(results).toMatchObject({ approved: 1, skipped: 0, failed: 0 });
-    expect(results!.posted + results!.fallbackPosted).toBe(1);
-  });
+        },
+      ]);
+    },
+  );
 
   it.each([
     ["names another head", (fx: Fixture) => ({ meta: { headSha: fx.common } })],
@@ -2275,38 +2250,64 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
-  it("signals invalid hosted decisions to the after script without contacting Azure", async () => {
-    const fx = createHostedRepo();
-    const env = hostedEnv(fx);
-    const state = await prepare(deps(fx, env, hostedAdo(fx)));
-    fs.writeFileSync(
-      candidatesFilePath(env),
-      JSON.stringify({ comments: [{ path: "app.ts" }] }),
-    );
-    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [{}] }));
-    const preload = path.join(
-      path.dirname(state.validatedPath!),
-      "no-network.js",
-    );
-    fs.writeFileSync(preload, "globalThis.fetch = () => process.exit(42);");
-    const run = spawnSync(
-      process.execPath,
-      [
-        "--preload",
-        preload,
-        path.resolve(
-          import.meta.dir,
-          "../../src/entrypoints/azure-devops-post-review.ts",
-        ),
-      ],
-      { env, encoding: "utf8" },
-    );
-    expect(run.status).toBe(65);
-    expect(run.stderr).toContain("invalid hosted validator output");
-    expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
-  });
+  it.each([
+    "invalid decision",
+    "missing validated",
+    "missing candidates",
+    "unreadable candidates",
+  ])(
+    "signals %s to the after script without contacting Azure",
+    async (scenario) => {
+      const fx = createHostedRepo();
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      fs.writeFileSync(
+        candidatesFilePath(env),
+        JSON.stringify({ comments: [{ path: "app.ts" }] }),
+      );
+      const decision =
+        scenario === "invalid decision" ? {} : { status: "rejected" };
+      fs.writeFileSync(
+        state.validatedPath!,
+        JSON.stringify({ results: [decision] }),
+      );
+      if (scenario === "missing validated") fs.unlinkSync(state.validatedPath!);
+      if (scenario === "missing candidates")
+        fs.unlinkSync(candidatesFilePath(env));
+      if (scenario === "unreadable candidates")
+        fs.writeFileSync(candidatesFilePath(env), "{");
+      const preload = path.join(
+        path.dirname(state.validatedPath!),
+        "no-network.js",
+      );
+      fs.writeFileSync(preload, "globalThis.fetch = () => process.exit(42);");
+      const run = spawnSync(
+        process.execPath,
+        [
+          "--preload",
+          preload,
+          path.resolve(
+            import.meta.dir,
+            "../../src/entrypoints/azure-devops-post-review.ts",
+          ),
+        ],
+        { env, encoding: "utf8" },
+      );
+      expect(run.status).toBe(65);
+      expect(run.stderr).toContain("invalid hosted validator output");
+      expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
+    },
+  );
 
-  it.each(["outside diff", "malformed metadata", "malformed comment", "mixed"])(
+  it.each([
+    "outside diff",
+    "malformed metadata",
+    "malformed comment",
+    "stale rejection",
+    "malformed rejection",
+    "omitted rejection head",
+    "mixed",
+  ])(
     "checks the whole hosted output before any write: %s",
     async (scenario) => {
       const fx = createHostedRepo();
@@ -2314,21 +2315,29 @@ describe("azure-devops-post-review in hosted mode", () => {
       const env = hostedEnv(fx);
       const state = await prepare(deps(fx, env, fake));
       const comment = { path: "app.ts", line: 2, body: "[P1] Bad" };
-      const second =
-        scenario === "mixed"
-          ? { status: "rejected" }
-          : {
-              status: "approved",
-              comment:
-                scenario === "outside diff"
-                  ? { path: "app.ts", title: "Outside", body: "Bad" }
-                  : {
-                      ...comment,
-                      ...(scenario === "malformed comment" && {
-                        commit_id: null,
-                      }),
-                    },
-            };
+      const rejectionHeads = new Map([
+        ["mixed", fx.source],
+        ["omitted rejection head", undefined],
+        ["stale rejection", fx.common],
+        ["malformed rejection", "bad"],
+      ]);
+      const second = rejectionHeads.has(scenario)
+        ? {
+            status: "rejected",
+            candidate: { commit_id: rejectionHeads.get(scenario) },
+          }
+        : {
+            status: "approved",
+            comment:
+              scenario === "outside diff"
+                ? { path: "app.ts", title: "Outside", body: "Bad" }
+                : {
+                    ...comment,
+                    ...(scenario === "malformed comment" && {
+                      commit_id: null,
+                    }),
+                  },
+          };
       fs.writeFileSync(
         state.validatedPath!,
         JSON.stringify({
@@ -2340,7 +2349,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       );
       fake.requests.length = 0;
       const post = postHosted({ env, fetch: fake.fetch });
-      if (scenario === "mixed") {
+      if (scenario === "mixed" || scenario === "omitted rejection head") {
         expect(await post).toMatchObject({
           approved: 1,
           rejected: 1,

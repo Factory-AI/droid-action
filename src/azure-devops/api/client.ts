@@ -324,6 +324,7 @@ export class AzureDevopsClient {
     strict = false,
   ): AsyncGenerator<T[]> {
     let continuationToken: string | undefined;
+    const seen = strict ? new Set<string>() : null;
     for (let page = 0; page < MAX_PAGES; page++) {
       const { data, headers } = await this.send<AdoListResponse<T>>(base, {
         query: { ...query, continuationToken },
@@ -333,10 +334,11 @@ export class AzureDevopsClient {
       }
       yield data?.value ?? [];
       const next = headers.get(CONTINUATION_HEADER);
-      if (strict && next && next === continuationToken) {
+      if (next && seen?.has(next)) {
         throw new Error("Azure DevOps returned an incomplete list.");
       }
       if (!next || next === continuationToken) return;
+      seen?.add(next);
       continuationToken = next;
     }
     throw new Error(`Azure DevOps pagination did not terminate for ${base}`);
