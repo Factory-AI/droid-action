@@ -114,6 +114,8 @@ describe("Bitbucket Data Center CI examples", () => {
       `;
       const run = Bun.spawnSync(["bash", "-euc", probe + script], {
         cwd: ROOT,
+        stdout: "pipe",
+        stderr: "pipe",
         env: {
           PATH: "/usr/bin:/bin",
           PROBE_BUN: process.execPath,
@@ -131,7 +133,11 @@ describe("Bitbucket Data Center CI examples", () => {
       expect(run.stderr.toString()).toBe("");
       expect(run.exitCode).toBe(0);
       const env: NodeJS.ProcessEnv = JSON.parse(run.stdout.toString());
-      expect(env.AUTOMATIC_SECURITY_REVIEW).toBe(exported);
+      if (exported === undefined) {
+        expect(env.AUTOMATIC_SECURITY_REVIEW).toBeUndefined();
+      } else {
+        expect(env.AUTOMATIC_SECURITY_REVIEW).toBe(exported);
+      }
       expect(parseBitbucketContext(env).inputs.automaticSecurityReview).toBe(
         enabled,
       );
