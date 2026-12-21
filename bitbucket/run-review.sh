@@ -3,9 +3,9 @@
 # Pipelines, for Factory's hosted runs: bitbucket/droid-review.sh with its two
 # droid exec passes split around a session the caller runs.
 #
-#   bitbucket/run-review.sh before     # before the session
-#   bitbucket/run-review.sh validate   # after the session, also when it failed
-#   bitbucket/run-review.sh after      # after validate, also when it failed
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh before     # before the session
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh validate   # after the session, also when it failed
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh after      # after validate, also when it failed
 #
 # Run before from the target repository's clone. It runs
 # bitbucket-prepare.ts, which opens the review (tracking comment, build
