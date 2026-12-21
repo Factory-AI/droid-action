@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
+import * as fsPromises from "fs/promises";
 import * as path from "path";
 import { run as prepare } from "../../src/entrypoints/azure-devops-prepare";
 import { run as prepareValidator } from "../../src/entrypoints/azure-devops-prepare-validator";
@@ -1832,6 +1833,39 @@ async function postHosted(
 }
 
 describe("azure-devops-post-review in hosted mode", () => {
+  it("leaves no partial posting result and allows failure finalization", async () => {
+    const fx = createHostedRepo();
+    const fake = hostedAdo(fx);
+    const dir = tempDir("ado-results-");
+    dirs.push(dir);
+    const env = hostedEnv(fx, {
+      DROID_SUCCESS: "false",
+      REVIEW_POST_RESULTS_PATH: path.join(dir, "results.json"),
+    });
+    const state = await prepare(deps(fx, env, fake));
+    fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
+    const write = spyOn(fsPromises, "writeFile").mockImplementationOnce(
+      async (file) => {
+        if (typeof file !== "string" || path.dirname(file) !== dir)
+          throw new Error("unexpected write");
+        fs.writeFileSync(file, "{");
+        throw new Error("interrupted result write");
+      },
+    );
+    try {
+      await expect(postHosted({ env, fetch: fake.fetch })).rejects.toThrow(
+        "interrupted result write",
+      );
+    } finally {
+      write.mockRestore();
+    }
+    expect(fs.readdirSync(dir)).toEqual([]);
+    fake.requests.length = 0;
+    await updateTracking({ env, fetch: fake.fetch });
+    expect(fake.requests.filter((r) => r.method === "PATCH")).toHaveLength(1);
+    expect(statuses(fake).map((s) => s.state)).toEqual(["failed"]);
+  });
+
   it.each([
     "pending",
     "succeeded",
