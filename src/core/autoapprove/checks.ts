@@ -29,6 +29,7 @@ const ALL_CHECKS_TIMEOUT_MS = 600_000;
 const KILL_GRACE_MS = 5_000;
 
 type RerunCitedChecksOptions = {
+  /** The clean repository saved before the judge ran. */
   repoDir: string;
   headSha: string;
   /** The judge's workspace, still on disk: its saved check scripts are copied. */
@@ -177,7 +178,7 @@ function runOne(
 
 /**
  * Runs the checks a re-check cited again, in a clean workspace laid out like
- * the judge's: a fresh worktree of the head at `evidence/head`, and the
+ * the judge's: a fresh checkout of the head at `evidence/head`, and the
  * scripts the judge saved at `evidence/checks`. Factory decides from these
  * exit codes only, never from the ones the judge reported. Checks run in the
  * order cited, and stop at the first that passes and covers a changed path.
@@ -196,14 +197,12 @@ export async function rerunCitedChecks(
   );
   const runs: AutoapproveCheckRun[] = [];
   let rootDir: string | undefined;
-  let headTreeDir: string | undefined;
   try {
     rootDir = await realpath(
       await mkdtemp(join(tmpdir(), "autoapprove-checks-")),
     );
     const workspace = rootDir;
     const tempDir = join(workspace, "tmp");
-    await mkdir(join(workspace, "evidence"), { recursive: true });
     // Longest first, so a root that contains the other is replaced whole.
     const judgeRoots = [
       ...new Set([
@@ -218,18 +217,21 @@ export async function rerunCitedChecks(
     const copied = (await readdir(evidenceDir)).filter(
       (entry) => entry !== "head",
     );
-    // Lays out everything but the head tree afresh, dropping whatever an
-    // earlier check left beside it.
+    // A reset would still trust whatever a previous check wrote to .git.
+    // The saved blobless clone already holds every file needed for checkout.
     const stageEvidence = async () => {
-      for (const entry of await readdir(workspace)) {
-        if (entry === "evidence") continue;
-        await rm(join(workspace, entry), REMOVE_WORKSPACE_OPTIONS);
-      }
-      for (const entry of await readdir(join(workspace, "evidence"))) {
-        if (entry === "head") continue;
-        await rm(join(workspace, "evidence", entry), REMOVE_WORKSPACE_OPTIONS);
-      }
       await mkdir(tempDir);
+      const head = join(workspace, "evidence", "head");
+      await mkdir(head, { recursive: true });
+      await cp(join(options.repoDir, ".git"), join(head, ".git"), {
+        recursive: true,
+      });
+      await git(
+        ["checkout", "--quiet", "--force", "--detach", options.headSha],
+        {
+          cwd: head,
+        },
+      );
       for (const entry of copied) {
         const target = join(workspace, "evidence", entry);
         await cp(join(evidenceDir, entry), target, {
@@ -239,12 +241,6 @@ export async function rerunCitedChecks(
         await retargetCopied(target, judgeRoots, workspace);
       }
     };
-    await stageEvidence();
-    headTreeDir = join(workspace, "evidence", "head");
-    const headTree = { cwd: headTreeDir };
-    await git(["worktree", "add", "--detach", headTreeDir, options.headSha], {
-      cwd: options.repoDir,
-    });
     const childEnv = checkEnvironment(env, tempDir);
     let dirty = false;
     for (const [index, check] of options.checks.entries()) {
@@ -264,18 +260,16 @@ export async function rerunCitedChecks(
         runs.push({ index, outcome: "rejected", reason: rejected });
         continue;
       }
+      if (dirty) {
+        await rm(workspace, REMOVE_WORKSPACE_OPTIONS);
+        await mkdir(workspace, { mode: 0o700 });
+        dirty = false;
+      }
+      if (Date.now() < deadline) await stageEvidence();
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         runs.push({ index, outcome: "skipped", reason: "time_budget" });
         continue;
-      }
-      if (dirty) {
-        // A check that failed after changing the head tree, a saved script,
-        // or a temp file must not make a later one pass. Ignored files, such
-        // as dependencies a check installed, are kept for the next.
-        await git(["reset", "--quiet", "--hard", options.headSha], headTree);
-        await git(["clean", "--quiet", "--force", "-d"], headTree);
-        await stageEvidence();
       }
       dirty = true;
       const startedAt = Date.now();
@@ -317,11 +311,6 @@ export async function rerunCitedChecks(
       }
     }
   } finally {
-    if (headTreeDir) {
-      await git(["worktree", "remove", "--force", headTreeDir], {
-        cwd: options.repoDir,
-      }).catch(() => undefined);
-    }
     if (rootDir) {
       await rm(rootDir, REMOVE_WORKSPACE_OPTIONS).catch(() => undefined);
     }

@@ -10,6 +10,9 @@
 
 import * as core from "@actions/core";
 import { rm } from "node:fs/promises";
+import { createOctokit } from "../github/api/client";
+import { checkHumanActor } from "../github/validation/actor";
+import { checkWritePermissions } from "../github/validation/permissions";
 import {
   beginAutoapprove,
   getAutoapproveOidcToken,
@@ -44,6 +47,27 @@ export const WORKFLOW_NOT_TRUSTED_WARNING_TITLE =
 
 export const AUTOAPPROVE_FAILED_WARNING_TITLE =
   "Autoapprove failed: nothing was assessed";
+
+async function canRequestFromComment(
+  repository: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const [owner, repo, ...extra] = repository.split("/");
+  if (!owner || !repo || extra.length) return false;
+  // Use the original actor even on a rerun. Review's bot and non-writer
+  // exceptions must not grant permission to request an assessment.
+  const actor = requiredEnv("GITHUB_ACTOR", env);
+  const { rest } = createOctokit(requiredEnv("GITHUB_TOKEN", env));
+  try {
+    await checkHumanActor(rest, { actor, inputs: { allowedBots: "" } });
+  } catch {
+    return false;
+  }
+  return checkWritePermissions(rest, {
+    actor,
+    repository: { owner, repo, full_name: repository },
+  });
+}
 
 export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const repo = requiredEnv("GITHUB_REPOSITORY", env);
@@ -88,6 +112,17 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (isForkEvent(event, target.pr, repo)) {
     core.warning(
       `Autoapprove skipped for #${target.pr}: refusing to judge a fork or deleted head.`,
+    );
+    core.setOutput("action", "skip");
+    return;
+  }
+
+  if (
+    env.GITHUB_EVENT_NAME === "issue_comment" &&
+    !(await canRequestFromComment(repo, env))
+  ) {
+    core.warning(
+      "Autoapprove skipped: a comment must come from a verified human with write access.",
     );
     core.setOutput("action", "skip");
     return;

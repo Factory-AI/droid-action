@@ -1,10 +1,13 @@
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   redactDeep,
   secretValuesFromEnv,
 } from "../../utils/redact-credentials";
-import { removeCheckoutCredentials } from "./evidence/credentials";
 import {
   createAutoapproveEvidenceWorkspace,
+  REMOVE_WORKSPACE_OPTIONS,
   removeAutoapproveEvidenceWorkspace,
 } from "./evidence/workspace";
 import {
@@ -27,16 +30,11 @@ import {
 
 export type AssessPullRequestOptions = {
   plan: AutoapprovePlan;
-  /** A checkout of the repository; the exact base and head are fetched into it. */
-  repoDir: string;
+  /** The local clone for offline origin discovery. */
+  repoDir?: string;
   /** Read-only token for the fetch and the judge's `gh`. */
   githubToken: string | undefined;
-  /**
-   * Leaves the git credentials `repoDir` is configured with where they are.
-   * Only for a clone that belongs to whoever runs the judge; a job's checkout
-   * always has them removed before the judge starts.
-   */
-  keepCheckoutCredentials?: boolean;
+  githubServerUrl?: string;
   /** Overrides the API host of the judge session only. */
   judgeApiBaseUrl?: string;
   droidBinary?: string;
@@ -67,10 +65,14 @@ export async function assessPullRequest(
     plan.incremental?.mode === "shadow" ? plan.incremental : undefined;
   const primaryIncremental = shadowed ? undefined : plan.incremental;
   const primary = await prepareJudgment(options, primaryIncremental);
-  // Prepared one after the other: both fetch into the same checkout.
+  // One after the other: the second copies what the first fetched.
   const shadow =
     shadowed && "prepared" in primary
-      ? await prepareJudgment(options, shadowed)
+      ? await prepareJudgment(
+          options,
+          shadowed,
+          primary.prepared.evidence.headTreeDir,
+        )
       : undefined;
   const [result, shadowResult] = await Promise.all([
     finishJudgment(options, primary),
@@ -94,6 +96,7 @@ type JudgmentStart = { startedAt: number } & (
 async function prepareJudgment(
   options: AssessPullRequestOptions,
   incremental: AutoapproveIncremental | undefined,
+  seedFrom?: string,
 ): Promise<JudgmentStart> {
   const { plan } = options;
   const startedAt = Date.now();
@@ -115,22 +118,13 @@ async function prepareJudgment(
       },
       {
         repoDir: options.repoDir,
+        githubServerUrl: options.githubServerUrl,
         githubToken: token,
         priorDeclines: plan.priorDeclines,
         incremental,
+        seedFrom,
       },
     );
-    if (!options.keepCheckoutCredentials) {
-      try {
-        await removeCheckoutCredentials(
-          options.repoDir,
-          built.evidence.headTreeDir,
-        );
-      } catch (error) {
-        await removeWorkspace(built.evidence);
-        throw error;
-      }
-    }
     return { startedAt, prepared: { ...built, token, incremental } };
   } catch (failure) {
     return { startedAt, failure };
@@ -163,7 +157,16 @@ async function finishJudgment(
     if ("failure" in start) throw start.failure;
     const { snapshot, evidence, incrementalFallback, token, incremental } =
       start.prepared;
+    let checksRepo: string | undefined;
     try {
+      // Preserve the fetched repository before the judge can change its Git
+      // config, index or objects. Only enforced re-checks can cite checks.
+      if (incremental?.mode === "enforce" && evidence.incremental) {
+        checksRepo = await mkdtemp(join(tmpdir(), "autoapprove-checks-repo-"));
+        await cp(join(evidence.headTreeDir, ".git"), join(checksRepo, ".git"), {
+          recursive: true,
+        });
+      }
       let attemptStartedAt = Date.now();
       const verdict = await runAutoapproveJudge(snapshot, {
         judge: plan.judge,
@@ -197,12 +200,9 @@ async function finishJudgment(
       // of its checks (an explicit decline is not; an omitted verdict is
       // decided by Factory from scores or a level, so verify its checks).
       const checkRuns =
-        incremental?.mode === "enforce" &&
-        evidence.incremental &&
-        verdict.verdict !== false &&
-        verdict.checks?.length
+        checksRepo && verdict.verdict !== false && verdict.checks?.length
           ? await rerunCitedChecks({
-              repoDir: options.repoDir,
+              repoDir: checksRepo,
               headSha: plan.headSha,
               evidence,
               checks: verdict.checks,
@@ -236,6 +236,13 @@ async function finishJudgment(
       };
     } finally {
       await removeWorkspace(evidence);
+      if (checksRepo) {
+        await rm(checksRepo, REMOVE_WORKSPACE_OPTIONS).catch((error) =>
+          console.warn(
+            `Autoapprove checks repository cleanup failed: ${describeFailure(error)}`,
+          ),
+        );
+      }
     }
   } catch (error) {
     const reason = failureReason(error);

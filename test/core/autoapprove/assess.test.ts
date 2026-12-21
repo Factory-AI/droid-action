@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assessPullRequest } from "../../../src/core/autoapprove/assess";
@@ -78,9 +78,7 @@ describe("assessPullRequest", () => {
     expect(seen.diff).toContain("+export const next = 1;");
     expect(seen.skill).toContain(`"headSha": "${headSha}"`);
     expect(seen.skill).not.toContain(baseSha);
-    expect(
-      await git(checkoutDir, "worktree", "list", "--porcelain"),
-    ).not.toContain(seen.cwd ?? "unset");
+    await expect(access(seen.cwd!)).rejects.toThrow();
   });
 
   it("settles the judge's answer without the credentials its session held", async () => {
@@ -222,9 +220,7 @@ describe("assessPullRequest", () => {
         { valid: false, invalidReason: "no_json" },
       ],
     });
-    expect(
-      await git(checkoutDir, "worktree", "list", "--porcelain"),
-    ).not.toContain(cwd);
+    await expect(access(cwd)).rejects.toThrow();
   });
 
   it("fails without asking the judge when the planned head cannot be fetched", async () => {
@@ -260,76 +256,30 @@ describe("assessPullRequest", () => {
       await unset("core.sshCommand");
     });
 
-    it("removes the checkout's token before the judge runs anything", async () => {
+    it("keeps the judge's repository independent of checkout credentials and config", async () => {
       await git(checkoutDir, "config", tokenKey, header);
-      const seen: string[] = [];
-
+      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
+      const config = join(checkoutDir, ".git", "config");
+      const before = await readFile(config, "utf8");
+      let judgeConfig = "";
       const { result } = await assessPullRequest({
         plan: planFor({ baseSha, headSha }),
         repoDir: checkoutDir,
         githubToken: "read-token",
         env,
         executeDroid: async ({ cwd }) => {
-          // What a command from the pull request could read, from the head
-          // worktree and from the job's checkout.
-          for (const dir of [join(cwd, "evidence", "head"), checkoutDir]) {
-            seen.push(await git(dir, "config", "--list"));
-          }
+          const head = join(cwd, "evidence", "head");
+          judgeConfig = await git(head, "config", "--list");
+          await git(head, "config", "core.hooksPath", "/judge-hooks");
           return execSummary(validVerdict);
         },
       });
 
       expect(result).toMatchObject({ status: "judged" });
-      expect(seen).toHaveLength(2);
-      for (const config of seen) expect(config).not.toContain("extraheader");
-    });
-
-    it("fails without asking the judge when the checkout keeps an SSH key, and removes the workspace", async () => {
-      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
-      let asked = false;
-
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        env,
-        executeDroid: async () => {
-          asked = true;
-          return execSummary(validVerdict);
-        },
-      });
-
-      expect(result).toEqual({
-        status: "failed",
-        reason: "checkout_credentials_persisted",
-        durationMs: expect.any(Number),
-      });
-      expect(asked).toBe(false);
-      expect(
-        (await git(checkoutDir, "worktree", "list", "--porcelain")).match(
-          /^worktree /gm,
-        ),
-      ).toHaveLength(1);
-    });
-
-    it("leaves them alone in a clone that is the caller's own", async () => {
-      await git(checkoutDir, "config", tokenKey, header);
-      await git(checkoutDir, "config", "core.sshCommand", "ssh -i /tmp/key");
-
-      const { result } = await assessPullRequest({
-        plan: planFor({ baseSha, headSha }),
-        repoDir: checkoutDir,
-        githubToken: "read-token",
-        keepCheckoutCredentials: true,
-        env,
-        executeDroid: async () => execSummary(validVerdict),
-      });
-
-      expect(result).toMatchObject({ status: "judged" });
-      expect(await git(checkoutDir, "config", tokenKey)).toBe(header);
-      expect(await git(checkoutDir, "config", "core.sshCommand")).toBe(
-        "ssh -i /tmp/key",
-      );
+      expect(judgeConfig).toContain("remote.origin.url=");
+      expect(judgeConfig).not.toContain("extraheader");
+      expect(judgeConfig).not.toContain("sshcommand");
+      expect(await readFile(config, "utf8")).toBe(before);
     });
   });
 
@@ -438,8 +388,19 @@ describe("assessPullRequest", () => {
         repoDir: checkoutDir,
         githubToken: "read-token",
         env,
-        executeDroid: async () =>
-          execSummary({ ...validVerdict, verdict, checks }),
+        executeDroid: async ({ cwd }) => {
+          // No check should need the repository after the judge has used it.
+          if (mode === "shadow") {
+            const skill = await readFile(
+              join(cwd, ".factory", "skills", "pr-risk-judge", "SKILL.md"),
+              "utf8",
+            );
+            if (!skill.includes('"interdiffPath"'))
+              return execSummary(validVerdict);
+          }
+          await rm(join(cwd, "evidence", "head", ".git"), { recursive: true });
+          return execSummary({ ...validVerdict, verdict, checks });
+        },
       });
 
     const { result: approved } = await assess(true, "enforce");
@@ -453,7 +414,8 @@ describe("assessPullRequest", () => {
     });
     const { result: declined } = await assess(false, "enforce");
     expect(declined).not.toHaveProperty("checkRuns");
-    const { shadow } = await assess(true, "shadow");
+    const { result: primary, shadow } = await assess(true, "shadow");
+    expect(primary.status).toBe("judged");
     expect(shadow).toMatchObject({ status: "judged", mode: "incremental" });
     expect(shadow).not.toHaveProperty("checkRuns");
   });
@@ -561,9 +523,7 @@ describe("assessPullRequest", () => {
     ).toHaveLength(1);
     expect(cwds.size).toBe(2);
     for (const cwd of cwds) {
-      expect(
-        await git(checkoutDir, "worktree", "list", "--porcelain"),
-      ).not.toContain(cwd);
+      await expect(access(cwd)).rejects.toThrow();
     }
   });
 

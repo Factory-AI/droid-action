@@ -167,7 +167,7 @@ describe("rerunCitedChecks", () => {
     expect(runs.map((entry) => entry.exitCode)).toEqual([1, 1, 0]);
   });
 
-  it("ignores replacement refs during checkout, reset and Git reads by cited checks", async () => {
+  it("ignores replacement refs during checkout and Git reads by cited checks", async () => {
     const work = await mkdtemp(join(repoDir, "replace-"));
     const cwd = await createOriginAndCheckout(work);
     await writeFile(join(cwd, "app.ts"), "original\n");
@@ -199,6 +199,7 @@ describe("rerunCitedChecks", () => {
           "echo 'exit 0' > evidence/checks/probe.sh",
           "echo x > evidence/planted.txt",
           "echo x > tmp/x",
+          "git -C evidence/head config check.dirty true",
           "exit 1",
         ].join("; "),
         exitCode: 0,
@@ -210,10 +211,16 @@ describe("rerunCitedChecks", () => {
         "grep -q 'exit 0' evidence/checks/probe.sh",
         "test -e evidence/planted.txt",
         "test -e tmp/x",
+        "git -C evidence/head config --get check.dirty",
       ].map((command) => ({ command, exitCode: 0, covers: ["app.ts"] })),
       { command: "bash evidence/checks/probe.sh", exitCode: 0, covers: [] },
     ]);
-    expect(runs.map((entry) => entry.exitCode)).toEqual([1, 1, 1, 1, 1, 1, 0]);
+    expect(runs.map((entry) => entry.exitCode)).toEqual([
+      1, 1, 1, 1, 1, 1, 1, 0,
+    ]);
+    expect(await git(checkoutDir, "config", "--list")).not.toContain(
+      "check.dirty",
+    );
   });
 
   it("keeps the job's credentials out of a check", async () => {

@@ -589,12 +589,26 @@ describe("full action autoapprove steps before the judge", () => {
       `${baseSha}:refs/heads/dev`,
       `${headSha}:refs/pull/123/head`,
     );
-    return { baseSha, headSha, checkoutDir };
+    await mkdir(join(work, "acme"));
+    await symlink(join(repoDir, "origin.git"), join(work, "acme", "app.git"));
+    return { baseSha, headSha, serverUrl: pathToFileURL(work).href };
+  }
+
+  function servePullRequest(baseSha: string, headSha: string) {
+    answer = () =>
+      Response.json({
+        title: "Example",
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        head: { sha: headSha, repo: { id: 1 } },
+        base: { sha: baseSha, repo: { id: 1 } },
+      });
   }
 
   it("passes a direct risk level from the frozen judge step to settle without a boolean or scores", async () => {
     const { env } = await beginEnv(bindingsFor("autoapprove_begin"));
-    const { baseSha, headSha, checkoutDir } = await createPullRequest(
+    const { baseSha, headSha, serverUrl } = await createPullRequest(
       env.RUNNER_TEMP,
     );
     const assignment = planFor({
@@ -613,10 +627,12 @@ describe("full action autoapprove steps before the judge", () => {
     const droid = join(env.RUNNER_TEMP, "fake-droid");
     const source = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nprintf '%s' '${execSummary({ ...verdict, verdict: true })}'\n`;
     await writeFile(droid, source, { mode: 0o700 });
+    servePullRequest(baseSha, headSha);
     const assessed = await runStep(step("autoapprove_assess"), {
       ...env,
       ...bindingsFor("autoapprove_assess"),
-      GITHUB_WORKSPACE: checkoutDir,
+      GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
+      GITHUB_SERVER_URL: serverUrl,
       GH_TOKEN: "synthetic-read-token",
       DROID_BIN: droid,
       DROID_BIN_SHA256: createHash("sha256").update(source).digest("hex"),
@@ -633,9 +649,10 @@ describe("full action autoapprove steps before the judge", () => {
     expect(settled.exit).toBe(0);
     expect(received.map(({ path }) => path)).toEqual([
       "/api/internal/pr-risk/begin",
+      "/repos/acme/app/pulls/123",
       "/api/internal/pr-risk/settle",
     ]);
-    const { result } = JSON.parse(received[1]!.body);
+    const { result } = JSON.parse(received[2]!.body);
     expect(result.status).toBe("judged");
     expect(result.verdict).toStrictEqual(verdict);
   });
@@ -650,7 +667,7 @@ describe("full action autoapprove steps before the judge", () => {
         bindingsFor("autoapprove_assess"),
       );
       const work = dirname(dirname(planPath));
-      const { baseSha, headSha, checkoutDir } = await createPullRequest(work);
+      const { baseSha, headSha, serverUrl } = await createPullRequest(work);
 
       const observedPathFile = join(work, "judge-path.txt");
       const observedHostFile = join(work, "judge-api-url.txt");
@@ -667,20 +684,12 @@ describe("full action autoapprove steps before the judge", () => {
       await chmod(fakeDroid, 0o700);
       await mkdir(dirname(planPath), { recursive: true });
       await writeFile(planPath, JSON.stringify(planFor({ baseSha, headSha })));
-      answer = () =>
-        Response.json({
-          title: "Example",
-          additions: 1,
-          deletions: 1,
-          changed_files: 1,
-          head: { sha: headSha, repo: { id: 1 } },
-          base: { sha: baseSha, repo: { id: 1 } },
-        });
+      servePullRequest(baseSha, headSha);
 
       const result = await runStep(step("autoapprove_assess"), {
         ...env,
         GITHUB_API_URL: `http://127.0.0.1:${server?.port}`,
-        GITHUB_WORKSPACE: checkoutDir,
+        GITHUB_SERVER_URL: serverUrl,
         GH_TOKEN: "synthetic-read-token",
         AUTOAPPROVE_JUDGE_API_BASE_URL: host,
         FACTORY_API_BASE_URL: "https://evil.invalid",
