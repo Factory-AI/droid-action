@@ -36,7 +36,7 @@
 # review settings (AUTOMATIC_REVIEW, REVIEW_DEPTH...), which only before
 # reads; after takes them from before's state. before also needs
 # SESSION_FACTORY_DIR.
-# validate needs FACTORY_API_KEY and
+# validate needs HOME, FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and fails when given an Azure
 # DevOps token (AZURE_DEVOPS_PAT, SYSTEM_ACCESSTOKEN, AZURE_DEVOPS_EXT_PAT). after posts the review only with
 # VALIDATE_RESULT=succeeded. When the session failed, set
@@ -146,8 +146,10 @@ if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
 HOSTED_TOKEN_VARS=(AZURE_DEVOPS_PAT SYSTEM_ACCESSTOKEN AZURE_DEVOPS_EXT_PAT)
-# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
-. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+if [ "$PART" != validate ]; then
+  # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+  . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+fi
 
 export AZURE_DEVOPS_HOSTED=true
 PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
@@ -299,15 +301,17 @@ validate() {
     echo "No prepared run ($STATE_FILE is missing); nothing to do."
     exit 0
   fi
-  load_state
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
     echo "The review session failed; skipping the validator pass."
     exit 0
   fi
   local name
-  for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
+  for name in HOME FACTORY_API_KEY SESSION_FACTORY_ENV; do
     [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
   done
+  # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+  . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+  load_state
   WORK_DIR="$(mktemp -d)" || exit 1
   WORK_DIR="$(cd -P -- "$WORK_DIR" && pwd -P)" || exit 1
   [ -e "$REVIEW_CANDIDATES_PATH" ] || fail "The review session did not write review_candidates.json."

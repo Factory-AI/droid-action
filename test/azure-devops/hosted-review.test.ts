@@ -773,6 +773,30 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(run.entrypoints).toEqual([]);
   });
 
+  it("requires HOME only when validate needs the tooling", () => {
+    const m = machine();
+    const opts = { unsetHome: true };
+    fs.mkdirSync(m.prompts, { recursive: true });
+    fs.writeFileSync(m.validatedFile, "stale");
+    fs.writeFileSync(m.errorFile, "stale");
+    const refused = m.run("validate", { AZURE_DEVOPS_PAT: PAT }, opts);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("AZURE_DEVOPS_PAT must not be passed");
+    expect(fs.existsSync(m.validatedFile)).toBe(true);
+    const skipped = m.run("validate", {}, opts);
+    expect(skipped.status).toBe(0);
+    expect(skipped.stdout).toContain("No prepared run");
+    expect(fs.existsSync(m.validatedFile)).toBe(false);
+    expect(fs.existsSync(m.errorFile)).toBe(false);
+
+    const prepared = machine();
+    expect(prepared.run("before").status).toBe(0);
+    const run = prepared.run("validate", {}, opts);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("HOME is required for the validator pass");
+    expect(run.entrypoints).toEqual([]);
+  });
+
   it("does nothing in validate with no clone and no prepared run, after refusing a token first", () => {
     const m = machine();
     fs.writeFileSync(
