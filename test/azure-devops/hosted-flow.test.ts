@@ -11,6 +11,7 @@ import {
   candidatesFilePath,
   postResultsFilePath,
   readState,
+  stateFilePath,
   validatedFilePath,
   writeState,
   type AzureDevopsPrepareState,
@@ -1064,6 +1065,49 @@ PATH="\${PATH#*:}" exec git "$@"
       expect(state.shouldRunReview).toBe(false);
       expect(fs.existsSync(env.DROID_REVIEW_PACK!)).toBe(false);
       expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "preserves a moved-head save error and attempts cleanup once (unlink fails: %p)",
+    async (unlinkFails) => {
+      const fx = createHostedRepo();
+      const iteration = { sourceRefCommit: { commitId: fx.source } };
+      const fake = hostedAdo(fx, { iteration });
+      const env = hostedEnv(fx, { DROID_SUCCESS: "false" });
+      const saveError = new Error("cannot save skip");
+      const rename = spyOn(fsPromises, "rename");
+      const unlink = spyOn(fsPromises, "unlink");
+      const fetch = (url: string, init: RequestInit) => {
+        if (
+          iteration.sourceRefCommit.commitId === fx.source &&
+          fs.existsSync(env.DROID_REVIEW_PACK!)
+        ) {
+          iteration.sourceRefCommit.commitId = fx.target;
+          rename.mockRejectedValueOnce(saveError);
+          if (unlinkFails)
+            unlink.mockRejectedValueOnce(new Error("cannot remove state"));
+        }
+        return fake.fetch(url, init);
+      };
+      try {
+        await expect(prepare({ ...deps(fx, env, fake), fetch })).rejects.toBe(
+          saveError,
+        );
+        if (!unlinkFails) {
+          iteration.sourceRefCommit.commitId = fx.source;
+          fake.requests.length = 0;
+          await updateTracking({ env, fetch: fake.fetch });
+          expect(fake.requests).toHaveLength(0);
+          expect(await readState(env)).toBeNull();
+        } else {
+          expect((await readState(env))?.reviewStatusName).toBeTruthy();
+        }
+        expect(unlink.mock.calls).toEqual([[stateFilePath(env)]]);
+      } finally {
+        rename.mockRestore();
+        unlink.mockRestore();
+      }
     },
   );
 

@@ -86,6 +86,7 @@ import {
   resolvedEnvShimPath,
   validatedFilePath,
   writeHostedErrorFile,
+  stateFilePath,
   writeState,
   type AzureDevopsPrepareState,
 } from "../azure-devops/paths";
@@ -236,6 +237,16 @@ export async function run(
     return state;
   };
 
+  const skipMovedOrClosed = async (reason: string) => {
+    try {
+      return await skip(reason);
+    } catch (error) {
+      // Otherwise after can resume the pending state if the head moves back.
+      if (ctx.hosted) await fs.unlink(stateFilePath(env)).catch(() => {});
+      throw error;
+    }
+  };
+
   const skipReason = reviewSkipReason(ctx);
   if (skipReason) return skip(skipReason);
   const pullRequestId = ctx.pullRequest!.id;
@@ -285,7 +296,8 @@ export async function run(
       state = { ...state, repository };
     }
     // A finished pull request needs no config, and its target may be gone.
-    if (pr.status !== "active") return skip(`pull-request-${pr.status}`);
+    if (pr.status !== "active")
+      return skipMovedOrClosed(`pull-request-${pr.status}`);
     if (pr.supportsIterations !== false) {
       hostedIterations = await client.listIterations(pullRequestId, {
         strict: true,
@@ -293,7 +305,7 @@ export async function run(
     }
     const latest = reviewHead(pr, hostedIterations ?? []);
     if (latest !== ctx.pullRequest!.sourceCommitId) {
-      return skip(
+      return skipMovedOrClosed(
         `pull request head moved on to ${latest}; a newer run reviews it`,
       );
     }
@@ -383,7 +395,10 @@ export async function run(
       targetSha: iteration.targetRefCommit.commitId,
       sleep: deps.sleep,
     });
-    if (!current) return skip("pull request closed or head moved during fetch");
+    if (!current)
+      return skipMovedOrClosed(
+        "pull request closed or head moved during fetch",
+      );
     const range = resolveDiffRange(git, iteration);
     const files = filterDiffFiles(
       diffCommits(git, range.base, range.head),
@@ -431,7 +446,9 @@ export async function run(
     );
     if (!posted) {
       state = { ...state, reviewStatusName: null };
-      return skip("pull request closed or head moved before posting pending");
+      return skipMovedOrClosed(
+        "pull request closed or head moved before posting pending",
+      );
     }
   }
 
@@ -462,7 +479,7 @@ export async function run(
   });
   if (!tracking) {
     state = { ...state, reviewStatusName: null };
-    return skip(
+    return skipMovedOrClosed(
       "pull request closed or head moved before writing the tracking thread",
     );
   }
