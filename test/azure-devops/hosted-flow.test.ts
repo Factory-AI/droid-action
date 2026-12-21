@@ -9,6 +9,7 @@ import { run as updateTracking } from "../../src/entrypoints/azure-devops-update
 import {
   candidatesFilePath,
   postResultsFilePath,
+  readState,
   validatedFilePath,
   writeState,
   type AzureDevopsPrepareState,
@@ -1813,8 +1814,8 @@ describe("azure-devops-post-review in hosted mode", () => {
             "\n<!-- droid-run: 00000000-0000-4000-8000-000000000000 -->";
         }
         const body = await updateTracking({ env, fetch: fake.fetch });
-        if (scenario === "new marker") expect(body).toBeNull();
-        else expect(body).toContain("skipped");
+        expect(body).toBeNull();
+        expect(fake.requests.some((r) => r.method === "PATCH")).toBe(false);
       }
       expect(attempts).toBe(1);
       expect(statuses(fake)).toEqual([]);
@@ -1867,13 +1868,7 @@ describe("azure-devops-post-review in hosted mode", () => {
       } else {
         expect(posts(fake, "/threads")).toEqual([]);
         const edits = fake.requests.filter((r) => r.method === "PATCH");
-        if (scenario === "moved") {
-          expect(edits).toHaveLength(1);
-          expect(JSON.stringify(edits[0]!.body)).toContain("skipped");
-          expect(JSON.stringify(edits[0]!.body)).not.toContain(
-            "finished reviewing",
-          );
-        } else expect(edits).toEqual([]);
+        expect(edits).toEqual([]);
         expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
         expect(statuses(fake)).toEqual([]);
       }
@@ -1967,9 +1962,8 @@ describe("azure-devops-post-review in hosted mode", () => {
     iteration.sourceRefCommit.commitId = fx.target;
     expect(await postHosted({ env, fetch: fake.fetch })).toBeNull();
     iteration.sourceRefCommit.commitId = fx.source;
-    expect(await updateTracking({ env, fetch: fake.fetch })).toContain(
-      "skipped",
-    );
+    expect(await updateTracking({ env, fetch: fake.fetch })).toBeNull();
+    expect(fake.requests.some((r) => r.method === "PATCH")).toBe(false);
     expect(fs.existsSync(postResultsFilePath(env))).toBe(false);
     expect(statuses(fake)).toEqual([]);
     expect(posts(fake, "/threads")).toEqual([]);
@@ -2284,37 +2278,32 @@ describe("azure-devops-prepare-validator in hosted mode", () => {
 });
 
 describe("azure-devops-update-comment-link in hosted mode", () => {
-  it.each([true, false])(
-    "rechecks only marker ownership for skipped cleanup (still owned: %s)",
-    async (owned) => {
+  it.each(["post", "final tracking", "terminal status"])(
+    "makes zero writes after detecting movement at %s, even if the head returns",
+    async (phase) => {
       const fx = createHostedRepo();
       const iteration = { sourceRefCommit: { commitId: fx.source } };
       const fake = hostedAdo(fx, { iteration });
       const env = hostedEnv(fx);
       const state = await prepare(deps(fx, env, fake));
       fs.writeFileSync(state.validatedPath!, VALIDATED(fx));
-      iteration.sourceRefCommit.commitId = fx.target;
-      expect(await postHosted({ env, fetch: fake.fetch })).toBeNull();
       fake.requests.length = 0;
-      let attempts = 0;
-      const fetch = (url: string, init: RequestInit) => {
-        if (init.method === "PATCH" && ++attempts === 1) {
-          if (!owned)
-            fake.threads.get(51)!.comments[0]!.content += "\nnew owner";
-          return Promise.resolve(
-            new Response("", { status: 429, headers: { "Retry-After": "0" } }),
-          );
-        }
-        return fake.fetch(url, init);
-      };
-      const result = await updateTracking({ env, fetch });
-      if (owned) expect(result).toContain("skipped");
-      else expect(result).toBeNull();
-      expect(attempts).toBe(owned ? 2 : 1);
-      expect(statuses(fake)).toEqual([]);
-      expect(
-        fake.requests.some((r) => new URL(r.url).pathname.endsWith(PR_PATH)),
-      ).toBe(false);
+      if (phase === "terminal status") fake.threads.clear();
+      iteration.sourceRefCommit.commitId = fx.target;
+      if (phase === "post")
+        expect(await postHosted({ env, fetch: fake.fetch })).toBeNull();
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+      iteration.sourceRefCommit.commitId = fx.source;
+      await updateTracking({ env, fetch: fake.fetch });
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+      expect(await readState(env)).toMatchObject({
+        shouldRunReview: false,
+        reviewStatusName: null,
+        trackingRunId: null,
+        trackingThreadId: null,
+        trackingCommentId: null,
+      });
     },
   );
 
@@ -2584,14 +2573,14 @@ describe("azure-devops-update-comment-link in hosted mode", () => {
       init.method === "PATCH"
         ? Promise.resolve(json({ message: "tracking failed" }, 400))
         : fake.fetch(url, init);
-    pr.lastMergeSourceCommit.commitId = fx.target;
-    expect(await updateTracking({ env, fetch })).toBeNull();
-    expect(statuses(fake)).toEqual([]);
-    pr.lastMergeSourceCommit.commitId = fx.source;
     await expect(updateTracking({ env, fetch })).rejects.toThrow(
       "tracking failed",
     );
     expect(statuses(fake).map((s) => s.state)).toEqual(["failed"]);
+    fake.requests.length = 0;
+    pr.lastMergeSourceCommit.commitId = fx.target;
+    expect(await updateTracking({ env, fetch })).toBeNull();
+    expect(statuses(fake)).toEqual([]);
   });
 
   it.each([
