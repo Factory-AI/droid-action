@@ -198,10 +198,10 @@ checkout_head() {
     git+=(-c "filter.$driver.clean=" -c "filter.$driver.smudge="
       -c "filter.$driver.process=" -c "filter.$driver.required=false")
   done < <(as_session_user "${git[@]}" config -z --get-regexp '^filter\..+\.(clean|smudge|process|required)$')
-  # By the full ref: a branch named like the SHA would win over the SHA.
+  # A branch can match the SHA or full ref, but not a commit expression.
   { [ -z "$3" ] || as_session_user "${git[@]}" index-pack --stdin <"$3" >/dev/null; } &&
     as_session_user "${git[@]}" update-ref "$ref" "$2" &&
-    as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules "$ref" -- &&
+    as_session_user "${git[@]}" checkout --quiet --detach --no-recurse-submodules "$ref^{commit}" -- &&
     [ "$(as_session_user "${git[@]}" rev-parse --verify --quiet 'HEAD^{commit}')" = "$2" ]
   status=$?
   [ -z "$made_home" ] || rm -rf "$made_home"

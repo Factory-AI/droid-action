@@ -1263,7 +1263,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     ).toEqual([
       "index-pack --stdin",
       `update-ref refs/droid-review/pull/17/head ${m.head}`,
-      "checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head --",
+      "checkout --quiet --detach --no-recurse-submodules refs/droid-review/pull/17/head^{commit} --",
       "rev-parse --verify --quiet HEAD^{commit}",
     ]);
     expect(
@@ -1529,27 +1529,31 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     ).toBe(m.head);
   });
 
-  it("checks out the head, not a branch named like its SHA", () => {
-    const m = machine();
-    gitIn(
-      m.checkout,
-      "-c",
-      "user.email=t@example.com",
-      "-c",
-      "user.name=T",
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "other",
-    );
-    gitIn(m.checkout, "branch", m.head, "HEAD");
-    const run = m.run("before");
-    expect(run.status).toBe(0);
-    expect(
-      gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
-    ).toBe(m.head);
-  });
+  it.each(["SHA", "review ref"])(
+    "checks out the head, not a branch named like its %s",
+    (kind) => {
+      const m = machine();
+      gitIn(
+        m.checkout,
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "other",
+      );
+      const branch = kind === "SHA" ? m.head : "refs/droid-review/pull/17/head";
+      expect(gitIn(m.checkout, "branch", branch, "HEAD").status).toBe(0);
+      const run = m.run("before");
+      expect(run.status).toBe(0);
+      expect(
+        gitIn(m.checkout, "rev-parse", "HEAD").stdout.toString().trim(),
+      ).toBe(m.head);
+    },
+  );
 
   it("fails when the checkout leaves HEAD anywhere but the head", () => {
     const m = machine();
