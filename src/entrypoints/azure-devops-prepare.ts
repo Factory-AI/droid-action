@@ -378,10 +378,9 @@ export async function run(
       pullRequestId,
       headSha,
       cloneHead: env.DROID_CLONE_HEAD,
-      // The target commit is also where the review's rules are read from.
-      others: [iteration.commonRefCommit, iteration.targetRefCommit].flatMap(
-        (commit) => (commit ? [commit.commitId] : []),
-      ),
+      commonSha: iteration.commonRefCommit?.commitId,
+      // The target supplies review rules even when the common commit supplies the diff.
+      targetSha: iteration.targetRefCommit.commitId,
       sleep: deps.sleep,
     });
     if (!current) return skip("pull request closed or head moved during fetch");

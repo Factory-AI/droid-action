@@ -775,29 +775,39 @@ PATH="\${PATH#*:}" exec git "$@"
     );
   });
 
-  it("names an unavailable target commit when the merge ref is stale", async () => {
-    const fx = createHostedRepo();
-    git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
-    const target = git(fx.origin, "rev-parse", "HEAD");
-    const fake = hostedAdo(fx, {
-      iteration: {
-        targetRefCommit: { commitId: target },
-        commonRefCommit: undefined,
-      },
-    });
-    await expect(
-      prepare({
-        ...deps(fx, hostedEnv(fx), fake),
-        fetchGit: fetchFrom(fx, {
-          intercept: (args) =>
-            args[0] === "fetch" && args.at(-1) === target
-              ? { status: 128, stdout: "", stderr: "not our ref" }
-              : undefined,
+  it.each([true, false])(
+    "names an unavailable target commit when the merge ref is stale (common present: %s)",
+    async (hasCommon) => {
+      const fx = createHostedRepo();
+      git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
+      const target = git(fx.origin, "rev-parse", "HEAD");
+      const fake = hostedAdo(fx, {
+        iteration: {
+          targetRefCommit: { commitId: target },
+          commonRefCommit: hasCommon ? { commitId: fx.common } : undefined,
+        },
+      });
+      const calls: GitCall[] = [];
+      await expect(
+        prepare({
+          ...deps(fx, hostedEnv(fx), fake),
+          fetchGit: fetchFrom(fx, {
+            calls,
+            intercept: (args) =>
+              args[0] === "fetch" && args.at(-1) === target
+                ? { status: 128, stdout: "", stderr: "not our ref" }
+                : undefined,
+          }),
         }),
-      }),
-    ).rejects.toThrow(`target commit ${target} is not available`);
-    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
-  });
+      ).rejects.toThrow(`target commit ${target} is not available`);
+      const refs = calls
+        .filter(({ args }) => args[0] === "fetch")
+        .map(({ args }) => args.at(-1));
+      expect(refs).toEqual([target, fx.source, "refs/pull/17/merge"]);
+      expect(calls.some(({ args }) => args[0] === "pack-objects")).toBe(false);
+      expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
 
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
