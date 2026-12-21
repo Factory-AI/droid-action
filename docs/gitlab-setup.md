@@ -176,6 +176,61 @@ include:
       automatic_security_review: "false"
 ```
 
+## Verify a signed release tag
+
+Use this procedure only for a version that Factory explicitly announces as
+OpenPGP-signed. Get the approved Factory release public key, its **full primary
+fingerprint**, and the release's **tag object ID** from a trusted Factory channel
+independent of the mirror. Do not trust a key or expected object ID supplied
+only by the mirror. Without Factory's published verification details for a
+release, do not treat it as verified. Existing tags such as `v14` and branches
+such as `main` are not covered by this procedure.
+
+Inspect the key file with `gpg --show-keys --with-fingerprint factory-release.asc`.
+Confirm the file contains only the approved primary key, with the expected
+full fingerprint, before you import it into a separate GnuPG keyring. Use
+Factory's current verification details and check for any revocation notice.
+Then, in a fresh Git repository,
+set `mirror_url` to the [Factory GitLab mirror](https://gitlab.com/factory-components/droid-action)
+clone URL or your own mirror's clone URL. Set `tag` and `expected_tag_oid` to the
+values in Factory's release announcement. With that keyring selected, run:
+
+```bash
+(
+  set -e
+  export GIT_NO_REPLACE_OBJECTS=1
+  git fetch --no-tags "$mirror_url" "refs/tags/$tag:refs/tags/$tag"
+  tag_oid=$(git rev-parse --verify "refs/tags/$tag")
+  test "$tag_oid" = "$expected_tag_oid"
+  test "$(git cat-file -t "$tag_oid")" = tag
+  git -c gpg.format=openpgp verify-tag "$tag_oid"
+  git rev-parse --verify "$tag_oid^{commit}"
+)
+```
+
+Require a successful signature check from the approved key (or a signing
+subkey of that key), not just a “Good signature” from an arbitrary key. The
+final line is the verified commit ID. A valid signature authenticates the
+tag object and what it points to. It cannot stop a server from moving the
+tag ref to a different object, even another signed object. Comparing the tag
+object ID with the independently published value detects that substitution.
+
+This is an operator check, not a guarantee about what the GitLab component
+runs. The component does not verify tag signatures or tag object IDs.
+Its `git clone --branch` checkout can select a same-named branch instead of
+the verified tag. Do not use a short tag name in `droid_action_ref` as proof
+that CI runs verified code. For a workflow that requires this guarantee,
+fetch the exact `refs/tags/<version>` ref in a trusted checkout step, check
+the independently obtained object ID and signer as above, and use that
+same object's peeled commit in detached HEAD before executing any code from
+the checkout. Use a separately trusted template for that checkout step.
+
+For a private mirror, sync the original `refs/tags/<version>` ref through Git,
+including the annotated tag object. Do not recreate a tag from the peeled
+commit ID, check out and re-tag a source archive, or force-update a conflicting
+version. Verify the object ID and signature again after fetching from that
+mirror.
+
 ## Org-wide review guidelines
 
 Repository-specific guidelines live in the project itself at
