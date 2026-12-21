@@ -2517,6 +2517,20 @@ describe("azure-devops-post-review in hosted mode", () => {
 });
 
 describe("azure-devops-prepare-validator in hosted mode", () => {
+  it("reads and names the bounded candidate copy in the validator prompt", async () => {
+    const fx = createHostedRepo();
+    const env = hostedEnv(fx);
+    const state = await prepare(deps(fx, env, hostedAdo(fx)));
+    fs.writeFileSync(state.candidatesPath!, "not json");
+    const copy = path.join(
+      path.dirname(state.candidatesPath!),
+      "snapshot.json",
+    );
+    fs.writeFileSync(copy, JSON.stringify({ comments: [] }));
+    await prepareValidator({ ...env, REVIEW_CANDIDATES_PATH: copy });
+    expect(fs.readFileSync(state.promptPath!, "utf8")).toContain(copy);
+  });
+
   it("fails instead of writing the state file when the session left no candidates", async () => {
     const fx = createHostedRepo();
     const env = hostedEnv(fx);
