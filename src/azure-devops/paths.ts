@@ -134,10 +134,18 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  // Replaced whole, so a step stopped mid-write never leaves a truncated file.
+  await replaceReviewFile(filePath, JSON.stringify(state, null, 2));
+}
+
+export async function replaceReviewFile(filePath: string, serialized: string) {
   const partial = path.join(path.dirname(filePath), `${randomUUID()}.partial`);
-  await fs.writeFile(partial, JSON.stringify(state, null, 2));
-  await fs.rename(partial, filePath);
+  try {
+    await fs.writeFile(partial, serialized);
+    await fs.rename(partial, filePath);
+  } catch (error) {
+    await fs.rm(partial, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /** A later finalizer must not resume a skipped run even if the head moves back. */

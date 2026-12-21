@@ -6,7 +6,6 @@
  * marked "approved" with a usable anchor are posted.
  */
 
-import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { AzureDevopsClient } from "../azure-devops/api/client";
@@ -20,6 +19,7 @@ import {
   postResultsFilePath,
   readCandidateComments,
   readState,
+  replaceReviewFile,
   skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";
@@ -198,17 +198,7 @@ export async function run(
   const serialized = JSON.stringify(results, null, 2);
   if (hosted) {
     // The failure finalizer accepts an absent result, never a partial one.
-    const partial = path.join(
-      path.dirname(resultsPath),
-      `${randomUUID()}.partial`,
-    );
-    try {
-      await fs.writeFile(partial, serialized);
-      await fs.rename(partial, resultsPath);
-    } catch (error) {
-      await fs.rm(partial, { force: true });
-      throw error;
-    }
+    await replaceReviewFile(resultsPath, serialized);
   } else {
     // Preserve permissions on a precreated Pipelines output file.
     await fs.writeFile(resultsPath, serialized);

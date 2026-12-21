@@ -1070,6 +1070,44 @@ PATH="\${PATH#*:}" exec git "$@"
     },
   );
 
+  it.each(["write", "rename", "cleanup"])(
+    "preserves the original save error on state %s failure",
+    async (failure) => {
+      const fx = createHostedRepo();
+      const env = hostedEnv(fx);
+      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      const error = new Error("cannot replace state");
+      const save =
+        failure === "write"
+          ? spyOn(fsPromises, "writeFile").mockImplementationOnce(
+              async (file) => {
+                if (typeof file !== "string")
+                  throw new Error("unexpected file");
+                fs.writeFileSync(file, "{");
+                throw error;
+              },
+            )
+          : spyOn(fsPromises, "rename").mockRejectedValueOnce(error);
+      const remove = spyOn(fsPromises, "rm");
+      if (failure === "cleanup")
+        remove.mockRejectedValueOnce(new Error("cannot remove partial"));
+      try {
+        await expect(
+          writeState({ ...state, shouldRunReview: false }, env),
+        ).rejects.toBe(error);
+        const files = fs.readdirSync(path.dirname(stateFilePath(env)));
+        expect(files.filter((file) => file.endsWith(".partial"))).toHaveLength(
+          failure === "cleanup" ? 1 : 0,
+        );
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect((await readState(env))?.shouldRunReview).toBe(true);
+      } finally {
+        save.mockRestore();
+        remove.mockRestore();
+      }
+    },
+  );
+
   it.each([false, true])(
     "preserves a moved-head save error and attempts cleanup once (unlink fails: %p)",
     async (unlinkFails) => {
