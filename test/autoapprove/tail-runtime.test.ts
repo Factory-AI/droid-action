@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   access,
   appendFile,
@@ -14,7 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { judge, planFor, validVerdict } from "../core/autoapprove/fixtures";
+import {
+  judge,
+  planFor,
+  validVerdict,
+  writeFakeDroid,
+} from "../core/autoapprove/fixtures";
 
 type Step = {
   id?: string;
@@ -49,6 +55,8 @@ const exists = (path: string) =>
 describe("autoapprove action tail steps", () => {
   let dir = "";
   let poisonedPath = "";
+  let droidBinary = "";
+  let droidSha256 = "";
   let sentinel = "";
   let steps: Step[] = [];
   let settleBindings: Bindings;
@@ -75,6 +83,10 @@ describe("autoapprove action tail steps", () => {
 
     sentinel = join(dir, "untrusted-code-ran");
     poisonedPath = join(dir, "poisoned-bin");
+    droidBinary = await writeFakeDroid(await mkdtemp(join(dir, "droid-")));
+    droidSha256 = createHash("sha256")
+      .update(await readFile(droidBinary))
+      .digest("hex");
     await mkdir(poisonedPath);
     for (const name of ["bun", "env", "sha256sum", "shasum"]) {
       const path = join(poisonedPath, name);
@@ -194,7 +206,12 @@ describe("autoapprove action tail steps", () => {
       env: {
         ...bindings,
         FACTORY_API_KEY: "factory-key",
-        AUTOAPPROVE_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+        // The stand-in CLI sends where the real one would be pointed.
+        FACTORY_API_BASE_URL: `http://127.0.0.1:${server?.port}`,
+        AUTOAPPROVE_DROID_BIN: droidBinary,
+        AUTOAPPROVE_DROID_BIN_SHA256: droidSha256,
+        AUTOAPPROVE_DROID_INSTALL_OUTCOME: "success",
+        HOME: dir,
         AUTOAPPROVE_PLAN_PATH: planPath,
         AUTOAPPROVE_RESULT_PATH: resultPath,
         GITHUB_OUTPUT: outputPath,
@@ -282,7 +299,7 @@ describe("autoapprove action tail steps", () => {
     });
   });
 
-  it("passes the step with a warning when Factory could not be given a verdict", async () => {
+  it("warns and passes when Factory reports the assessment unavailable", async () => {
     answer = () =>
       Response.json({ status: "published", outcome: "unavailable" });
     const { env } = await settleEnv(settleBindings);
@@ -314,6 +331,24 @@ describe("autoapprove action tail steps", () => {
     expect(body.result).toEqual({ status: "failed", reason: "cancelled" });
   });
 
+  it("refuses to hand the key to a Droid CLI replaced after the install hashed it", async () => {
+    answer = () => Response.json({ status: "published", outcome: "approve" });
+    const { env } = await settleEnv(settleBindings);
+    const replaced = join(await mkdtemp(join(dir, "swapped-")), "droid");
+    await writeFile(replaced, await readFile(droidBinary));
+    await appendFile(replaced, "\n# replaced while the judge ran\n");
+    await chmod(replaced, 0o755);
+
+    const result = await runStep(settleStep(), {
+      ...env,
+      AUTOAPPROVE_DROID_BIN: replaced,
+    });
+
+    expect(result.stdout).toContain(
+      "The installed Droid CLI changed after it was installed",
+    );
+    expect(received).toEqual([]);
+  });
   for (const tail of ["settle", "revoke"] as const) {
     const step = () => (tail === "settle" ? settleStep() : revokeStep());
     const bindings = () =>

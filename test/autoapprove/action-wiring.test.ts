@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
 import { join } from "path";
 import { parse } from "yaml";
 import { parseAppTokenPermissions } from "../../src/github/token-permissions";
@@ -23,8 +25,10 @@ function load(relativePath: string): Step[] {
 }
 
 const rootSteps = load("action.yml");
+// The autoapprove steps start with the Droid CLI install that begin runs
+// through.
 const rootAutoapproveStart = rootSteps.findIndex(
-  (candidate) => candidate.id === "autoapprove_begin",
+  (candidate) => candidate.id === "autoapprove_droid",
 );
 const rootAutoapproveEnd =
   rootSteps.findIndex((candidate) => candidate.id === "autoapprove_settle") + 1;
@@ -58,6 +62,78 @@ const HARDENED_SHELL = "/bin/bash --noprofile --norc -p -eo pipefail {0}";
 describe.each(variants)(
   "autoapprove wiring of $file",
   ({ file, p, report, steps }) => {
+    it("installs the CLI with system tools only, whatever is ahead on PATH", async () => {
+      const install = steps.find((candidate) => candidate.id === `${p}droid`);
+      if (!install?.run || !install.shell) throw new Error("no install step");
+      const dir = await mkdtemp(join(tmpdir(), "risk-install-"));
+      try {
+        const hostile = join(dir, "hostile");
+        const home = join(dir, "home");
+        await mkdir(hostile);
+        await mkdir(home);
+        for (const tool of ["curl", "sh"]) {
+          await writeFile(
+            join(hostile, tool),
+            `#!/bin/sh\ntouch "${dir}/hijacked-${tool}"\n`,
+          );
+          await chmod(join(hostile, tool), 0o755);
+        }
+        const installer = join(dir, "installer.sh");
+        await writeFile(
+          installer,
+          `mkdir -p "$HOME/.local/bin"\nprintf '#!/bin/sh\\necho 0.0.0\\n' > "$HOME/.local/bin/droid"\nchmod +x "$HOME/.local/bin/droid"\n`,
+        );
+        const script = join(dir, "step.sh");
+        await writeFile(
+          script,
+          install.run.replace(
+            "https://app.factory.ai/cli",
+            `file://${installer}`,
+          ),
+        );
+        const output = join(dir, "output");
+        const child = Bun.spawn(
+          [...install.shell.split(" ").slice(0, -1), script],
+          {
+            env: {
+              PATH: `${hostile}:/usr/bin:/bin`,
+              HOME: home,
+              GITHUB_OUTPUT: output,
+              GITHUB_PATH: join(dir, "path"),
+              RUNNER_TEMP: dir,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        expect(await child.exited).toBe(0);
+        expect(existsSync(join(dir, "hijacked-curl"))).toBe(false);
+        expect(existsSync(join(dir, "hijacked-sh"))).toBe(false);
+        expect(readFileSync(output, "utf8")).toMatch(
+          new RegExp(
+            `^droid_path=${dir}/autoapprove-droid-\\w+/\\.local/bin/droid\ndroid_sha256=[a-f0-9]{64}\n$`,
+          ),
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("runs the judge with the CLI installed for begin and settle", () => {
+      const assess = steps.find((candidate) => candidate.id === `${p}assess`);
+      expect(assess?.env?.DROID_BIN).toBe(
+        `\${{ steps.${p}droid.outputs.droid_path }}`,
+      );
+      for (const id of ["begin", "settle"]) {
+        const found = steps.find((candidate) => candidate.id === p + id);
+        expect(found?.env?.AUTOAPPROVE_DROID_BIN).toBe(
+          `\${{ steps.${p}droid.outputs.droid_path }}`,
+        );
+        expect(found?.env?.AUTOAPPROVE_DROID_BIN_SHA256).toBe(
+          `\${{ steps.${p}droid.outputs.droid_sha256 }}`,
+        );
+      }
+    });
     function step(id: string): Step {
       const found = steps.find((candidate) => candidate.id === p + id);
       if (!found) throw new Error(`${file} has no step with id ${p}${id}`);
@@ -350,7 +426,9 @@ describe.each(variants)(
 describe("autoapprove inside the full action", () => {
   const before = rootSteps.slice(0, rootAutoapproveStart);
   const autoapprove = rootSteps.slice(rootAutoapproveStart, rootAutoapproveEnd);
-  const begin = autoapprove[0]!;
+  const begin = autoapprove.find(
+    (candidate) => candidate.id === "autoapprove_begin",
+  )!;
   const prepareStep = before.find((candidate) => candidate.id === "prepare")!;
   // What prepare reads to decide whether this run reviews, assesses, or both.
   const PLAN_INPUTS = {
@@ -434,14 +512,16 @@ describe("autoapprove inside the full action", () => {
     );
     expect(begin.run).toContain('AUTOAPPROVE_MANUAL="${AUTOAPPROVE_MANUAL:-}"');
 
-    for (const target of [begin, settle]) {
-      expect(target.env?.AUTOAPPROVE_API_BASE_URL).toBe(
-        "${{ inputs.autoapprove_api_base_url }}",
-      );
-      expect(target.run).toContain(
-        'AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}"',
-      );
-    }
+    // Begin reads the API host input only to warn that it is ignored;
+    // settle is not given it at all.
+    expect(begin.env?.AUTOAPPROVE_API_BASE_URL).toBe(
+      "${{ inputs.autoapprove_api_base_url }}",
+    );
+    expect(begin.run).toContain(
+      'AUTOAPPROVE_API_BASE_URL="${AUTOAPPROVE_API_BASE_URL:-}"',
+    );
+    expect(settle.env).not.toHaveProperty("AUTOAPPROVE_API_BASE_URL");
+    expect(settle.run).not.toContain('API_BASE_URL="${AUTOAPPROVE');
 
     expect(summary.env?.SUMMARY_AUTOAPPROVE_DRY_RUN).toBe(
       "${{ inputs.autoapprove_dry_run }}",
@@ -591,15 +671,23 @@ describe("autoapprove inside the full action", () => {
       );
   });
 
-  it("installs its own Droid CLI instead of reusing the review's", () => {
-    const install = autoapprove.find(
-      (candidate) =>
-        candidate.name === "Install Droid CLI for the autoapprove judge",
-    );
+  it("installs its own Droid CLI, before begin, instead of reusing the review's", () => {
+    const install = autoapprove[0];
+    expect(install?.id).toBe("autoapprove_droid");
     expect(install?.run).toContain("https://app.factory.ai/cli");
+    expect(install?.run).toContain("printf 'droid_path=%s\\n'");
     expect(JSON.stringify(autoapprove)).not.toContain(
       "path_to_droid_executable",
     );
+    for (const id of ["autoapprove_begin", "autoapprove_settle"]) {
+      const found = autoapprove.find((candidate) => candidate.id === id);
+      expect(found?.env?.AUTOAPPROVE_DROID_BIN).toBe(
+        "${{ steps.autoapprove_droid.outputs.droid_path }}",
+      );
+      expect(found?.env?.AUTOAPPROVE_DROID_INSTALL_OUTCOME).toBe(
+        "${{ steps.autoapprove_droid.outcome }}",
+      );
+    }
   });
 
   // test/autoapprove/tail-runtime.test.ts runs the standalone action's tail
@@ -607,7 +695,7 @@ describe("autoapprove inside the full action", () => {
   it("runs the same scripts after the judge as the standalone autoapprove action", () => {
     const standalone = load("autoapprove/action.yml");
     const pairs: Array<[string, string]> = [
-      ["Install Droid CLI for the autoapprove judge", "Install Droid CLI"],
+      ["Install Droid CLI for autoapprove", "Install Droid CLI"],
       ["Install judge tools", "Install judge tools"],
       ["Revoke judge read token", "Revoke judge read token"],
       ["Report autoapprove result to Factory", "Report to Factory"],
@@ -646,9 +734,10 @@ describe("what the review read, passed between two steps", () => {
       const fromPrepare = `\${{ steps.prepare.outputs.${name} }}`;
       expect(root.outputs?.[name]?.value).toBe(fromPrepare);
       // The bundled assessment is told the same thing the output says.
-      expect(rootSteps[rootAutoapproveStart]?.env?.[variable]).toBe(
-        fromPrepare,
-      );
+      expect(
+        rootSteps.find((candidate) => candidate.id === "autoapprove_begin")
+          ?.env?.[variable],
+      ).toBe(fromPrepare);
 
       expect(standalone.inputs?.[name]).toMatchObject({
         required: false,

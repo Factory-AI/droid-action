@@ -89,9 +89,10 @@ describe("credential exposure wiring", () => {
   ]) {
     it(`revokes the minted App token as the last step of ${relativePath}`, () => {
       const action = loadAction(relativePath);
-      // The full action's autoapprove steps follow the revocation.
+      // The full action's autoapprove steps, from the Droid CLI install
+      // they run through, follow the revocation.
       const autoapproveStart = action.runs.steps.findIndex(
-        (candidate: { id?: string }) => candidate.id === "autoapprove_begin",
+        (candidate: { id?: string }) => candidate.id === "autoapprove_droid",
       );
       const last = action.runs.steps.at(
         autoapproveStart === -1 ? -1 : autoapproveStart - 1,

@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import * as core from "@actions/core";
 import { z } from "zod";
 import { retryWithBackoff, type RetryOptions } from "../../utils/retry";
+import type { RiskCall, RiskStep } from "./droid-risk";
 import {
-  AUTOAPPROVE_BEGIN_PATH,
   AUTOAPPROVE_OIDC_AUDIENCE,
-  AUTOAPPROVE_OIDC_HEADER,
-  AUTOAPPROVE_SETTLE_PATH,
   AUTOAPPROVE_UNKNOWN_ACTION,
   AUTOAPPROVE_WORKFLOW_NOT_TRUSTED,
   AutoapproveBeginResponseSchema,
@@ -14,13 +12,10 @@ import {
   AutoapproveSettleResponseSchema,
   type AutoapproveBeginRequest,
   type AutoapproveBeginResponse,
-  type AutoapproveFetch,
   type AutoapproveSettleRequest,
   type AutoapproveSettleResponse,
 } from "../../core/autoapprove/types";
 
-const BEGIN_TIMEOUT_MS = 60_000;
-const SETTLE_TIMEOUT_MS = 90_000;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 const ErrorBodySchema = z.object({
@@ -29,17 +24,44 @@ const ErrorBodySchema = z.object({
 });
 
 export type AutoapproveClientOptions = {
-  baseUrl: string;
-  apiKey: string;
+  /** Sends one step; `droidRiskCall` runs `droid risk`, which holds the key. */
+  call: RiskCall;
   /**
    * Mints the OIDC token that proves which workflow is asking. Resolving to
    * undefined sends the request without one, which Factory accepts only for
    * a dry run.
    */
   getOidcToken?: () => Promise<string | undefined>;
-  fetch?: AutoapproveFetch;
   retry?: RetryOptions;
 };
+
+/**
+ * Returns `raw` when it is an https URL on factory.ai or one of its
+ * subdomains, and throws otherwise. The judge session sends the API key to
+ * this URL, and the URL comes from a workflow input a pull request can
+ * change.
+ */
+export function assertFactoryApiBaseUrl(raw: string): string {
+  let url: URL | undefined;
+  try {
+    url = new URL(raw);
+  } catch {
+    // Not echoed: it may not be a URL at all.
+  }
+  const host = url?.hostname;
+  if (
+    url?.protocol !== "https:" ||
+    (host !== "factory.ai" && !host?.endsWith(".factory.ai"))
+  ) {
+    throw new AutoapproveError(
+      "untrusted_api_url",
+      `Refusing to send the Factory API key to ${
+        url ? url.origin : "a value that is not a URL"
+      }: the Factory API URL must be https on factory.ai or a subdomain of it.`,
+    );
+  }
+  return raw;
+}
 
 /** `status` is undefined when no HTTP answer arrived at all. */
 class AutoapproveRequestError extends AutoapproveError {
@@ -74,69 +96,55 @@ export async function getAutoapproveOidcToken(
  * Builds the error for a non-2xx answer from the problem document's `detail`
  * alone. The raw body is never quoted: it is not ours to print.
  */
-async function requestError(
-  response: Response,
-  label: string,
-): Promise<AutoapproveRequestError> {
-  let problem: z.infer<typeof ErrorBodySchema> = {};
-  try {
-    const parsed = ErrorBodySchema.safeParse(await response.json());
-    if (parsed.success) problem = parsed.data;
-  } catch {
-    // Not JSON; the status alone describes the failure.
-  }
+function requestError(
+  status: number,
+  body: unknown,
+  step: RiskStep,
+): AutoapproveRequestError {
+  const parsed = ErrorBodySchema.safeParse(body);
+  const problem = parsed.success ? parsed.data : {};
   return new AutoapproveRequestError(
-    response.status,
+    status,
     problem.code,
-    `PR autoapprove ${label} failed with status ${response.status}${
+    `PR autoapprove ${step} failed with status ${status}${
       problem.detail ? `: ${problem.detail}` : ""
     }`,
   );
 }
 
 async function post(
-  path: string,
-  label: string,
-  body: unknown,
-  timeoutMs: number,
+  step: RiskStep,
+  request: unknown,
   options: AutoapproveClientOptions,
 ): Promise<unknown> {
-  const request: AutoapproveFetch = options.fetch ?? fetch;
-  const url = `${options.baseUrl.replace(/\/+$/, "")}${path}`;
-  const payload = JSON.stringify(body);
   return retryWithBackoff(
     async () => {
       const oidcToken = await options.getOidcToken?.();
-      let response: Response;
-      try {
-        response = await request(url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${options.apiKey}`,
-            "Content-Type": "application/json",
-            ...(oidcToken ? { [AUTOAPPROVE_OIDC_HEADER]: oidcToken } : {}),
-          },
-          body: payload,
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (error) {
-        throw new AutoapproveRequestError(
-          undefined,
-          undefined,
-          `PR autoapprove ${label} request did not complete (${
-            error instanceof Error ? error.name : "error"
-          })`,
-        );
-      }
-      if (!response.ok) throw await requestError(response, label);
-      try {
-        return await response.json();
-      } catch {
+      const answer = await options.call(step, {
+        request,
+        ...(oidcToken ? { oidcToken } : {}),
+      });
+      if ("error" in answer) {
+        // The CLI's transport message is not quoted, as for any request
+        // that got no answer.
+        if (answer.error === "request_failed" || !("message" in answer)) {
+          throw new AutoapproveRequestError(
+            undefined,
+            undefined,
+            `PR autoapprove ${step} request did not complete`,
+          );
+        }
         throw new AutoapproveError(
-          "invalid_response",
-          `PR autoapprove ${label} answer was not JSON`,
+          answer.error === "untrusted_api_url"
+            ? "untrusted_api_url"
+            : "droid_risk_failed",
+          answer.message,
         );
       }
+      if (answer.status < 200 || answer.status > 299) {
+        throw requestError(answer.status, answer.body, step);
+      }
+      return answer.body;
     },
     {
       maxAttempts: 3,
@@ -194,10 +202,8 @@ export async function beginAutoapprove(
   let body: unknown;
   try {
     body = await post(
-      AUTOAPPROVE_BEGIN_PATH,
       "begin",
       { ...request, invocationId: randomUUID() },
-      BEGIN_TIMEOUT_MS,
       options,
     );
   } catch (error) {
@@ -221,13 +227,7 @@ export async function settleAutoapprove(
   request: AutoapproveSettleRequest,
   options: AutoapproveClientOptions,
 ): Promise<AutoapproveSettleResponse> {
-  const body = await post(
-    AUTOAPPROVE_SETTLE_PATH,
-    "settle",
-    request,
-    SETTLE_TIMEOUT_MS,
-    options,
-  );
+  const body = await post("settle", request, options);
   if (namesUnknownVariant(AutoapproveSettleResponseSchema, body)) {
     return { status: "unknown" };
   }

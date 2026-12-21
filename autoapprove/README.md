@@ -46,10 +46,13 @@ Adding the action to a workflow does not grant approval rights.
 
 ## How a run goes
 
-1. **Begin.** The action tells Factory which pull request and run this is.
-   Factory answers `skip`, `hold` or `judge`. For `skip` and `hold` the
+1. **Begin.** The action installs the Droid CLI and, through
+   `droid risk begin`, tells Factory which pull request and run this is. The
+   CLI sends the request, with the API key, to the Factory host it uses for
+   everything else, and only when that host is https on factory.ai or a
+   subdomain of it. Factory answers `skip`, `hold` or `judge`. For `skip` and `hold` the
    action stops there and succeeds.
-2. **Judge.** For `judge`, the action installs the Droid CLI, mints a
+2. **Judge.** For `judge`, the action mints a
    read-only GitHub token, and fetches the exact base and head commits into
    a fresh blobless Git repository. Git downloads file contents as needed.
    The judge runs in a temporary workspace that holds the diff, the
@@ -57,7 +60,7 @@ Adding the action to a workflow does not grant approval rights.
    `.factory/pr-risk/guidelines.md` when the repository has one. The
    changed-file list and its counts are computed from the same two commits
    as the diff; it names at most 3,000 files and counts the rest.
-3. **Settle.** The action reports the judged head and the judge's answer to
+3. **Settle.** Through `droid risk settle`, the action reports the judged head and the judge's answer to
    Factory. The answer includes `brief`, `details`, any declared `scores`
    and a boolean `verdict` unless the judge sets `"verdictField": "omitted"`.
    With that setting and `"scores": {}`, the answer is `level`, `brief`
@@ -238,7 +241,7 @@ The inputs are this sub-action's with an `autoapprove_` prefix: `autoapprove_pr_
 whatever `automatic_approve` says: turning automatic runs off still
 leaves manual ones, which use them too. `factory_api_key` is shared with the
 review unless `autoapprove_factory_api_key` is set, which only the autoapprove steps use
-(for an `autoapprove_api_base_url` that does not accept the review's key). There is
+(for a Droid CLI Factory host that does not accept the review's key). There is
 no `review_outcome`, `review_base_sha` or `review_has_rules`. The outputs
 are `run_capabilities`, `autoapprove_action`, `autoapprove_outcome`, `autoapprove_head_sha`,
 and `run_output_path`. Everything else on this page
@@ -249,17 +252,17 @@ request of a `workflow_run` event, or from `pr_number`.
 
 ## Inputs
 
-| Input                | Required | Default                       | Description                                                                             |
-| -------------------- | -------- | ----------------------------- | --------------------------------------------------------------------------------------- |
-| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.       |
-| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                 |
-| `review_outcome`     | no       |                               | Conclusion of the preceding review job: `success`, `failure`, `cancelled` or `skipped`. |
-| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                 |
-| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                 |
-| `api_base_url`       | no       | `https://app.factory.ai`      | Factory API host that answers the begin and settle requests.                            |
-| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only.                                            |
-| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                 |
-| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                         |
+| Input                | Required | Default                       | Description                                                                                    |
+| -------------------- | -------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| `factory_api_key`    | yes      |                               | Factory API key. Used for the begin and settle requests and by the judge session.              |
+| `pr_number`          | no       | the event's pull request      | Pull request to assess.                                                                        |
+| `review_outcome`     | no       |                               | Conclusion of the preceding review job: `success`, `failure`, `cancelled` or `skipped`.        |
+| `review_base_sha`    | no       |                               | Deprecated; Factory no longer reads it.                                                        |
+| `review_has_rules`   | no       |                               | Deprecated; Factory no longer reads it.                                                        |
+| `api_base_url`       | no       |                               | Deprecated and ignored, with a warning when set. The Droid CLI picks the Factory host.         |
+| `judge_api_base_url` | no       | the Droid CLI's default       | Factory API host for the judge session only. Must be https on factory.ai or a subdomain of it. |
+| `dry_run`            | no       | `false`                       | Tells Factory this is a dry run. A dry run needs `id-token: write` too.                        |
+| `manual`             | no       | `true` on `workflow_dispatch` | Marks the run as an explicit request to assess.                                                |
 
 ## Outputs
 

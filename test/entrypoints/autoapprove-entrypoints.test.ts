@@ -44,6 +44,7 @@ import {
   judge,
   planFor,
   validVerdict,
+  writeFakeDroid,
 } from "../core/autoapprove/fixtures";
 
 type Received = { path: string; headers: Headers; body: unknown };
@@ -87,6 +88,17 @@ describe("autoapprove action entrypoints", () => {
   let failed: string[] = [];
   let factory: ReturnType<typeof fakeFactory> | undefined;
   const frozen: string[] = [];
+  let droidDir = "";
+  let droidBinary = "";
+
+  beforeAll(async () => {
+    droidDir = await mkdtemp(join(tmpdir(), "pr-risk-fake-droid-"));
+    droidBinary = await writeFakeDroid(droidDir);
+  });
+
+  afterAll(async () => {
+    await rm(droidDir, { recursive: true, force: true });
+  });
 
   function serve(answer: unknown, status?: number) {
     factory = fakeFactory(answer, status);
@@ -106,7 +118,9 @@ describe("autoapprove action entrypoints", () => {
       GITHUB_RUN_ID: "77",
       GITHUB_RUN_ATTEMPT: "2",
       FACTORY_API_KEY: "factory-key",
-      AUTOAPPROVE_API_BASE_URL: factory?.url,
+      // The stand-in CLI sends where the real one would be pointed.
+      FACTORY_API_BASE_URL: factory?.url,
+      AUTOAPPROVE_DROID_BIN: droidBinary,
       AUTOAPPROVE_DRY_RUN: "true",
       AUTOAPPROVE_PLAN_PATH: planPath,
       AUTOAPPROVE_RESULT_PATH: resultPath,
@@ -303,6 +317,23 @@ describe("autoapprove action entrypoints", () => {
         pr: 456,
         manual: true,
         run: { ...plan.run, trigger: "workflow_dispatch" },
+      });
+    });
+
+    it("reads whitespace-padded dry run and manual flags", async () => {
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          AUTOAPPROVE_DRY_RUN: " true ",
+          AUTOAPPROVE_MANUAL: " true ",
+        }),
+      );
+
+      expect(received[0]?.body).toMatchObject({
+        manual: true,
+        run: { dryRun: true },
       });
     });
 
@@ -602,9 +633,64 @@ describe("autoapprove action entrypoints", () => {
       expect(received).toEqual([]);
       expect(await exists(planPath)).toBe(false);
     });
+
+    it("ignores the API URL input, with a warning, and asks the CLI's host", async () => {
+      const warnings: string[] = [];
+      spyOn(core, "warning").mockImplementation((message) => {
+        warnings.push(String(message));
+      });
+      const { received } = serve({ action: "skip", reason: "draft" });
+
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          AUTOAPPROVE_API_BASE_URL: "https://factory.ai.evil.com",
+        }),
+      );
+
+      expect(received).toHaveLength(1);
+      expect(warnings).toEqual([
+        expect.stringContaining("The autoapprove API URL input is ignored"),
+      ]);
+    });
+
+    it("fails, sending nothing, without the Droid CLI", async () => {
+      const { received } = serve({ action: "judge", ...assignment });
+
+      await expect(
+        begin(
+          jobEnv({
+            GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+            AUTOAPPROVE_DROID_BIN: join(dir, "no-such-droid"),
+          }),
+        ),
+      ).rejects.toMatchObject({ reason: "droid_unavailable" });
+
+      expect(received).toEqual([]);
+      expect(await exists(planPath)).toBe(false);
+    });
   });
 
   describe("autoapprove-assess", () => {
+    it("leaves a failed result, and runs no judge, for a judge API URL that is not Factory's", async () => {
+      await mkdir(join(dir, "pr-risk"));
+      await writeFile(planPath, JSON.stringify(planFor()));
+
+      await assess(
+        [],
+        jobEnv({
+          GITHUB_WORKSPACE: dir,
+          DROID_BIN: join(dir, "no-such-droid"),
+          GH_TOKEN: "read-token",
+          AUTOAPPROVE_JUDGE_API_BASE_URL: "https://evilfactory.ai",
+        }),
+      );
+
+      expect(JSON.parse(await readFile(resultPath, "utf8"))).toEqual({
+        result: { status: "failed", reason: "untrusted_api_url" },
+      });
+    });
+
     it("leaves a failed result when the plan cannot be read", async () => {
       await assess([], jobEnv({ GITHUB_WORKSPACE: dir }));
 
@@ -968,6 +1054,29 @@ describe("autoapprove action entrypoints", () => {
       expect(failed).toEqual([]);
     });
 
+    it("hands Factory a direct risk level without a boolean or scores", async () => {
+      const { received } = serve({
+        status: "published",
+        outcome: "doNotApprove",
+      });
+      const verdict = {
+        level: "high",
+        brief: "- Changes behavior.",
+        details: "Review needed.",
+      };
+      await writeFile(
+        resultPath,
+        JSON.stringify({ ...judged, result: { ...judged.result, verdict } }),
+      );
+
+      await settle(jobEnv());
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.path).toBe("/api/internal/pr-risk/settle");
+      const sent = (received[0]?.body as { result: { verdict: unknown } })
+        .result.verdict;
+      expect(sent).toStrictEqual(verdict);
+    });
     it("hands back the lease token begin passed on", async () => {
       const { received } = serve({ status: "published", outcome: "approve" });
       await writeFile(resultPath, JSON.stringify(judged));
@@ -984,6 +1093,17 @@ describe("autoapprove action entrypoints", () => {
         run: { ...plan.run, droidCliVersion: "1.2.3" },
         result: judged.result,
       });
+    });
+
+    it("sends settle through the CLI's host, whatever AUTOAPPROVE_API_BASE_URL says", async () => {
+      const { received } = serve({ status: "published", outcome: "approve" });
+      await writeFile(resultPath, JSON.stringify(judged));
+
+      await settle(
+        jobEnv({ AUTOAPPROVE_API_BASE_URL: "https://factory.ai.evil.com" }),
+      );
+
+      expect(received).toHaveLength(1);
     });
 
     it("sends no lease token when begin passed none on", async () => {
