@@ -15,7 +15,7 @@
  *     [--head <sha> --base <sha>] [--prior <file>]
  *
  * `--head` and `--base` judge an earlier revision of the pull request
- * instead of its live head; both commits must already be in the checkout.
+ * instead of its live head; both commits must be fetchable from the origin.
  * `--prior` makes it an incremental judgment against an earlier verdict, a
  * JSON file with `headSha`, `baseSha`, `verdict` or `level`, `brief`, `details`, and
  * optionally `outcome`, `concerns` (`[{ id, text }]`, after a decline) and
@@ -38,7 +38,6 @@ import {
   describeFailure,
   parsePositiveInt,
   readAutoapprovePlan,
-  requiredEnv,
   writePrivateJson,
 } from "../core/autoapprove/plan";
 import {
@@ -138,7 +137,7 @@ async function actionInputs(env: NodeJS.ProcessEnv): Promise<AssessInputs> {
   return {
     options: {
       plan,
-      repoDir: requiredEnv("GITHUB_WORKSPACE", env),
+      githubServerUrl: env.GITHUB_SERVER_URL,
       githubToken,
       droidBinary,
       judgeApiBaseUrl,
@@ -253,8 +252,6 @@ async function offlineInputs(
       },
       repoDir: resolve(repoDir),
       githubToken: token,
-      // The clone is the caller's own, not a job's checkout to be cleaned.
-      keepCheckoutCredentials: true,
       // The judge runs from its evidence workspace, so a path is pinned to the
       // directory this command was run in. A bare name is left for PATH.
       droidBinary: droidBinary?.includes("/")

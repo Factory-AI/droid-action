@@ -8,6 +8,8 @@ import { AutoapproveError } from "../types";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 120_000;
+// Checking out a large repository downloads every blob of its head.
+const REMOTE_GIT_TIMEOUT_MS = 300_000;
 const MAX_GIT_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 // Credential-bearing git calls must never resolve executables from a mutable
@@ -44,7 +46,16 @@ export function resolveTrustedGitBinary(
   );
 }
 
-export type GitRepo = { cwd: string; githubToken?: string };
+export type GitRepo = {
+  cwd: string;
+  githubToken?: string;
+  /**
+   * A blobless clone made here, which pull request code never ran in: git
+   * fetches a blob the first time a command reads it, so every command is
+   * given what a fetch is.
+   */
+  lazy?: boolean;
+};
 
 /**
  * The environment every evidence git command runs in: an allow-list, so no
@@ -83,7 +94,7 @@ export function gitEnvironment(
 }
 
 // Git has no wildcard switch for filter drivers. Discover their names (not
-// values) again before each checkout: a previous check can change the config.
+// values) before checkout.
 async function disableFilters(cwd: string): Promise<string[]> {
   const keys = await git(
     ["config", "--null", "--name-only", "--list"],
@@ -115,9 +126,12 @@ export async function git(
   options: { raw?: boolean } = {},
 ): Promise<string> {
   try {
-    const remote = args[0] === "fetch" || args[0] === "ls-remote";
+    const remote =
+      args[0] === "fetch" || args[0] === "ls-remote" || repo.lazy === true;
     const checkout =
-      args[0] === "reset" || (args[0] === "worktree" && args[1] === "add");
+      args[0] === "checkout" ||
+      args[0] === "reset" ||
+      (args[0] === "worktree" && args[1] === "add");
     const { stdout } = await execFileAsync(
       resolveTrustedGitBinary(),
       [
@@ -150,7 +164,7 @@ export async function git(
         cwd: repo.cwd,
         env: gitEnvironment(remote ? repo.githubToken : undefined),
         maxBuffer: MAX_GIT_OUTPUT_BYTES,
-        timeout: GIT_TIMEOUT_MS,
+        timeout: remote ? REMOTE_GIT_TIMEOUT_MS : GIT_TIMEOUT_MS,
       },
     );
     return options.raw ? stdout : stdout.trim();

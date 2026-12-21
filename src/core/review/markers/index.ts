@@ -56,6 +56,8 @@ export type ReviewState = {
   diffHash?: string;
   /** Completed security analysis, bound to the reviewed source revision. */
   securityReviewedHead?: string;
+  /** The diffHash of the review that set securityReviewedHead. */
+  securityDiffHash?: string;
   /**
    * Set once closed findings have been dropped for room, and kept from then
    * on: only their threads still hold them.
@@ -490,6 +492,9 @@ export function decodeReviewState(body: string): ReviewState | null {
     ...(typeof value.securityReviewedHead === "string" &&
     /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.securityReviewedHead)
       ? { securityReviewedHead: value.securityReviewedHead }
+      : {}),
+    ...(typeof value.securityDiffHash === "string"
+      ? { securityDiffHash: value.securityDiffHash }
       : {}),
     ...(typeof value.autoRunCount === "number" &&
     Number.isSafeInteger(value.autoRunCount) &&

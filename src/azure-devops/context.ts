@@ -113,6 +113,7 @@ export function parseAzureDevopsContext(
         }
       : null;
 
+  const automaticReview = flag(env, "AUTOMATIC_REVIEW", true);
   return {
     collectionUri,
     hosting: detectHosting(collectionUri),
@@ -140,8 +141,12 @@ export function parseAzureDevopsContext(
       email: optional(env, "BUILD_REQUESTEDFOREMAIL"),
     },
     inputs: {
-      automaticReview: flag(env, "AUTOMATIC_REVIEW", true),
-      automaticSecurityReview: flag(env, "AUTOMATIC_SECURITY_REVIEW", false),
+      automaticReview,
+      automaticSecurityReview: flag(
+        env,
+        "AUTOMATIC_SECURITY_REVIEW",
+        automaticReview,
+      ),
       reviewDepth: optional(env, "REVIEW_DEPTH") ?? "deep",
       reviewModel: optional(env, "REVIEW_MODEL") ?? "",
       reasoningEffort: optional(env, "REASONING_EFFORT") ?? "",
