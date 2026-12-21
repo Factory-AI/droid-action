@@ -371,6 +371,37 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     },
   );
 
+  it.each([
+    ["PATH", "//", "tools"],
+    ["HOME", "//", "tools"],
+    ["PATH", "///", "tools"],
+    ["HOME", "///", "tools"],
+    ["PATH", "//", ""],
+    ["HOME", "//", "missing/subdir"],
+  ])(
+    "refuses %s inside the checkout with %s and suffix %s",
+    (name, prefix, suffix) => {
+      const m = machine();
+      fs.mkdirSync(path.join(m.checkout, "tools"));
+      const directory = `${prefix}${path.join(m.checkout, suffix).slice(1)}`;
+      const env = {
+        [name]:
+          name === "PATH" ? `${m.bin}:${directory}:/usr/bin:/bin` : directory,
+      };
+      for (const part of ["before", "after"] as const) {
+        const run = m.run(part, env);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain("must be outside the clone");
+        expect(run.calls).toBe("");
+      }
+    },
+  );
+
+  it("accepts double-leading slashes outside the checkout", () => {
+    const m = machine();
+    expect(m.run("before", { PATH: `${m.bin}://usr/bin:/bin` }).status).toBe(0);
+  });
+
   it("accepts a symlinked PATH directory outside the clone", () => {
     const m = machine();
     const link = path.join(m.root, "outside");
@@ -973,7 +1004,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
       );
     // Its own .git passes, up to the steps only root can do.
     commit(m.checkout);
-    const own = m.run("before", user.env);
+    const own = m.run("before", { ...user.env, CDPATH: "." });
     expect(own.entrypoints).toContain(
       "src/entrypoints/azure-devops-prepare.ts",
     );
@@ -985,7 +1016,10 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     commit(main);
     fs.rmSync(linked.checkout, { recursive: true });
     gitIn(main, "worktree", "add", "-q", linked.checkout);
-    const run = linked.run("before", splitUser(linked.root).env);
+    const run = linked.run("before", {
+      ...splitUser(linked.root).env,
+      CDPATH: ".",
+    });
     expect(run.status).toBe(1);
     expect(run.entrypoints).toEqual([]);
     expect(fs.readFileSync(linked.beforeErrorFile, "utf8")).toContain(
@@ -1400,6 +1434,15 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
 });
 
 describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
+  it("passes the candidate snapshot from a relative TMPDIR", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.mkdirSync(path.join(m.checkout, "relative-temp"));
+    const run = m.run("validate", { TMPDIR: "relative-temp" });
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain("candidate snapshot bytes=16");
+  });
+
   it.each([
     ["missing", "The review session did not write review_candidates.json."],
     ["directory", "review_candidates.json must be a regular file."],
@@ -1411,8 +1454,15 @@ describeLinux("azure-devops/run-review.sh validate (hosted)", () => {
       const file = path.join(m.prompts, "review_candidates.json");
       fs.unlinkSync(file);
       if (kind === "directory") fs.mkdirSync(file);
+      fs.unlinkSync(path.join(m.bin, "bun"));
+      fs.writeFileSync(
+        path.join(m.bin, "curl"),
+        `#!/bin/bash\necho download >> "${m.root}/calls.log"\nexit 1\n`,
+        { mode: 0o755 },
+      );
       const run = m.run("validate");
       expect(run.status).toBe(1);
+      expect(run.calls).not.toContain("download");
       expect(fs.readFileSync(m.errorFile, "utf8").trim()).toBe(error);
       expect(run.entrypoints).toEqual([]);
       expect(run.calls).not.toContain("droid exec");

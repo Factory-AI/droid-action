@@ -9,9 +9,9 @@ import {
 import { normalizeCollectionUri } from "./api/config";
 
 export class CommitNotAvailableError extends Error {
-  constructor(sha: string) {
+  constructor(sha: string, label = "commit") {
     super(
-      `commit ${sha} is not available in the checkout; set \`fetchDepth: 0\` on the ` +
+      `${label} ${sha} is not available in the checkout. In Azure Pipelines, set \`fetchDepth: 0\` on the ` +
         '`checkout: self` step (and clear any "Shallow fetch" override in the pipeline settings).',
     );
     this.name = "CommitNotAvailableError";
@@ -30,9 +30,13 @@ function hasCommit(git: GitRunner, sha: string): boolean {
   return git(["cat-file", "-e", `${sha}^{commit}`]).status === 0;
 }
 
-export function ensureCommit(git: GitRunner, sha: string): void {
+export function ensureCommit(
+  git: GitRunner,
+  sha: string,
+  label?: string,
+): void {
   if (!hasCommit(git, sha)) {
-    throw new CommitNotAvailableError(sha);
+    throw new CommitNotAvailableError(sha, label);
   }
 }
 

@@ -754,6 +754,30 @@ PATH="\${PATH#*:}" exec git "$@"
     );
   });
 
+  it("names an unavailable target commit when the merge ref is stale", async () => {
+    const fx = createHostedRepo();
+    git(fx.origin, "commit", "--allow-empty", "-q", "-m", "main moved");
+    const target = git(fx.origin, "rev-parse", "HEAD");
+    const fake = hostedAdo(fx, {
+      iteration: {
+        targetRefCommit: { commitId: target },
+        commonRefCommit: undefined,
+      },
+    });
+    await expect(
+      prepare({
+        ...deps(fx, hostedEnv(fx), fake),
+        fetchGit: fetchFrom(fx, {
+          intercept: (args) =>
+            args[0] === "fetch" && args.at(-1) === target
+              ? { status: 128, stdout: "", stderr: "not our ref" }
+              : undefined,
+        }),
+      }),
+    ).rejects.toThrow(`target commit ${target} is not available`);
+    expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
+  });
+
   it("takes only the commits from the merge ref when the server will not serve the head by SHA", async () => {
     const fx = createHostedRepo();
     const env = hostedEnv(fx);
@@ -2023,6 +2047,21 @@ describe("azure-devops-post-review in hosted mode", () => {
   );
 
   it.each([
+    [
+      [],
+      [
+        {
+          status: "approved",
+          comment: {
+            path: "app.ts",
+            line: 2,
+            body: "bad",
+            severity: { toString: null },
+          },
+        },
+      ],
+      "1 results for 0 candidates",
+    ],
     [
       [],
       [
