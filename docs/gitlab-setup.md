@@ -102,9 +102,13 @@ state that skips a review or hides findings.
   endpoint to rotate a token that was previously revoked, any active tokens
   from the same token family are revoked"
   ([project access tokens API](https://docs.gitlab.com/api/project_access_tokens/#rotate-a-project-access-token)).
-  GitLab can revoke a project access token when the project moves to another
-  namespace ([gitlab-org/gitlab#389565](https://gitlab.com/gitlab-org/gitlab/-/work_items/389565));
-  after that, a new token, and so a new bot user, is the only option.
+  A token that is gone cannot be rotated either. One closed GitLab issue
+  reports that after a project moved to another namespace, "the token is no
+  longer present, but the bot user is listed as a member"
+  ([gitlab-org/gitlab#389565](https://gitlab.com/gitlab-org/gitlab/-/work_items/389565),
+  reported on GitLab 15.x). GitLab's current documentation does not describe
+  what a transfer does to project access tokens. Once the token is gone, a
+  new token, and so a new bot user, is the only option.
 
 The full re-review after a new project access token was observed on a hosted
 run. Rotation keeping reviews recognised, and the group access token case,
