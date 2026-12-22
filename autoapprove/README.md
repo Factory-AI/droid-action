@@ -13,7 +13,8 @@ and are never printed to the job log.
 
 ## Security
 
-**Never use autoapprove with `pull_request_target`.** The judge can install
+**Never use autoapprove with `pull_request_target`.** The action refuses to
+assess on that event. The judge can install
 dependencies, build and run tests with the Factory API key and a read-only
 GitHub token. Only enable it for authors you trust with those credentials.
 Factory must enable the repository and trust the workflow on the server.

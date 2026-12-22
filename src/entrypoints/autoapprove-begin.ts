@@ -84,6 +84,15 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await rm(autoapprovePlanPath(env), { force: true });
   await rm(autoapproveResultPath(env), { force: true });
 
+  if (env.GITHUB_EVENT_NAME?.trim() === "pull_request_target") {
+    // This job holds the base branch's secrets and a write token, and the
+    // judge runs pull request code.
+    core.warning(
+      "Autoapprove skipped: it never runs on pull_request_target. Run it in a separate job triggered by pull_request or workflow_run.",
+    );
+    core.setOutput("action", "skip");
+    return;
+  }
   const reviewOutcomeRaw = env.AUTOAPPROVE_REVIEW_OUTCOME?.trim();
   const reviewOutcome = parseReviewOutcome(reviewOutcomeRaw);
   if (reviewOutcomeRaw && !reviewOutcome) {

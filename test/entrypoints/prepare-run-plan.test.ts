@@ -372,18 +372,24 @@ describe("prepare's run plan", () => {
           pull_request: { number: 7, body: "" },
         };
         context = realParseGitHubContext();
+        await run();
       } finally {
         Object.assign(github.context, { eventName: original, payload });
       }
-      await run();
-      const both = selector !== "review";
+      const selected = selector !== "review";
+      // The judge never runs with pull_request_target's secrets.
+      const both = selected && eventName === "pull_request";
       expect(outputs).toMatchObject({
         run_review: "auto",
         run_autoapprove: String(both),
         run_capabilities: both ? "review,autoapprove" : "review",
         contains_trigger: "true",
       });
-      expect(autoapproveFrozen()).toBe(both);
+      if (eventName === "pull_request_target")
+        expect(outputs.run_reason).toContain(
+          "autoapprove refused: it never runs on pull_request_target",
+        );
+      expect(autoapproveFrozen()).toBe(selected);
       expect(preparedContext?.inputs.automaticReview).toBe(true);
       expect(preparedContext?.inputs.automaticSecurityReview).toBe(false);
       expect(isManualReviewRequest(preparedContext!)).toBe(false);

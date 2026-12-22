@@ -177,6 +177,24 @@ describe("autoapprove action entrypoints", () => {
       },
     );
 
+    it("refuses a pull_request_target run before begin", async () => {
+      const { received } = serve({ action: "judge", ...assignment });
+      const warning = spyOn(core, "warning").mockImplementation(() => {});
+      await begin(
+        jobEnv({
+          GITHUB_EVENT_NAME: "pull_request_target",
+          GITHUB_EVENT_PATH: await eventFile(pullRequestEvent),
+          TRUSTED_TAIL_PREFROZEN: "true",
+        }),
+      );
+      expect(received).toHaveLength(0);
+      expect(outputs).toEqual({ action: "skip" });
+      expect(String(warning.mock.calls[0]?.[0])).toContain(
+        "pull_request_target",
+      );
+      expect(await exists(planPath)).toBe(false);
+    });
+
     it.each([
       [
         { action: "judge", ...assignment, leaseToken: "lease-1" },

@@ -118,6 +118,20 @@ export function isPullRequestEventName(eventName: string): boolean {
  * decision narrow it further.
  */
 export function resolveRunPlan(input: RunPlanInput): RunPlan {
+  const plan = planFromEvent(input);
+  if (input.eventName !== "pull_request_target" || !plan.autoapprove)
+    return plan;
+  // The judge runs pull request code, and pull_request_target hands that
+  // job the base branch's secrets and a write token. The review is unchanged.
+  return makePlan(
+    plan.review,
+    false,
+    false,
+    `${plan.reason}; autoapprove refused: it never runs on pull_request_target`,
+  );
+}
+
+function planFromEvent(input: RunPlanInput): RunPlan {
   const prComment = input.eventName === "issue_comment" && input.isPR;
   const written = prComment ? input.command?.command : undefined;
   // A deleted comment still carries its body, which no longer asks for an

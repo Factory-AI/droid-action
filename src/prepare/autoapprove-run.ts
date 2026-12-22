@@ -1,4 +1,5 @@
 import * as core from "@actions/core";
+import * as github from "@actions/github";
 import { reviewConfigFromEnvironment } from "../core/review/config";
 import { describeFailure, parseFlag } from "../core/autoapprove/plan";
 import {
@@ -103,7 +104,12 @@ export function planRun(
   return resolveRunPlan({
     automaticApprove: inputs.automaticApprove,
     run: inputs.run,
-    eventName: context.eventName,
+    // The parsed context reads pull_request_target as pull_request, but
+    // autoapprove must refuse it.
+    eventName:
+      github.context.eventName === "pull_request_target"
+        ? github.context.eventName
+        : context.eventName,
     eventAction: context.eventAction,
     isPR: isEntityContext(context) && context.isPR,
     isDraft: payload?.pull_request?.draft === true,

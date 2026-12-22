@@ -120,7 +120,7 @@ describe("resolveRunPlan with automatic_approve and run: auto", () => {
     [
       "pull_request_target synchronize",
       pr("synchronize", { eventName: "pull_request_target" }),
-      REVIEW_THEN_AUTOAPPROVE,
+      REVIEW_ONLY,
     ],
     // The review's draft gate still skips the review; begin withdraws stale approvals.
     ["draft opened", pr("opened", { isDraft: true }), REVIEW_THEN_AUTOAPPROVE],
@@ -275,7 +275,7 @@ describe("resolveRunPlan with explicit capability selectors", () => {
       false,
       "pull_request_target synchronize",
       pr("synchronize", { eventName: "pull_request_target" }),
-      REVIEW_THEN_AUTOAPPROVE,
+      REVIEW_ONLY,
     ],
     [
       "review,autoapprove",
@@ -533,6 +533,36 @@ describe("properties over every input combination", () => {
                 selector.capabilities.includes("autoapprove")),
           );
         }
+  });
+
+  it("never autoapproves on pull_request_target, and reviews it as a pull_request", () => {
+    const targets = EVENTS.filter(
+      (event) => event.eventName === "pull_request_target",
+    );
+    expect(targets.length).toBeGreaterThan(0);
+    for (const event of targets)
+      for (const run of SELECTORS)
+        for (const automaticApprove of [true, false]) {
+          const result = plan(automaticApprove, run, event);
+          const asPullRequest = plan(automaticApprove, run, {
+            ...event,
+            eventName: "pull_request",
+          });
+          expect({ event, run, automaticApprove, result }).toMatchObject({
+            event,
+            run,
+            automaticApprove,
+            result: {
+              review: asPullRequest.review,
+              autoapprove: false,
+              autoapproveManual: false,
+            },
+          });
+        }
+    expect(
+      plan(true, "auto", pr("opened", { eventName: "pull_request_target" }))
+        .reason,
+    ).toContain("never runs on pull_request_target");
   });
 
   it("gives a reason for the log", () => {
