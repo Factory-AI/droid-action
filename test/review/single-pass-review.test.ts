@@ -272,14 +272,22 @@ describe("strict single-pass validated review parsing", () => {
     expect(clean.approved).toEqual([]);
   });
 
-  it("rejects duplicate approved finding IDs", () => {
+  it("skips a duplicate approved finding ID and keeps the first", () => {
     const base = validSinglePassPayload();
     const dup = validSinglePassPayload({
       results: [base.results[0], structuredClone(base.results[0])],
     });
-    expect(() =>
-      parseValidatedReview(JSON.stringify(dup), { headSha: HEAD_SHA }),
-    ).toThrow(/duplicate approved finding id "f-1"/);
+    const parsed = parseValidatedReview(JSON.stringify(dup), {
+      headSha: HEAD_SHA,
+    });
+    expect(parsed.findings.map((f) => f.id)).toEqual(["f-1"]);
+    expect(parsed.skipped).toEqual([
+      {
+        index: 1,
+        path: "src/server.ts",
+        reason: 'duplicate approved finding id "f-1"',
+      },
+    ]);
   });
 
   it("rejects conflicting open and fixed resolutions for the same finding ID", () => {
@@ -303,29 +311,16 @@ describe("strict single-pass validated review parsing", () => {
     expect(() =>
       parseValidatedReview(JSON.stringify(payload), { headSha: HEAD_SHA }),
     ).toThrow(/cannot be both approved and marked fixed/);
+
+    const malformed = structuredClone(payload);
+    delete (malformed.results[0]!.comment as Record<string, unknown>)
+      .verification;
+    expect(() =>
+      parseValidatedReview(JSON.stringify(malformed), { headSha: HEAD_SHA }),
+    ).toThrow(/cannot be both approved and marked fixed/);
   });
 
-  it("requires valid securitySeverity on approved security findings", () => {
-    const base = validSinglePassPayload();
-    const missingSecSev = structuredClone(base);
-    (missingSecSev.results[0]!.comment as Record<string, unknown>).security =
-      true;
-    expect(() =>
-      parseValidatedReview(JSON.stringify(missingSecSev), {
-        headSha: HEAD_SHA,
-      }),
-    ).toThrow(/requires `securitySeverity`/);
-
-    const badSecSev = structuredClone(base);
-    (
-      badSecSev.results[0]!.comment as Record<string, unknown>
-    ).securitySeverity = "urgent";
-    expect(() =>
-      parseValidatedReview(JSON.stringify(badSecSev), { headSha: HEAD_SHA }),
-    ).toThrow(/invalid `securitySeverity`/);
-  });
-
-  it("rejects missing version, mismatched headSha, missing summary, P3 severity, missing verification, and bad anchors", () => {
+  it("rejects missing version, mismatched headSha, and missing summary", () => {
     expect(() =>
       parseValidatedReview(
         JSON.stringify(validSinglePassPayload({ version: 2 })),
@@ -350,42 +345,73 @@ describe("strict single-pass validated review parsing", () => {
         { headSha: HEAD_SHA },
       ),
     ).toThrow(/reviewSummary\.body/);
+  });
 
-    const p3 = validSinglePassPayload();
-    (p3.results[0]!.comment as Record<string, unknown>).severity = "P3";
-    expect(() =>
-      parseValidatedReview(JSON.stringify(p3), { headSha: HEAD_SHA }),
-    ).toThrow(/invalid `severity`/);
+  const malformedEntries: Array<
+    [string, Record<string, unknown> | null, RegExp]
+  > = [
+    ["P3 severity", { severity: "P3" }, /invalid `severity`/],
+    [
+      "missing verification",
+      { verification: undefined },
+      /missing `verification`/,
+    ],
+    ["zero line", { line: 0 }, /invalid `line`/],
+    ["unsafe integer line", { line: 2 ** 60 }, /invalid `line`/],
+    ["string startLine", { startLine: "12" }, /invalid `startLine`/],
+    ["startLine after line", { startLine: 50 }, /invalid `startLine`/],
+    [
+      "unanchored in-diff finding",
+      { line: null, outside_diff: false },
+      /no usable line anchor/,
+    ],
+    [
+      "security without securitySeverity",
+      { security: true },
+      /requires `securitySeverity`/,
+    ],
+    [
+      "invalid securitySeverity",
+      { securitySeverity: "urgent" },
+      /invalid `securitySeverity`/,
+    ],
+    ["rejected entry without reason", null, /requires a non-empty `reason`/],
+  ];
+  it.each(malformedEntries)(
+    "skips only the entry with %s and keeps the rest of the review",
+    (_name, change, reason) => {
+      const valid = validSinglePassPayload().results[0]!;
+      const bad = structuredClone(valid) as Record<string, unknown>;
+      if (change === null) {
+        bad.status = "rejected";
+      } else {
+        const comment = bad.comment as Record<string, unknown>;
+        comment.id = "f-bad";
+        for (const [key, value] of Object.entries(change))
+          if (value === undefined) delete comment[key];
+          else comment[key] = value;
+      }
+      const parsed = parseValidatedReview(
+        JSON.stringify(validSinglePassPayload({ results: [bad, valid] })),
+        { headSha: HEAD_SHA },
+      );
+      expect(parsed.findings.map((f) => f.id)).toEqual(["f-1"]);
+      expect(parsed.approved).toHaveLength(1);
+      expect(parsed.summaryBody).toContain("P1 null dereference");
+      expect(parsed.skipped).toHaveLength(1);
+      expect(parsed.skipped[0]!.index).toBe(0);
+      expect(parsed.skipped[0]!.reason).toMatch(reason);
+    },
+  );
 
-    const noVerif = validSinglePassPayload();
-    delete (noVerif.results[0]!.comment as Record<string, unknown>)
-      .verification;
-    expect(() =>
-      parseValidatedReview(JSON.stringify(noVerif), { headSha: HEAD_SHA }),
-    ).toThrow(/missing `verification`/);
-
-    const badLine = validSinglePassPayload();
-    (badLine.results[0]!.comment as Record<string, unknown>).line = 0;
-    expect(() =>
-      parseValidatedReview(JSON.stringify(badLine), { headSha: HEAD_SHA }),
-    ).toThrow(/invalid `line`/);
-
-    const unanchored = validSinglePassPayload();
-    (unanchored.results[0]!.comment as Record<string, unknown>).line = null;
-    (unanchored.results[0]!.comment as Record<string, unknown>).outside_diff =
-      false;
-    expect(() =>
-      parseValidatedReview(JSON.stringify(unanchored), { headSha: HEAD_SHA }),
-    ).toThrow(/no usable line anchor/);
-
-    const rejectedNoReason = validSinglePassPayload({
-      results: [{ status: "rejected" }],
+  it("treats a startLine equal to the anchor as a single-line comment", () => {
+    const payload = validSinglePassPayload();
+    (payload.results[0]!.comment as Record<string, unknown>).startLine = 42;
+    const parsed = parseValidatedReview(JSON.stringify(payload), {
+      headSha: HEAD_SHA,
     });
-    expect(() =>
-      parseValidatedReview(JSON.stringify(rejectedNoReason), {
-        headSha: HEAD_SHA,
-      }),
-    ).toThrow(/requires a non-empty `reason`/);
+    expect(parsed.skipped).toEqual([]);
+    expect(parsed.approved[0]).toMatchObject({ line: 42, startLine: null });
   });
 
   it("preserves lenient two-pass parsing when singlePass option is omitted", () => {

@@ -64,7 +64,7 @@ export class InvalidValidatedReviewError extends Error {
 }
 
 function asPositiveInt(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? value
     : null;
 }
@@ -139,6 +139,9 @@ export function parseValidatedReview(
   const fixedFindings: ParsedValidatedReview["fixedFindings"] = [];
   const skipped: ParsedValidatedReview["skipped"] = [];
   const seenApprovedIds = new Set<string>();
+  // Includes approved entries that were skipped, so a malformed approval
+  // still conflicts with a "fixed" resolution for the same id.
+  const claimedApprovedIds = new Set<string>();
   let approvedCount = 0;
   let rejectedCount = 0;
 
@@ -159,9 +162,6 @@ export function parseValidatedReview(
 
   results.forEach((entry, index) => {
     const skip = (reason: string, p: string | null = null): void => {
-      if (singlePass) {
-        throw new InvalidValidatedReviewError(`results[${index}]: ${reason}`);
-      }
       skipped.push({ index, path: p, reason });
     };
 
@@ -228,6 +228,8 @@ export function parseValidatedReview(
 
     const comment = asRecord(record.comment);
     if (!comment) return skip("approved entry has no `comment` object");
+    const claimedId = asNonEmptyString(comment.id)?.trim();
+    if (claimedId) claimedApprovedIds.add(claimedId);
 
     const filePath = asNonEmptyString(comment.path);
     const body = asNonEmptyString(comment.body);
@@ -309,6 +311,14 @@ export function parseValidatedReview(
     }
 
     const startLine = asPositiveInt(comment.startLine);
+    if (
+      singlePass &&
+      comment.startLine !== undefined &&
+      comment.startLine !== null &&
+      (startLine === null || (anchor !== null && startLine > anchor))
+    ) {
+      return skip("approved comment has an invalid `startLine`", filePath);
+    }
     if (commentSha) shas.add(commentSha.toLowerCase());
     const finding = normalizeFinding(comment);
 
@@ -392,7 +402,7 @@ export function parseValidatedReview(
           );
         }
         resolutionStatusById.set(id, status);
-        if (status === "fixed" && seenApprovedIds.has(id)) {
+        if (status === "fixed" && claimedApprovedIds.has(id)) {
           throw new InvalidValidatedReviewError(
             `finding "${id}" cannot be both approved and marked fixed`,
           );

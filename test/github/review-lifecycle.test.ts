@@ -1029,6 +1029,20 @@ describe("review lifecycle production boundaries", () => {
       conclusion: "neutral",
     });
   });
+  it("ends a superseded single-pass run as a skip before strict parsing", async () => {
+    const f = fixture([]);
+    await f.prepare();
+    f.setSummary(f.body(), "d".repeat(40));
+    process.env.REVIEW_SINGLE_PASS = "true";
+    try {
+      // The fixture's file has no `version`, which strict parsing rejects.
+      await f.post([{ status: "approved", comment: finding() }]);
+    } finally {
+      delete process.env.REVIEW_SINGLE_PASS;
+    }
+    expect(outputs.conclusion).toBe("skipped");
+    expect(f.calls.some((call) => call.method === "createReview")).toBe(false);
+  });
   it("still fails a replay of its own completed review on the same head", async () => {
     const f = fixture([]);
     await f.prepare();

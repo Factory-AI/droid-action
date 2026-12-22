@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import * as core from "@actions/core";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -370,13 +379,12 @@ describe("github-post-review entrypoint", () => {
     expect(results.summaryBody).toBe("LGTM — no issues found.");
   });
 
-  it("enforces strict single-pass schema validation when REVIEW_SINGLE_PASS=true", async () => {
+  it("skips a malformed single-pass entry with a warning and posts the rest when REVIEW_SINGLE_PASS=true", async () => {
     const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
     process.env.REVIEW_SINGLE_PASS = "true";
     process.env.REVIEW_HEAD_SHA = HEAD_SHA;
     const prompts = path.join(tmpDir, "droid-prompts");
     await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
-    // Duplicate IDs are accepted leniently in two-pass mode but must fail closed in single-pass mode.
     await fs.writeFile(
       path.join(prompts, "review_validated.json"),
       JSON.stringify({
@@ -417,13 +425,21 @@ describe("github-post-review entrypoint", () => {
       repository: { owner: "o", repo: "r", full_name: "o/r" },
     });
 
-    await expect(
-      run({
+    const warning = spyOn(core, "warning").mockImplementation(() => {});
+    try {
+      const results = await run({
         context,
         client: { rest: { pulls: { createReview } } },
-      }),
-    ).rejects.toThrow(/duplicate/i);
-    expect(createReview).not.toHaveBeenCalled();
+      });
+      expect(createReview).toHaveBeenCalledTimes(1);
+      expect(results.posted).toBe(1);
+      expect(results.skipped).toBe(1);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('duplicate approved finding id "dup-1"'),
+      );
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("posts valid single-pass review output when REVIEW_SINGLE_PASS=true", async () => {
