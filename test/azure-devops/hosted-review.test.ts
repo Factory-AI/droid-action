@@ -79,10 +79,12 @@ case "$*" in
     ;;
   *azure-devops-post-review.ts)
     echo "post pat=\${AZURE_DEVOPS_PAT:+set} validated=$(head -c 32 "$REVIEW_VALIDATED_PATH" 2>/dev/null) diff=$REVIEW_DIFF_PATH:$(head -n 1 "$REVIEW_DIFF_PATH") git_dir=$GIT_DIR" >> "$STUB_LOG"
+    if [ -z "\${STUB_NO_RESULT:-}" ]; then echo '{}' > "$REVIEW_POST_RESULTS_PATH"; fi
     [ -z "\${STUB_POST_FAIL:-}" ] || exit "$STUB_POST_FAIL"
     ;;
   *azure-devops-update-comment-link.ts)
     echo "finish success=$DROID_SUCCESS error=[$(cat "$DROID_ERROR_FILE")] code=[\${DROID_ERROR_CODE:-}]" >> "$STUB_LOG"
+    [ -z "\${STUB_FINISH_FAIL:-}" ] || exit 1
     ;;
 esac
 exit 0
@@ -2034,13 +2036,91 @@ exec "$@"
       const file = path.join(m.prompts, `review_${name}.json`);
       const json = name === "validated" ? '{"results":[]}' : '{"comments":[]}';
       fs.writeFileSync(file, json.padEnd(16 * 1024 * 1024));
-      expect(m.run("after").status).toBe(0);
       fs.appendFileSync(file, "!");
       const run = m.run("after");
       expect(run.status).toBe(1);
       expect(run.entrypoints).toEqual([]);
+      fs.truncateSync(file, 16 * 1024 * 1024);
+      expect(m.run("after").status).toBe(0);
     },
   );
+
+  it("does not promote a previous launcher's failure report to success", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(
+      path.join(m.stateDir, "review_post_results.json"),
+      '{"failed":1}',
+    );
+    const run = m.run("after");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+  });
+
+  it("does not publish if syncing the pending marker fails", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(path.join(m.bin, "sync"), "#!/bin/bash\nexit 1\n", {
+      mode: 0o755,
+    });
+    const run = m.run("after");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([]);
+    fs.unlinkSync(path.join(m.bin, "sync"));
+    expect(m.run("after").entrypoints).toEqual([]);
+  });
+
+  it("stops when the result cannot be promoted to a receipt", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    fs.writeFileSync(path.join(m.bin, "mv"), "#!/bin/bash\nexit 1\n", {
+      mode: 0o755,
+    });
+    const run = m.run("after");
+    expect(run.status).toBe(1);
+    expect(run.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-post-review.ts",
+    ]);
+    fs.unlinkSync(path.join(m.bin, "mv"));
+    expect(m.run("after").entrypoints).toEqual([]);
+  });
+
+  it.each(["65", "66", "137", "78", "1", "missing"])(
+    "does not replay a post without confirmed success (%s)",
+    (status) => {
+      const m = machine();
+      expect(m.run("before").status).toBe(0);
+      const run = m.run(
+        "after",
+        status === "missing"
+          ? { STUB_NO_RESULT: "1" }
+          : { STUB_POST_FAIL: status },
+      );
+      expect(run.status).toBe(status === "78" ? 0 : 1);
+      expect(run.entrypoints).toEqual([
+        "src/entrypoints/azure-devops-post-review.ts",
+        ...(status === "1"
+          ? ["src/entrypoints/azure-devops-update-comment-link.ts"]
+          : []),
+      ]);
+      const retry = m.run("after", { VALIDATE_RESULT: "failed" });
+      expect(retry.status).toBe(status === "78" ? 0 : 1);
+      expect(retry.entrypoints).toEqual([]);
+    },
+  );
+
+  it("retries only finalization after confirmed posting, then closes the run", () => {
+    const m = machine();
+    expect(m.run("before").status).toBe(0);
+    expect(m.run("after", { STUB_FINISH_FAIL: "1" }).status).toBe(1);
+    const retry = m.run("after", { VALIDATE_RESULT: "failed" });
+    expect(retry.status).toBe(0);
+    expect(retry.entrypoints).toEqual([
+      "src/entrypoints/azure-devops-update-comment-link.ts",
+    ]);
+    expect(retry.calls).toContain("finish success=true");
+    expect(m.run("after").entrypoints).toEqual([]);
+  });
 
   it("stops after invalid hosted output without running the provider finalizer", () => {
     const m = machine();

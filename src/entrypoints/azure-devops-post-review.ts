@@ -8,7 +8,10 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
-import { AzureDevopsClient } from "../azure-devops/api/client";
+import {
+  AzureDevopsClient,
+  ReviewHeadCheckError,
+} from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import { setupAzureDevopsAuth } from "../azure-devops/token";
 import { postReview } from "../azure-devops/operations/post-review";
@@ -238,7 +241,19 @@ export async function run(
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  try {
+    const result = await run();
+    if (result === null && isAzureDevopsHosted(process.env)) process.exit(78);
+  } catch (error) {
+    if (
+      isAzureDevopsHosted(process.env) &&
+      error instanceof ReviewHeadCheckError
+    ) {
+      console.error(
+        "azure-devops-post-review failed: could not verify the pull request head.",
+      );
+      process.exit(66);
+    }
     // The old state may still authorize writes if the branch moves back.
     if (error instanceof SkipPersistenceError) {
       console.error(error.message);
@@ -255,5 +270,5 @@ if (import.meta.main) {
     }
     console.error("azure-devops-post-review failed:", error);
     process.exit(1);
-  });
+  }
 }

@@ -175,7 +175,10 @@ export DROID_STATE_FILE="$STATE_DIR/prepare.json"
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
 export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
 export REVIEW_VALIDATED_PATH="$PROMPTS_DIR/review_validated.json"
-export REVIEW_POST_RESULTS_PATH="$STATE_DIR/review_post_results.json"
+POSTED_FILE="$STATE_DIR/review_post_results.json"
+PUBLICATION_PENDING="$STATE_DIR/publication-pending"
+CLOSED_FILE="$STATE_DIR/closed"
+export REVIEW_POST_RESULTS_PATH="$POSTED_FILE"
 WORK_DIR=
 
 # Pass tokens in the environment, not as arguments: any user can read a
@@ -359,7 +362,16 @@ after() {
   # As before's, in the state directory rather than TMPDIR.
   WORK_DIR="$(mktemp -d -p "$STATE_DIR")" && cd -P -- "$WORK_DIR" || exit 1
   local error='' code=''
-  if [ ! -f "$STATE_FILE" ]; then
+  if [ -f "$CLOSED_FILE" ]; then
+    echo "This run's review is already closed; nothing to do."
+    exit 0
+  fi
+  if [ -f "$POSTED_FILE" ]; then
+    # Older launchers also left a result after a failed post.
+    [ -d "$PUBLICATION_PENDING" ] || fail "Cannot confirm publication; refusing to post again."
+  elif [ -e "$PUBLICATION_PENDING" ]; then
+    fail "Publication was interrupted or stopped; refusing to post again."
+  elif [ ! -f "$STATE_FILE" ]; then
     # before failed or was stopped. Only a status it set or a thread it
     # opened needs closing.
     if ! grep -q -e '"reviewStatusName": "' -e '"shouldRunReview": true' "$DROID_STATE_FILE"; then
@@ -384,18 +396,35 @@ after() {
       # The poster classifies missing files as invalid output (EX_DATAERR).
       copy_azure_review_artifact "$name" || continue
     done
+    # A failed artifact copy has not started publication and can be retried.
+    mkdir "$PUBLICATION_PENDING" && sync -f "$STATE_DIR" || exit 1
+    # The poster can write a partial failure report before exiting nonzero.
+    # Only promote its result to a receipt after a successful exit.
+    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json"
     run_entrypoint azure-devops-post-review.ts \
       REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" \
       REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
-      REVIEW_DIFF_PATH="$STATE_DIR/pr.diff" || {
-      # Invalid validator output (EX_DATAERR) permits no terminal write.
-      if [ "$?" -eq 65 ]; then exit 1; fi
-      error="Posting the review failed; see the run log."
-    }
+      REVIEW_DIFF_PATH="$STATE_DIR/pr.diff"
+    case $? in
+      "$NOTHING_TO_REVIEW")
+        : >"$CLOSED_FILE" || exit 1
+        exit 0 ;;
+      0)
+        [ -s "$REVIEW_POST_RESULTS_PATH" ] || fail "Missing publication results."
+        mv -T -- "$REVIEW_POST_RESULTS_PATH" "$POSTED_FILE" || exit 1
+        REVIEW_POST_RESULTS_PATH="$POSTED_FILE" ;;
+      1) error="Posting the review failed; see the run log." ;;
+      # Invalid output, an unverifiable head or an interrupted post.
+      *) exit 1 ;;
+    esac
   fi
   printf '%s\n' "$error" >"$WORK_DIR/error"
   local success=true
-  if [ -n "$error" ]; then success=false; fi
+  if [ -n "$error" ]; then
+    success=false
+  else
+    sync -f "$STATE_DIR" || exit 1
+  fi
   run_entrypoint azure-devops-update-comment-link.ts DROID_SUCCESS="$success" \
     DROID_ERROR_FILE="$WORK_DIR/error" DROID_ERROR_CODE="$code" DROID_PASS1_LOG="$WORK_DIR/no-log" \
     DROID_PASS2_LOG="$WORK_DIR/no-log" || {
@@ -406,6 +435,7 @@ after() {
     echo "Azure DevOps review failed." >&2
     exit 1
   fi
+  : >"$CLOSED_FILE" || exit 1
 }
 
 "$PART"
