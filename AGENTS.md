@@ -48,6 +48,12 @@ Execution steps:
 3. **Droid Exec Integration**: Executes via Factory's CLI using your `FACTORY_API_KEY`
 4. **Result Processing**: Updates comments and creates branches/PRs as needed
 
+### Phase 3: Autoapprove (opt-in)
+
+Runs only when a workflow sets `automatic_approve: true`, names `autoapprove` in `run`, passes `autoapprove_pr_number` on a dispatch, or uses the standalone `autoapprove/` sub-action. The plan comes from `src/github/autoapprove/run-plan.ts`. After the review, the root action asks Factory whether to assess (`autoapprove-begin.ts`), runs the judge Factory serves against the exact head with a minted read-only token (`autoapprove-assess.ts`, `src/core/autoapprove/`), and reports the answer (`autoapprove-settle.ts`). Factory, not the action, decides and publishes any approval. Every autoapprove script runs from a copy frozen and hashed before the review or judge starts; never run them from the action checkout or `PATH`. See `autoapprove/README.md`.
+
+Factory's hosted runs call `github/run-review.sh`, `github/run-autoapprove.sh` and `gitlab/run-review.sh` instead of the composite actions.
+
 ### Key Architectural Components
 
 #### Tag Execution Helpers (`src/tag/`)
@@ -83,8 +89,14 @@ src/
 ├── entrypoints/           # Action entry points
 │   ├── prepare.ts         # Main preparation logic
 │   ├── update-comment-link.ts  # Post-execution comment updates
+│   ├── autoapprove-{begin,assess,settle}.ts  # Opt-in autoapprove steps
+│   ├── run-summary.ts     # Local droid-run-output.json summary
 │   └── format-turns.ts    # Droid conversation formatting
+├── core/                 # Platform-neutral review and autoapprove logic
+│   ├── review/           # Review config, prompts, validated-result parsing
+│   └── autoapprove/      # Judge, evidence, verdict and plan handling
 ├── github/               # GitHub integration layer
+│   ├── autoapprove/      # Run plan, begin/settle client, PR checks
 │   ├── api/              # REST/GraphQL clients
 │   ├── data/             # Data fetching and formatting
 │   ├── operations/       # Branch, comment, git operations

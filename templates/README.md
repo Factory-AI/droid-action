@@ -8,9 +8,9 @@ GitHub action code lives at `action.yml` (root) and `.github/workflows/`.
 
 ## Components in this directory
 
-| File               | Component      | Usage                                                            |
-| ------------------ | -------------- | ---------------------------------------------------------------- |
-| `droid-review.yml` | `droid-review` | Automated MR code review (two-pass, optional security subagent). |
+| File               | Component      | Usage                                                                                                                |
+| ------------------ | -------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `droid-review.yml` | `droid-review` | Automated MR code review (single-pass on Droid CLI 1.36.0 or newer, two-pass otherwise; optional security subagent). |
 
 ## Consuming a component
 

@@ -43,7 +43,7 @@ outputs:
     description: "What Factory asked this run to do: skip, hold or judge."
     value: ${{ steps.begin.outputs.action }}
   outcome:
-    description: "Set after a judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
+    description: "Set after a judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
     value: ${{ steps.settle.outputs.outcome || steps.begin.outputs.outcome }}
   head_sha:
     description: "The head commit Factory named for a hold or a judge run."

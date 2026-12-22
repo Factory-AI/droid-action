@@ -374,7 +374,7 @@ jobs:
 
 ## Autoapprove and run modes
 
-Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. Without it, the step skips autoapprove with a warning, still reviews, and the job stays green; an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`.
+Preview: the same step can assess the pull request for auto-approval after its review, for repositories Factory has set up for it. Factory decides whether to assess, and publishes the result. The assessment needs `id-token: write` in the job's permissions, **including for dry runs** (`autoapprove_dry_run: true`), to mint the judge's read-only GitHub token. If the workflow passes its own `github_token`, a job without it skips autoapprove with a warning, still reviews, and stays green, and an `@droid autoapprove` comment gets a one-line reply saying the job needs `permissions: id-token: write`. With the default Factory Droid App token, the review itself needs `id-token: write`, so a job without it fails at token setup.
 
 The judge can run pull request code with credentials. Never use autoapprove with `pull_request_target`. Use a [separate autoapprove job](autoapprove/README.md#after-a-review) on a fresh throwaway runner and grant `id-token: write` only to that job. Bundled mode shares the review's job and OS user. Read the [security requirements](autoapprove/README.md#security) before enabling it.
 

@@ -266,11 +266,11 @@ assessed.
 
 ## Outputs
 
-| Output     | Description                                                                                                                                                                           |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                                                         |
-| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `stale_head`, `skipped`, `unknown`, or `failed` when Factory could not be asked or the result could not be reported. |
-| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                                                          |
+| Output     | Description                                                                                                                                                                                                                                   |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`   | What Factory asked this run to do: `skip`, `hold` or `judge`.                                                                                                                                                                                 |
+| `outcome`  | Set after a judge run: `approve`, `doNotApprove`, `unavailable`, `shadow` when the repository's rules keep approval off, `stale_head`, `skipped`, `unknown`, or `failed` when Factory could not be asked or the result could not be reported. |
+| `head_sha` | The head commit Factory named for a `hold` or a `judge` run.                                                                                                                                                                                  |
 
 An autoapprove run never fails the job. When the outcome is `unavailable`, or
 `failed` because Factory could not be asked or the result could not be

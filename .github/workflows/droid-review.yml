@@ -60,7 +60,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Run Droid Risk Assessment
+      - name: Run Droid PR autoapprove
         uses: Factory-AI/droid-action/autoapprove@dev-internal
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}

@@ -316,7 +316,7 @@ outputs:
     description: "What Factory asked autoapprove to do: skip, hold or judge. Empty when no autoapprove assessment ran."
     value: ${{ steps.autoapprove_begin.outputs.action }}
   autoapprove_outcome:
-    description: "Set after an autoapprove judge run: approve, doNotApprove, unavailable, stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
+    description: "Set after an autoapprove judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
     value: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
   autoapprove_head_sha:
     description: "The head commit Factory named for an autoapprove hold or judge run."

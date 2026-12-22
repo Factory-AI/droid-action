@@ -236,6 +236,8 @@ Notes:
 
 ## What you get
 
+With a Droid CLI of 1.36.0 or newer, the component runs each code review as one Droid session that writes the validated result directly (single-pass). Older CLIs, a pipeline that includes an older copy of the template, and `@droid security` and full security scans keep the two-pass pipeline: a candidate pass, then a validator pass.
+
 Each MR pipeline produces:
 
 - **Inline review comments** anchored to the relevant diff lines, posted in a
