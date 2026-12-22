@@ -8,6 +8,11 @@ import * as core from "@actions/core";
  * `settings.customModels`), carried so a custom model can be recognized and
  * gated on `allowCustomModels` instead of the Factory-model allow list, which
  * is what the server does.
+ *
+ * `customBaseModelIds` are those custom models' `baseModelId`s. The CLI uses
+ * a `baseModelId` only to run a tier alias's candidate through that custom
+ * model, never to run a concrete id, so they are consulted only for alias
+ * candidates.
  */
 export type ModelPolicy = {
   allowedModelIds?: string[];
@@ -15,6 +20,7 @@ export type ModelPolicy = {
   allowAllFactoryModels?: boolean;
   allowCustomModels?: boolean;
   customModelIds?: string[];
+  customBaseModelIds?: string[];
 };
 
 const DEFAULT_FACTORY_API_BASE_URL = "https://app.factory.ai";
@@ -38,12 +44,10 @@ export function isModelPolicyError(text: string | undefined | null): boolean {
 /**
  * Collect the ids a custom model can be addressed by. The CLI accepts the
  * canonical `custom:<name>-<index>` id, the same id without the `custom:`
- * prefix, and (legacy) the provider model name, so all three are kept. It
- * also runs a model through a custom model whose `baseModelId` names it, so
- * that id is kept too. The unprefixed forms can collide with Factory model
- * ids (a BYOK proxy for `gpt-5.2` has `model: "gpt-5.2"`), so
- * {@link isModelAllowedByPolicy} only uses them to admit a model, never to
- * reject one.
+ * prefix, and (legacy) the provider model name, so all three are kept. The
+ * unprefixed forms can collide with Factory model ids (a BYOK proxy for
+ * `gpt-5.2` has `model: "gpt-5.2"`), so {@link isModelAllowedByPolicy} only
+ * uses them to admit a model, never to reject one.
  */
 function collectCustomModelIds(customModels: unknown): string[] {
   if (!Array.isArray(customModels)) {
@@ -54,11 +58,7 @@ function collectCustomModelIds(customModels: unknown): string[] {
     if (typeof entry !== "object" || entry === null) {
       continue;
     }
-    const { id, model, baseModelId } = entry as {
-      id?: unknown;
-      model?: unknown;
-      baseModelId?: unknown;
-    };
+    const { id, model } = entry as { id?: unknown; model?: unknown };
     if (typeof id === "string" && id) {
       ids.add(id);
       if (id.startsWith(CUSTOM_MODEL_PREFIX)) {
@@ -69,6 +69,20 @@ function collectCustomModelIds(customModels: unknown): string[] {
       ids.add(model);
       ids.add(`${CUSTOM_MODEL_PREFIX}${model}`);
     }
+  }
+  return [...ids];
+}
+
+function collectCustomBaseModelIds(customModels: unknown): string[] {
+  if (!Array.isArray(customModels)) {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const entry of customModels) {
+    if (typeof entry !== "object" || entry === null) {
+      continue;
+    }
+    const { baseModelId } = entry as { baseModelId?: unknown };
     if (typeof baseModelId === "string" && baseModelId) {
       ids.add(baseModelId);
     }
@@ -150,6 +164,9 @@ export async function fetchModelPolicy(
       customModelIds: collectCustomModelIds(
         (settings as { customModels?: unknown }).customModels,
       ),
+      customBaseModelIds: collectCustomBaseModelIds(
+        (settings as { customModels?: unknown }).customModels,
+      ),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -179,8 +196,11 @@ export function isModelTierAlias(modelId: string): boolean {
  * makes this action drop the alias, so the run uses the org default model
  * instead of the alias; a candidate the CLI removed and the policy allows
  * alone makes this action keep the alias, so the CLI refuses the run as it
- * did before these lists existed. The `-medium` and `-opus-tier` aliases do
- * not match {@link isModelTierAlias}, so they are looked up here by name.
+ * did before these lists existed. The CLI's `openai-latest-medium`,
+ * `anthropic-latest-medium` and `anthropic-latest-opus-tier` do not match
+ * {@link isModelTierAlias} and stay checked as literal ids: the Factory
+ * backend passes them on when it cannot run them and relies on this check
+ * dropping them.
  */
 const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
   "openai-latest-premium": [
@@ -197,7 +217,6 @@ const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
     "gpt-5.6-terra",
   ],
   "openai-latest-fast": ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini"],
-  "openai-latest-medium": ["gpt-5.6-terra", "gpt-6-luna"],
   "anthropic-latest-premium": [
     "claude-fable-5.2",
     "claude-fable-5.1",
@@ -206,18 +225,8 @@ const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
     "claude-fable-5",
     "claude-opus-4-8",
   ],
-  "anthropic-latest-opus-tier": [
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-opus-4-8",
-  ],
   "anthropic-latest-balanced": [
     "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-  ],
-  "anthropic-latest-medium": [
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-sonnet-4-6",
@@ -263,16 +272,18 @@ export function isModelAllowedByPolicy(
   if (!policy) {
     return true;
   }
-  if (
-    isModelTierAlias(modelId) ||
-    Object.hasOwn(TIER_ALIAS_CANDIDATES, modelId)
-  ) {
+  if (isModelTierAlias(modelId)) {
     const candidates = Object.hasOwn(TIER_ALIAS_CANDIDATES, modelId)
       ? TIER_ALIAS_CANDIDATES[modelId]
       : undefined;
     return (
       !candidates ||
-      candidates.some((candidate) => isModelAllowedByPolicy(candidate, policy))
+      candidates.some(
+        (candidate) =>
+          (policy.allowCustomModels !== false &&
+            (policy.customBaseModelIds?.includes(candidate) ?? false)) ||
+          isModelAllowedByPolicy(candidate, policy),
+      )
     );
   }
   // Custom models are governed only by the custom-model toggle; the Factory

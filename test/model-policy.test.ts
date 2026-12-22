@@ -197,6 +197,7 @@ describe("fetchModelPolicy", () => {
       allowAllFactoryModels: false,
       allowCustomModels: undefined,
       customModelIds: [],
+      customBaseModelIds: [],
     });
   });
 
@@ -624,7 +625,7 @@ describe("applyModelPolicyFallback with selectors the tier-alias regex misses", 
   const options = { flowLabel: "code review", modelInputName: "review_model" };
   const denyAll = { allowAllFactoryModels: false, allowedModelIds: [] };
 
-  it("keeps openai-latest-medium when an org custom model runs one of its models", async () => {
+  it("drops openai-latest-medium under a deny-all policy even when an org custom model runs one of its models", async () => {
     process.env.FACTORY_API_KEY = "fk-test";
     mockFetch(() =>
       managedSettingsResponse(denyAll, [
@@ -636,10 +637,10 @@ describe("applyModelPolicyFallback with selectors the tier-alias regex misses", 
       { model: "openai-latest-medium" },
       options,
     );
-    expect(result.model).toBe("openai-latest-medium");
+    expect(result.model).toBeUndefined();
   });
 
-  it("checks anthropic-latest-medium against its models under an allow list", async () => {
+  it("drops a saved anthropic-latest-medium when the allow list names one of its models", async () => {
     process.env.FACTORY_API_KEY = "fk-test";
     mockFetch(() =>
       managedSettingsResponse({ allowedModelIds: ["claude-sonnet-5"] }),
@@ -649,7 +650,7 @@ describe("applyModelPolicyFallback with selectors the tier-alias regex misses", 
       { model: "anthropic-latest-medium" },
       options,
     );
-    expect(result.model).toBe("anthropic-latest-medium");
+    expect(result.model).toBeUndefined();
   });
 
   it("drops anthropic-latest-opus-tier when the policy allows none of its models", async () => {
@@ -712,20 +713,29 @@ describe("applyModelPolicyFallback with selectors the tier-alias regex misses", 
     expect(result.model).toBe("openai-latest-fast");
   });
 
-  it("drops a concrete Factory model under a deny-all policy despite unrelated custom models", async () => {
-    process.env.FACTORY_API_KEY = "fk-test";
-    mockFetch(() =>
-      managedSettingsResponse(denyAll, [
-        { id: "custom:azure-deployment-0", baseModelId: "gpt-6-luna" },
-      ]),
-    );
+  for (const [label, policy] of [
+    ["a deny-all policy", denyAll],
+    ["an allow list of another model", { allowedModelIds: ["gpt-5.5"] }],
+  ] as const) {
+    it(`drops a concrete Factory model under ${label} when a custom model has it as baseModelId`, async () => {
+      process.env.FACTORY_API_KEY = "fk-test";
+      mockFetch(() =>
+        managedSettingsResponse(policy, [
+          {
+            id: "custom:My-Sonnet-0",
+            model: "my-deploy",
+            baseModelId: "claude-sonnet-4-6",
+          },
+        ]),
+      );
 
-    const result = await applyModelPolicyFallback(
-      { model: "claude-opus-5-5" },
-      options,
-    );
-    expect(result.model).toBeUndefined();
-  });
+      const result = await applyModelPolicyFallback(
+        { model: "claude-sonnet-4-6" },
+        options,
+      );
+      expect(result.model).toBeUndefined();
+    });
+  }
 
   it("says the run may use a model set in droid_args", async () => {
     process.env.FACTORY_API_KEY = "fk-test";
