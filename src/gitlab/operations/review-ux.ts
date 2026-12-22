@@ -326,18 +326,18 @@ const RUN_FAILED_TITLE = "Review failed";
  * is a failed run and stays failed.
  */
 const GATE_FAILURE_TITLE =
-  /^(?:Found \d+ issues? \(|No new changes since |Review skipped(?: \(|$))/;
+  /^(?:Found \d+ issues? \((?:\d+ P[0-2](?:, \d+ P[0-2])*)?\)|No new changes since [0-9a-f]{7}|Review skipped(?: \(.*)?)$/;
 
 /**
  * What a skip of an already reviewed `head` posts instead of `skipped`, from
  * the newest success or failed status this bot gave `reviewedHead` (the head
  * itself, or the head whose diff it shares): success for a success or a
  * threshold failure, because the caller has recomputed the gate, and failed
- * for any other failure. Without complete evidence it never inherits a pass:
- * null (post nothing, leaving the head's status as it is) while a review
- * status on `head` is still open or its statuses cannot be read, and
- * `skipped` when `reviewedHead`'s cannot be read, one is still open there,
- * or it has no terminal status from this bot.
+ * for any other failure, including a run failure on `head` itself. Without
+ * complete evidence it never inherits a pass: null (post nothing, leaving the
+ * head's status as it is) while a review status on `head` is still open or
+ * its statuses cannot be read, and `skipped` when `reviewedHead`'s cannot be
+ * read, one is still open there, or it has no terminal status from this bot.
  */ export async function reviewedSkipStatus(
   client: GitlabClient,
   projectId: string | number,
@@ -349,24 +349,30 @@ const GATE_FAILURE_TITLE =
   },
 ): Promise<"success" | "failed" | "skipped" | null> {
   const { head, reviewedHead, userId, mr } = options;
-  const open = (statuses: GitlabCommitStatus[]) =>
-    statuses[0]?.status === "pending" || statuses[0]?.status === "running";
+  // Moving to a newer pipeline cancels the earlier pipeline's job after the
+  // new one is written, so a canceled status can be newer than an open one.
+  const open = (statuses: GitlabCommitStatus[]) => {
+    const newest = statuses.find((status) => status.status !== "canceled");
+    return newest?.status === "pending" || newest?.status === "running";
+  };
+  const terminal = (statuses: GitlabCommitStatus[]) =>
+    statuses.find(
+      (status) => status.status === "success" || status.status === "failed",
+    );
+  const runFailure = (status?: GitlabCommitStatus) =>
+    status?.status === "failed" &&
+    !GATE_FAILURE_TITLE.test(status.description ?? "");
   const current = await ownReviewStatuses(client, projectId, head, userId, mr);
-  if (!current) return reviewedHead === head ? null : "skipped";
-  if (open(current)) return null;
+  if (!current || open(current)) return null;
+  if (runFailure(terminal(current))) return "failed";
   const reviewed =
     reviewedHead === head
       ? current
       : await ownReviewStatuses(client, projectId, reviewedHead, userId, mr);
   if (!reviewed || open(reviewed)) return "skipped";
-  const result = reviewed.find(
-    (status) => status.status === "success" || status.status === "failed",
-  );
+  const result = terminal(reviewed);
   if (!result) return "skipped";
-  return result.status === "failed" &&
-    !GATE_FAILURE_TITLE.test(result.description ?? "")
-    ? "failed"
-    : "success";
+  return runFailure(result) ? "failed" : "success";
 }
 /**
  * Resolves the job id when GitLab accepted the status with one, else null.

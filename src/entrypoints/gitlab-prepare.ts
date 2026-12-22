@@ -527,9 +527,15 @@ async function run(): Promise<void> {
   const diffHash = createHash("sha256")
     .update(buildDiffContent(fullChanges))
     .digest("hex");
+  // Whether diffHash is this head's whole diff: GitLab left no file out, and
+  // the changes are this head's, not those of a push after the MR was read.
+  const completeChanges =
+    fullChanges.diff_refs?.head_sha === mr.diff_refs.head_sha &&
+    !fullChanges.overflow &&
+    !fullChanges.changes.some((change) => change.too_large || change.collapsed);
   // The reviewed head whose diff this head's diff equals, when that is the
-  // skip reason. A partial changes response or a changed merge base leaves it
-  // unset: the diffs may still differ, so the skip inherits no result.
+  // skip reason. An incomplete changes response or a changed merge base leaves
+  // it unset: the diffs may still differ, so the skip inherits no result.
   let sameDiffAs: string | undefined;
   if (!skipReason && config.review_incremental) {
     skipReason = identicalReviewDiffSkipReason({
@@ -540,14 +546,7 @@ async function run(): Promise<void> {
       previousHash: covered.diffHash,
       previousHead: covered.head || undefined,
     });
-    if (
-      skipReason &&
-      !fullChanges.overflow &&
-      !fullChanges.changes.some(
-        (change) => change.too_large || change.collapsed,
-      )
-    )
-      sameDiffAs = covered.head;
+    if (skipReason && completeChanges) sameDiffAs = covered.head;
   }
   let selectedChanges = fullChanges;
   let reviewBase: string | undefined;
@@ -711,15 +710,31 @@ async function run(): Promise<void> {
     // reviewed (draft, automatic review off, every file ignored, paused or
     // over the automatic limit) still gets skipped: no review passed it.
     // Statuses are read on this head when a review covered it, else on the
-    // head whose diff it shares.
+    // head whose diff it shares. A same-head skip whose complete diff differs
+    // from the one the covering review recorded (a retargeted merge request)
+    // shows a diff no review saw, so it inherits no pass.
+    const headCovered =
+      previous?.head === mr.diff_refs.head_sha ||
+      previous?.securityReviewedHead === mr.diff_refs.head_sha;
+    const coveredHash =
+      previous?.head === mr.diff_refs.head_sha
+        ? previous.diffHash
+        : previous?.securityDiffHash;
     const skippedAs =
       reviewedResultApplies && !blocked && config.review_check_run
-        ? await reviewedSkipStatus(client, projectId, {
-            head: mr.diff_refs.head_sha,
-            reviewedHead: sameDiffAs ?? mr.diff_refs.head_sha,
-            userId: memory.user.id,
-            mr,
-          })
+        ? headCovered &&
+          completeChanges &&
+          coveredHash !== undefined &&
+          coveredHash !== diffHash
+          ? "skipped"
+          : await reviewedSkipStatus(client, projectId, {
+              head: mr.diff_refs.head_sha,
+              reviewedHead: headCovered
+                ? mr.diff_refs.head_sha
+                : (sameDiffAs ?? mr.diff_refs.head_sha),
+              userId: memory.user.id,
+              mr,
+            })
         : undefined;
     if (skippedAs === null)
       console.log(

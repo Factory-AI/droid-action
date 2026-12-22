@@ -453,18 +453,22 @@ needs and the files they write. Notable differences from the CI template:
   finding posts `failed`. Otherwise the newest `success` or `failed` status
   the bot wrote for the reviewed head (under the merge request ref when
   statuses are sent with one) decides. A `success`, or a `failed` whose
-  description is one Droid writes when a threshold blocks ("Found N issues
-  (…)", "No new changes since …", "Review skipped …"), gives `success`,
-  because the threshold is checked again against the current findings. Any
-  other `failed` status by the bot's user, including a failed run, stays
-  `failed`. With
-  no such status, the skip posts `skipped`. It posts nothing while the bot's
-  newest status on the head is still pending or running, or when GitLab
-  cannot list the head's statuses. A different head counts as the same diff
-  only when GitLab returned the whole diff and, for a push with no new
-  changes, the merge base is the one the review recorded; it gets `skipped`
-  when the reviewed head's statuses cannot be listed or a review of it is
-  still pending or running. GitLab treats a `skipped` status as not
+  description is exactly one Droid writes when a threshold blocks ("Found N
+  issues (1 P0, 2 P1)", "No new changes since <commit>", "Review skipped …"),
+  gives `success`, because the threshold is checked again against the current
+  findings. Any other `failed` status by the bot's user, including a failed
+  run, stays `failed`, and so does a failed run on the skipped head itself
+  when it shares its diff with another reviewed head. With no such status,
+  the skip posts `skipped`. It posts nothing while the bot's newest status
+  on the head, not counting `canceled` ones, is still pending or running, or
+  when GitLab cannot list the head's statuses. A reviewed head gets
+  `skipped` when GitLab returned its whole diff and that diff is not the one
+  its review recorded, for example after the target branch changed. A
+  different head counts as the same diff only when GitLab returned that
+  head's whole diff and, for a push with no new changes, the merge base is
+  the one the review recorded; it gets `skipped` when the reviewed head's
+  statuses cannot be listed or a review of it is still pending or running.
+  GitLab treats a `skipped` status as not
   passing when "Pipelines must succeed" is on and skipped pipelines are not
   counted as successful, and the status lands in the same pipeline as the
   earlier result. A head no review has passed (a draft with
