@@ -153,6 +153,9 @@ BEFORE_DIR="$STATE_DIR/before"
 BEFORE_ERROR_FILE="$STATE_DIR/before-error"
 # Written by after once the review is posted, so a retry only closes it.
 POSTED_FILE="$STATE_DIR/review_post_results.json"
+# Claim publication once, before the first possible provider write. Only a
+# durable result or closure can supersede a claim left by a stopped attempt.
+PUBLICATION_PENDING="$STATE_DIR/publication-pending"
 # Written by after once the review is closed, so a replay changes nothing.
 CLOSED_FILE="$STATE_DIR/closed"
 # Written by validate, as the session user.
@@ -461,6 +464,8 @@ post_review() {
       *) return 65 ;;
     esac
   done
+  # A failed artifact copy has not started publication and can be retried.
+  mkdir "$PUBLICATION_PENDING" && sync -f "$STATE_DIR" || exit 1
   run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
     REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
     REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
@@ -479,19 +484,17 @@ after() {
   export GIT_DIR=/dev/null
   cd "$WORK_DIR" || exit 1
   load_prepared
-  if [ -f "$STATE_DIR/not-published" ]; then
-    grep -qx "$NOTHING_TO_REVIEW" "$STATE_DIR/not-published" || exit 1
-    exit 0
-  fi
   if [ -f "$CLOSED_FILE" ]; then
     echo "This run's review is already closed; nothing to do."
     exit 0
   fi
   if [ -f "$POSTED_FILE" ]; then
     cp -- "$POSTED_FILE" "$WORK_DIR/review_post_results.json" || exit 1
-    finalize true "$PREPARED_FILE" || exit 1
-    : >"$CLOSED_FILE" || exit 1
+    close_posted
     exit 0
+  fi
+  if [ -e "$PUBLICATION_PENDING" ]; then
+    fail "Publication was interrupted or stopped; refusing to post again."
   fi
   PENDING_STATE="$PREPARED_FILE"
   if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
@@ -505,23 +508,27 @@ after() {
     if [ -z "$error" ]; then ERROR_CODE="${VALIDATE_ERROR_CODE:-}"; fi
     fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
   fi
+  PENDING_STATE=
   post_review
   local posted=$?
-  # Never retry a stopped publication even if the PR later moves back.
-  if [ "$posted" -eq "$NOTHING_TO_REVIEW" ] || [ "$posted" -eq 66 ]; then
-    PENDING_STATE=
-    printf '%s\n' "$posted" >"$STATE_DIR/not-published" || exit 1
-    [ "$posted" -eq "$NOTHING_TO_REVIEW" ] || exit 1
-    exit 0
-  fi
-  # Invalid validator output or incomplete settings cannot authorize updates.
-  if [ "$posted" -eq 65 ]; then PENDING_STATE=; fi
-  if [ "$posted" -ne 0 ]; then fail "Posting the review failed; see the run's log."; fi
-  PENDING_STATE=
+  case "$posted" in
+    "$NOTHING_TO_REVIEW")
+      : >"$CLOSED_FILE" || exit 1
+      exit 0 ;;
+    65 | 66) exit 1 ;;
+    0) ;;
+    *)
+      PENDING_STATE="$PREPARED_FILE"
+      fail "Posting the review failed; see the run's log." ;;
+  esac
   [ -s "$WORK_DIR/review_post_results.json" ] || fail "Missing publication results."
-  cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" &&
-    mv -- "$POSTED_FILE.tmp" "$POSTED_FILE" ||
-    echo "warning: could not record that the review was posted." >&2
+  cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" || exit 1
+  mv -- "$POSTED_FILE.tmp" "$POSTED_FILE" || exit 1
+  close_posted
+}
+
+close_posted() {
+  sync -f "$STATE_DIR" || exit 1
   finalize true "$PREPARED_FILE" || {
     echo "Could not update the review's tracking comment." >&2
     exit 1

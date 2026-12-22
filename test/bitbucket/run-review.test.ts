@@ -1356,6 +1356,34 @@ describeLinux("bitbucket/run-review.sh after", () => {
     expect(m.run("after").entrypoints).toEqual([]);
   });
 
+  it.each(["claim", "result"])(
+    "does not proceed after a failed %s sync",
+    (phase) => {
+      const m = machine();
+      m.run("before");
+      m.run("validate");
+      const sync = path.join(m.bin, "sync");
+      fs.writeFileSync(
+        sync,
+        phase === "claim"
+          ? "#!/bin/sh\nexit 1\n"
+          : `#!/bin/sh\ntest ! -e '${m.stateDir}/review_post_results.json'\n`,
+        { mode: 0o755 },
+      );
+      const first = m.run("after");
+      expect(first.status).toBe(1);
+      expect(first.entrypoints).toEqual(
+        phase === "claim" ? [] : ["bitbucket-post-review.ts"],
+      );
+      fs.unlinkSync(sync);
+      const retry = m.run("after");
+      expect(retry.status).toBe(phase === "claim" ? 1 : 0);
+      expect(retry.entrypoints).toEqual(
+        phase === "claim" ? [] : ["bitbucket-update-comment-link.ts"],
+      );
+    },
+  );
+
   it("closes the review as failed when posting fails", () => {
     const m = machine();
     m.run("before");

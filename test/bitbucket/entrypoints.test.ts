@@ -10,7 +10,7 @@ import {
 } from "../helpers/legacy-review-contract";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs/promises";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "fs";
+import { chmodSync, existsSync, readFileSync } from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
@@ -1938,6 +1938,7 @@ describe("Bitbucket hosted head checks", () => {
       "moved",
       "moved without save",
       "unreadable without save",
+      "pending",
       "missing settings",
       "missing",
       "different",
@@ -2025,10 +2026,7 @@ describe("Bitbucket hosted head checks", () => {
       if (stopped)
         f.override = (req) => {
           if (req.path !== live) return;
-          if (kind.endsWith("without save")) {
-            unlinkSync(stateFile);
-            mkdirSync(stateFile);
-          }
+          if (kind.endsWith("without save")) chmodSync(dir, 0o555);
           return kind.startsWith("moved") ? moved() : json({}, 403);
         };
       if (kind === "missing state") await fs.unlink(stateFile);
@@ -2055,7 +2053,14 @@ describe("Bitbucket hosted head checks", () => {
             stderr: "pipe",
           },
         );
+      if (kind === "pending")
+        await fs.mkdir(path.join(dir, "publication-pending"));
       const proc = after();
+      if (kind === "pending") {
+        expect(await proc.exited).toBe(1);
+        expect(f.server.requests).toHaveLength(before);
+        return;
+      }
       if (kind === "valid") {
         expect(await proc.exited).toBe(0);
         expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
@@ -2063,19 +2068,23 @@ describe("Bitbucket hosted head checks", () => {
         return;
       }
       if (stopped) {
-        const expected = kind.startsWith("moved") ? 0 : 1;
-        expect(await proc.exited).toBe(expected);
+        const expected = kind === "moved" ? 0 : 1;
+        const exit = await proc.exited;
+        if (kind.endsWith("without save")) {
+          await fs.chmod(dir, 0o755);
+          expect(JSON.parse(await fs.readFile(stateFile, "utf8"))).toEqual(
+            JSON.parse(JSON.stringify(prepared)),
+          );
+        }
+        expect(exit).toBe(expected);
         expect(existsSync(path.join(dir, "review_post_results.json"))).toBe(
           false,
         );
         f.override = undefined;
-        if (kind.endsWith("without save")) {
-          await fs.rmdir(stateFile);
-          await fs.writeFile(stateFile, JSON.stringify(prepared));
-        }
         const count = f.server.requests.length;
-        expect(await after().exited).toBe(expected);
+        const retry = await after().exited;
         expect(f.server.requests).toHaveLength(count);
+        expect(retry).toBe(expected);
         expect(f.server.requests.slice(before).map((r) => r.method)).toEqual([
           "GET",
         ]);
