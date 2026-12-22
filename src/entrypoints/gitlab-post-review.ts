@@ -75,6 +75,7 @@ import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import { decodeReviewState, encodeReviewState } from "../core/review/markers";
 import { fitInlineOutput } from "../core/review/render/budget";
 import { parseSecurityReport } from "../core/review/security-report";
+import { passReportedError } from "../gitlab/data/exec-telemetry";
 
 export type ReviewComment = ValidatedReviewComment;
 export {
@@ -478,6 +479,15 @@ async function run(): Promise<void> {
   }
 
   const singlePass = process.env.DROID_SINGLE_PASS === "true";
+  const sessionLog = process.env.DROID_PASS1_LOG;
+  if (
+    singlePass &&
+    sessionLog &&
+    passReportedError((await fs.readFile(sessionLog, "utf8")).split(/\r?\n/))
+  )
+    throw new Error(
+      `gitlab-post-review: the single-pass Droid session in ${sessionLog} ended with an error even though it exited 0; refusing to publish its review.`,
+    );
   const scan =
     process.env.DROID_SECURITY_FULL === "true"
       ? parseSecurityReport(raw, process.env.DROID_REVIEW_HEAD_SHA)

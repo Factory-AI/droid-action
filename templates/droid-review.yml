@@ -384,8 +384,9 @@ droid-review:
       # ---- Post the approved findings via the GitLab REST API ----
       # Reads review_validated.json and creates one inline discussion per
       # approved comment. Comments that cannot be anchored are reported in
-      # the job log and counted in the tracking note.
-      if ! droid_run_trusted gitlab-post-review; then
+      # the job log and counted in the tracking note. A single-pass session
+      # that reported an error is refused here even when droid exited 0.
+      if ! DROID_PASS1_LOG="$PASS1_LOG" droid_run_trusted gitlab-post-review; then
         export DROID_SUCCESS=false
         echo "gitlab-post-review failed to post the review" > /tmp/droid-error.txt
         exit 1
