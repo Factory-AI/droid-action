@@ -382,6 +382,52 @@ describe("settleAutoapprove", () => {
   });
 });
 
+describe("redirects", () => {
+  it("never follows one, so the OIDC token stays with Factory", async () => {
+    const elsewhere: Array<string | null> = [];
+    const other = Bun.serve({
+      port: 0,
+      fetch(request) {
+        elsewhere.push(request.headers.get("x-github-oidc-token"));
+        return json(200, { action: "skip", reason: "nothing_to_assess" });
+      },
+    });
+    const factory = Bun.serve({
+      port: 0,
+      fetch(request) {
+        return new Response(null, {
+          status: 307,
+          headers: {
+            location: `http://127.0.0.1:${other.port}${new URL(request.url).pathname}`,
+          },
+        });
+      },
+    });
+    try {
+      const options: AutoapproveClientOptions = {
+        baseUrl: `http://127.0.0.1:${factory.port}`,
+        apiKey: "factory-key",
+        getOidcToken: async () => "oidc-jwt",
+        retry: { initialDelayMs: 1 },
+      };
+
+      const begin = await beginAutoapprove(beginRequest, options).catch(
+        (error: unknown) => error,
+      );
+      const settle = await settleAutoapprove(settleRequest, options).catch(
+        (error: unknown) => error,
+      );
+
+      expect(elsewhere).toEqual([]);
+      expect(begin).toMatchObject({ reason: "request_failed" });
+      expect(settle).toMatchObject({ reason: "request_failed" });
+    } finally {
+      factory.stop(true);
+      other.stop(true);
+    }
+  });
+});
+
 describe("getAutoapproveOidcToken", () => {
   it("lets a dry run go without a token when the job cannot mint one", async () => {
     expect(await getAutoapproveOidcToken(true, {})).toBeUndefined();

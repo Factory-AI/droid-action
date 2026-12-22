@@ -117,6 +117,7 @@ async function post(
             ...(oidcToken ? { [AUTOAPPROVE_OIDC_HEADER]: oidcToken } : {}),
           },
           body: payload,
+          redirect: "error",
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {
