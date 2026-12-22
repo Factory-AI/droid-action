@@ -64,6 +64,7 @@ import {
 } from "../gitlab/operations/review-ux";
 import {
   changedFindingCandidates,
+  isFollowUpReview,
   reconcileFindings,
 } from "../core/review/incremental";
 import { buildDiffContent } from "../gitlab/data/review-artifacts";
@@ -712,8 +713,7 @@ async function run(): Promise<void> {
     previous: previous.findings.map(findingFromState),
     current: findings,
     head: mr.diff_refs.head_sha,
-    // The review passes can edit state.automatic, but not the CI trigger.
-    automaticFollowUp: !!previous.head && !process.env.DROID_TRIGGER_NOTE_ID,
+    followUp: isFollowUpReview(previous.head),
     incremental:
       Boolean(coveredHead) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),

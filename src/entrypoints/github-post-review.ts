@@ -63,6 +63,7 @@ import type {
 import {
   changedFindingCandidates,
   changedReviewLines,
+  isFollowUpReview,
   reconcileFindings,
 } from "../core/review/incremental";
 import {
@@ -653,7 +654,7 @@ async function postReview(
       eligibleFixedIds,
       fixedIds: parsed.fixedFindings.map((finding) => finding.id),
       head: commitId || lifecycle.head,
-      automaticFollowUp: lifecycle.automatic && !!lifecycle.state.head,
+      followUp: isFollowUpReview(lifecycle.state.head),
       incremental: !!lifecycle.incrementalBaseSha,
       changedPaths: new Set(changedReviewLines(priorDiff ?? diff).keys()),
     });

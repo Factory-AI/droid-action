@@ -11,6 +11,12 @@ export type IncrementalReviewPlan = {
   incrementalBaseSha?: string;
   skipReason?: string;
 };
+
+/** A prior review still counts when this run uses the full diff. */
+export function isFollowUpReview(previousHead: string | undefined): boolean {
+  return !!previousHead;
+}
+
 export function identicalReviewDiffSkipReason(options: {
   full?: boolean;
   incrementalUsed: boolean;
@@ -133,7 +139,7 @@ export function reconcileFindings(options: {
   fixedIds?: string[];
   eligibleFixedIds?: string[];
   head: string;
-  automaticFollowUp?: boolean;
+  followUp?: boolean;
   incremental?: boolean;
   changedPaths?: Set<string>;
 }): {
@@ -246,7 +252,7 @@ export function reconcileFindings(options: {
     }
     const knownThread = knownThreads.has(finding.id);
     if (
-      options.automaticFollowUp &&
+      options.followUp &&
       !knownThread &&
       !finding.security &&
       finding.severity === "P2"

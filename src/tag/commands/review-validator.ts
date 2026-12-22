@@ -5,6 +5,12 @@ import type { Octokits } from "../../github/api/client";
 import { fetchPRBranchData } from "../../github/data/pr-fetcher";
 import { fetchedForkHeadRef } from "../../github/data/pr-checkout";
 import { loadReviewGuidelinesStoredForValidator } from "../../github/data/review-guidelines";
+import {
+  findReviewSummary,
+  readReviewLifecycle,
+} from "../../github/operations/review-lifecycle";
+import { decodeReviewState } from "../../core/review/markers";
+import { followUpSummaryInstruction } from "../../core/review/prompts/settings";
 import { createPrompt } from "../../create-prompt";
 import type { ReviewArtifacts } from "../../create-prompt/types";
 import {
@@ -66,6 +72,23 @@ export async function prepareReviewValidatorMode(options: {
   });
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";
+  const lifecycle = await readReviewLifecycle().catch(() => null);
+  let previousHead = lifecycle?.state?.head;
+  // Pass 1 can remove the local cache; the bot's summary still holds the reviewed head.
+  if (
+    previousHead === undefined &&
+    process.env.REVIEW_HEAD_SHA &&
+    trackingCommentId
+  ) {
+    const summary = await findReviewSummary({
+      octokit,
+      owner: context.repository.owner,
+      repo: context.repository.repo,
+      prNumber: context.entityNumber,
+    });
+    previousHead = decodeReviewState(summary?.body ?? "")?.head;
+  }
+  const reviewSuffix = followUpSummaryInstruction(previousHead);
 
   await createPrompt({
     githubContext: context,
@@ -80,7 +103,7 @@ export async function prepareReviewValidatorMode(options: {
         ? fetchedForkHeadRef(context.entityNumber)
         : "HEAD",
     },
-    generatePrompt: generateReviewValidatorPrompt,
+    generatePrompt: (ctx) => generateReviewValidatorPrompt(ctx) + reviewSuffix,
     reviewArtifacts,
     reviewGuidelines,
     includeSuggestions,
