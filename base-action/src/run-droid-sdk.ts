@@ -6,19 +6,17 @@ import {
   type DroidResultMessage,
   type DroidSession,
   JsonRpcRequestError,
-  ReasoningEffort,
+  type ReasoningEffort,
   startDaemon,
   ToolConfirmationOutcome,
 } from "@factory/droid-sdk/node";
 import { readFile } from "fs/promises";
-import { homedir } from "os";
-import { resolve } from "path";
-import type { AttemptOutcome } from "./run-droid";
+import type { AttemptOutcome, ReviewSessionOptions } from "./run-droid";
 import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 
 type ReviewAttempt = {
-  /** The review's `droid exec` flags, after the runner's retry rewrites. */
-  args: string[];
+  /** What the producer chose, after the runner's retry rewrites. */
+  session: ReviewSessionOptions;
   executable: string;
   env: Record<string, string>;
   promptPath: string;
@@ -30,155 +28,6 @@ type ReviewOutcome = AttemptOutcome & {
   /** Absent when the attempt ended without a turn result. */
   result?: DroidResultMessage;
 };
-
-/**
- * Maps the `droid exec` flags a review carries to session options. A flag
- * with no mapping fails the review instead of being dropped.
- */
-async function sessionOptions(args: string[]) {
-  const tools: string[] = [];
-  const added: string[] = [];
-  const ceiling: string[] = [];
-  const tags: { name: string; metadata?: Record<string, string> }[] = [
-    { name: "exec" },
-  ];
-  const env: Record<string, string> = {};
-  let settings:
-    | { telemetry?: { enabled: false }; cloudSessionSync?: false }
-    | undefined;
-  let cwd = process.cwd();
-  let modelId: string | undefined;
-  let reasoningEffort: ReasoningEffort | undefined;
-  let specModeReasoningEffort: ReasoningEffort | undefined;
-  let disableBuiltinSkills: true | undefined;
-  let runtimeSettingsPath: string | undefined;
-  let append: string | undefined;
-  let appendFile: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    const match = /^(--[a-z-]+)(?:=(.*))?$|^(-[mr])(.*)$/s.exec(args[i]!);
-    const flag = match?.[1] ?? match?.[3];
-    const value = () => {
-      const text = match?.[2]?.trim() ?? (match?.[4] || args[++i]);
-      if (!text?.trim() || text.startsWith("-"))
-        throw new Error(`Missing value for review argument ${flag}`);
-      return text;
-    };
-    const list = () =>
-      value()
-        .split(/[\s,]+/)
-        .filter(Boolean);
-    const effort = () => {
-      const level = value();
-      const found = Object.values(ReasoningEffort).find((e) => e === level);
-      if (!found) throw new Error("Invalid review reasoning effort");
-      return found;
-    };
-    // Exec reads a path from the launch directory, with a leading ~ as home.
-    const path = () =>
-      resolve(
-        value()
-          .trim()
-          .replace(/^~(?=\/|$)/, homedir()),
-      );
-    switch (flag) {
-      case "--enabled-tools":
-        tools.push(...list());
-        break;
-      case "--additional-tools":
-        added.push(...list());
-        break;
-      case "--restrict-tools":
-        ceiling.push(...list());
-        break;
-      case "--tag": {
-        const spec = value().trim();
-        tags.push(spec.startsWith("{") ? JSON.parse(spec) : { name: spec });
-        break;
-      }
-      case "--model":
-      case "-m":
-        modelId = value();
-        break;
-      case "--reasoning-effort":
-      case "-r":
-        reasoningEffort = effort();
-        break;
-      case "--spec-reasoning-effort":
-        specModeReasoningEffort = effort();
-        break;
-      case "--append-system-prompt":
-        append = value();
-        break;
-      case "--append-system-prompt-file":
-        appendFile = value();
-        break;
-      case "--disable-builtin-skills":
-        disableBuiltinSkills = true;
-        break;
-      case "--settings":
-        runtimeSettingsPath = path();
-        break;
-      case "--cwd":
-        cwd = path();
-        break;
-      // Exec sets the same variables for these two flags.
-      case "--require-folder-trust":
-        env.FACTORY_REQUIRE_FOLDER_TRUST = "1";
-        break;
-      case "--trust-folder":
-        env.FACTORY_TRUST_FOLDER = "1";
-        break;
-      case "--no-telemetry":
-        settings = { ...settings, telemetry: { enabled: false } };
-        break;
-      case "--no-cloud-sync":
-        settings = { ...settings, cloudSessionSync: false };
-        break;
-      default:
-        throw new Error(
-          `Unsupported review argument for the Droid SDK: ${flag ?? "positional value"}`,
-        );
-    }
-  }
-  // A review never runs with the default tool set.
-  if (!tools.length) throw new Error("Review tool list is missing");
-  if (ceiling.length && tools.some((tool) => !ceiling.includes(tool)))
-    throw new Error(
-      "Invalid flags: every legacy --enabled-tools entry must also appear in --restrict-tools.",
-    );
-  // Exec keeps Task callable under --skip-permissions-unsafe, listed or not,
-  // then drops whatever --restrict-tools leaves out.
-  const restrictToolIds = [...new Set([...tools, ...added, "Task"])].filter(
-    (tool) => !ceiling.length || ceiling.includes(tool),
-  );
-  const appended = [
-    appendFile && (await readFile(appendFile, "utf8")).trim(),
-    append,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  return {
-    cwd,
-    env,
-    settings,
-    modelId,
-    reasoningEffort,
-    specModeReasoningEffort,
-    disableBuiltinSkills,
-    runtimeSettingsPath,
-    ...(appended && {
-      systemPrompt: {
-        type: "preset",
-        preset: "droid",
-        append: appended,
-      } as const,
-    }),
-    restrictToolIds,
-    // Exec waits for the MCP catalog whenever a tool flag is given.
-    blockOnStartupLoad: true,
-    tags,
-  };
-}
 
 function refusalCode(error: JsonRpcRequestError): DroidErrorCode {
   const { data } = error.error;
@@ -298,13 +147,11 @@ export async function runReviewSdkAttempt(
     }
   };
   const settle = async (): Promise<ReviewOutcome> => {
-    const { env } = input;
-    const {
-      cwd,
-      env: flagEnv,
-      settings,
-      ...options
-    } = await sessionOptions(input.args);
+    const { env, session: chosen } = input;
+    // A review never runs with the default tool set.
+    if (!chosen.restrictToolIds?.length)
+      throw new Error("Review tool list is missing");
+    const cwd = process.cwd();
     const execPath = Bun.which(input.executable, { PATH: env.PATH });
     if (!execPath) throw new Error("Selected Droid executable not found");
     const prompt = await readFile(input.promptPath, "utf8");
@@ -319,12 +166,9 @@ export async function runReviewSdkAttempt(
             Object.keys(process.env).map((k) => [k, undefined]),
           ),
           ...env,
-          ...flagEnv,
           // A fresh login-shell probe can replace the runner's prepared PATH.
           FACTORY_SHELL_ENV_FROM_PARENT: "1",
         },
-        // Exec's --no-telemetry and --no-cloud-sync.
-        ...(settings && { settings }),
       },
       { cwd },
     ).catch((error) => {
@@ -345,7 +189,14 @@ export async function runReviewSdkAttempt(
           skipPermissionsUnsafe: true,
           // Exec ends the review at the first operation it may not run.
           permissionHandler: () => ToolConfirmationOutcome.Cancel,
-          ...options,
+          ...chosen,
+          // The CLI decides which efforts exist, as it does for exec's flag.
+          reasoningEffort: chosen.reasoningEffort as
+            | ReasoningEffort
+            | undefined,
+          // Exec waits for the MCP catalog whenever a tool flag is given.
+          blockOnStartupLoad: true,
+          tags: [{ name: "exec" }, ...chosen.tags],
         });
       } catch (error) {
         if (!(error instanceof JsonRpcRequestError)) throw error;

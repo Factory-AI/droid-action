@@ -152,13 +152,21 @@ function sanitizeJsonOutput(
   return null;
 }
 
+/** What a review's producer chooses for its session, under the SDK's own option names. */
+export type ReviewSessionOptions = {
+  restrictToolIds: string[];
+  tags: { name: string; metadata?: Record<string, string> }[];
+  modelId?: string;
+  reasoningEffort?: string;
+};
+
 /** How Droid is started. One run uses one launcher for every attempt. */
 export type DroidLaunch =
   | { kind: "exec" }
   /** `droid exec` in a fix or question command's own CLI profile. */
   | { kind: "profile"; cwd: string; env: Record<string, string> }
   /** The review through the Droid SDK instead of spawning `droid exec`. */
-  | { kind: "sdk" };
+  | { kind: "sdk"; session: ReviewSessionOptions };
 
 export type DroidOptions = {
   /** Defaults to exec. */
@@ -505,7 +513,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let lastExitCode = 1;
   let stopReview = false;
   let currentDroidArgs = config.droidArgs;
-  const requestedModel = getModelArg(config.droidArgs);
+  // An SDK session has no argv; the retries below rewrite its options instead.
+  let session = launch.kind === "sdk" ? launch.session : undefined;
+  const requestedModel = session
+    ? session.modelId
+    : getModelArg(config.droidArgs);
   let modelArgsStripped = false;
   type ResultEvent = {
     is_error?: boolean;
@@ -554,10 +566,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     lastErrorCode = undefined;
     lastMessage = undefined;
     const turns = createTurnCounter();
-    if (launch.kind === "sdk") {
+    if (session) {
       const { runReviewSdkAttempt } = await import("./run-droid-sdk");
       const { result, ...outcome } = await runReviewSdkAttempt({
-        args: currentDroidArgs.slice(BASE_ARGS.length, -2),
+        session,
         executable: droidExecutable,
         promptPath,
         env: buildDroidEnv(process.env, config.env),
@@ -830,7 +842,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           // A CLI that predates tier aliases rejects them before doing any
           // work; rerun right away with the equivalent concrete model so the
           // review keeps its tier and the user sees no fallback note.
-          const currentModel = getModelArg(currentDroidArgs);
+          const currentModel = session
+            ? session.modelId
+            : getModelArg(currentDroidArgs);
           const legacyModel = getLegacyTierAliasModel(currentModel);
           const tierErrorCode = getLastErrorCode();
           const tierInvalidModel =
@@ -844,7 +858,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
-            currentDroidArgs = replaceModelArg(currentDroidArgs, legacyModel);
+            if (session) session = { ...session, modelId: legacyModel };
+            else
+              currentDroidArgs = replaceModelArg(currentDroidArgs, legacyModel);
             await attempt();
           }
         } catch (error) {
@@ -895,12 +911,20 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             !modelArgsStripped &&
             !stopReview &&
             (policyBlocked || invalidModel) &&
-            currentDroidArgs.some(
-              (arg) => arg === "--model" || arg.startsWith("--model="),
-            )
+            (session
+              ? session.modelId
+              : currentDroidArgs.some(
+                  (arg) => arg === "--model" || arg.startsWith("--model="),
+                ))
           ) {
             modelArgsStripped = true;
-            currentDroidArgs = stripModelArgs(currentDroidArgs);
+            if (session)
+              session = {
+                ...session,
+                modelId: undefined,
+                reasoningEffort: undefined,
+              };
+            else currentDroidArgs = stripModelArgs(currentDroidArgs);
             const reason = policyBlocked
               ? "is not allowed by your organization's model policy"
               : "is not a recognized model id";

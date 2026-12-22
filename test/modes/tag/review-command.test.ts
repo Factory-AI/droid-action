@@ -303,6 +303,27 @@ describe("prepareReviewMode", () => {
         runId: "1234567890",
       }),
     });
+    // The same choices as typed options, for a session started through the SDK.
+    const session = JSON.parse(
+      Object.fromEntries(setOutputSpy.mock.calls).session_options_single,
+    );
+    expect(Object.keys(session).sort()).toEqual([
+      "modelId",
+      "reasoningEffort",
+      "restrictToolIds",
+      "tags",
+    ]);
+    expect(singleArgsCall?.[1]).toStartWith(
+      `--enabled-tools "${session.restrictToolIds.join(",")}"`,
+    );
+    expect(session.restrictToolIds).toContain("Task");
+    expect(session.tags).toEqual([
+      parseSessionTagFromDroidArgs(singleArgsCall?.[1] ?? ""),
+    ]);
+    expect(singleArgsCall?.[1]).toContain(`--model "${session.modelId}"`);
+    expect(singleArgsCall?.[1]).toContain(
+      `--reasoning-effort "${session.reasoningEffort}"`,
+    );
     const additionalPrompts = promptSpy.mock.calls[0]?.[0]?.additionalPrompts;
     expect(additionalPrompts).toHaveLength(1);
     expect(additionalPrompts?.[0]?.fileName).toBe("droid-prompt-single.txt");

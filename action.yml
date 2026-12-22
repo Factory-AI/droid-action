@@ -676,8 +676,10 @@ runs:
         # Base-action inputs
         INPUT_PROMPT_FILE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && format('{0}/droid-prompts/droid-prompt-single.txt', runner.temp) || format('{0}/droid-prompts/droid-prompt.txt', runner.temp) }}
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
-        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args }}
+        # An SDK session takes the review's options typed, and no arguments.
+        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}
         INPUT_LAUNCHER: ${{ steps.review_cli.outputs.launcher }}
+        INPUT_SESSION_OPTIONS: ${{ steps.prepare.outputs.session_options_single }}
         INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || (steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '') }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ steps.prepare.outputs.command_mode == '' && format('{0}/slash-commands', github.action_path) || '' }}
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}

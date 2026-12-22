@@ -38,6 +38,14 @@ describe("frozen review executable workflow boundary", () => {
       // The launcher is a named input, never a positional argument.
       expect(step(id).run).toMatch(/(index\.ts|"\$REVIEW_PUBLISHER_PATH")\n$/);
     }
+    // An SDK session takes the producer's options typed, and no argv.
+    const { env } = step("droid");
+    expect(env.INPUT_SESSION_OPTIONS).toBe(
+      "${{ steps.prepare.outputs.session_options_single }}",
+    );
+    expect(env.INPUT_DROID_ARGS).toBe(
+      "${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}",
+    );
     expect(JSON.stringify(manifest)).not.toMatch(
       /INPUT_REVIEW_ENTRY|root-action/,
     );

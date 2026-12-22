@@ -4,13 +4,17 @@ import * as sdk from "@factory/droid-sdk/node";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { runDroid } from "../src/run-droid";
+import { runDroid, type ReviewSessionOptions } from "../src/run-droid";
 
 const tag = {
   name: "code-review",
   metadata: { pass: "full", platform: "github", reviewType: "code" },
 };
 const args = `--enabled-tools "Read,Grep" --tag '${JSON.stringify(tag)}'`;
+const chosen: ReviewSessionOptions = {
+  restrictToolIds: ["Read", "Grep"],
+  tags: [tag],
+};
 
 test("the SDK runs only when it is the chosen launcher, and never falls back to exec", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "root-review-"));
@@ -42,16 +46,21 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
           },
         },
       );
-    const sdk = { INPUT_LAUNCHER: "sdk" };
+    const sdk = {
+      INPUT_LAUNCHER: "sdk",
+      INPUT_SESSION_OPTIONS: JSON.stringify(chosen),
+    };
     expect(launch().exitCode).toBe(0);
     for (const mode of ["fix", "question"])
       expect(launch({ ...sdk, DROID_COMMAND_MODE: mode }).exitCode).toBe(0);
-    // The shell wrapper is not a droid the SDK can start.
-    const result = launch(sdk);
+    // A native program that is not droid: the SDK starts it, and it exits.
+    const result = launch({
+      ...sdk,
+      INPUT_PATH_TO_DROID_EXECUTABLE: Bun.which("true")!,
+    });
     expect(result.exitCode).toBe(1);
     const log = result.stdout.toString() + result.stderr.toString();
-    // The wording is the SDK's own and varies by version.
-    expect(log).toMatch(/native droid executable|exited before it was ready/);
+    expect(log).toMatch(/exited before it was ready/);
     // No prompt was sent, so the launch is retried, and never through exec.
     expect(log).toMatch(/Attempt 3 of 3/);
     expect(log).not.toMatch(/synthetic-only/);
@@ -70,7 +79,7 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
 });
 
-async function fixture(extraArgs = "", reviewArgs = args) {
+async function fixture(options: Partial<ReviewSessionOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "review-attempt-"));
   dirs.push(dir);
   const prompt = join(dir, "prompt");
@@ -143,10 +152,9 @@ async function fixture(extraArgs = "", reviewArgs = args) {
   );
   const run = () =>
     runDroid(prompt, {
-      launch: { kind: "sdk" },
+      launch: { kind: "sdk", session: { ...chosen, ...options } },
       pathToDroidExecutable: executable,
       singlePassOutput: output,
-      droidArgs: `${reviewArgs} ${extraArgs}`,
       maxTurns: "1",
     });
   return {
@@ -173,18 +181,9 @@ function refusal(reason: string) {
   );
 }
 
-test("maps the review's exec flags to session options", async () => {
-  const f = await fixture(
-    '--model a -mb -r high --reasoning-effort=max --append-system-prompt "two words" --append-system-prompt-file append.txt --tag extra --enabled-tools Task',
-  );
-  await writeFile(join(f.dir, "append.txt"), "  from file\n");
-  const cwd = process.cwd();
-  process.chdir(f.dir);
-  try {
-    await f.run();
-  } finally {
-    process.chdir(cwd);
-  }
+test("creates the session from the options the producer chose", async () => {
+  const f = await fixture({ modelId: "m", reasoningEffort: "high" });
+  await f.run();
   const [launch] = f.start.mock.calls[0]!;
   expect(launch?.execPath).toBe(f.executable);
   expect(launch?.download).toBe(false);
@@ -194,17 +193,13 @@ test("maps the review's exec flags to session options", async () => {
     interactionMode: "auto",
     autonomyLevel: "low",
     skipPermissionsUnsafe: true,
-    restrictToolIds: ["Read", "Grep", "Task"],
     blockOnStartupLoad: true,
-    tags: [{ name: "exec" }, tag, { name: "extra" }],
-    modelId: "b",
-    reasoningEffort: "max",
-    systemPrompt: {
-      type: "preset",
-      preset: "droid",
-      append: "from file\n\ntwo words",
-    },
+    tags: [{ name: "exec" }, tag],
+    modelId: "m",
+    reasoningEffort: "high",
   });
+  // The list is the whole ceiling: nothing is added to it.
+  expect(options.restrictToolIds).toEqual(["Read", "Grep"]);
   // Refusing a prompt ends the turn as exec does; auto-reject lets it continue.
   expect(options).not.toHaveProperty("autoRejectPermissionRequests");
   expect(await options.permissionHandler?.({} as never)).toBe("cancel");
@@ -249,9 +244,10 @@ test("starts droid with the prepared PATH and without withheld variables", async
 });
 
 test("a rejected tier alias retries with the equivalent model after droid exits", async () => {
-  const f = await fixture(
-    "--model openai-latest-balanced --reasoning-effort medium",
-  );
+  const f = await fixture({
+    modelId: "openai-latest-balanced",
+    reasoningEffort: "medium",
+  });
   f.create.mockImplementationOnce(async () => {
     await writeFile(f.output, "partial");
     throw refusal("model_unavailable");
@@ -270,6 +266,17 @@ test("a rejected tier alias retries with the equivalent model after droid exits"
   });
 });
 
+test("a refused model falls back to the organization's default model", async () => {
+  const f = await fixture({ modelId: "m", reasoningEffort: "high" });
+  f.create.mockRejectedValueOnce(refusal("policy_blocked"));
+  await f.run();
+  const [options] = f.create.mock.calls[1]!;
+  expect(options.modelId).toBeUndefined();
+  expect(options.reasoningEffort).toBeUndefined();
+  expect(options.restrictToolIds).toEqual(["Read", "Grep"]);
+  expect(f.outputs.model_fallback_note).toContain("model `m`");
+});
+
 test("a launch that fails before the prompt is sent is retried", async () => {
   const f = await fixture();
   f.start.mockRejectedValueOnce(
@@ -285,7 +292,6 @@ test("a launch that fails before the prompt is sent is retried", async () => {
 });
 
 test.each([
-  ["argument", /Unsupported review argument/],
   ["tools", /tool list is missing/],
   ["executable", /executable not found/],
   ["start", /exited before it was ready/],
@@ -295,10 +301,7 @@ test.each([
 ] as const)(
   "%s failure before the prompt is sent uses every attempt, then fails with its message",
   async (stage, message) => {
-    const f = await fixture(
-      stage === "argument" ? "--only-tools Execute" : "",
-      stage === "tools" ? "--model m" : args,
-    );
+    const f = await fixture(stage === "tools" ? { restrictToolIds: [] } : {});
     const log = spyOn(console, "log");
     const ready = new sdk.ConnectionError("droid exited before it was ready");
     if (stage === "executable") await rm(f.executable);
@@ -327,7 +330,7 @@ test.each([
 );
 
 test("a refusal after the session exists is not read as a model refusal", async () => {
-  const f = await fixture("--model m");
+  const f = await fixture({ modelId: "m" });
   f.session.stream.mockImplementation(async function* () {
     throw refusal("model_unavailable");
   });
@@ -362,7 +365,7 @@ test.each(["close", "exit"])(
 test.each(["openai-latest-balanced", "m"])(
   "a refused model %s starts no other droid while the first may still run",
   async (model) => {
-    const f = await fixture(`--model ${model}`);
+    const f = await fixture({ modelId: model });
     f.create.mockRejectedValue(refusal("model_unavailable"));
     f.exited.mockImplementation(unconfirmed);
     await expect(f.run()).rejects.toThrow("exit 1");
@@ -490,71 +493,6 @@ test.each(["teardown", "stream", "wait", "cap", "quota"])(
   },
 );
 
-test("keeps Task callable, as exec does under --skip-permissions-unsafe", async () => {
-  const f = await fixture();
-  await f.run();
-  expect(f.create.mock.calls[0]?.[0].restrictToolIds).toEqual([
-    "Read",
-    "Grep",
-    "Task",
-  ]);
-});
-
-test("maps the caller's other exec flags to their SDK options", async () => {
-  const f = await fixture(
-    "--additional-tools LS,Glob --disable-builtin-skills --spec-reasoning-effort low --settings rules.json --cwd sub --require-folder-trust --trust-folder --no-telemetry --no-cloud-sync",
-  );
-  const cwd = process.cwd();
-  process.chdir(f.dir);
-  const launchDir = process.cwd();
-  try {
-    await f.run();
-  } finally {
-    process.chdir(cwd);
-  }
-  expect(f.start.mock.calls[0]).toMatchObject([
-    {
-      settings: { telemetry: { enabled: false }, cloudSessionSync: false },
-      env: { FACTORY_REQUIRE_FOLDER_TRUST: "1", FACTORY_TRUST_FOLDER: "1" },
-    },
-    { cwd: join(launchDir, "sub") },
-  ]);
-  expect(f.create.mock.calls[0]?.[0]).toMatchObject({
-    cwd: join(launchDir, "sub"),
-    restrictToolIds: ["Read", "Grep", "LS", "Glob", "Task"],
-    disableBuiltinSkills: true,
-    specModeReasoningEffort: "low",
-    runtimeSettingsPath: join(launchDir, "rules.json"),
-  });
-});
-
-test("leaves droid's telemetry and Cloud Sync settings alone by default", async () => {
-  const f = await fixture();
-  await f.run();
-  const [launch] = f.start.mock.calls[0]!;
-  expect(launch).not.toHaveProperty("settings");
-  expect(launch?.env).not.toHaveProperty("FACTORY_TRUST_FOLDER");
-});
-
-test("applies --restrict-tools as exec does", async () => {
-  const kept = await fixture(
-    "--additional-tools LS,Glob --restrict-tools Read,Grep,LS",
-  );
-  await kept.run();
-  // Exec intersects after adding Task, so an unlisted Task is dropped.
-  expect(kept.create.mock.calls[0]?.[0].restrictToolIds).toEqual([
-    "Read",
-    "Grep",
-    "LS",
-  ]);
-  mock.restore();
-  const refused = await fixture("--restrict-tools Read,Task");
-  await expect(refused.run()).rejects.toThrow("exit 1");
-  expect(refused.create).not.toHaveBeenCalled();
-  expect(refused.outputs.error_message).toContain(
-    "every legacy --enabled-tools entry must also appear in --restrict-tools",
-  );
-});
 test.each([
   ["model_authentication_failed", "auth_error", 3],
   ["model_usage_exhausted", "usage_limit", 1],
@@ -566,7 +504,7 @@ test.each([
 ] as const)(
   "reports %s as %s after %i attempts",
   async (completionReason, code, attempts) => {
-    const f = await fixture("--model m");
+    const f = await fixture({ modelId: "m" });
     f.session.stream.mockImplementation(async function* () {
       const first = {
         type: "error",

@@ -198,13 +198,17 @@ describe("trusted review publisher artifacts", () => {
           );
         expect((await launch()).exitCode).toBe(0);
         expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
-        const sdk = await launch({ INPUT_LAUNCHER: "sdk" });
+        const sdk = await launch({
+          INPUT_LAUNCHER: "sdk",
+          INPUT_SESSION_OPTIONS: JSON.stringify({
+            restrictToolIds: ["Read"],
+            tags: [tag],
+          }),
+          // A native program that is not droid: the SDK starts it, and it exits.
+          INPUT_PATH_TO_DROID_EXECUTABLE: Bun.which("true")!,
+        });
         expect(sdk.exitCode).toBe(1);
-        // The shell wrapper is not a droid the SDK can start. The wording is
-        // the SDK's own and varies by version.
-        expect(sdk.stderr.toString()).toMatch(
-          /native droid executable|exited before it was ready/,
-        );
+        expect(sdk.stderr.toString()).toMatch(/exited before it was ready/);
         // No prompt was sent, so the launch is retried, and never through exec.
         expect(sdk.stdout.toString()).toMatch(/Attempt 3 of 3/);
         expect(
