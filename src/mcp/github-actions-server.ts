@@ -6,6 +6,7 @@ import { z } from "zod";
 import { GITHUB_API_URL } from "../github/api/config";
 import { mkdir, writeFile } from "fs/promises";
 import { Octokit } from "@octokit/rest";
+import { getCiStatus, getWorkflowRunDetails } from "./github-ci-data";
 
 const REPO_OWNER = process.env.REPO_OWNER;
 const REPO_NAME = process.env.REPO_NAME;
@@ -89,56 +90,12 @@ server.tool(
         baseUrl: GITHUB_API_URL,
       });
 
-      // Get the PR to find the head SHA
-      const { data: prData } = await client.pulls.get({
+      const result = await getCiStatus(client, {
         owner: REPO_OWNER!,
         repo: REPO_NAME!,
-        pull_number: parseInt(PR_NUMBER!, 10),
+        pullNumber: parseInt(PR_NUMBER!, 10),
+        status,
       });
-      const headSha = prData.head.sha;
-
-      const { data: runsData } = await client.actions.listWorkflowRunsForRepo({
-        owner: REPO_OWNER!,
-        repo: REPO_NAME!,
-        head_sha: headSha,
-        ...(status && { status }),
-      });
-
-      // Process runs to create summary
-      const runs = runsData.workflow_runs || [];
-      const summary = {
-        total_runs: runs.length,
-        failed: 0,
-        passed: 0,
-        pending: 0,
-      };
-
-      const processedRuns = runs.map((run: any) => {
-        // Update summary counts
-        if (run.status === "completed") {
-          if (run.conclusion === "success") {
-            summary.passed++;
-          } else if (run.conclusion === "failure") {
-            summary.failed++;
-          }
-        } else {
-          summary.pending++;
-        }
-
-        return {
-          id: run.id,
-          name: run.name,
-          status: run.status,
-          conclusion: run.conclusion,
-          html_url: run.html_url,
-          created_at: run.created_at,
-        };
-      });
-
-      const result = {
-        summary,
-        runs: processedRuns,
-      };
 
       return {
         content: [
@@ -178,34 +135,11 @@ server.tool(
         baseUrl: GITHUB_API_URL,
       });
 
-      // Get jobs for this workflow run
-      const { data: jobsData } = await client.actions.listJobsForWorkflowRun({
+      const result = await getWorkflowRunDetails(client, {
         owner: REPO_OWNER!,
         repo: REPO_NAME!,
-        run_id,
+        runId: run_id,
       });
-
-      const processedJobs = jobsData.jobs.map((job: any) => {
-        // Extract failed steps
-        const failedSteps = (job.steps || [])
-          .filter((step: any) => step.conclusion === "failure")
-          .map((step: any) => ({
-            name: step.name,
-            number: step.number,
-          }));
-
-        return {
-          id: job.id,
-          name: job.name,
-          conclusion: job.conclusion,
-          html_url: job.html_url,
-          failed_steps: failedSteps,
-        };
-      });
-
-      const result = {
-        jobs: processedJobs,
-      };
 
       return {
         content: [
