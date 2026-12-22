@@ -144,12 +144,16 @@ function runOne(
   timeoutMs: number,
 ): Promise<{ exitCode: number | null; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn("bash", ["--noprofile", "--norc", "-c", command], {
-      cwd,
-      env,
-      detached: true,
-      stdio: "ignore",
-    });
+    const child = spawn(
+      "bash",
+      ["--noprofile", "--norc", "-o", "pipefail", "-c", command],
+      {
+        cwd,
+        env,
+        detached: true,
+        stdio: "ignore",
+      },
+    );
     let timedOut = false;
     const killGroup = (signal: NodeJS.Signals) => {
       try {

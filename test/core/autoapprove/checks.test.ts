@@ -223,6 +223,15 @@ describe("rerunCitedChecks", () => {
     );
   });
 
+  it("fails a cited pipeline when any stage fails", async () => {
+    const runs = await run([
+      { command: "false | true", exitCode: 0, covers: ["app.ts"] },
+    ]);
+    expect(runs).toEqual([
+      { index: 0, outcome: "ran", exitCode: 1, durationMs: expect.any(Number) },
+    ]);
+  });
+
   it("keeps the job's credentials out of a check", async () => {
     const [first] = await run(
       [
