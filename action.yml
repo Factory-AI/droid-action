@@ -1913,7 +1913,7 @@ runs:
         # the plan turned the review off, nothing triggered it, or review
         # preparation skipped it (a draft, or an event not in
         # review_auto_triggers). Any failure is still `failure`.
-        AUTOAPPROVE_REVIEW_OUTCOME: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true') && github.action_status == 'success' && 'skipped' || github.action_status }}
+        AUTOAPPROVE_REVIEW_OUTCOME: ${{ (steps.prepare.outputs.run_review == 'off' || steps.prepare.outputs.contains_trigger != 'true' || steps.prepare.outputs.steward_skipped == 'true' || steps.post_review.outputs.conclusion == 'skipped') && github.action_status == 'success' && 'skipped' || github.action_status }}
         AUTOAPPROVE_DRY_RUN: ${{ inputs.autoapprove_dry_run }}
         AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}
         # What the prepare step read of .factory/review.yaml, before the
