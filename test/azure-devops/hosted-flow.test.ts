@@ -335,7 +335,7 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
-  it.each(["proxy", "direct", "lookup error", "fetch error"])(
+  it.each(["proxy", "direct", "missing PATH", "lookup error", "fetch error"])(
     "fetches the missing PR head using only the system route: %s",
     async (mode) => {
       const fx = createHostedRepo();
@@ -407,17 +407,21 @@ print(server.server_port)
 server.serve_forever()
 `,
       );
-      const server = Bun.spawn(["python3", "-u", "server.py", mode], {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "ignore",
-      });
+      const direct = mode === "direct" || mode === "missing PATH";
+      const server = Bun.spawn(
+        ["python3", "-u", "server.py", direct ? "direct" : mode],
+        {
+          cwd: root,
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
       const port = Number(
         new TextDecoder().decode(
           (await server.stdout.getReader().read()).value,
         ),
       );
-      const org = `https://127.0.0.1:${mode === "direct" ? port : 1}/contoso`;
+      const org = `https://127.0.0.1:${direct ? port : 1}/contoso`;
       const proxy = `http://fixture:proxy-marker@127.0.0.1:${port}`;
       const system = path.join(root, "system");
       fs.writeFileSync(
@@ -433,6 +437,21 @@ server.serve_forever()
         ...CHILD_ENV,
         AZURE_DEVOPS_PAT: "bot-pat",
       });
+      const custom = mode === "direct" || mode === "proxy";
+      if (custom) {
+        const bin = path.join(root, "bin");
+        fs.mkdirSync(bin);
+        fs.writeFileSync(
+          path.join(bin, "git"),
+          `#!/bin/sh
+echo "$1" >> "$0.calls"
+if [ "$2" = --system ]; then export GIT_CONFIG_SYSTEM="\${0%/*}/../system"; fi
+exec "${Bun.which("git")}" "$@"
+`,
+          { mode: 0o755 },
+        );
+        env.PATH = bin;
+      } else delete env.PATH;
       const fake = hostedAdo(fx);
       const calls: GitCall[] = [];
       const realSpawn = childProcess.spawnSync;
@@ -459,15 +478,21 @@ server.serve_forever()
           if (args.includes("--get-urlmatch")) {
             expect(options.cwd).not.toBe(fx.clone);
             expect(options.env).toEqual({
-              PATH: "/usr/bin:/bin",
+              ...(custom && { PATH: env.PATH }),
               HOME: String(options.cwd),
               GIT_CONFIG_GLOBAL: "/dev/null",
             });
             lookups.push([...args]);
+            if (custom) return realSpawn(cmd, args, options);
             return realSpawn(cmd, args, {
               ...options,
               env: { ...options.env, GIT_CONFIG_SYSTEM: system },
             });
+          }
+          if (args[0] === "fetch") {
+            if (env.PATH === undefined)
+              expect(options.env).not.toHaveProperty("PATH");
+            else expect(options.env?.PATH).toBe(env.PATH);
           }
           return realSpawn(cmd, args, options);
         },
@@ -501,6 +526,13 @@ server.serve_forever()
           const events = fs.readFileSync(path.join(root, "events"), "utf8");
           expect(events).toContain("fetch");
           expect(events.includes("proxy 127.0.0.1:1")).toBe(mode === "proxy");
+          if (custom) {
+            const commands = fs
+              .readFileSync(path.join(root, "bin/git.calls"), "utf8")
+              .split("\n");
+            expect(commands[0]).toBe("config");
+            expect(commands).toContain("fetch");
+          }
         }
         expect(lookups).toEqual([
           ["config", "--system", "--get-urlmatch", "http.proxy", `${org}/`],
@@ -508,7 +540,7 @@ server.serve_forever()
         expect(exposed).toEqual([]);
         for (const call of calls) {
           const key = Object.keys(call.env).find((k) => call.env[k] === proxy);
-          if (call.args[0] === "fetch" && mode !== "direct") {
+          if (call.args[0] === "fetch" && !direct) {
             expect(key).toBeDefined();
             expect(call.env[key!.replace("VALUE", "KEY")]).toBe(
               `http.${org}/.proxy`,

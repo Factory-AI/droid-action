@@ -359,7 +359,11 @@ export async function run(
       );
     }
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
-    const proxy = (deps.systemProxy ?? systemGitProxy)(dir, ctx.collectionUri);
+    const proxy = (deps.systemProxy ?? systemGitProxy)(
+      dir,
+      ctx.collectionUri,
+      env,
+    );
     const secrets = azureDevopsSecretValues(env);
     // GIT_TRACE or GIT_CURL_VERBOSE in the caller's environment print the
     // header, and git's errors end up in logs and the status.

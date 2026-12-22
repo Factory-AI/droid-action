@@ -133,6 +133,7 @@ export function bareGitRunner(
 export function systemGitProxy(
   dir: string,
   orgUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const result = childProcess.spawnSync(
     "git",
@@ -145,7 +146,11 @@ export function systemGitProxy(
     ],
     {
       cwd: dir,
-      env: { PATH: "/usr/bin:/bin", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" },
+      env: {
+        ...(env.PATH !== undefined && { PATH: env.PATH }),
+        HOME: dir,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      },
       encoding: "utf8",
     },
   );
