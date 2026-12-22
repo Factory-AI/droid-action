@@ -209,14 +209,39 @@ export async function computeAndStoreDiff(
         );
       }
     }
-    const mergeBase =
-      incrementalBase ??
-      provenMergeBase ??
-      execFileSync(
+    let headMergeBase = provenMergeBase;
+    const fullMergeBase = () =>
+      (headMergeBase ??= execFileSync(
         "git",
         ["merge-base", headRevision, `refs/remotes/origin/${baseRef}`],
         { encoding: "utf8" },
-      ).trim();
+      ).trim());
+    const previousHead = incrementalBase;
+    if (previousHead) {
+      // Merging the base branch in (GitHub's "Update branch") or rebasing
+      // onto it moves the PR's merge base. The previous head then lacks
+      // upstream commits the current head has, and previous..head would
+      // present other people's changes as the PR's new work.
+      try {
+        const previousMergeBase = execFileSync(
+          "git",
+          ["merge-base", previousHead, `refs/remotes/origin/${baseRef}`],
+          { encoding: "utf8", stdio: "pipe" },
+        ).trim();
+        if (previousMergeBase !== fullMergeBase()) {
+          console.log(
+            `The merge base with ${baseRef} moved since ${previousHead.slice(0, 7)} was reviewed (the base branch was merged in or the branch was rebased); reviewing the full PR.`,
+          );
+          incrementalBase = undefined;
+        }
+      } catch {
+        console.log(
+          `Could not find the merge base of ${previousHead.slice(0, 7)} with ${baseRef}; reviewing the full PR.`,
+        );
+        incrementalBase = undefined;
+      }
+    }
+    const mergeBase = incrementalBase ?? fullMergeBase();
 
     diff = execFileSync(
       "git",
