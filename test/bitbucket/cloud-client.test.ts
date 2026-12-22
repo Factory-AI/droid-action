@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { BitbucketCloudClient } from "../../src/bitbucket/api/cloud";
-import { checkReviewHead } from "../../src/bitbucket/api/client";
+import { checkReviewHead } from "../../src/bitbucket/operations/review-head";
 import {
   BitbucketApiError,
   mayForwardCredentials,

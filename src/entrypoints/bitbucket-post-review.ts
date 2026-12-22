@@ -9,11 +9,11 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
+import { createBitbucketClient } from "../bitbucket/api/client";
 import {
   checkReviewHead,
-  createBitbucketClient,
   ReviewHeadError,
-} from "../bitbucket/api/client";
+} from "../bitbucket/operations/review-head";
 import { resolvePostTarget } from "./bitbucket-prepare";
 import { resolveBitbucketAuth } from "../bitbucket/token";
 import { postReview } from "../bitbucket/operations/post-review";

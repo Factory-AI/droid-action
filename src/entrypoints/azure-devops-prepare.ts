@@ -13,7 +13,7 @@
  *      a sourceable env shim, and the state file the later steps read.
  */
 
-import { spawnSync } from "child_process";
+import { probeModel } from "../core/review/model-probe";
 import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -119,34 +119,6 @@ async function writeResolvedEnvShim(
   await fs.writeFile(filePath, lines.join("\n") + "\n");
 }
 
-/**
- * `droid exec --list-tools` probe that never sees Azure DevOps credentials.
- * droid starts the MCP servers its working directory's project names, and
- * this process still holds the token, so a hosted run, whose clone is
- * `clone`, probes from its own temporary directory with nothing in the
- * environment naming the clone.
- */
-function probeModel(model: string, clone?: string): string {
-  const env = withoutAzureDevopsTokens(process.env, {
-    stripGitConfig: !!clone,
-  });
-  const cwd = clone ? os.tmpdir() : undefined;
-  if (clone) {
-    const inClone = (part: string) =>
-      part === clone || part.startsWith(`${clone}/`);
-    for (const [name, value] of Object.entries(env)) {
-      if (value?.split(":").some(inClone)) delete env[name];
-    }
-    env.PWD = cwd;
-  }
-  const result = spawnSync(
-    "droid",
-    ["exec", "--model", model, "--list-tools"],
-    { encoding: "utf8", timeout: 60_000, cwd, env },
-  );
-  return `${result.stdout ?? ""}${result.stderr ?? ""}`;
-}
-
 export type PrepareDeps = {
   env?: NodeJS.ProcessEnv;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -188,7 +160,11 @@ async function defaultResolveModel(
     {
       ...cfg,
       model: downgradeUnsupportedTierAlias(cfg.model, (m) =>
-        probeModel(m, clone),
+        probeModel(
+          m,
+          withoutAzureDevopsTokens(process.env, { stripGitConfig: !!clone }),
+          clone,
+        ),
       ),
     },
     { flowLabel: "code review", modelInputName: "review_model" },

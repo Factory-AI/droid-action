@@ -4,6 +4,15 @@ import { withoutIgnoredFiles } from "../../src/bitbucket/data/review-artifacts";
 const docs = (p: string) => p.startsWith("docs/");
 
 describe("withoutIgnoredFiles", () => {
+  it.each(["\u2028", "\u2029"])(
+    "preserves a hunk after an embedded separator %s",
+    (separator) => {
+      const name = `src/name${separator}diff --git a/docs/a b/docs/a`;
+      const diff = `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+new\n`;
+      expect(withoutIgnoredFiles(diff, docs)).toEqual({ diff, skipped: [] });
+    },
+  );
+
   it.each(["rename", "copy"])(
     "prefers the explicit %s destination with a b/ separator",
     (kind) => {

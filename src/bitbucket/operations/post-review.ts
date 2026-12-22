@@ -12,7 +12,7 @@ import {
   type ValidatedReviewComment,
 } from "../../core/review/validated/parse";
 import type { BitbucketClient, BitbucketInlineAnchor } from "../types";
-import { ReviewHeadError } from "../api/client";
+import { ReviewHeadError } from "./review-head";
 
 export type PostReviewResult = {
   posted: number;

@@ -13,7 +13,7 @@
  *      prompt, the env shim, and the state file the later steps read.
  */
 
-import { spawnSync } from "child_process";
+import { probeModel } from "../core/review/model-probe";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import * as fs from "fs/promises";
@@ -40,10 +40,12 @@ import {
 } from "../bitbucket/token";
 import {
   createBitbucketClient,
-  checkReviewHead,
-  ReviewHeadError,
   type BitbucketTarget,
 } from "../bitbucket/api/client";
+import {
+  checkReviewHead,
+  ReviewHeadError,
+} from "../bitbucket/operations/review-head";
 import {
   buildTrackingCommentBody,
   findOwnTrackingComment,
@@ -285,19 +287,12 @@ function defaultDowngrade(model: string | undefined): string | undefined {
     const hosted = isBitbucketHosted();
     const cwd = hosted ? mkdtempSync(path.join(tmpdir(), "probe-")) : undefined;
     try {
-      const result = spawnSync(
-        "droid",
-        ["exec", "--model", m, "--list-tools"],
-        {
-          cwd,
-          encoding: "utf8",
-          timeout: 60_000,
-          env: withoutBitbucketCredentials(process.env, {
-            dropGitConfig: hosted,
-          }),
-        },
+      return probeModel(
+        m,
+        withoutBitbucketCredentials(process.env, { dropGitConfig: hosted }),
+        hosted ? process.cwd() : undefined,
+        cwd,
       );
-      return `${result.stdout ?? ""}${result.stderr ?? ""}`;
     } finally {
       if (cwd) rmSync(cwd, { recursive: true, force: true });
     }

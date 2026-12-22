@@ -46,7 +46,8 @@
 # REVIEW_JOB_URL, the link shown with the review, which after can change (to
 # link the session, say). validate needs FACTORY_API_KEY and
 # SESSION_FACTORY_ENV, and runs the droid on its PATH with
-# FACTORY_ENV=$SESSION_FACTORY_ENV. after posts a review only with
+# FACTORY_ENV=$SESSION_FACTORY_ENV and FACTORY_API_BASE_URL when set.
+# after posts a review only with
 # VALIDATE_RESULT=succeeded, which says validate exited 0. When the session
 # failed, set SESSION_ERROR_MESSAGE, why, in validate and after: validate then
 # skips the validator, and after closes the review with that reason. When
@@ -196,7 +197,7 @@ fail() {
   if [ "$PART" = validate ]; then
     printf '%s\n' "${1:-The validator pass failed.}" >"$ERROR_FILE"
   else
-    if [ "$PART" = before ]; then printf '%s\n' "$1" >"$BEFORE_ERROR_FILE"; fi
+    if [ "$PART" = before ] && [ -n "$WORK_DIR" ]; then printf '%s\n' "$1" >"$BEFORE_ERROR_FILE"; fi
     if [ -n "$WORK_DIR" ]; then printf '%s\n' "$1" >"$WORK_DIR/error"; fi
   fi
   exit 1
@@ -244,22 +245,6 @@ fi
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
 . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 trap finish EXIT
-
-load_prepared() {
-  if [ "$PART" = after ] && [ ! -f "$STATE_FILE" ] && [ -d "$BEFORE_DIR" ]; then
-    if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
-    close_stopped_before
-  fi
-  if [ ! -f "$STATE_FILE" ]; then
-    echo "No prepared run ($STATE_FILE is missing); nothing to do."
-    exit 0
-  fi
-  if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
-  fi
-  # shellcheck disable=SC1090
-  . "$SHIM_FILE" || exit 1
-}
 
 # Exits after closing the review bitbucket-prepare.ts opened, if it got that
 # far, from what it left in $BEFORE_DIR.
@@ -322,18 +307,10 @@ fetch_pr_head() (
   return 1
 )
 
-# The session gets the clone: no credential header may stay in its config.
-drop_credential_config() {
-  local keys key
+no_local_includes() {
   # Even inactive conditional includes may hold credentials inside the clone.
   git config --local --no-includes --name-only --get-regexp '^include(if\..*)?\.path$' >/dev/null
   case $? in 1) ;; *) return 1 ;; esac
-  # Exit status 1 only means there is no such key.
-  keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')"
-  case $? in 0 | 1) ;; *) return 1 ;; esac
-  for key in $(printf '%s\n' "$keys" | sort -u); do
-    git config --local --unset-all "$key" || return 1
-  done
 }
 
 # The session user must be able to enter $1 to read its prompts.
@@ -344,31 +321,16 @@ check_searchable() {
   fi
 }
 
-# before hands the clone over to SESSION_USER, so neither droid-action nor
-# RUNNER_TEMP may be inside it.
-check_outside_clone() {
-  local top dir bun_bin resolved
-  top="$(realpath -e -- "$(git rev-parse --show-toplevel)")" || return 1
-  # Only the clone itself changes ownership, not its ancestors.
-  check_searchable "$(dirname -- "$top")" || return 1
-  # factory-run.sh prepends this directory even before Bun is installed.
-  bun_bin="$(realpath -m -- "$HOME/.bun/bin")" || return 1
-  for dir in "$DROID_ACTION_DIR" "$RUNNER_TEMP" "$bun_bin"; do
-    resolved="$(realpath -m -- "$dir")" || return 1
-    if inside_directory "$resolved" "$top"; then
-      echo "$dir is inside the clone, which before hands over to SESSION_USER." >&2
-      return 1
-    fi
-  done
-}
-
 before() {
   # Preflight inspects only the clone, without the caller's auth environment.
   git() { without_hosted_credentials git "$@"; }
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
-      check_searchable "$RUNNER_TEMP" && check_outside_clone || exit 1
+      check_searchable "$RUNNER_TEMP" || exit 1
   fi
+  local clone
+  check_hosted_clone
+  if [ "$SPLIT_USERS" = true ]; then check_searchable "$(dirname -- "$clone")" || exit 1; fi
   # New directories, so nothing another user left in them is written through.
   mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
   use_work_dir "$BEFORE_DIR"
@@ -381,13 +343,11 @@ before() {
     fail "The clone's remote URL holds credentials; clone without them."
   fi
 
-  # A header the clone kept would go out next to the caller's in every fetch.
-  drop_credential_config ||
+  if ! no_local_includes || ! drop_credential_config; then
     fail "The clone must have no local Git includes and allow removal of credential headers."
+  fi
   ! token_in_git_config DROID_BITBUCKET_TOKEN ||
     fail "The clone's Git config must not contain the Bitbucket token."
-  local clone
-  check_hosted_clone
   unset -f git
   install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
   local fetch_repo="$WORK_DIR/fetch.git" pack="$WORK_DIR/review.pack"

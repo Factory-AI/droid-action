@@ -12,10 +12,8 @@
  * logs), plus the credentials.
  */
 
-import {
-  createBitbucketClient,
-  ReviewHeadError,
-} from "../bitbucket/api/client";
+import { createBitbucketClient } from "../bitbucket/api/client";
+import { ReviewHeadError } from "../bitbucket/operations/review-head";
 import { resolveBitbucketAuth } from "../bitbucket/token";
 import {
   buildTrackingCommentBody,

@@ -7,6 +7,7 @@
  */
 
 import * as fs from "fs/promises";
+import { replaceReviewFile } from "../core/review/artifacts/replace";
 import * as path from "path";
 import type { BitbucketTarget } from "./api/client";
 import type { ReviewUxConfig } from "../core/review/config";
@@ -115,9 +116,7 @@ export async function writeState(state: BitbucketPrepareState): Promise<void> {
     await fs.writeFile(filePath, body);
     return;
   }
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  await fs.writeFile(tmpPath, body);
-  await fs.rename(tmpPath, filePath);
+  await replaceReviewFile(filePath, body);
 }
 
 /** Null when the file is missing or unreadable. */

@@ -7,6 +7,7 @@
  */
 
 import * as fs from "fs/promises";
+import { replaceReviewFile } from "../core/review/artifacts/replace";
 import * as path from "path";
 import { AzureDevopsClient } from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
@@ -18,7 +19,6 @@ import {
   candidatesFilePath,
   postResultsFilePath,
   readState,
-  replaceReviewFile,
   skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";

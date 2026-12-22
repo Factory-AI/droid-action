@@ -144,7 +144,11 @@ function machine() {
   const action = path.join(root, "action");
   fs.mkdirSync(path.join(action, "gitlab"), { recursive: true });
   fs.mkdirSync(path.join(action, "lib"));
-  for (const file of ["gitlab/run-review.sh", "lib/factory-run.sh"])
+  for (const file of [
+    "gitlab/run-review.sh",
+    "lib/factory-run.sh",
+    "lib/hosted-review.sh",
+  ])
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
   fs.cpSync(
     path.join(REPO_ROOT, ".factory/droids"),

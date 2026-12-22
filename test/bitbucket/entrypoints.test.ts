@@ -1627,7 +1627,10 @@ function useHosted(
     ...fakeOpts,
     override: (req) => {
       if (req.path === `${CLOUD_REPO}/refs/branches/main`)
-        return json({ name: "main", target: { hash: MAIN_SHA } });
+        return (
+          fakeOpts.override?.(req) ??
+          json({ name: "main", target: { hash: MAIN_SHA } })
+        );
       if (req.path === `${CONFIG}?format=meta`) {
         if (reviewYaml === null && !meta) return notFound();
         return json(meta ?? { type: "commit_file", attributes: [] });
@@ -1884,168 +1887,219 @@ describe("Bitbucket hosted head checks", () => {
     expect(f.server.requests).toHaveLength(before);
   });
 
-  const afterLinux = process.platform === "linux" ? it : it.skip;
-  afterLinux.each([
-    "valid",
-    "moved",
-    "moved without save",
-    "unreadable without save",
-    "missing settings",
-    "missing",
-    "different",
-    "broken",
-    "missing state",
-    "malformed state",
-    "incomplete state",
-    "invalid validator",
-    "malformed severity",
-    "missing validated",
-    "missing candidates",
-    "malformed candidates",
-  ])("runs hosted after with %s evidence", async (kind) => {
-    const f = useHosted();
-    const prepared = await prepare(deps);
-    const dir = path.join(tmp, "bitbucket-review");
-    await fs.mkdir(dir);
-    await fs.writeFile(path.join(dir, "state"), "");
-    await fs.writeFile(
-      path.join(dir, "prepare-state.json"),
-      JSON.stringify(prepared),
-    );
-    await fs.copyFile(
-      path.join(tmp, "resolved-env.sh"),
-      path.join(dir, "resolved-env.sh"),
-    );
-    const damagedState = kind.endsWith(" state");
-    const posting =
-      !damagedState && !["missing", "different", "broken"].includes(kind);
-    if (posting) {
-      const prompts = path.join(tmp, "droid-prompts");
-      await fs.mkdir(prompts);
-      await writeValidated(
-        kind === "malformed severity"
-          ? [
-              {
-                status: "approved",
-                comment: {
-                  ...VALIDATED[0]!.comment,
-                  severity: { toString: null },
+  it.each(["missing", "abbreviated", "failed"])(
+    "rejects a %s target head before settings and writes",
+    async (kind) => {
+      const f = useHosted({
+        override: (req) =>
+          req.path.endsWith("/refs/branches/main")
+            ? json(
+                {
+                  target:
+                    kind === "abbreviated"
+                      ? { hash: MAIN_SHA.slice(0, 12) }
+                      : {},
                 },
-              },
-            ]
-          : kind === "invalid validator"
-            ? [VALIDATED[0], {}]
-            : [],
-      );
-      for (const file of ["review_candidates.json", "review_validated.json"]) {
-        if (kind === "missing validated" && file === "review_validated.json")
-          continue;
-        if (kind === "missing candidates" && file === "review_candidates.json")
-          continue;
-        await fs.copyFile(path.join(tmp, file), path.join(prompts, file));
-      }
-      if (kind === "malformed candidates")
-        await fs.writeFile(path.join(prompts, "review_candidates.json"), "{");
-    } else {
-      await postEmptyReview();
-      const result = JSON.parse(await fs.readFile(results(), "utf8"));
-      await fs.writeFile(
-        path.join(dir, "review_post_results.json"),
-        damagedState
-          ? JSON.stringify(result)
-          : kind === "broken"
-            ? "{"
-            : JSON.stringify({
-                ...result,
-                headSha: kind === "missing" ? undefined : "b".repeat(40),
-              }),
-      );
-    }
-    const stateFile = path.join(dir, "prepare-state.json");
-    if (kind === "missing settings")
-      await fs.writeFile(
-        stateFile,
-        JSON.stringify({ ...prepared, reviewConfig: undefined }),
-      );
-    const stopped = kind.startsWith("moved") || kind.startsWith("unreadable");
-    if (stopped)
-      f.override = (req) => {
-        if (req.path !== live) return;
-        if (kind.endsWith("without save")) {
-          unlinkSync(stateFile);
-          mkdirSync(stateFile);
+                kind === "failed" ? 403 : 200,
+              )
+            : undefined,
+      });
+      await expect(prepare(deps)).rejects.toThrow();
+      expect(configReads(f)).toHaveLength(1);
+      expect(f.server.requests.filter((r) => r.method !== "GET")).toEqual([]);
+    },
+  );
+
+  it("rechecks a redirected write before the second hop", async () => {
+    let redirected = false;
+    const destination = `${CLOUD_REPO}/pullrequests/42/comments/redirected`;
+    const f = useHosted({
+      override: (req) => {
+        if (redirected && req.path === live) return moved();
+        if (req.method === "POST" && req.path.endsWith("/comments")) {
+          redirected = true;
+          return new Response(null, {
+            status: 307,
+            headers: { location: destination },
+          });
         }
-        return kind.startsWith("moved") ? moved() : json({}, 403);
-      };
-    if (kind === "missing state") await fs.unlink(stateFile);
-    if (kind === "malformed state") await fs.writeFile(stateFile, "{");
-    if (kind === "incomplete state") await fs.writeFile(stateFile, "{}");
-    const before = f.server.requests.length;
-    const after = () =>
-      Bun.spawn(
-        [
-          "bash",
-          path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
-          "after",
-        ],
-        {
-          env: {
-            ...process.env,
-            RUNNER_TEMP: tmp,
-            VALIDATE_RESULT: "succeeded",
-            HOME: tmp,
-            SESSION_USER: "",
-            PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
-          },
-          stdout: "ignore",
-          stderr: "pipe",
-        },
-      );
-    const proc = after();
-    if (kind === "valid") {
-      expect(await proc.exited).toBe(0);
-      expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
-      expect(existsSync(path.join(dir, "closed"))).toBe(true);
-      return;
-    }
-    if (stopped) {
-      const expected = kind.startsWith("moved") ? 0 : 1;
-      expect(await proc.exited).toBe(expected);
-      expect(existsSync(path.join(dir, "review_post_results.json"))).toBe(
-        false,
-      );
-      f.override = undefined;
-      if (kind.endsWith("without save")) {
-        await fs.rmdir(stateFile);
-        await fs.writeFile(stateFile, JSON.stringify(prepared));
-      }
-      const count = f.server.requests.length;
-      expect(await after().exited).toBe(expected);
-      expect(f.server.requests).toHaveLength(count);
-      expect(f.server.requests.slice(before).map((r) => r.method)).toEqual([
-        "GET",
-      ]);
-      return;
-    }
-    expect(await proc.exited).toBe(1);
-    expect(await new Response(proc.stderr).text()).toContain(
-      kind === "missing settings"
-        ? "incomplete hosted"
-        : posting
-          ? "bitbucket-post-review failed: invalid hosted validator output."
-          : "bitbucket-update-comment-link failed:",
+      },
+    });
+    expect((await prepare(deps)).reason).toBe("head-moved");
+    expect(redirected).toBe(true);
+    expect(f.server.requests.some((req) => req.path === destination)).toBe(
+      false,
     );
-    expect(existsSync(path.join(dir, "closed"))).toBe(false);
-    expect(f.server.requests).toHaveLength(before);
-    if (damagedState) {
-      await fs.writeFile(stateFile, JSON.stringify(prepared));
-      expect(await after().exited).toBe(0);
-      expect(existsSync(path.join(dir, "closed"))).toBe(true);
-      expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
-      expect(reqs(f, "POST", "/comments")).toHaveLength(1);
-    }
   });
 
+  describe.skipIf(process.platform !== "linux")("hosted shell", () => {
+    it.each([
+      "valid",
+      "moved",
+      "moved without save",
+      "unreadable without save",
+      "missing settings",
+      "missing",
+      "different",
+      "broken",
+      "missing state",
+      "malformed state",
+      "incomplete state",
+      "invalid validator",
+      "malformed severity",
+      "missing validated",
+      "missing candidates",
+      "malformed candidates",
+    ])("runs hosted after with %s evidence", async (kind) => {
+      const f = useHosted();
+      const prepared = await prepare(deps);
+      const dir = path.join(tmp, "bitbucket-review");
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, "state"), "");
+      await fs.writeFile(
+        path.join(dir, "prepare-state.json"),
+        JSON.stringify(prepared),
+      );
+      await fs.copyFile(
+        path.join(tmp, "resolved-env.sh"),
+        path.join(dir, "resolved-env.sh"),
+      );
+      const damagedState = kind.endsWith(" state");
+      const posting =
+        !damagedState && !["missing", "different", "broken"].includes(kind);
+      if (posting) {
+        const prompts = path.join(tmp, "droid-prompts");
+        await fs.mkdir(prompts);
+        await writeValidated(
+          kind === "malformed severity"
+            ? [
+                {
+                  status: "approved",
+                  comment: {
+                    ...VALIDATED[0]!.comment,
+                    severity: { toString: null },
+                  },
+                },
+              ]
+            : kind === "invalid validator"
+              ? [VALIDATED[0], {}]
+              : [],
+        );
+        for (const file of [
+          "review_candidates.json",
+          "review_validated.json",
+        ]) {
+          if (kind === "missing validated" && file === "review_validated.json")
+            continue;
+          if (
+            kind === "missing candidates" &&
+            file === "review_candidates.json"
+          )
+            continue;
+          await fs.copyFile(path.join(tmp, file), path.join(prompts, file));
+        }
+        if (kind === "malformed candidates")
+          await fs.writeFile(path.join(prompts, "review_candidates.json"), "{");
+      } else {
+        await postEmptyReview();
+        const result = JSON.parse(await fs.readFile(results(), "utf8"));
+        await fs.writeFile(
+          path.join(dir, "review_post_results.json"),
+          damagedState
+            ? JSON.stringify(result)
+            : kind === "broken"
+              ? "{"
+              : JSON.stringify({
+                  ...result,
+                  headSha: kind === "missing" ? undefined : "b".repeat(40),
+                }),
+        );
+      }
+      const stateFile = path.join(dir, "prepare-state.json");
+      if (kind === "missing settings")
+        await fs.writeFile(
+          stateFile,
+          JSON.stringify({ ...prepared, reviewConfig: undefined }),
+        );
+      const stopped = kind.startsWith("moved") || kind.startsWith("unreadable");
+      if (stopped)
+        f.override = (req) => {
+          if (req.path !== live) return;
+          if (kind.endsWith("without save")) {
+            unlinkSync(stateFile);
+            mkdirSync(stateFile);
+          }
+          return kind.startsWith("moved") ? moved() : json({}, 403);
+        };
+      if (kind === "missing state") await fs.unlink(stateFile);
+      if (kind === "malformed state") await fs.writeFile(stateFile, "{");
+      if (kind === "incomplete state") await fs.writeFile(stateFile, "{}");
+      const before = f.server.requests.length;
+      const after = () =>
+        Bun.spawn(
+          [
+            "bash",
+            path.resolve(import.meta.dir, "../../bitbucket/run-review.sh"),
+            "after",
+          ],
+          {
+            env: {
+              ...process.env,
+              RUNNER_TEMP: tmp,
+              VALIDATE_RESULT: "succeeded",
+              HOME: tmp,
+              SESSION_USER: "",
+              PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+            },
+            stdout: "ignore",
+            stderr: "pipe",
+          },
+        );
+      const proc = after();
+      if (kind === "valid") {
+        expect(await proc.exited).toBe(0);
+        expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+        expect(existsSync(path.join(dir, "closed"))).toBe(true);
+        return;
+      }
+      if (stopped) {
+        const expected = kind.startsWith("moved") ? 0 : 1;
+        expect(await proc.exited).toBe(expected);
+        expect(existsSync(path.join(dir, "review_post_results.json"))).toBe(
+          false,
+        );
+        f.override = undefined;
+        if (kind.endsWith("without save")) {
+          await fs.rmdir(stateFile);
+          await fs.writeFile(stateFile, JSON.stringify(prepared));
+        }
+        const count = f.server.requests.length;
+        expect(await after().exited).toBe(expected);
+        expect(f.server.requests).toHaveLength(count);
+        expect(f.server.requests.slice(before).map((r) => r.method)).toEqual([
+          "GET",
+        ]);
+        return;
+      }
+      expect(await proc.exited).toBe(1);
+      expect(await new Response(proc.stderr).text()).toContain(
+        kind === "missing settings"
+          ? "incomplete hosted"
+          : posting
+            ? "bitbucket-post-review failed: invalid hosted validator output."
+            : "bitbucket-update-comment-link failed:",
+      );
+      expect(existsSync(path.join(dir, "closed"))).toBe(false);
+      expect(f.server.requests).toHaveLength(before);
+      if (damagedState) {
+        await fs.writeFile(stateFile, JSON.stringify(prepared));
+        expect(await after().exited).toBe(0);
+        expect(existsSync(path.join(dir, "closed"))).toBe(true);
+        expect(statuses(f)).toEqual(["INPROGRESS", "SUCCESSFUL"]);
+        expect(reqs(f, "POST", "/comments")).toHaveLength(1);
+      }
+    });
+  });
   it.each(["wrong PR", "unresolved", "missing"])(
     "fails on unreadable live head: %s",
     async (kind) => {
@@ -2704,9 +2758,10 @@ describe("Bitbucket hosted review steps", () => {
       const savedPath = process.env.PATH;
       process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
       const cwd = process.cwd();
-      await fs.mkdir(path.join(tmp, ".factory"), { recursive: true });
-      await fs.writeFile(path.join(tmp, ".factory/mcp.json"), "{}");
-      process.chdir(tmp);
+      const clone = path.join(tmp, "clone");
+      await fs.mkdir(path.join(clone, ".factory"), { recursive: true });
+      await fs.writeFile(path.join(clone, ".factory/mcp.json"), "{}");
+      process.chdir(clone);
       try {
         await prepare({ setupSettings: async () => {}, retryDelayMs: 0 });
       } finally {

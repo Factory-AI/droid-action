@@ -408,6 +408,11 @@ describeLinux("bitbucket/run-review.sh search paths", () => {
       "PATH must not hold an empty entry",
     ],
     [
+      "a trailing empty PATH entry",
+      (m: Machine) => ({ PATH: `${m.bin}:/usr/bin:/bin:` }),
+      "PATH must not hold an empty entry",
+    ],
+    [
       "a relative PATH entry",
       (m: Machine) => ({ PATH: `bin:${m.bin}:/usr/bin:/bin` }),
       "PATH and HOME must hold absolute directories only, not bin.",
@@ -552,7 +557,7 @@ describeLinux("bitbucket/run-review.sh search paths", () => {
     const run = m.run("before", { SESSION_USER, RUNNER_TEMP: `/${dir}` });
     expect(run.status).toBe(1);
     expect(run.entrypoints).toEqual([]);
-    expect(run.stderr).toContain(`/${dir} is inside the clone`);
+    expect(run.stderr).toContain("RUNNER_TEMP must be outside the clone");
   });
 
   it("allows the session to use PATH and HOME in the clone during validate", () => {
@@ -589,6 +594,12 @@ describeLinux("bitbucket/run-review.sh before", () => {
   it("checks out the admitted tree as the session user after handoff", () => {
     const m = machine();
     git(m.checkout, "update-ref", `refs/replace/${m.head}`, m.base);
+    const hooks = path.join(m.checkout, "hooks");
+    fs.mkdirSync(hooks);
+    fs.writeFileSync(path.join(hooks, "post-checkout"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    git(m.checkout, "config", "core.hooksPath", "hooks");
     const r = m.run("before", { SESSION_USER });
     expect(r.status).toBe(0);
     expect(r.calls).toMatch(
@@ -810,9 +821,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
     const r = m.run("before", { SESSION_USER: SESSION_USER });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
-    expect(r.stderr).toContain(
-      `${fs.realpathSync(inside)} is inside the clone, which before hands over to SESSION_USER.`,
-    );
+    expect(r.stderr).toContain("droid-action must be outside the clone");
   });
 
   it("refuses droid-action inside the clone even when it cannot say why", () => {
@@ -836,11 +845,11 @@ describeLinux("bitbucket/run-review.sh before", () => {
     });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
-    expect(r.stderr).toContain(`${inside} is inside the clone`);
+    expect(r.stderr).toContain("RUNNER_TEMP must be outside the clone");
     // Outside the clone, as machine() lays it out, passes this check.
     expect(
       m.run("before", { SESSION_USER: SESSION_USER }).stderr,
-    ).not.toContain("is inside the clone");
+    ).not.toContain("must be outside the clone");
   });
 
   it("refuses the clone itself as the run directory, before opening a review", () => {
@@ -849,7 +858,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
     const r = m.run("before", { SESSION_USER: SESSION_USER, RUNNER_TEMP: top });
     expect(r.status).toBe(1);
     expect(r.entrypoints).toEqual([]);
-    expect(r.stderr).toContain(`${top} is inside the clone`);
+    expect(r.stderr).toContain("RUNNER_TEMP must be outside the clone");
   });
 
   it("accepts a run directory next to the clone whose name starts with the clone's", () => {
@@ -861,7 +870,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
       RUNNER_TEMP: sibling,
     });
     expect(r.calls).toContain(`runuser test -x ${sibling}\n`);
-    expect(r.stderr).not.toContain("is inside the clone");
+    expect(r.status).toBe(0);
   });
 
   it("refuses a clone whose remote URL holds credentials, before opening a review", () => {

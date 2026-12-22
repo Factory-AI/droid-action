@@ -1,4 +1,4 @@
-import { randomUUID } from "crypto";
+import { replaceReviewFile } from "../core/review/artifacts/replace";
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
@@ -124,17 +124,6 @@ export async function writeState(
   const serialized = JSON.stringify(state, null, 2);
   if (isAzureDevopsHosted(env)) await replaceReviewFile(filePath, serialized);
   else await fs.writeFile(filePath, serialized);
-}
-
-export async function replaceReviewFile(filePath: string, serialized: string) {
-  const partial = path.join(path.dirname(filePath), `${randomUUID()}.partial`);
-  try {
-    await fs.writeFile(partial, serialized);
-    await fs.rename(partial, filePath);
-  } catch (error) {
-    await fs.rm(partial, { force: true }).catch(() => {});
-    throw error;
-  }
 }
 
 /** A later finalizer must not resume a skipped run even if the head moves back. */
