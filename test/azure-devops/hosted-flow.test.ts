@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "child_process";
+import * as childProcess from "child_process";
 import * as fs from "fs";
 import * as fsPromises from "fs/promises";
 import * as path from "path";
@@ -316,6 +317,8 @@ function deps(
     fetch: fake.fetch,
     git: createGitRunner(fx.clone),
     fetchGit: fetchFrom(fx),
+    // Never record a developer's real system proxy in the Git call fixtures.
+    systemProxy: () => undefined,
     resolveModel: async (cfg: { model?: string; reasoningEffort?: string }) => {
       models.push(cfg);
       return cfg;
@@ -332,6 +335,229 @@ const configReads = (requests: RecordedRequest[]) =>
   requests.filter((r) => r.url.includes("review.yaml"));
 
 describe("azure-devops-prepare in hosted mode", () => {
+  it.each(["proxy", "direct", "missing PATH", "lookup error", "fetch error"])(
+    "fetches the missing PR head using only the system route: %s",
+    async (mode) => {
+      const fx = createHostedRepo();
+      expect(
+        createGitRunner(fx.clone)(["cat-file", "-e", fx.source]).status,
+      ).not.toBe(0);
+      const root = tempDir("ado-route-");
+      dirs.push(root);
+      git(fx.origin, "update-server-info");
+      const repo = path.join(root, "contoso/Fabrikam Web/_git/web-app");
+      fs.mkdirSync(path.dirname(repo), { recursive: true });
+      fs.symlinkSync(path.join(fx.origin, ".git"), repo);
+      expect(
+        spawnSync(
+          "openssl",
+          [
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            "key",
+            "-out",
+            "cert",
+          ],
+          { cwd: root },
+        ).status,
+      ).toBe(0);
+      // Git runs synchronously. A separate loopback server terminates TLS
+      // either directly or inside a CONNECT tunnel and serves the fixture.
+      fs.writeFileSync(
+        path.join(root, "server.py"),
+        `
+import base64, http.server, ssl, sys
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("cert", "key")
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_CONNECT(self):
+        expected = "Basic " + base64.b64encode(b"fixture:proxy-marker").decode()
+        if self.headers.get("Proxy-Authorization") != expected:
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = False
+            self.send_response(407)
+            self.send_header("Proxy-Authenticate", 'Basic realm="test"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        with open("events","a") as f: print("proxy " + self.path, file=f)
+        self.send_response(200)
+        self.end_headers()
+        self.close_connection = True
+        Handler(tls.wrap_socket(self.connection, server_side=True), self.client_address, self.server)
+    def do_GET(self):
+        if self.headers.get("Proxy-Authorization") or len(self.headers.get_all("Authorization", [])) != 1:
+            return self.send_error(403)
+        with open("events","a") as f: print("fetch", file=f)
+        super().do_GET()
+server = http.server.ThreadingHTTPServer(("127.0.0.1",0), Handler)
+if sys.argv[1] == "direct": server.socket = tls.wrap_socket(server.socket,server_side=True)
+print(server.server_port)
+server.serve_forever()
+`,
+      );
+      const direct = mode === "direct" || mode === "missing PATH";
+      const server = Bun.spawn(
+        ["python3", "-u", "server.py", direct ? "direct" : mode],
+        {
+          cwd: root,
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      const port = Number(
+        new TextDecoder().decode(
+          (await server.stdout.getReader().read()).value,
+        ),
+      );
+      const org = `https://127.0.0.1:${direct ? port : 1}/contoso`;
+      const proxy = `http://fixture:proxy-marker@127.0.0.1:${port}`;
+      const system = path.join(root, "system");
+      fs.writeFileSync(
+        system,
+        mode === "lookup error"
+          ? "[invalid\n"
+          : `[http "https://127.0.0.1:1"]\nproxy = ${proxy}\n[http]\nextraHeader = Authorization: wrong\n`,
+      );
+      const env = hostedEnv(fx, {
+        AZURE_DEVOPS_ORG_URL: org,
+        GIT_SSL_CAINFO: path.join(root, "cert"),
+        NO_PROXY: "*",
+        ...CHILD_ENV,
+        AZURE_DEVOPS_PAT: "bot-pat",
+      });
+      const custom = mode === "direct" || mode === "proxy";
+      if (custom) {
+        const bin = path.join(root, "bin");
+        fs.mkdirSync(bin);
+        fs.writeFileSync(
+          path.join(bin, "git"),
+          `#!/bin/sh
+echo "$1" >> "$0.calls"
+if [ "$2" = --system ]; then export GIT_CONFIG_SYSTEM="\${0%/*}/../system"; fi
+exec "${Bun.which("git")}" "$@"
+`,
+          { mode: 0o755 },
+        );
+        env.PATH = bin;
+      } else delete env.PATH;
+      const fake = hostedAdo(fx);
+      const calls: GitCall[] = [];
+      const realSpawn = childProcess.spawnSync;
+      const lookups: string[][] = [];
+      const exposed: string[] = [];
+      // Substitute only the machine's system file, never the actual Git lookup.
+      const commands: {
+        spawnSync(
+          cmd: string,
+          args: string[],
+          options: childProcess.SpawnSyncOptionsWithStringEncoding,
+        ): childProcess.SpawnSyncReturns<string>;
+      } = childProcess;
+      const spy = spyOn(commands, "spawnSync").mockImplementation(
+        (cmd, args, options) => {
+          if (
+            args.some((arg) => arg.includes("proxy-marker")) ||
+            (args[0] !== "fetch" &&
+              Object.values(options.env ?? {}).some((v) =>
+                v?.includes("proxy-marker"),
+              ))
+          )
+            exposed.push(cmd);
+          if (args.includes("--get-urlmatch")) {
+            expect(options.cwd).not.toBe(fx.clone);
+            expect(options.env).toEqual({
+              ...(custom && { PATH: env.PATH }),
+              HOME: String(options.cwd),
+              GIT_CONFIG_GLOBAL: "/dev/null",
+            });
+            lookups.push([...args]);
+            if (custom) return realSpawn(cmd, args, options);
+            return realSpawn(cmd, args, {
+              ...options,
+              env: { ...options.env, GIT_CONFIG_SYSTEM: system },
+            });
+          }
+          if (args[0] === "fetch") {
+            if (env.PATH === undefined)
+              expect(options.env).not.toHaveProperty("PATH");
+            else expect(options.env?.PATH).toBe(env.PATH);
+          }
+          return realSpawn(cmd, args, options);
+        },
+      );
+      try {
+        const prepared = prepare({
+          ...deps(fx, env, fake),
+          systemProxy: undefined,
+          fetchGit: fetchFrom(fx, {
+            calls,
+            intercept: (args) => {
+              return mode === "fetch error" && args[0] === "fetch"
+                ? { status: 128, stdout: "", stderr: `${proxy} proxy-marker` }
+                : undefined;
+            },
+          }),
+        });
+        if (mode === "lookup error") {
+          await expect(prepared).rejects.toThrow("system Git proxy");
+          expect(calls.some((c) => c.args[0] === "fetch")).toBe(false);
+        } else if (mode === "fetch error") {
+          const message = await prepared.then(
+            () => "",
+            (e: Error) => e.message,
+          );
+          expect(message).toContain("Could not fetch pull request head");
+          expect(message).not.toContain("proxy-marker");
+        } else {
+          expect((await prepared).shouldRunReview).toBe(true);
+          expectPackCompletes(fx.clone, env, fx.source);
+          const events = fs.readFileSync(path.join(root, "events"), "utf8");
+          expect(events).toContain("fetch");
+          expect(events.includes("proxy 127.0.0.1:1")).toBe(mode === "proxy");
+          if (custom) {
+            const commands = fs
+              .readFileSync(path.join(root, "bin/git.calls"), "utf8")
+              .split("\n");
+            expect(commands[0]).toBe("config");
+            expect(commands).toContain("fetch");
+          }
+        }
+        expect(lookups).toEqual([
+          ["config", "--system", "--get-urlmatch", "http.proxy", `${org}/`],
+        ]);
+        expect(exposed).toEqual([]);
+        for (const call of calls) {
+          const key = Object.keys(call.env).find((k) => call.env[k] === proxy);
+          if (call.args[0] === "fetch" && !direct) {
+            expect(key).toBeDefined();
+            expect(call.env[key!.replace("VALUE", "KEY")]).toBe(
+              `http.${org}/.proxy`,
+            );
+          } else expect(key).toBeUndefined();
+        }
+        expect(
+          JSON.stringify([env, fake.requests]).includes("proxy-marker"),
+        ).toBe(false);
+      } finally {
+        spy.mockRestore();
+        server.kill();
+        await server.exited;
+      }
+    },
+  );
+
   it.each([
     ["true", undefined, false],
     ["false", "automatic_review: true\n", true],
