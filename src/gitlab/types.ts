@@ -88,6 +88,7 @@ export type GitlabCommitStatus = {
   id: number;
   name: string;
   status: string;
+  description?: string | null;
   ref?: string | null;
   author?: Pick<GitlabUser, "id"> | null;
 };

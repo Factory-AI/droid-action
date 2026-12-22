@@ -1999,6 +1999,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     sameDiffHash?: boolean;
     /** "none": the skip posts no status. */
     status: "failed" | "skipped" | "success" | "off" | "none";
+    /** The posted status description, when it matters. */
+    description?: string;
   }[] = [
     {
       name: "keeps the same-head gate when legacy history lists another head last",
@@ -2034,21 +2036,65 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "keeps the earlier failed result of a reviewed head",
       commitStatuses: {
         [HEAD]: [
-          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
           { id: 8, name: "Droid Review", status: "skipped", author: { id: 1 } },
           { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
         ],
       },
       status: "failed",
+      description: `Review failed (No new changes since ${HEAD.slice(0, 7)})`,
+    },
+    {
+      name: "keeps a run failure carried over by an earlier skip",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: `Review failed (No new changes since ${HEAD.slice(0, 7)})`,
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "does not carry over a threshold failure after the blocking finding is dismissed",
+      yaml: "fail_on_severity: P1",
+      humanResolved: true,
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Found 1 issue (1 P1)",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "success",
+    },
+    {
+      name: "skips a reviewed head with no status from this bot",
+      commitStatuses: {},
+      status: "skipped",
     },
     {
       name: "ignores an earlier status another user wrote",
       commitStatuses: {
         [HEAD]: [
-          { id: 9, name: "Droid Review", status: "failed", author: { id: 5 } },
+          { id: 9, name: "Droid Review", status: "success", author: { id: 5 } },
         ],
       },
-      status: "success",
+      status: "skipped",
     },
     {
       name: "keeps the reviewed result when a new head adds no changes",
@@ -2057,7 +2103,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       emptyCompare: true,
       commitStatuses: {
         [BASE]: [
-          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
         ],
       },
       status: "failed",
@@ -2068,6 +2120,19 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       base: BASE,
       emptyCompare: true,
       status: "success",
+    },
+    {
+      name: "skips a new head with the same diff while the reviewed head's review is running",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+          { id: 7, name: "Droid Review", status: "running", author: { id: 1 } },
+        ],
+      },
+      status: "skipped",
     },
     {
       name: "skips a new head that adds no changes after the merge base moved",
@@ -2086,7 +2151,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
           { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
         ],
         [HEAD]: [
-          { id: 5, name: "Droid Review", status: "failed", author: { id: 1 } },
+          {
+            id: 5,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
         ],
       },
       status: "failed",
@@ -2135,7 +2206,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       sameDiffHash: true,
       commitStatuses: {
         [BASE]: [
-          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
         ],
       },
       status: "failed",
@@ -2276,7 +2353,18 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         yaml: testCase.yaml,
         humanResolved: testCase.humanResolved,
         emptyCompare: testCase.emptyCompare,
-        commitStatuses: testCase.commitStatuses,
+        // By default the reviewed head carries the status its review wrote.
+        commitStatuses: testCase.commitStatuses ?? {
+          [testCase.priorHead ?? HEAD]: [
+            {
+              id: 3,
+              name: "Droid Review",
+              status: "success",
+              description: "No issues found",
+              author: { id: 1 },
+            },
+          ],
+        },
         statusListFails: testCase.statusListFails,
         changesOverflow: testCase.changesOverflow,
       });
@@ -2353,6 +2441,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               ? []
               : [testCase.status],
         );
+        if (testCase.description)
+          expect(statuses[0]?.body.description).toBe(testCase.description);
         for (const status of statuses) {
           expect(status.path).toBe(`/api/v4/projects/42/statuses/${HEAD}`);
           expect(status.body.name).toBe("Droid Review");
@@ -2409,6 +2499,74 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     }
     const listed = t.requests.find((r) => r.path.includes("/statuses?"));
     expect(listed?.path).toContain(`ref=${encodeURIComponent(ref)}`);
+  });
+
+  it("carries over a run failure but not a threshold failure, by the description it wrote", async () => {
+    const listed: unknown[] = [];
+    const t = setup({ commitStatuses: { [HEAD]: listed } });
+    const saved = process.env.GITLAB_HOSTED;
+    process.env.GITLAB_HOSTED = "true";
+    const skipOf = async (
+      input: Parameters<typeof updateReviewStatus>[3],
+      skippedAs?: "failed",
+    ) => {
+      const before = t.requests.length;
+      await updateReviewStatus(
+        t.client,
+        42,
+        HEAD,
+        input,
+        true,
+        undefined,
+        mr,
+        skippedAs,
+      );
+      const written = t.requests
+        .slice(before)
+        .find((r) => r.path.includes("/statuses/"))!.body;
+      expect(written.state).toBe("failed");
+      listed.splice(0, listed.length, {
+        id: 1,
+        name: written.name,
+        status: written.state,
+        description: written.description,
+        author: { id: 1 },
+      });
+      return reviewUx.reviewedSkipStatus(t.client, 42, {
+        head: HEAD,
+        reviewedHead: HEAD,
+        userId: 1,
+        mr,
+      });
+    };
+    try {
+      expect(
+        await skipOf({ platform: "gitlab", state: "failed", head: HEAD }),
+      ).toBe("failed");
+      expect(
+        await skipOf({
+          platform: "gitlab",
+          state: "findings",
+          head: HEAD,
+          findings: [finding],
+          blocked: true,
+        }),
+      ).toBe("success");
+      expect(
+        await skipOf(
+          {
+            platform: "gitlab",
+            state: "skipped",
+            head: HEAD,
+            skipReason: `No new changes since ${HEAD.slice(0, 7)}`,
+          },
+          "failed",
+        ),
+      ).toBe("failed");
+    } finally {
+      if (saved === undefined) delete process.env.GITLAB_HOSTED;
+      else process.env.GITLAB_HOSTED = saved;
+    }
   });
 
   it("GitLab diff contract prepares eligible old-side findings from real API hunks", async () => {
@@ -2763,7 +2921,21 @@ describe("GitLab v2 production entrypoints, local API only", () => {
   });
 
   it("keeps the passing result when a reviewed head becomes a draft", async () => {
-    const t = setup({ draft: true, priorHead: HEAD });
+    const t = setup({
+      draft: true,
+      priorHead: HEAD,
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 3,
+            name: "Droid Review",
+            status: "success",
+            description: "No issues found",
+            author: { id: 1 },
+          },
+        ],
+      },
+    });
     await environment(async (directory) => {
       await prepareRun();
       const prepared = JSON.parse(

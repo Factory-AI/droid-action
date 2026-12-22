@@ -449,15 +449,20 @@ needs and the files they write. Notable differences from the CI template:
 - A skip on a head that was already reviewed (`@droid review` or a repeated
   event with no new changes, a rebase whose diff is the same, or a reviewed
   head that became a draft or was paused) re-posts that review's result
-  instead of `skipped`: the newest `success` or `failed` status the bot wrote
-  for the reviewed head (under the merge request ref when statuses are sent
-  with one), else `success`, and `failed` when a configured threshold blocks
-  an open finding. It posts nothing while the bot's newest status on the head
-  is still pending or running, or when GitLab cannot list the head's
-  statuses. A different head counts as the same diff only when GitLab
-  returned the whole diff and, for a push with no new changes, the merge base
-  is the one the review recorded; it gets `skipped` when the reviewed head's
-  statuses cannot be listed. GitLab treats a `skipped` status as not
+  instead of `skipped`. A configured threshold that blocks a current open
+  finding posts `failed`. Otherwise the newest `success` or `failed` status
+  the bot wrote for the reviewed head (under the merge request ref when
+  statuses are sent with one) decides: `failed` only when the review run
+  itself failed (its description starts with "Review failed"), and `success`
+  when the review finished, including a `failed` that a threshold caused,
+  because the threshold is checked again against the current findings. With
+  no such status, the skip posts `skipped`. It posts nothing while the bot's
+  newest status on the head is still pending or running, or when GitLab
+  cannot list the head's statuses. A different head counts as the same diff
+  only when GitLab returned the whole diff and, for a push with no new
+  changes, the merge base is the one the review recorded; it gets `skipped`
+  when the reviewed head's statuses cannot be listed or a review of it is
+  still pending or running. GitLab treats a `skipped` status as not
   passing when "Pipelines must succeed" is on and skipped pipelines are not
   counted as successful, and the status lands in the same pipeline as the
   earlier result. A head no review has passed (a draft with

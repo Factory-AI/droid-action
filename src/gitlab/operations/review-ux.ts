@@ -313,12 +313,22 @@ async function ownReviewStatuses(
 }
 
 /**
- * What a skip of an already reviewed `head` posts instead of `skipped`: the
- * newest success or failed status this bot gave `reviewedHead` (the head
- * itself, or the head whose diff it shares), else success. Without complete
- * evidence it never inherits a pass: null (post nothing, leaving the head's
- * status as it is) while a review status on `head` is still open or its
- * statuses cannot be read, and `skipped` when `reviewedHead`'s cannot.
+ * The status description of a run that failed, as opposed to a review that
+ * finished with findings a threshold blocks. Only the first is a result a
+ * skip may carry over: the gate is recomputed from the current findings.
+ */
+const RUN_FAILED_TITLE = "Review failed";
+
+/**
+ * What a skip of an already reviewed `head` posts instead of `skipped`, from
+ * the newest success or failed status this bot gave `reviewedHead` (the head
+ * itself, or the head whose diff it shares): failed when the review run
+ * failed, else success. A failed status a threshold caused counts as success,
+ * because the caller has recomputed the gate. Without complete evidence it
+ * never inherits a pass: null (post nothing, leaving the head's status as it
+ * is) while a review status on `head` is still open or its statuses cannot be
+ * read, and `skipped` when `reviewedHead`'s cannot be read, one is still open
+ * there, or it has no terminal status from this bot.
  */
 export async function reviewedSkipStatus(
   client: GitlabClient,
@@ -331,21 +341,25 @@ export async function reviewedSkipStatus(
   },
 ): Promise<"success" | "failed" | "skipped" | null> {
   const { head, reviewedHead, userId, mr } = options;
+  const open = (statuses: GitlabCommitStatus[]) =>
+    statuses[0]?.status === "pending" || statuses[0]?.status === "running";
   const current = await ownReviewStatuses(client, projectId, head, userId, mr);
   if (!current) return reviewedHead === head ? null : "skipped";
-  const newest = current[0]?.status;
-  if (newest === "pending" || newest === "running") return null;
+  if (open(current)) return null;
   const reviewed =
     reviewedHead === head
       ? current
       : await ownReviewStatuses(client, projectId, reviewedHead, userId, mr);
-  if (!reviewed) return "skipped";
+  if (!reviewed || open(reviewed)) return "skipped";
   const result = reviewed.find(
     (status) => status.status === "success" || status.status === "failed",
-  )?.status;
-  return result === "failed" ? "failed" : "success";
+  );
+  if (!result) return "skipped";
+  return result.status === "failed" &&
+    result.description?.startsWith(RUN_FAILED_TITLE)
+    ? "failed"
+    : "success";
 }
-
 /**
  * Resolves the job id when GitLab accepted the status with one, else null.
  * An accepted status also updates the status-written marker.
@@ -398,7 +412,14 @@ export async function updateReviewStatus(
     const response = await client.setCommitStatus(projectId, sha, {
       state,
       name,
-      description: rendered.title.slice(0, 255),
+      // A carried-over run failure keeps naming one, so a later skip of
+      // this head carries it over too.
+      description: (state === "failed" &&
+      !input.blocked &&
+      skippedAs === "failed"
+        ? `${RUN_FAILED_TITLE} (${rendered.title})`
+        : rendered.title
+      ).slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
       ...(ref ? { ref } : {}),
     });
