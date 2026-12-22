@@ -313,24 +313,32 @@ async function ownReviewStatuses(
 }
 
 /**
- * The status description of a run that failed, as opposed to a review that
- * finished with findings a threshold blocks. Only the first is a result a
- * skip may carry over: the gate is recomputed from the current findings.
+ * Written ahead of a carried-over run failure's own title ("No new changes
+ * since …"), which alone would read as a threshold failure.
  */
 const RUN_FAILED_TITLE = "Review failed";
 
 /**
+ * The titles `renderCheckRun` gives a status `updateReviewStatus` writes as
+ * failed because a threshold blocked: a finished review with open findings,
+ * or a skip of a blocked head. Only these are recomputed from the current
+ * findings. Any other failed status from this bot's user, whatever wrote it,
+ * is a failed run and stays failed.
+ */
+const GATE_FAILURE_TITLE =
+  /^(?:Found \d+ issues? \(|No new changes since |Review skipped(?: \(|$))/;
+
+/**
  * What a skip of an already reviewed `head` posts instead of `skipped`, from
  * the newest success or failed status this bot gave `reviewedHead` (the head
- * itself, or the head whose diff it shares): failed when the review run
- * failed, else success. A failed status a threshold caused counts as success,
- * because the caller has recomputed the gate. Without complete evidence it
- * never inherits a pass: null (post nothing, leaving the head's status as it
- * is) while a review status on `head` is still open or its statuses cannot be
- * read, and `skipped` when `reviewedHead`'s cannot be read, one is still open
- * there, or it has no terminal status from this bot.
- */
-export async function reviewedSkipStatus(
+ * itself, or the head whose diff it shares): success for a success or a
+ * threshold failure, because the caller has recomputed the gate, and failed
+ * for any other failure. Without complete evidence it never inherits a pass:
+ * null (post nothing, leaving the head's status as it is) while a review
+ * status on `head` is still open or its statuses cannot be read, and
+ * `skipped` when `reviewedHead`'s cannot be read, one is still open there,
+ * or it has no terminal status from this bot.
+ */ export async function reviewedSkipStatus(
   client: GitlabClient,
   projectId: string | number,
   options: {
@@ -356,7 +364,7 @@ export async function reviewedSkipStatus(
   );
   if (!result) return "skipped";
   return result.status === "failed" &&
-    result.description?.startsWith(RUN_FAILED_TITLE)
+    !GATE_FAILURE_TITLE.test(result.description ?? "")
     ? "failed"
     : "success";
 }

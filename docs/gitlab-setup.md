@@ -452,10 +452,12 @@ needs and the files they write. Notable differences from the CI template:
   instead of `skipped`. A configured threshold that blocks a current open
   finding posts `failed`. Otherwise the newest `success` or `failed` status
   the bot wrote for the reviewed head (under the merge request ref when
-  statuses are sent with one) decides: `failed` only when the review run
-  itself failed (its description starts with "Review failed"), and `success`
-  when the review finished, including a `failed` that a threshold caused,
-  because the threshold is checked again against the current findings. With
+  statuses are sent with one) decides. A `success`, or a `failed` whose
+  description is one Droid writes when a threshold blocks ("Found N issues
+  (…)", "No new changes since …", "Review skipped …"), gives `success`,
+  because the threshold is checked again against the current findings. Any
+  other `failed` status by the bot's user, including a failed run, stays
+  `failed`. With
   no such status, the skip posts `skipped`. It posts nothing while the bot's
   newest status on the head is still pending or running, or when GitLab
   cannot list the head's statuses. A different head counts as the same diff

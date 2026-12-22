@@ -2066,6 +2066,53 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       status: "failed",
     },
     {
+      name: "keeps a failed status another component wrote with the bot token",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 6,
+            name: "Droid Review",
+            status: "success",
+            description: "No issues found",
+            author: { id: 1 },
+          },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description:
+              "Droid could not finish this review. Comment @droid review to run again.",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "keeps a failed status with an unknown description",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Something else went wrong",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "keeps a failed status with no description",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
       name: "does not carry over a threshold failure after the blocking finding is dismissed",
       yaml: "fail_on_severity: P1",
       humanResolved: true,
@@ -2501,7 +2548,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     expect(listed?.path).toContain(`ref=${encodeURIComponent(ref)}`);
   });
 
-  it("carries over a run failure but not a threshold failure, by the description it wrote", async () => {
+  it("reads back every threshold failure title it writes as a gate failure, and a run failure as failed", async () => {
     const listed: unknown[] = [];
     const t = setup({ commitStatuses: { [HEAD]: listed } });
     const saved = process.env.GITLAB_HOSTED;
@@ -2543,15 +2590,37 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(
         await skipOf({ platform: "gitlab", state: "failed", head: HEAD }),
       ).toBe("failed");
-      expect(
-        await skipOf({
+      const second = normalizeFinding({ ...finding, id: "f-second", line: 20 });
+      const gateFailures: Parameters<typeof updateReviewStatus>[3][] = [
+        { platform: "gitlab", state: "findings", findings: [finding] },
+        { platform: "gitlab", state: "findings", findings: [finding, second] },
+        {
           platform: "gitlab",
-          state: "findings",
-          head: HEAD,
-          findings: [finding],
-          blocked: true,
-        }),
-      ).toBe("success");
+          state: "skipped",
+          skipReason: `No new changes since ${HEAD.slice(0, 7)}`,
+        },
+        {
+          platform: "gitlab",
+          state: "skipped",
+          skipReason:
+            "Automatic reviews are paused. Comment `@droid resume` to restart.",
+        },
+        { platform: "gitlab", state: "skipped" },
+      ];
+      const titles: string[] = [];
+      for (const input of gateFailures) {
+        expect(await skipOf({ ...input, head: HEAD, blocked: true })).toBe(
+          "success",
+        );
+        titles.push((listed[0] as { description: string }).description);
+      }
+      expect(titles).toEqual([
+        "Found 1 issue (1 P1)",
+        "Found 2 issues (2 P1)",
+        `No new changes since ${HEAD.slice(0, 7)}`,
+        "Review skipped (Automatic reviews are paused. Comment `@droid resume` to restart.)",
+        "Review skipped",
+      ]);
       expect(
         await skipOf(
           {
