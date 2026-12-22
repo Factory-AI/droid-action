@@ -399,26 +399,52 @@ describe("gitlab/run-review.sh before", () => {
     expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
 
-  it("removes an active worktree header as well as the local one", () => {
-    const m = machine();
-    git(m.checkout, "config", "extensions.worktreeConfig", "true");
-    for (const scope of ["--local", "--worktree"])
-      git(m.checkout, "config", scope, "http.extraheader", "fixture");
-    expect(m.run("before").status).toBe(0);
-    expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
-  });
-
-  it("removes a credential header the clone's config kept", () => {
-    const m = machine();
-    git(
-      m.checkout,
-      "config",
-      "http.https://gitlab.example/.extraheader",
-      "Authorization: Basic secret",
-    );
-    expect(m.run("before").status).toBe(0);
-    expect(git(m.checkout, "config", "--list")).not.toContain("secret");
-  });
+  it.each([
+    ["false", false],
+    ["false", true],
+    ["true", false],
+    ["true", true],
+    [undefined, true],
+  ] as const)(
+    "removes clone headers with worktreeConfig=%p and additional worktree=%p",
+    (enabled, additional) => {
+      const m = machine();
+      if (additional)
+        git(
+          m.checkout,
+          "worktree",
+          "add",
+          "--detach",
+          path.join(m.root, "extra"),
+        );
+      if (enabled !== undefined)
+        git(
+          m.checkout,
+          "config",
+          "--local",
+          "extensions.worktreeConfig",
+          enabled,
+        );
+      git(
+        m.checkout,
+        "config",
+        "--local",
+        "http.https://gitlab.example/.extraheader",
+        "local-fixture",
+      );
+      if (enabled === "true")
+        git(
+          m.checkout,
+          "config",
+          "--worktree",
+          "http.extraheader",
+          "worktree-fixture",
+        );
+      const run = m.run("before");
+      expect(run.status, run.stderr).toBe(0);
+      expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
+    },
+  );
 
   it("refuses a clone whose remote URL holds credentials, before opening a review", () => {
     const m = machine();

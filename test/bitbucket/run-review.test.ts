@@ -803,17 +803,52 @@ describeLinux("bitbucket/run-review.sh before", () => {
     },
   );
 
-  it("removes a credential header the clone's config kept", () => {
-    const m = machine();
-    git(
-      m.checkout,
-      "config",
-      "http.https://bitbucket.org/.extraheader",
-      "Authorization: Bearer secret",
-    );
-    expect(m.run("before").status).toBe(0);
-    expect(git(m.checkout, "config", "--list")).not.toContain("secret");
-  });
+  it.each([
+    ["false", false],
+    ["false", true],
+    ["true", false],
+    ["true", true],
+    [undefined, true],
+  ] as const)(
+    "removes clone headers with worktreeConfig=%p and additional worktree=%p",
+    (enabled, additional) => {
+      const m = machine();
+      if (additional)
+        git(
+          m.checkout,
+          "worktree",
+          "add",
+          "--detach",
+          path.join(m.root, "extra"),
+        );
+      if (enabled !== undefined)
+        git(
+          m.checkout,
+          "config",
+          "--local",
+          "extensions.worktreeConfig",
+          enabled,
+        );
+      git(
+        m.checkout,
+        "config",
+        "--local",
+        "http.https://bitbucket.org/.extraheader",
+        "local-fixture",
+      );
+      if (enabled === "true")
+        git(
+          m.checkout,
+          "config",
+          "--worktree",
+          "http.extraheader",
+          "worktree-fixture",
+        );
+      const run = m.run("before");
+      expect(run.status, run.stderr).toBe(0);
+      expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
+    },
+  );
 
   it("rejects a prepended Bun search directory pointing into the checkout", () => {
     const m = machine();

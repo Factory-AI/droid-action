@@ -159,9 +159,16 @@ load_prepared() {
 
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
-  local scope keys key
-  # Git maps --worktree to --local unless extensions.worktreeConfig is active.
-  for scope in --local --worktree; do
+  local scope keys key enabled
+  local -a scopes=(--local)
+  # Git rejects --worktree with multiple worktrees unless the extension is active.
+  enabled="$(git config --local --type=bool --get extensions.worktreeConfig)"
+  case $? in
+    0) if [ "$enabled" = true ]; then scopes+=(--worktree); fi ;;
+    1) ;; # Absent means local only.
+    *) return 1 ;;
+  esac
+  for scope in "${scopes[@]}"; do
     keys="$(git config "$scope" --name-only --get-regexp '^http\..*extraheader$')"
     case $? in
       0) ;;
