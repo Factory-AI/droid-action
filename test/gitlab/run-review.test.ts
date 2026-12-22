@@ -399,6 +399,15 @@ describe("gitlab/run-review.sh before", () => {
     expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
 
+  it("removes an active worktree header as well as the local one", () => {
+    const m = machine();
+    git(m.checkout, "config", "extensions.worktreeConfig", "true");
+    for (const scope of ["--local", "--worktree"])
+      git(m.checkout, "config", scope, "http.extraheader", "fixture");
+    expect(m.run("before").status).toBe(0);
+    expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
+  });
+
   it("removes a credential header the clone's config kept", () => {
     const m = machine();
     git(

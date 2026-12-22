@@ -159,12 +159,19 @@ load_prepared() {
 
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
-  local keys key
-  # Exit status 1 only means there is no such key.
-  keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')"
-  case $? in 0 | 1) ;; *) return 1 ;; esac
-  for key in $(printf '%s\n' "$keys" | sort -u); do
-    git config --local --unset-all "$key" || return 1
+  local scope keys key
+  # Git maps --worktree to --local unless extensions.worktreeConfig is active.
+  for scope in --local --worktree; do
+    keys="$(git config "$scope" --name-only --get-regexp '^http\..*extraheader$')"
+    case $? in
+      0) ;;
+      1) continue ;; # No matching keys.
+      *) return 1 ;;
+    esac
+    keys="$(printf '%s\n' "$keys" | sort -u)" || return 1
+    while IFS= read -r key; do
+      git config "$scope" --unset-all "$key" || return 1
+    done <<<"$keys"
   done
 }
 

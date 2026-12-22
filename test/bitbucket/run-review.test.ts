@@ -764,6 +764,45 @@ describeLinux("bitbucket/run-review.sh before", () => {
     expect(r.calls).not.toContain("prepare cwd=");
   });
 
+  it.each(["remove", "locked", "unreadable"])(
+    "cleans active worktree headers before handoff: %s",
+    (scenario) => {
+      const m = machine();
+      git(m.checkout, "config", "extensions.worktreeConfig", "true");
+      const key = "http.https://bitbucket.org/.extraheader";
+      git(m.checkout, "config", "--local", key, "local-fixture");
+      git(m.checkout, "config", "--worktree", "review.keep", "yes");
+      for (const value of ["first-fixture", "second-fixture"])
+        git(m.checkout, "config", "--worktree", "--add", key, value);
+      git(
+        m.checkout,
+        "config",
+        "--worktree",
+        "http.extraheader",
+        "other-fixture",
+      );
+      const config = path.join(m.checkout, ".git/config.worktree");
+      if (scenario === "locked") fs.writeFileSync(`${config}.lock`, "");
+      if (scenario === "unreadable") fs.appendFileSync(config, "[invalid\n");
+      const run = m.run("before", { SESSION_USER });
+      if (scenario === "remove") {
+        expect(run.status).toBe(0);
+        expect(run.calls).toContain("chown -R");
+        for (const scope of ["--local", "--worktree"])
+          expect(git(m.checkout, "config", scope, "--list")).not.toContain(
+            "extraheader",
+          );
+        expect(git(m.checkout, "config", "--worktree", "review.keep")).toBe(
+          "yes",
+        );
+      } else {
+        expect(run.status).toBe(1);
+        expect(run.calls).not.toContain("chown -R");
+        expect(run.entrypoints).toEqual([]);
+      }
+    },
+  );
+
   it("removes a credential header the clone's config kept", () => {
     const m = machine();
     git(
