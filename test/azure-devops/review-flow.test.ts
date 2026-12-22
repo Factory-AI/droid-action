@@ -662,7 +662,7 @@ describe("validator + posting + tracking update", () => {
     ).toBe(true);
   });
 
-  it("posts nothing when Pass 1 left no usable candidates", async () => {
+  it("posts nothing and fails when Pass 1 left no usable candidates", async () => {
     const fake = fakeAdo();
     const env = envFor();
     const state = await prepare(deps(env, fake));
@@ -670,8 +670,51 @@ describe("validator + posting + tracking update", () => {
     await prepareValidator(env);
     expect(readState(env).validatorSkippedReason).toBeTruthy();
     fake.requests.length = 0;
-    expect(await postReview({ env, fetch: fake.fetch })).toBeNull();
+    await expect(postReview({ env, fetch: fake.fetch })).rejects.toThrow(
+      "Pass 1 did not produce valid review candidates",
+    );
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it("reports a review with no usable Pass 1 candidates as failed, not finished", async () => {
+    const fake = fakeAdo();
+    const env = envFor();
+    const state = await prepare(deps(env, fake));
+    fs.writeFileSync(state.candidatesPath!, "not json");
+    await prepareValidator(env);
+    fake.requests.length = 0;
+    // A pass that exits 0 without candidates leaves DROID_SUCCESS=true.
+    const body = await updateTracking({
+      env: { ...env, DROID_SUCCESS: "true" },
+      fetch: fake.fetch,
+    });
+    expect(body).not.toContain("Droid finished reviewing this pull request");
+    expect(body).toContain("Droid encountered an error");
+    expect(body).toContain("Pass 1 did not produce valid review candidates");
+    expect(body).toContain("so no findings were validated or posted.");
+  });
+
+  it("prefers the job's error file over the empty-candidates note when the job failed", async () => {
+    const fake = fakeAdo();
+    const env = envFor();
+    const state = await prepare(deps(env, fake));
+    fs.writeFileSync(state.candidatesPath!, "not json");
+    await prepareValidator(env);
+    const errorFile = path.join(
+      path.dirname(env.DROID_PROMPT_FILE!),
+      "droid-error.txt",
+    );
+    fs.writeFileSync(
+      errorFile,
+      "azure-devops-post-review failed to post the review\n",
+    );
+    const body = await updateTracking({
+      env: { ...env, DROID_SUCCESS: "false", DROID_ERROR_FILE: errorFile },
+      fetch: fake.fetch,
+    });
+    expect(body).toContain(
+      "azure-devops-post-review failed to post the review",
+    );
   });
 
   it("still finalizes the tracking thread when the post results file is malformed", async () => {
