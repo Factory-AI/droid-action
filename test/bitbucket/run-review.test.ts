@@ -684,13 +684,15 @@ describeLinux("bitbucket/run-review.sh before", () => {
     const hook = path.join(m.checkout, ".git/hooks/reference-transaction");
     fs.writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
     git(m.checkout, "config", "credential.helper", hook);
+    git(m.checkout, "update-ref", "refs/test/control", m.base);
+    expect(fs.existsSync(marker)).toBe(true);
+    fs.unlinkSync(marker);
     return marker;
   }
 
   it("isolates source fetches from clone callbacks", () => {
     const m = machine();
     const marker = markCloneCallbacks(m);
-    git(m.checkout, "remote", "set-url", "origin", "unused");
     const r = m.run("before");
     expect(r.status).toBe(0);
     expect(fs.existsSync(marker)).toBe(false);
@@ -707,7 +709,6 @@ describeLinux("bitbucket/run-review.sh before", () => {
       `+${m.later}:refs/heads/main`,
     );
     const marker = markCloneCallbacks(m);
-    git(m.checkout, "remote", "set-url", "origin", "unused");
     const r = m.run("before", { STUB_FETCH_BASE: "1", STUB_BASE_REF: m.later });
     expect(r.status).toBe(0);
     expect(r.fetches).toHaveLength(2);
