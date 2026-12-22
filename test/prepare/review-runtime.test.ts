@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "crypto";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
@@ -97,13 +97,72 @@ describe("trusted review publisher artifacts", () => {
             .update(await readFile(outputs.review_runtime_path!))
             .digest("hex"),
         ).toBe(outputs.review_runtime_sha256!);
-
-        // A fresh directory, empty cache and --no-install force the frozen
-        // runner to reach SDK preflight without a neighboring SDK package.
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        await rm(summaryDirectory, { recursive: true, force: true });
+      }
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+  it("freezes the runner from a clean install of the root manifest, for an SDK run and an exec run", async () => {
+    const fixture = await mkdtemp(join(tmpdir(), "review-runtime-clean-"));
+    try {
+      // What the action has when it freezes: the root install only, without
+      // base-action's own dependencies.
+      const root = join(import.meta.dir, "../..");
+      const tree = join(fixture, "action");
+      for (const path of ["package.json", "bun.lock", "src", "base-action/src"])
+        await cp(join(root, path), join(tree, path), { recursive: true });
+      const install = Bun.spawnSync(
+        [process.execPath, "install", "--frozen-lockfile"],
+        { cwd: tree, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(install.exitCode).toBe(0);
+      const helper = pathToFileURL(
+        join(tree, "src/prepare/review-runtime.ts"),
+      ).href;
+      const freeze = Bun.spawnSync(
+        [
+          process.execPath,
+          "--config=/dev/null",
+          "--env-file=/dev/null",
+          "--eval",
+          `const {freezeReviewRuntime}=await import(${JSON.stringify(helper)});console.log("__OUTPUTS__"+JSON.stringify(await freezeReviewRuntime(["runner"])));`,
+        ],
+        {
+          cwd: fixture,
+          stderr: "pipe",
+          env: {
+            ...(await privateStartupEnvironment(fixture)),
+            PATH: process.env.PATH,
+          },
+        },
+      );
+      expect({
+        exit: freeze.exitCode,
+        stderr: freeze.stderr.toString(),
+      }).toEqual({ exit: 0, stderr: "" });
+      const outputs: Record<string, string> = JSON.parse(
+        freeze.stdout
+          .toString()
+          .split("\n")
+          .find((line) => line.startsWith("__OUTPUTS__"))!
+          .slice("__OUTPUTS__".length),
+      );
+      try {
+        // A fresh directory, empty cache and --no-install leave the frozen
+        // runner nothing but its own bytes to load the SDK from.
         const isolated = join(fixture, "runner.mjs");
         await copyFile(outputs.review_runner_publisher_path!, isolated);
         const wrapper = join(fixture, "droid");
-        await writeFile(wrapper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        await writeFile(
+          wrapper,
+          `#!/bin/sh\nprintf '%s\\n' "$1" >> "$0.calls"\n`,
+          {
+            mode: 0o755,
+          },
+        );
         const prompt = join(fixture, "prompt");
         await writeFile(prompt, "validate");
         const tag = {
@@ -114,33 +173,46 @@ describe("trusted review publisher artifacts", () => {
             pass: "validator",
           },
         };
-        const run = Bun.spawnSync(
-          [
-            outputs.review_runtime_path!,
-            "--no-install",
-            "--config=/dev/null",
-            "--env-file=/dev/null",
-            isolated,
-            "root-action",
-          ],
-          {
-            cwd: fixture,
-            stderr: "pipe",
-            env: {
-              ...(await privateStartupEnvironment(fixture)),
-              PATH: "/usr/bin:/bin",
-              FACTORY_API_KEY: "synthetic-only",
-              INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
-              INPUT_PROMPT_FILE: prompt,
-              INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
+        const launch = async (entry: string[]) =>
+          Bun.spawnSync(
+            [
+              outputs.review_runtime_path!,
+              "--no-install",
+              "--config=/dev/null",
+              "--env-file=/dev/null",
+              isolated,
+              ...entry,
+            ],
+            {
+              cwd: fixture,
+              stderr: "pipe",
+              env: {
+                ...(await privateStartupEnvironment(fixture)),
+                PATH: "/usr/bin:/bin",
+                FACTORY_API_KEY: "synthetic-only",
+                INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
+                INPUT_PROMPT_FILE: prompt,
+                INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
+              },
             },
-          },
+          );
+        expect((await launch([])).exitCode).toBe(0);
+        expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
+        const sdk = await launch(["root-action"]);
+        expect(sdk.exitCode).toBe(1);
+        // The shell wrapper is not a droid the SDK can start. The wording is
+        // the SDK's own and varies by version.
+        expect(sdk.stderr.toString()).toMatch(
+          /native droid executable|exited before it was ready/,
         );
-        expect(run.exitCode).toBe(1);
-        expect(run.stderr.toString()).toContain("native droid executable");
+        expect(
+          (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
+        ).toHaveLength(1);
       } finally {
-        await rm(directory, { recursive: true, force: true });
-        await rm(summaryDirectory, { recursive: true, force: true });
+        await rm(dirname(outputs.review_runner_publisher_path!), {
+          recursive: true,
+          force: true,
+        });
       }
     } finally {
       await rm(fixture, { recursive: true, force: true });

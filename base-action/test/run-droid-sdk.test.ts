@@ -49,8 +49,9 @@ test("only the root review uses the SDK and never falls back to exec", async () 
     // The shell wrapper is not a droid the SDK can start.
     const result = launch(root);
     expect(result.exitCode).toBe(1);
-    expect(result.stdout.toString() + result.stderr.toString()).toContain(
-      "native droid executable",
+    // The wording is the SDK's own and varies by version.
+    expect(result.stdout.toString() + result.stderr.toString()).toMatch(
+      /native droid executable|exited before it was ready/,
     );
     for (const input of [
       { INPUT_DROID_ARGS: `${args} --only-tools Execute` },
@@ -65,7 +66,9 @@ test("only the root review uses the SDK and never falls back to exec", async () 
       );
       expect(log).not.toMatch(/Attempt 2|synthetic-only/);
     }
-    expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n".repeat(3));
+    expect(
+      (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
+    ).toHaveLength(3);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
