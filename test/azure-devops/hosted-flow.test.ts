@@ -2504,9 +2504,12 @@ describe("azure-devops-post-review in hosted mode", () => {
     expect(posts(fake, "/threads")).toEqual([]);
   });
 
-  it.skipIf(process.platform !== "linux")(
-    "does not finalize after a moved head returns when saving the skip fails",
-    async () => {
+  // Root bypasses directory permissions, so also exercise a blocked rename.
+  const stops = ["blocked rename", "saved skip"];
+  if (process.getuid?.() !== 0) stops.push("moved", "unreadable");
+  it.each(process.platform === "linux" ? stops : [])(
+    "does not replay a stopped post after state writes recover: %s",
+    async (scenario) => {
       const fx = createHostedRepo();
       const root = tempDir("ado-skip-");
       dirs.push(root);
@@ -2520,7 +2523,8 @@ describe("azure-devops-post-review in hosted mode", () => {
         VALIDATE_RESULT: "succeeded",
         REAL_BUN: process.execPath,
       });
-      const state = await prepare(deps(fx, env, hostedAdo(fx)));
+      const fake = hostedAdo(fx);
+      const state = await prepare(deps(fx, env, fake));
       fs.writeFileSync(path.join(dir, "state"), "");
       fs.writeFileSync(state.validatedPath!, JSON.stringify({ results: [] }));
       fs.writeFileSync(state.candidatesPath!, JSON.stringify({ comments: [] }));
@@ -2535,17 +2539,17 @@ exit "$status"
 `,
         { mode: 0o755 },
       );
-      // Block the atomic state rename only while the poster is running.
       fs.writeFileSync(
         path.join(root, "provider.js"),
         `
         import fs from "node:fs";
         const state = process.env.DROID_STATE_FILE;
         const log = ${JSON.stringify(log)};
+        const scenario = "${scenario}";
         globalThis.fetch = async (url, init) => {
           const moved = !fs.existsSync(log);
           fs.appendFileSync(log, init.method + " " + (moved ? "B" : "A") + "\\n");
-          if (moved) {
+          if (moved && scenario === "blocked rename") {
             fs.renameSync(state, state + ".saved");
             fs.mkdirSync(state);
             process.on("exit", () => {
@@ -2553,7 +2557,13 @@ exit "$status"
               fs.renameSync(state + ".saved", state);
               fs.appendFileSync(log, "back to A\\n");
             });
+          } else if (moved && scenario !== "saved skip") {
+            fs.chmodSync(${JSON.stringify(dir)}, 0o555);
+            if (scenario === "unreadable") return Response.json({}, { status: 400 });
           }
+          if (url.includes("connectionData")) return Response.json({ authenticatedUser: { id: "${BOT_ID}" } });
+          if (url.includes("/threads/")) return Response.json(${JSON.stringify(fake.threads.get(state.trackingThreadId!))});
+          if (url.includes("/statuses")) return Response.json({ id: 1 });
           return Response.json({
             pullRequestId: 17, supportsIterations: false,
             lastMergeSourceCommit: { commitId: moved ? "${fx.target}" : "${fx.source}" }
@@ -2561,25 +2571,51 @@ exit "$status"
         };
       `,
       );
-      const run = spawnSync(
-        "/bin/bash",
-        [
-          path.resolve(import.meta.dir, "../../azure-devops/run-review.sh"),
-          "after",
-        ],
-        { cwd: fx.clone, env, encoding: "utf8" },
-      );
-      expect(fs.readFileSync(log, "utf8").split("\n")).toEqual([
-        "GET B",
-        "back to A",
-        expect.stringMatching(/azure-devops-post-review\.ts 65$/),
-        "",
-      ]);
+      const after = () =>
+        spawnSync(
+          "/bin/bash",
+          [
+            path.resolve(import.meta.dir, "../../azure-devops/run-review.sh"),
+            "after",
+          ],
+          { cwd: fx.clone, env, encoding: "utf8" },
+        );
+      const run = after();
+      if (scenario === "saved skip") {
+        expect(run.status).toBe(0);
+        expect(after().status).toBe(0);
+        expect(fs.readFileSync(log, "utf8").split("\n")).toEqual([
+          "GET B",
+          expect.stringMatching(/azure-devops-post-review\.ts 78$/),
+          "",
+        ]);
+        return;
+      }
+      if (scenario !== "blocked rename") {
+        expect(fs.statSync(dir).mode & 0o777).toBe(0o555);
+        fs.chmodSync(dir, 0o755);
+      }
+      const first = fs.readFileSync(log, "utf8");
       expect(run.status).toBe(1);
       expect(await readState(env)).toEqual(state);
+      const retry = after();
+      expect(fs.readFileSync(log, "utf8")).toBe(first);
+      expect(retry.status).toBe(1);
+      expect(fs.existsSync(path.join(dir, "review_post_results.json"))).toBe(
+        false,
+      );
+      expect(first.split("\n")).toEqual([
+        "GET B",
+        ...(scenario === "blocked rename" ? ["back to A"] : []),
+        expect.stringMatching(
+          scenario === "unreadable"
+            ? /azure-devops-post-review\.ts 66$/
+            : /azure-devops-post-review\.ts 65$/,
+        ),
+        "",
+      ]);
     },
   );
-
   it.each([
     "invalid decision",
     "invalid severity",
