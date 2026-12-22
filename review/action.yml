@@ -43,11 +43,11 @@ inputs:
     required: false
     default: "true"
   candidates_max_turns:
-    description: "Maximum agent turns for the candidate-finding pass (pass 1) before the run is stopped. Empty disables the cap."
+    description: "Maximum agent turns before the run is stopped: the whole review in single-pass mode, or the candidate-finding pass (pass 1) in two-pass mode. Empty disables the cap."
     required: false
     default: "100"
   validator_max_turns:
-    description: "Maximum agent turns for the validation pass (pass 2) before the run is stopped. Empty disables the cap."
+    description: "Maximum agent turns for the validation pass (pass 2 of the two-pass review) before the run is stopped. Unused in single-pass mode, where candidates_max_turns caps the whole review. Empty disables the cap."
     required: false
     default: "40"
 

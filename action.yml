@@ -118,11 +118,11 @@ inputs:
     required: false
     default: "${{ runner.temp }}/droid-prompts/review_validated.json"
   review_candidates_max_turns:
-    description: "Maximum agent turns for review candidate generation (pass 1). Empty disables the cap."
+    description: "Maximum agent turns for the code review: the whole review in single-pass mode, or candidate generation (pass 1) in two-pass mode. Empty disables the cap."
     required: false
     default: "100"
   review_validator_max_turns:
-    description: "Maximum agent turns for review validation (pass 2). Empty disables the cap."
+    description: "Maximum agent turns for review validation (pass 2 of the two-pass review). Unused in single-pass mode, where review_candidates_max_turns caps the whole review. Empty disables the cap."
     required: false
     default: "40"
   fill_model:
