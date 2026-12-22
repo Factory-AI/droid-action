@@ -1,14 +1,5 @@
 import { reviewConfigFromEnvironment } from "../config";
-import { isFollowUpReview } from "../incremental";
 import type { ReviewPromptSettings } from "./types";
-
-export function followUpSummaryInstruction(
-  previousHead: string | undefined,
-): string {
-  return isFollowUpReview(previousHead)
-    ? "\n\nDo not mention or count new non-security P2 findings anywhere in `reviewSummary`."
-    : "";
-}
 
 /** Consume the resolved preparation environment; never load PR-controlled files here. */
 export function reviewPromptSettingsFromEnvironment(

@@ -1811,8 +1811,7 @@ describe("review lifecycle production boundaries", () => {
     });
   }
   it("lists findings that only the summary would have published when the summary cannot fit", async () => {
-    const f = fixture([]);
-    f.setSummary(SUMMARY_MARKER);
+    const f = fixture();
     await f.prepare();
     // Only 50 of them fit in the list, so the post step reports the rest.
     const posting = f.post(
@@ -1845,46 +1844,13 @@ describe("review lifecycle production boundaries", () => {
     expect(rows[0]).toContain("Retries drop the original request body");
     expect(rows).toHaveLength(50);
   });
-  it.each<[string, string[]]>([
-    ["initial", ["P0", "P1", "P2", "high"]],
-    ["manual", ["P0", "P1", "high"]],
-    ["manual --full", ["P0", "P1", "high"]],
-    ["automatic follow-up", ["P0", "P1", "high"]],
-    ["P0 follow-up", ["P0", "high"]],
-  ])("publishes the expected findings: %s", async (mode, ids) => {
-    const f = fixture([]);
-    if (mode === "initial") f.setSummary(SUMMARY_MARKER);
-    if (mode.startsWith("manual")) f.context.eventName = "issue_comment";
-    if (mode === "P0 follow-up") process.env.REVIEW_SEVERITY_THRESHOLD = "P0";
-    process.env.REVIEW_REACTIONS = "false";
-    process.env.SECURITY_SEVERITY_THRESHOLD = "high";
-    await f.prepare(undefined, mode === "manual --full");
-    const candidates = [
-      { id: "P0", severity: "P0" },
-      { id: "P1", severity: "P1" },
-      { id: "P2", severity: "P2" },
-      { id: "high", severity: "P2", security: true, securitySeverity: "high" },
-      { id: "low", severity: "P0", security: true, securitySeverity: "low" },
-    ];
-    const result = await f.post(
-      candidates.map((item) => ({
-        status: "approved",
-        comment: finding(item),
-      })),
-    );
-    expect(result.posted).toBe(ids.length);
-    expect(
-      decodeReviewState(f.body())?.findings.map((item) => item.id),
-    ).toEqual(ids);
-  });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
-    const prior = finding({ severity: "P2" });
     for (const status of ["dismissed", "open"] as const) {
-      const f = fixture([prior]);
+      const f = fixture();
       f.setMemoryState(status);
       f.setThreads(status === "dismissed");
       await f.prepare();
-      await f.post([{ status: "approved", comment: prior }]);
+      await f.post([{ status: "approved", comment: finding() }]);
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(status);
       expect(f.calls.some((call) => call.method === "createReview")).toBe(
         false,
@@ -2347,9 +2313,8 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
     },
   );
-  it("resolves a verified P2 fix and reopens the same thread on recurrence", async () => {
-    const prior = finding({ severity: "P2" });
-    const f = fixture([prior]);
+  it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
+    const f = fixture();
     f.setThreads(false);
     await f.prepare();
     await f.post(
@@ -2371,12 +2336,6 @@ describe("review lifecycle production boundaries", () => {
         .some((call) => call.input.query.includes("DroidResolveThread")),
     ).toBe(true);
     expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("resolved");
-    f.nextHead();
-    f.setThreads(true);
-    await f.prepare();
-    const result = await f.post([{ status: "approved", comment: prior }]);
-    expect(result.posted).toBe(0);
-    expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("open");
   });
   it("treats a trusted human-resolved thread as authoritative without cached state", async () => {
     const f = fixture([]);

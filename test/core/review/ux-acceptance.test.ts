@@ -858,12 +858,7 @@ describe("review UX production boundaries", () => {
       process.env.REVIEW_VALIDATED_PATH!,
       JSON.stringify({
         meta: { headSha: HEAD },
-        results: [
-          {
-            status: "approved",
-            comment: { ...finding(), id: "new", severity: "P1" },
-          },
-        ],
+        results: [{ status: "approved", comment: { ...finding(), id: "new" } }],
       }),
     );
     await writeFile(process.env.REVIEW_DIFF_PATH!, DIFF);
@@ -971,12 +966,7 @@ describe("review UX production boundaries", () => {
       process.env.REVIEW_VALIDATED_PATH!,
       JSON.stringify({
         meta: { headSha: HEAD },
-        results: [
-          {
-            status: "approved",
-            comment: { ...finding(), id: "new", severity: "P1" },
-          },
-        ],
+        results: [{ status: "approved", comment: { ...finding(), id: "new" } }],
       }),
     );
     await writeFile(process.env.REVIEW_DIFF_PATH!, DIFF);
