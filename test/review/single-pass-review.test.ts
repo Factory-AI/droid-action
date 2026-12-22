@@ -162,6 +162,28 @@ describe("single-pass argument sanitization (P2 fixes)", () => {
     expect(cleaned).toBe("--reasoning-effort high");
   });
 
+  it("warns once with the dropped flag names but not their values", () => {
+    const warning = spyOn(core, "warning").mockImplementation(() => {});
+    try {
+      sanitizeSinglePassDroidArgs(
+        "--allowedTools Read,SecretTool --add-tools=WebSearch -omarkdown --reasoning-effort high",
+      );
+      expect(warning).toHaveBeenCalledTimes(1);
+      const message = String(warning.mock.calls[0]![0]);
+      expect(message).toContain("--enabled-tools, --add-tools, -o");
+      expect(message).toContain("fixed tool list");
+      expect(message).not.toContain("SecretTool");
+      expect(message).not.toContain("WebSearch");
+      expect(message).not.toContain("markdown");
+
+      warning.mockClear();
+      sanitizeSinglePassDroidArgs("--reasoning-effort high");
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("preserves literal wildcard arguments across sanitizeSinglePassDroidArgs and runner argv parsing", () => {
     const dirty = [
       '--model="gpt-*-sol"',

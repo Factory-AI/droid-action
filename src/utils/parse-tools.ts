@@ -3,6 +3,7 @@
  * These functions are used by tag mode commands and review flows.
  */
 
+import * as core from "@actions/core";
 import { parse as parseShellArgs } from "shell-quote";
 
 const ALLOWED_FLAG_PATTERN =
@@ -111,7 +112,10 @@ export function normalizeDroidArgs(args: string): string {
  * allowlist. Leaving any tool selector flag in custom args could re-enable
  * mutation tools or drop required review tools such as `Task` or `Skill`.
  */
-export function stripToolSelectionArgs(args: string): string {
+export function stripToolSelectionArgs(
+  args: string,
+  dropped?: Set<string>,
+): string {
   const tokens = tokenizeArgs(args);
   if (tokens.length === 0) {
     return "";
@@ -121,6 +125,7 @@ export function stripToolSelectionArgs(args: string): string {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (TOOL_SELECTION_FLAGS.has(token)) {
+      dropped?.add(token);
       if (i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-")) {
         i += 1;
       }
@@ -129,6 +134,7 @@ export function stripToolSelectionArgs(args: string): string {
 
     const eqIndex = token.indexOf("=");
     if (eqIndex > 0 && TOOL_SELECTION_FLAGS.has(token.slice(0, eqIndex))) {
+      dropped?.add(token.slice(0, eqIndex));
       continue;
     }
 
@@ -144,7 +150,10 @@ export function stripToolSelectionArgs(args: string): string {
  * `--output-format stream-json` in flows that inspect stream-json result
  * events for `is_error`.
  */
-export function stripOutputFormatArgs(args: string): string {
+export function stripOutputFormatArgs(
+  args: string,
+  dropped?: Set<string>,
+): string {
   const tokens = tokenizeArgs(args);
   if (tokens.length === 0) {
     return "";
@@ -154,15 +163,18 @@ export function stripOutputFormatArgs(args: string): string {
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token === "-o" || token === "--output-format") {
+      dropped?.add(token);
       if (i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-")) {
         i += 1;
       }
       continue;
     }
-    if (
-      token.startsWith("--output-format=") ||
-      (token.startsWith("-o") && token.length > 2 && !token.startsWith("--"))
-    ) {
+    if (token.startsWith("--output-format=")) {
+      dropped?.add("--output-format");
+      continue;
+    }
+    if (token.startsWith("-o") && token.length > 2 && !token.startsWith("--")) {
+      dropped?.add("-o");
       continue;
     }
     kept.push(token);
@@ -175,9 +187,18 @@ export function stripOutputFormatArgs(args: string): string {
  * Sanitizes user-supplied `DROID_ARGS` for a single-pass file-only review:
  * normalizes aliases/MCP flags, strips every tool selector flag, and strips
  * output-format overrides so stream-json error detection stays intact.
+ * Warns once, naming the dropped flags but not their values.
  */
 export function sanitizeSinglePassDroidArgs(args: string): string {
-  return stripOutputFormatArgs(
-    stripToolSelectionArgs(normalizeDroidArgs(args)),
+  const dropped = new Set<string>();
+  const sanitized = stripOutputFormatArgs(
+    stripToolSelectionArgs(normalizeDroidArgs(args), dropped),
+    dropped,
   );
+  if (dropped.size > 0) {
+    core.warning(
+      `Single-pass review ignored ${[...dropped].join(", ")} from droid_args: single-pass reviews use a fixed tool list and stream-json output.`,
+    );
+  }
+  return sanitized;
 }
