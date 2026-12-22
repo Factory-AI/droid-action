@@ -323,6 +323,61 @@ test("keeps Task callable, as exec does under --skip-permissions-unsafe", async 
   ]);
 });
 
+test("maps the caller's other exec flags to their SDK options", async () => {
+  const f = await fixture(
+    "--additional-tools LS,Glob --disable-builtin-skills --spec-reasoning-effort low --settings rules.json --cwd sub --require-folder-trust --trust-folder --no-telemetry --no-cloud-sync",
+  );
+  const cwd = process.cwd();
+  process.chdir(f.dir);
+  const launchDir = process.cwd();
+  try {
+    await f.run();
+  } finally {
+    process.chdir(cwd);
+  }
+  expect(f.start.mock.calls[0]).toMatchObject([
+    {
+      settings: { telemetry: { enabled: false }, cloudSessionSync: false },
+      env: { FACTORY_REQUIRE_FOLDER_TRUST: "1", FACTORY_TRUST_FOLDER: "1" },
+    },
+    { cwd: join(launchDir, "sub") },
+  ]);
+  expect(f.create.mock.calls[0]?.[0]).toMatchObject({
+    cwd: join(launchDir, "sub"),
+    restrictToolIds: ["Read", "Grep", "LS", "Glob", "Task"],
+    disableBuiltinSkills: true,
+    specModeReasoningEffort: "low",
+    runtimeSettingsPath: join(launchDir, "rules.json"),
+  });
+});
+
+test("leaves droid's telemetry and Cloud Sync settings alone by default", async () => {
+  const f = await fixture();
+  await f.run();
+  const [launch] = f.start.mock.calls[0]!;
+  expect(launch).not.toHaveProperty("settings");
+  expect(launch?.env).not.toHaveProperty("FACTORY_TRUST_FOLDER");
+});
+
+test("applies --restrict-tools as exec does", async () => {
+  const kept = await fixture(
+    "--additional-tools LS,Glob --restrict-tools Read,Grep,LS",
+  );
+  await kept.run();
+  // Exec intersects after adding Task, so an unlisted Task is dropped.
+  expect(kept.create.mock.calls[0]?.[0].restrictToolIds).toEqual([
+    "Read",
+    "Grep",
+    "LS",
+  ]);
+  mock.restore();
+  const refused = await fixture("--restrict-tools Read,Task");
+  await expect(refused.run()).rejects.toThrow("exit 1");
+  expect(refused.create).not.toHaveBeenCalled();
+  expect(refused.outputs.error_message).toContain(
+    "every legacy --enabled-tools entry must also appear in --restrict-tools",
+  );
+});
 test.each([
   ["model_authentication_failed", "auth_error", 3],
   ["model_usage_exhausted", "usage_limit", 1],

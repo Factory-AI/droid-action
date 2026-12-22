@@ -11,6 +11,8 @@ import {
   ToolConfirmationOutcome,
 } from "@factory/droid-sdk/node";
 import { readFile } from "fs/promises";
+import { homedir } from "os";
+import { resolve } from "path";
 import type { DroidErrorCode } from "./utils/error-codes";
 
 type ReviewAttempt = {
@@ -35,11 +37,21 @@ type ReviewOutcome = {
  */
 async function sessionOptions(args: string[]) {
   const tools: string[] = [];
+  const added: string[] = [];
+  const ceiling: string[] = [];
   const tags: { name: string; metadata?: Record<string, string> }[] = [
     { name: "exec" },
   ];
+  const env: Record<string, string> = {};
+  let settings:
+    | { telemetry?: { enabled: false }; cloudSessionSync?: false }
+    | undefined;
+  let cwd = process.cwd();
   let modelId: string | undefined;
   let reasoningEffort: ReasoningEffort | undefined;
+  let specModeReasoningEffort: ReasoningEffort | undefined;
+  let disableBuiltinSkills: true | undefined;
+  let runtimeSettingsPath: string | undefined;
   let append: string | undefined;
   let appendFile: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -51,13 +63,32 @@ async function sessionOptions(args: string[]) {
         throw new Error(`Missing value for review argument ${flag}`);
       return text;
     };
+    const list = () =>
+      value()
+        .split(/[\s,]+/)
+        .filter(Boolean);
+    const effort = () => {
+      const level = value();
+      const found = Object.values(ReasoningEffort).find((e) => e === level);
+      if (!found) throw new Error("Invalid review reasoning effort");
+      return found;
+    };
+    // Exec reads a path from the launch directory, with a leading ~ as home.
+    const path = () =>
+      resolve(
+        value()
+          .trim()
+          .replace(/^~(?=\/|$)/, homedir()),
+      );
     switch (flag) {
       case "--enabled-tools":
-        tools.push(
-          ...value()
-            .split(/[\s,]+/)
-            .filter(Boolean),
-        );
+        tools.push(...list());
+        break;
+      case "--additional-tools":
+        added.push(...list());
+        break;
+      case "--restrict-tools":
+        ceiling.push(...list());
         break;
       case "--tag": {
         const spec = value().trim();
@@ -69,20 +100,39 @@ async function sessionOptions(args: string[]) {
         modelId = value();
         break;
       case "--reasoning-effort":
-      case "-r": {
-        const level = value();
-        reasoningEffort = Object.values(ReasoningEffort).find(
-          (effort) => effort === level,
-        );
-        if (!reasoningEffort)
-          throw new Error("Invalid review reasoning effort");
+      case "-r":
+        reasoningEffort = effort();
         break;
-      }
+      case "--spec-reasoning-effort":
+        specModeReasoningEffort = effort();
+        break;
       case "--append-system-prompt":
         append = value();
         break;
       case "--append-system-prompt-file":
         appendFile = value();
+        break;
+      case "--disable-builtin-skills":
+        disableBuiltinSkills = true;
+        break;
+      case "--settings":
+        runtimeSettingsPath = path();
+        break;
+      case "--cwd":
+        cwd = path();
+        break;
+      // Exec sets the same variables for these two flags.
+      case "--require-folder-trust":
+        env.FACTORY_REQUIRE_FOLDER_TRUST = "1";
+        break;
+      case "--trust-folder":
+        env.FACTORY_TRUST_FOLDER = "1";
+        break;
+      case "--no-telemetry":
+        settings = { ...settings, telemetry: { enabled: false } };
+        break;
+      case "--no-cloud-sync":
+        settings = { ...settings, cloudSessionSync: false };
         break;
       default:
         throw new Error(
@@ -92,6 +142,15 @@ async function sessionOptions(args: string[]) {
   }
   // A review never runs with the default tool set.
   if (!tools.length) throw new Error("Review tool list is missing");
+  if (ceiling.length && tools.some((tool) => !ceiling.includes(tool)))
+    throw new Error(
+      "Invalid flags: every legacy --enabled-tools entry must also appear in --restrict-tools.",
+    );
+  // Exec keeps Task callable under --skip-permissions-unsafe, listed or not,
+  // then drops whatever --restrict-tools leaves out.
+  const restrictToolIds = [...new Set([...tools, ...added, "Task"])].filter(
+    (tool) => !ceiling.length || ceiling.includes(tool),
+  );
   const appended = [
     appendFile && (await readFile(appendFile, "utf8")).trim(),
     append,
@@ -99,8 +158,14 @@ async function sessionOptions(args: string[]) {
     .filter(Boolean)
     .join("\n\n");
   return {
+    cwd,
+    env,
+    settings,
     modelId,
     reasoningEffort,
+    specModeReasoningEffort,
+    disableBuiltinSkills,
+    runtimeSettingsPath,
     ...(appended && {
       systemPrompt: {
         type: "preset",
@@ -108,8 +173,7 @@ async function sessionOptions(args: string[]) {
         append: appended,
       } as const,
     }),
-    // Exec keeps Task callable under --skip-permissions-unsafe, listed or not.
-    restrictToolIds: [...new Set([...tools, "Task"])],
+    restrictToolIds,
     // Exec waits for the MCP catalog whenever a tool flag is given.
     blockOnStartupLoad: true,
     tags,
@@ -208,10 +272,14 @@ export async function runReviewSdkAttempt(
   input: ReviewAttempt,
 ): Promise<ReviewOutcome> {
   const { env } = input;
-  const options = await sessionOptions(input.args);
+  const {
+    cwd,
+    env: flagEnv,
+    settings,
+    ...options
+  } = await sessionOptions(input.args);
   const execPath = Bun.which(input.executable, { PATH: env.PATH });
   if (!execPath) throw new Error("Selected Droid executable not found");
-  const cwd = process.cwd();
   const prompt = await readFile(input.promptPath, "utf8");
   const daemon = await startDaemon(
     {
@@ -224,9 +292,12 @@ export async function runReviewSdkAttempt(
           Object.keys(process.env).map((k) => [k, undefined]),
         ),
         ...env,
+        ...flagEnv,
         // A fresh login-shell probe can replace the runner's prepared PATH.
         FACTORY_SHELL_ENV_FROM_PARENT: "1",
       },
+      // Exec's --no-telemetry and --no-cloud-sync.
+      ...(settings && { settings }),
     },
     { cwd },
   );
