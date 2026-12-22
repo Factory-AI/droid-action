@@ -190,6 +190,8 @@ export async function runReviewSdkAttempt(
           // Exec ends the review at the first operation it may not run.
           permissionHandler: () => ToolConfirmationOutcome.Cancel,
           ...chosen,
+          // The CLI refuses a tool it does not know, as it does for exec's flags.
+          refuseUnknownToolIds: true,
           // The CLI decides which efforts exist, as it does for exec's flag.
           reasoningEffort: chosen.reasoningEffort as
             | ReasoningEffort

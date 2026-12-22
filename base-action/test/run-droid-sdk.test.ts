@@ -277,6 +277,29 @@ test("a refused model falls back to the organization's default model", async () 
   expect(f.outputs.model_fallback_note).toContain("model `m`");
 });
 
+test("a tool id the CLI does not know fails the review with the CLI's message", async () => {
+  const f = await fixture({ restrictToolIds: ["Read", "missing___tool"] });
+  const message = "Unknown tool identifier(s): missing___tool";
+  f.create.mockRejectedValue(
+    new sdk.JsonRpcRequestError(
+      message,
+      { code: -32602, message, data: { toolIds: ["missing___tool"] } },
+      "1",
+    ),
+  );
+  await expect(f.run()).rejects.toThrow("exit 1");
+  // The CLI checks the list, as it checks exec's tool flags.
+  expect(f.create.mock.calls[0]![0]).toMatchObject({
+    restrictToolIds: ["Read", "missing___tool"],
+    refuseUnknownToolIds: true,
+  });
+  // Exec fails the same way on every attempt.
+  expect(f.create).toHaveBeenCalledTimes(3);
+  expect(f.session.stream).not.toHaveBeenCalled();
+  expect(f.outputs.error_message).toBe(message);
+  expect(f.outputs.error_code).toBeUndefined();
+});
+
 test("a launch that fails before the prompt is sent is retried", async () => {
   const f = await fixture();
   f.start.mockRejectedValueOnce(
