@@ -51,6 +51,28 @@ describe("resolveTarget", () => {
     ).toEqual({ pr: 9, eventHeadSha: OTHER_HEAD });
   });
 
+  it("refuses to guess between the pull requests a workflow run reports, unless a number picks one", () => {
+    const event = {
+      workflow_run: {
+        head_sha: HEAD,
+        pull_requests: [{ number: 9 }, { number: 11 }],
+      },
+    };
+
+    let failure: unknown;
+    try {
+      resolveTarget(undefined, event);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(AutoapproveError);
+    expect(failure).toMatchObject({
+      reason: "ambiguous_pr_number",
+      message: expect.stringContaining("#9, #11"),
+    });
+    expect(resolveTarget("11", event)).toEqual({ pr: 11, eventHeadSha: HEAD });
+  });
+
   it("lets an explicit number win, and reports the event's head only for that same pull request", () => {
     const event = { pull_request: { number: 7, head: { sha: HEAD } } };
 

@@ -245,7 +245,9 @@ and `run_output_path`. Everything else on this page
 applies unchanged.
 
 The pull request is taken from the `pull_request` event, from the pull
-request of a `workflow_run` event, or from `pr_number`.
+request of a `workflow_run` event, or from `pr_number`. A `workflow_run` event
+that lists more than one pull request needs `pr_number`; without it, nothing is
+assessed.
 
 ## Inputs
 

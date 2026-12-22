@@ -130,6 +130,15 @@ export function resolveTarget(
     }
     pr = parsedPr;
     match = candidates.find((candidate) => candidate.number === pr);
+  } else if (candidates.length > 1) {
+    // workflow_run lists every open pull request whose head is the run's
+    // branch, and the review outcome belongs to only one of them.
+    throw new AutoapproveError(
+      "ambiguous_pr_number",
+      `The event names more than one pull request (${candidates
+        .map((candidate) => `#${candidate.number}`)
+        .join(", ")}); set pr_number to choose one`,
+    );
   }
   if (pr === undefined) return undefined;
   // A standalone dispatch can supply its own review without an event PR.
