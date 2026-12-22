@@ -3,7 +3,6 @@ import {
   MIN_SINGLE_PASS_CLI_VERSION,
   compareSemver,
   evaluateSinglePassCliVersion,
-  isCliVersionAtLeast,
   parseCliVersion,
 } from "../../src/utils/cli-version";
 
@@ -67,22 +66,22 @@ describe("cli-version semver helpers", () => {
   });
 
   it("compares SemVer 2.0.0 versions including multi-digit and prerelease rules", () => {
-    expect(isCliVersionAtLeast("1.35.0", "1.35.0")).toBe(true);
-    expect(isCliVersionAtLeast("1.35.1", "1.35.0")).toBe(true);
-    expect(isCliVersionAtLeast("1.100.0", "1.35.0")).toBe(true);
-    expect(isCliVersionAtLeast("2.0.0", "1.35.0")).toBe(true);
-    expect(isCliVersionAtLeast("1.35.0+abc", "1.35.0")).toBe(true);
-    expect(isCliVersionAtLeast("1.35.1-rc.1", "1.35.0")).toBe(true);
+    const compare = (a: string, b: string) =>
+      compareSemver(parseCliVersion(a)!, parseCliVersion(b)!);
+    expect(compare("1.35.0", "1.35.0")).toBe(0);
+    expect(compare("1.35.1", "1.35.0")).toBe(1);
+    expect(compare("1.100.0", "1.35.0")).toBe(1);
+    expect(compare("2.0.0", "1.35.0")).toBe(1);
+    expect(compare("1.35.0+abc", "1.35.0")).toBe(0);
+    expect(compare("1.35.1-rc.1", "1.35.0")).toBe(1);
 
-    expect(isCliVersionAtLeast("1.34.99", "1.35.0")).toBe(false);
-    expect(isCliVersionAtLeast("1.9.0", "1.35.0")).toBe(false);
-    expect(isCliVersionAtLeast("0.99.0", "1.35.0")).toBe(false);
+    expect(compare("1.34.99", "1.35.0")).toBe(-1);
+    expect(compare("1.9.0", "1.35.0")).toBe(-1);
+    expect(compare("0.99.0", "1.35.0")).toBe(-1);
     // Prerelease of the minimum version has lower precedence than the release.
-    expect(isCliVersionAtLeast("1.35.0-rc.1", "1.35.0")).toBe(false);
-    expect(isCliVersionAtLeast("1.35.0-rc.10", "1.35.0-rc.2")).toBe(true);
-    expect(isCliVersionAtLeast("1.35.0-rc.2", "1.35.0-rc.10")).toBe(false);
-    expect(isCliVersionAtLeast("not-a-version", "1.35.0")).toBe(false);
-    expect(isCliVersionAtLeast("1.35.0", "bad")).toBe(false);
+    expect(compare("1.35.0-rc.1", "1.35.0")).toBe(-1);
+    expect(compare("1.35.0-rc.10", "1.35.0-rc.2")).toBe(1);
+    expect(compare("1.35.0-rc.2", "1.35.0-rc.10")).toBe(-1);
 
     const a = parseCliVersion("1.35.0-1")!;
     const b = parseCliVersion("1.35.0-alpha")!;

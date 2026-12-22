@@ -108,16 +108,6 @@ export function compareSemver(a: ParsedSemver, b: ParsedSemver): -1 | 0 | 1 {
   return 0;
 }
 
-export function isCliVersionAtLeast(
-  version: string,
-  minVersion = MIN_SINGLE_PASS_CLI_VERSION,
-): boolean {
-  const parsed = parseCliVersion(version);
-  const minimum = parseCliVersion(minVersion);
-  if (!parsed || !minimum) return false;
-  return compareSemver(parsed, minimum) >= 0;
-}
-
 /**
  * Evaluates a probed CLI version string (from `readDroidCliVersion`) against
  * the minimum version required for single-pass code review. Fails closed to

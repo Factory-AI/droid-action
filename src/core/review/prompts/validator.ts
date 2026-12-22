@@ -310,7 +310,3 @@ Tooling note:
 
 ${postingSection}`);
 }
-
-export function generateValidatorPrompt(ctx: ReviewPromptContext): string {
-  return generateFinalReviewPrompt(ctx, "validator");
-}

@@ -580,7 +580,6 @@ describe("freezeReviewCli version gating", () => {
       singlePassReady: true,
     });
     expect(res.review_single_pass).toBe("true");
-    expect(res.review_single_pass_supported).toBe("true");
     expect(res.review_cli_version).toBe("1.36.0");
     expect(res.review_cli_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(outputs.review_single_pass).toBe("true");
@@ -595,7 +594,6 @@ describe("freezeReviewCli version gating", () => {
       singlePassReady: true,
     });
     expect(res.review_single_pass).toBe("false");
-    expect(res.review_single_pass_supported).toBe("false");
     expect(res.review_cli_version).toBe("1.35.0");
   });
 
@@ -612,7 +610,6 @@ describe("freezeReviewCli version gating", () => {
       singlePassReady: false,
     });
     expect(res.review_single_pass).toBe("false");
-    expect(res.review_single_pass_supported).toBe("false");
     expect(res.review_cli_version).toBe("1.99.0");
     expect(
       (await readFile(invocationsPath, "utf8")).trim().split("\n"),

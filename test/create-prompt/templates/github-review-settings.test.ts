@@ -7,7 +7,7 @@ import {
 } from "../../../src/core/review/config";
 import { reviewPromptSettingsFromEnvironment } from "../../../src/core/review/prompts/settings";
 import { generateCandidatesPrompt } from "../../../src/core/review/prompts/candidates";
-import { generateValidatorPrompt } from "../../../src/core/review/prompts/validator";
+import { generateFinalReviewPrompt } from "../../../src/core/review/prompts/validator";
 import { generateReviewCandidatesPrompt } from "../../../src/create-prompt/templates/review-candidates-prompt";
 import { generateReviewValidatorPrompt } from "../../../src/create-prompt/templates/review-validator-prompt";
 import { generateSecurityCandidatesPrompt } from "../../../src/create-prompt/templates/security-review-prompt";
@@ -265,10 +265,13 @@ describe("GitHub-only model settings projection", () => {
               ...shared,
               reviewSettings: full,
             }),
-            "code-validator": generateValidatorPrompt({
-              ...shared,
-              reviewSettings: full,
-            }),
+            "code-validator": generateFinalReviewPrompt(
+              {
+                ...shared,
+                reviewSettings: full,
+              },
+              "validator",
+            ),
           },
         });
 
@@ -297,10 +300,13 @@ describe("GitHub-only model settings projection", () => {
         expect(prompts["code-candidates"]).toBe(
           generateCandidatesPrompt({ ...shared, reviewSettings: expected }),
         );
-        const expectedValidator = generateValidatorPrompt({
-          ...shared,
-          reviewSettings: expected,
-        });
+        const expectedValidator = generateFinalReviewPrompt(
+          {
+            ...shared,
+            reviewSettings: expected,
+          },
+          "validator",
+        );
         expect(prompts["code-validator"]).toBe(expectedValidator);
         expect(prompts["security-validator"]).toBe(expectedValidator);
         expect(prompts["code-validator"]).toContain(

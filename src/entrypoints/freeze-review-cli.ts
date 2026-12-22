@@ -7,7 +7,6 @@ import { readDroidCliVersion } from "../utils/droid-cli";
 
 export type FreezeReviewCliOptions = {
   singlePassReady?: boolean;
-  minVersion?: string;
 };
 
 /** Runs after CLI installation and before the first model starts. */
@@ -30,7 +29,7 @@ export async function freezeReviewCli(
   const singlePassReady =
     options.singlePassReady ?? process.env.REVIEW_SINGLE_PASS_READY === "true";
   const evaluation = singlePassReady
-    ? evaluateSinglePassCliVersion(probedVersion, options.minVersion)
+    ? evaluateSinglePassCliVersion(probedVersion)
     : {
         supported: false,
         version: null,
@@ -56,7 +55,6 @@ export async function freezeReviewCli(
     review_cli_version: reviewCliVersion,
     review_path: process.env.PATH || "/usr/bin:/bin",
     review_home: process.env.HOME || "",
-    review_single_pass_supported: evaluation.supported ? "true" : "false",
     review_single_pass: useSinglePass ? "true" : "false",
   };
   for (const [key, value] of Object.entries(outputs))

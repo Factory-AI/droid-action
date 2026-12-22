@@ -165,7 +165,6 @@ export type PrepareState = {
   headSha: string | null;
   includeSuggestions: boolean;
   securityReviewEnabled: boolean;
-  singlePass?: boolean;
   /** Where Pass 1 stored the project's review guidelines, if it found any. */
   reviewGuidelines?: StoredReviewGuidelines | null;
   reviewConfig?: ReviewUxConfig;
@@ -939,7 +938,6 @@ async function run(): Promise<void> {
       headSha: promptCtx.headSha,
       includeSuggestions,
       securityReviewEnabled,
-      singlePass,
       reviewConfig: config,
       previousReviewState: previous,
       reviewState: { ...reviewState, diffHash },

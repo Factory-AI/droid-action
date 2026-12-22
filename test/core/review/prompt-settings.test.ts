@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { reviewPromptSettingsFromEnvironment } from "../../../src/core/review/prompts/settings";
-import { generateValidatorPrompt } from "../../../src/core/review/prompts/validator";
+import { generateFinalReviewPrompt } from "../../../src/core/review/prompts/validator";
 import { generateCandidatesPrompt } from "../../../src/core/review/prompts/candidates";
 import type { ReviewPromptContext } from "../../../src/core/review/prompts/types";
 import { GITHUB_TERMINOLOGY } from "../../../src/create-prompt/terminology";
@@ -43,10 +43,13 @@ describe("trusted review prompt settings", () => {
       securityBlockOnCritical: false,
       securityBlockOnHigh: true,
     });
-    const prompt = generateValidatorPrompt({
-      ...context(),
-      reviewSettings: settings,
-    });
+    const prompt = generateFinalReviewPrompt(
+      {
+        ...context(),
+        reviewSettings: settings,
+      },
+      "validator",
+    );
     expect(prompt).toContain('"securitySeverityThreshold": "high"');
     expect(prompt).toContain('"securityBlockOnCritical": false');
     expect(prompt).toContain('"diagram": "off"');
@@ -58,12 +61,12 @@ describe("trusted review prompt settings", () => {
     const ctx = { ...context(), priorFindingsPath: "/tmp/prior.json" };
     for (const prompt of [
       generateCandidatesPrompt(ctx),
-      generateValidatorPrompt(ctx),
+      generateFinalReviewPrompt(ctx, "validator"),
     ]) {
       expect(prompt).toContain("/tmp/prior.json");
       expect(prompt).toContain("human-resolved/dismissed");
     }
-    const validator = generateValidatorPrompt(ctx);
+    const validator = generateFinalReviewPrompt(ctx, "validator");
     expect(validator).toContain("findingResolutions");
     expect(validator).toContain("eligibleFixedIds");
     expect(validator).toContain("absent candidates do NOT prove a fix");
@@ -73,6 +76,6 @@ describe("trusted review prompt settings", () => {
     const secret = `fk-${"x".repeat(25)}`;
     const ctx = { ...context(), sourceNote: secret };
     expect(generateCandidatesPrompt(ctx)).not.toContain(secret);
-    expect(generateValidatorPrompt(ctx)).not.toContain(secret);
+    expect(generateFinalReviewPrompt(ctx, "validator")).not.toContain(secret);
   });
 });

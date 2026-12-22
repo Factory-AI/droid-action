@@ -1186,7 +1186,6 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.readFile(path.join(directory, "state.json"), "utf8"),
       );
       expect(prepared.shouldRunReview).toBe(true);
-      expect(prepared.singlePass).toBe(false);
 
       const shim = await fs.readFile(
         path.join(directory, "resolved-env.sh"),
@@ -1256,7 +1255,6 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         await fs.readFile(path.join(directory, "state.json"), "utf8"),
       );
       expect(prepared.shouldRunReview).toBe(true);
-      expect(prepared.singlePass).toBe(true);
 
       const shim = await fs.readFile(
         path.join(directory, "resolved-env.sh"),

@@ -756,7 +756,7 @@ describe("gitlab-post-review entrypoint", () => {
     const STALE_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
     process.env.DROID_SINGLE_PASS = "true";
     process.env.DROID_REVIEW_HEAD_SHA = EXPECTED_HEAD;
-    await writeState({ headSha: EXPECTED_HEAD, singlePass: true });
+    await writeState({ headSha: EXPECTED_HEAD });
     await fs.writeFile(
       path.join(tmpDir, "review_validated.json"),
       JSON.stringify({
