@@ -618,22 +618,27 @@ async function run(): Promise<void> {
       }),
     );
   }
-  if (coveredHead && coveredHead !== mr.diff_refs.head_sha) {
+  // A scope never reviewed before still has to see fixes to findings the
+  // other scope raised, so eligibility falls back to any reviewed head.
+  const fixBase =
+    coveredHead || previous.head || previous.securityReviewedHead || "";
+  if (fixBase && fixBase !== mr.diff_refs.head_sha) {
     try {
       const comparison = await client.compare(
         projectId,
-        coveredHead,
+        fixBase,
         mr.diff_refs.head_sha,
       );
       if (comparison.compare_timeout)
         throw new Error("Incremental comparison timed out");
-      actualChanges = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      const compared = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      if (coveredHead) actualChanges = compared;
       eligibleFixedIds = new Set(
         changedFindingCandidates(
           previous.findings
             .filter((f) => f.state === "open")
             .map(findingFromState),
-          buildDiffContent(actualChanges),
+          buildDiffContent(compared),
         ).map((f) => f.id),
       );
     } catch (error) {

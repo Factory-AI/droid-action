@@ -2496,6 +2496,64 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  it("resolves a fixed finding raised by a security-only review on the first general review", async () => {
+    const t = setup();
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+      head: "",
+      securityReviewedHead: BASE,
+      findings: [
+        stateFinding({
+          ...finding,
+          security: true,
+          securitySeverity: "critical",
+          threadId: "discussion-1",
+        }),
+      ],
+    })}`;
+    await environment(async (directory) => {
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          headSha: HEAD,
+          validatedPath: path.join(directory, "validated.json"),
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [],
+          findingResolutions: [
+            {
+              id: finding.id,
+              status: "fixed",
+              evidence: "Traced the replacement",
+            },
+          ],
+        }),
+      );
+      await postRun();
+      expect(
+        t.requests.find((r) => r.path.includes("/repository/compare"))?.path,
+      ).toContain(`from=${BASE}&to=${HEAD}`);
+      const resolutions = t.requests.filter(
+        (r) =>
+          r.method === "PUT" && r.path.endsWith("/discussions/discussion-1"),
+      );
+      expect(resolutions).toHaveLength(1);
+      const result = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(result.renderInput.reviewState.findings[0].state).toBe("resolved");
+    });
+  });
+
   it("renders draft skips and writes the skipped-file manifest", async () => {
     const t = setup({ draft: true });
     await environment(async (directory) => {
