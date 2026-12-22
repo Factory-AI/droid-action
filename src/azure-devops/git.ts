@@ -1,3 +1,4 @@
+import * as childProcess from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -127,25 +128,63 @@ export function bareGitRunner(
   return createGitRunner(dir, { baseEnv });
 }
 
+/** Read only the Computer's system route, outside the clone and without any
+ * inherited Git configuration, trace settings, or credential variables. */
+export function systemGitProxy(
+  dir: string,
+  orgUrl: string,
+): string | undefined {
+  const result = childProcess.spawnSync(
+    "git",
+    [
+      "config",
+      "--system",
+      "--get-urlmatch",
+      "http.proxy",
+      `${normalizeCollectionUri(orgUrl)}/`,
+    ],
+    {
+      cwd: dir,
+      env: { PATH: "/usr/bin:/bin", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" },
+      encoding: "utf8",
+    },
+  );
+  if (result.status === 1 && !result.stderr && !result.stdout && !result.error)
+    return undefined;
+  if (
+    result.status !== 0 ||
+    result.error ||
+    result.stderr ||
+    !/^[^\r\n\0]*\n$/.test(result.stdout)
+  ) {
+    throw new Error(
+      "Could not read the system Git proxy for the Azure DevOps organization.",
+    );
+  }
+  return result.stdout.slice(0, -1);
+}
+
 /** The settings the one fetch with the token runs with. */
 export function fetchAuthEnvironment(
   orgUrl: string,
   authorization: string,
+  proxy?: string,
 ): Record<string, string> {
+  const scope = `http.${normalizeCollectionUri(orgUrl)}/`;
   // Counted from 0: the runner passes none of the caller's GIT_CONFIG_*.
-  return gitConfigEnvironment(
+  const config = gitConfigEnvironment(
     [
       ["protocol.allow", "never"],
       ["protocol.https.allow", "always"],
       // A redirect would carry the header to wherever it points.
       ["http.followRedirects", "false"],
-      [
-        `http.${normalizeCollectionUri(orgUrl)}/.extraheader`,
-        `AUTHORIZATION: ${authorization}`,
-      ],
+      [`${scope}.extraheader`, `AUTHORIZATION: ${authorization}`],
+      ...(proxy !== undefined ? [[`${scope}.proxy`, proxy] as const] : []),
     ],
     {},
   );
+  // An inherited bypass list must not disable the Computer's route.
+  return proxy ? { ...config, NO_PROXY: "", no_proxy: "" } : config;
 }
 
 /**

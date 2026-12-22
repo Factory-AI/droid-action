@@ -68,6 +68,7 @@ import {
   fetchReviewCommits,
   packReviewCommits,
   repositoryFetchUrl,
+  systemGitProxy,
 } from "../azure-devops/git";
 import { createGitRunner, type GitRunner } from "../utils/git";
 import { redactSecrets } from "../utils/redact-credentials";
@@ -159,6 +160,7 @@ export type PrepareDeps = {
   setupSettings?: (settings: string | undefined) => Promise<void>;
   /** Git in the new bare repository `dir`, the one given the token (hosted runs). */
   fetchGit?: (dir: string, env: NodeJS.ProcessEnv) => GitRunner;
+  systemProxy?: typeof systemGitProxy;
   /** Waits between attempts to fetch the pull request head (hosted runs). */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -356,6 +358,8 @@ export async function run(
         "DROID_REVIEW_PACK and DROID_CLONE_DIR must name the file to write the pull request's commits to and the clone.",
       );
     }
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
+    const proxy = (deps.systemProxy ?? systemGitProxy)(dir, ctx.collectionUri);
     const secrets = azureDevopsSecretValues(env);
     // GIT_TRACE or GIT_CURL_VERBOSE in the caller's environment print the
     // header, and git's errors end up in logs and the status.
@@ -363,6 +367,9 @@ export async function run(
       (runner: GitRunner): GitRunner =>
       (args, extraEnv) => {
         const result = runner(args, extraEnv);
+        // Git may print credentials from a proxy URL in a different encoding.
+        if (proxy && args[0] === "fetch" && result.status !== 0)
+          return { ...result, stderr: "Proxied Git fetch failed." };
         return { ...result, stderr: redactSecrets(result.stderr, secrets) };
       };
     const clone = redacted(
@@ -374,7 +381,6 @@ export async function run(
           baseEnv: withoutAzureDevopsTokens(process.env),
         }),
     );
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "droid-review-git-"));
     const git = redacted((deps.fetchGit ?? bareGitRunner)(dir, env));
     const current = await fetchCurrentReview(client, {
       clone,
@@ -388,6 +394,7 @@ export async function run(
       authEnv: fetchAuthEnvironment(
         ctx.collectionUri,
         authorizationHeader(auth),
+        proxy,
       ),
       pullRequestId,
       headSha,
