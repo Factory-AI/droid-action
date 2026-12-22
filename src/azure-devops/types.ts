@@ -23,6 +23,7 @@ export type AdoPullRequest = {
   pullRequestId: number;
   status: AdoPullRequestStatus;
   isDraft?: boolean;
+  supportsIterations?: boolean;
   title: string;
   description?: string;
   sourceRefName: string;
@@ -124,6 +125,25 @@ export type AdoCreateThreadRequest = {
 };
 
 export type AdoListResponse<T> = { value: T[]; count?: number };
+
+export type AdoGitRef = { name: string; objectId: string };
+
+/** `gitObjectType` is "commit" for a submodule entry. */
+export type AdoGitItem = {
+  gitObjectType?: string;
+  isSymLink?: boolean;
+  content?: string;
+};
+
+export type AdoPullRequestStatusState = "pending" | "succeeded" | "failed";
+
+export type AdoPullRequestStatusRequest = {
+  state: AdoPullRequestStatusState;
+  description: string;
+  targetUrl?: string;
+  context: { genre: string; name: string };
+  iterationId?: number;
+};
 
 export type AdoConnectionData = {
   authenticatedUser?: { id?: string; providerDisplayName?: string };

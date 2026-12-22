@@ -11,6 +11,7 @@ const SERVER = "https://ado.contoso.local/tfs/DefaultCollection";
 
 function client(fake: ReturnType<typeof createFakeAdo>, overrides = {}) {
   return new AzureDevopsClient({
+    checkHead: null,
     collectionUri: SERVICES,
     project: "Fabrikam Web",
     repositoryId: "repo-guid",
@@ -115,6 +116,54 @@ describe("AzureDevopsClient writes", () => {
 });
 
 describe("AzureDevopsClient pagination", () => {
+  it("stops strict iteration pagination on a nonconsecutive token cycle", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/pullRequests/17/iterations", (_, url) => {
+      const token = url.searchParams.get("continuationToken");
+      return json({ value: [] }, 200, {
+        "x-ms-continuationtoken": token === "A" ? "B" : "A",
+      });
+    });
+    await expect(
+      client(fake).listIterations(17, { strict: true }),
+    ).rejects.toThrow("incomplete list");
+    expect(fake.requests).toHaveLength(3);
+  });
+
+  it("stops a branch lookup after three prefix-only pages cycle A, B, A", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/refs", (_, url) => {
+      const token = url.searchParams.get("continuationToken");
+      return json(
+        { value: [{ name: "refs/heads/main-old", objectId: "other" }] },
+        200,
+        { "x-ms-continuationtoken": token === "A" ? "B" : "A" },
+      );
+    });
+    await expect(client(fake).getBranchCommitId("main")).rejects.toThrow(
+      "incomplete list",
+    );
+    expect(fake.requests).toHaveLength(3);
+  });
+
+  it("stops at the exact branch after a prefix match on an earlier page", async () => {
+    const fake = createFakeAdo();
+    fake.on("GET", "/refs", (_req, url) => {
+      const token = url.searchParams.get("continuationToken");
+      if (token === "later") return json({}, 400);
+      const name = token === "next" ? "refs/heads/main" : "refs/heads/main-old";
+      return json(
+        { value: [{ name, objectId: token ? "target" : "other" }] },
+        200,
+        {
+          "x-ms-continuationtoken": token ? "later" : "next",
+        },
+      );
+    });
+    expect(await client(fake).getBranchCommitId("main")).toBe("target");
+    expect(fake.requests).toHaveLength(2);
+  });
+
   it("follows x-ms-continuationtoken across thread pages", async () => {
     const fake = createFakeAdo();
     fake.on("GET", "/pullRequests/17/threads", (_req, url) => {

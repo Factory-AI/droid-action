@@ -14,7 +14,21 @@
 #
 # Agent requirements: Linux or macOS (x64/arm64) with bash, git, curl;
 # unzip too when bun is not preinstalled.
+#
+# With an argument (before, validate or after), runs one part of a review
+# Factory hosts outside Azure Pipelines; see azure-devops/hosted-review.sh.
+# Factory starts it then as an absolute bash given this script's absolute
+# path, not through the shebang, which looks bash up in PATH.
 set -uo pipefail
+
+# No PATH lookup here: hosted-review.sh checks PATH before it runs anything.
+if [ "$#" -gt 0 ]; then
+  case "${BASH_SOURCE[0]}" in
+    */*) exec "$BASH" "${BASH_SOURCE[0]%/*}/hosted-review.sh" "$@" ;;
+    *) exec "$BASH" ./hosted-review.sh "$@" ;;
+  esac
+fi
+unset AZURE_DEVOPS_HOSTED
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DROID_ACTION_DIR="${DROID_ACTION_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"

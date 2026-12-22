@@ -160,3 +160,72 @@ describe("reviewSkipReason", () => {
     ).toBe("automatic-review-disabled");
   });
 });
+
+const HOSTED_ENV = {
+  AZURE_DEVOPS_HOSTED: "true",
+  AZURE_DEVOPS_ORG_URL: "https://dev.azure.com/acme/",
+  AZURE_DEVOPS_PROJECT_ID: "project-1",
+  AZURE_DEVOPS_REPOSITORY_ID: "repo-1",
+  AZURE_DEVOPS_PR_ID: "17",
+  AZURE_DEVOPS_HEAD_SHA: "A".repeat(40),
+};
+
+describe("parseAzureDevopsContext in hosted mode", () => {
+  it("reads the hosted variables and ignores Pipelines' own", () => {
+    const ctx = parseAzureDevopsContext({
+      ...SERVICES_ENV,
+      SYSTEM_PULLREQUEST_ISFORK: "True",
+      ...HOSTED_ENV,
+    });
+    expect(ctx.collectionUri).toBe("https://dev.azure.com/acme");
+    expect(ctx.repository.id).toBe("repo-1");
+    expect(ctx.pullRequest).toMatchObject({
+      id: 17,
+      isFork: false,
+      sourceCommitId: "a".repeat(40),
+    });
+    expect(ctx.hosted).toEqual({
+      triggerCommentId: null,
+      botId: null,
+      statusName: "Droid Review",
+    });
+    expect(reviewSkipReason(ctx)).toBeNull();
+  });
+
+  it.each(["0", "7junk", "-3", "17.0"])(
+    "rejects the pull request id %p",
+    (AZURE_DEVOPS_PR_ID) => {
+      expect(() =>
+        parseAzureDevopsContext({ ...HOSTED_ENV, AZURE_DEVOPS_PR_ID }),
+      ).toThrow("AZURE_DEVOPS_PR_ID must be a positive pull request id.");
+    },
+  );
+
+  it("rejects a head that is not a full commit SHA", () => {
+    expect(() =>
+      parseAzureDevopsContext({
+        ...HOSTED_ENV,
+        AZURE_DEVOPS_HEAD_SHA: "abc123",
+      }),
+    ).toThrow("AZURE_DEVOPS_HEAD_SHA must be a full commit SHA.");
+  });
+
+  it("names a missing hosted variable", () => {
+    const { AZURE_DEVOPS_REPOSITORY_ID: _, ...env } = HOSTED_ENV;
+    expect(() => parseAzureDevopsContext(env)).toThrow(
+      "Missing required hosted Azure DevOps environment variable: AZURE_DEVOPS_REPOSITORY_ID.",
+    );
+  });
+
+  it("skips only an automatic run when automatic review is off", () => {
+    const off = { ...HOSTED_ENV, AUTOMATIC_REVIEW: "false" };
+    expect(reviewSkipReason(parseAzureDevopsContext(off))).toBe(
+      "automatic-review-disabled",
+    );
+    expect(
+      reviewSkipReason(
+        parseAzureDevopsContext({ ...off, DROID_TRIGGER_COMMENT_ID: "5" }),
+      ),
+    ).toBeNull();
+  });
+});

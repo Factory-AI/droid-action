@@ -13,7 +13,7 @@ import {
   validatedAnchorLine,
   type ValidatedReviewComment,
 } from "../../core/review/validated/parse";
-import type { AzureDevopsClient } from "../api/client";
+import { ReviewHeadCheckError, type AzureDevopsClient } from "../api/client";
 import type {
   AdoCreateThreadRequest,
   AdoIterationChange,
@@ -21,6 +21,7 @@ import type {
 } from "../types";
 
 export type PostReviewResult = {
+  stale?: true;
   posted: number;
   fallbackPosted: number;
   failures: Array<{ path: string; line: number | null; error: string }>;
@@ -120,6 +121,20 @@ export async function postReview(opts: {
   };
   const trackingIds = changeTrackingIds(opts.changes);
 
+  async function submit(thread: AdoCreateThreadRequest) {
+    // A failed freshness read is not a rejected anchor. Never retry it as a fallback.
+    try {
+      await client.createThread(pullRequestId, thread);
+      return { posted: true } as const;
+    } catch (error) {
+      if (error instanceof ReviewHeadCheckError) {
+        if (error.stale) return { stale: true } as const;
+        throw error;
+      }
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   for (let i = 0; i < comments.length; i++) {
     const comment = comments[i]!;
     const line = validatedAnchorLine(comment);
@@ -166,19 +181,18 @@ export async function postReview(opts: {
         ranges.push([line, line]);
 
         for (const [start, end] of ranges) {
-          try {
-            await client.createThread(
-              pullRequestId,
-              findingThread(comment.body, {
-                threadContext: buildThreadContext(comment, start, end),
-                pullRequestThreadContext,
-              }),
-            );
+          const attempt = await submit(
+            findingThread(comment.body, {
+              threadContext: buildThreadContext(comment, start, end),
+              pullRequestThreadContext,
+            }),
+          );
+          if (attempt.stale) return { ...result, stale: true };
+          if (attempt.posted) {
             posted = true;
             break;
-          } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
           }
+          lastError = attempt.error;
         }
       }
     }
@@ -189,17 +203,17 @@ export async function postReview(opts: {
       continue;
     }
 
-    try {
-      await client.createThread(
-        pullRequestId,
-        findingThread(fallbackCommentBody(comment, line)),
-      );
+    const fallback = await submit(
+      findingThread(fallbackCommentBody(comment, line)),
+    );
+    if (fallback.stale) return { ...result, stale: true };
+    if (fallback.posted) {
       result.fallbackPosted += 1;
       console.log(
         `  ${label} posted ${where} as a general comment (${lastError})`,
       );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+    } else {
+      const message = fallback.error;
       const combined = lastError
         ? `${lastError}; general comment fallback failed: ${message}`
         : message;

@@ -8,14 +8,22 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
-import { AzureDevopsClient } from "../azure-devops/api/client";
+import {
+  AzureDevopsClient,
+  ReviewHeadCheckError,
+} from "../azure-devops/api/client";
 import { azureDevopsApiVersion } from "../azure-devops/api/config";
 import { setupAzureDevopsAuth } from "../azure-devops/token";
 import { postReview } from "../azure-devops/operations/post-review";
 import { resolvePostTarget } from "../azure-devops/operations/post-target";
+import { reviewHeadCheck } from "../azure-devops/operations/review-status";
 import {
+  candidatesFilePath,
   postResultsFilePath,
+  readCandidateComments,
   readState,
+  replaceReviewFile,
+  skipMovedReview,
   validatedFilePath,
 } from "../azure-devops/paths";
 import type { AdoIterationChange } from "../azure-devops/types";
@@ -23,8 +31,16 @@ import {
   buildUnifiedDiffIndex,
   type FileLineIndex,
 } from "../core/review/validated/diff";
-import { parseValidatedReview } from "../core/review/validated/parse";
+import { parseHostedValidatedReview } from "../core/review/validated/hosted";
+import {
+  InvalidValidatedReviewError,
+  parseValidatedReview,
+} from "../core/review/validated/parse";
+import { shouldIgnoreReviewPath } from "../core/review/config";
+import { isAzureDevopsHosted } from "../azure-devops/token";
 import type { ReviewPostResults } from "../core/review/tracking/types";
+
+class SkipPersistenceError extends Error {}
 
 export async function run(
   deps: {
@@ -60,23 +76,45 @@ export async function run(
     );
   }
 
-  const validatedPath = state.validatedPath ?? validatedFilePath(env);
+  // A hosted after reads copies of what the session wrote, never the
+  // session's own files, which the env names.
+  const hosted = isAzureDevopsHosted(env);
+  const validatedPath = hosted
+    ? validatedFilePath(env)
+    : (state.validatedPath ?? validatedFilePath(env));
+  const diffPath = hosted
+    ? (env.REVIEW_DIFF_PATH ?? state.diffPath)
+    : state.diffPath;
   let raw: string;
+  let candidateCount = 0;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
+    if (hosted)
+      candidateCount = (await readCandidateComments(candidatesFilePath(env)))
+        .length;
   } catch {
+    if (hosted)
+      throw new InvalidValidatedReviewError(
+        "could not read the validated review or its candidates.",
+      );
     throw new Error(
       `azure-devops-post-review: Pass 2 did not write ${validatedPath}; ` +
         "refusing to report a successful review with no posted findings.",
     );
   }
-  const parsed = parseValidatedReview(raw);
+  const parsed = hosted
+    ? parseHostedValidatedReview(raw, {
+        candidateCount,
+        headSha: env.AZURE_DEVOPS_HEAD_SHA!,
+      })
+    : parseValidatedReview(raw);
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +
       `${parsed.rejectedCount} rejected, ${parsed.skipped.length} unusable.`,
   );
 
   const client = new AzureDevopsClient({
+    checkHead: reviewHeadCheck(env, state.headSha),
     collectionUri: target.collectionUri,
     project: target.project,
     repositoryId: target.repositoryId,
@@ -86,11 +124,9 @@ export async function run(
   });
 
   let diffIndex: Map<string, FileLineIndex> | null = null;
-  if (state.diffPath) {
+  if (diffPath) {
     try {
-      diffIndex = buildUnifiedDiffIndex(
-        await fs.readFile(state.diffPath, "utf8"),
-      );
+      diffIndex = buildUnifiedDiffIndex(await fs.readFile(diffPath, "utf8"));
     } catch (error) {
       console.warn(
         "Could not read the PR diff; posting without a line index:",
@@ -99,8 +135,21 @@ export async function run(
     }
   }
 
+  const reviewConfig = hosted ? state.reviewConfig : null;
+  const comments = reviewConfig
+    ? parsed.approved.filter(
+        (comment) => !shouldIgnoreReviewPath(comment.path, reviewConfig),
+      )
+    : parsed.approved;
+  const ignored = parsed.approved.length - comments.length;
+  if (ignored) {
+    console.log(
+      `Dropped ${ignored} finding(s) on paths review_ignore_paths matches.`,
+    );
+  }
+
   let changes: AdoIterationChange[] = [];
-  if (parsed.approved.length > 0) {
+  if (comments.length > 0) {
     try {
       changes = await client.listIterationChanges(pullRequestId, iterationId);
     } catch (error) {
@@ -119,34 +168,63 @@ export async function run(
     iterationId,
     changes,
     diffIndex,
-    comments: parsed.approved,
+    comments,
   });
+  if (
+    result.stale ||
+    (!comments.length && !(await client.isReviewCurrent(pullRequestId)))
+  ) {
+    try {
+      await skipMovedReview(state, env);
+    } catch (cause) {
+      if (!hosted) throw cause;
+      throw new SkipPersistenceError("Could not save the moved-head skip.", {
+        cause,
+      });
+    }
+    return null;
+  }
 
   const results: ReviewPostResults = {
+    ...(hosted && state.headSha && { headSha: state.headSha }),
     posted: result.posted,
     fallbackPosted: result.fallbackPosted,
     approved: parsed.approvedCount,
     rejected: parsed.rejectedCount,
     failed: result.failures.length,
-    skipped: parsed.skipped.length,
+    skipped: parsed.skipped.length + ignored,
     summaryBody: parsed.summaryBody,
     failures: result.failures,
   };
   const resultsPath = postResultsFilePath(env);
   await fs.mkdir(path.dirname(resultsPath), { recursive: true });
-  await fs.writeFile(resultsPath, JSON.stringify(results, null, 2));
+  const serialized = JSON.stringify(results, null, 2);
+  if (hosted) {
+    // The failure finalizer accepts an absent result, never a partial one.
+    await replaceReviewFile(resultsPath, serialized);
+  } else {
+    // Preserve permissions on a precreated Pipelines output file.
+    await fs.writeFile(resultsPath, serialized);
+  }
   console.log(
-    `Posted ${results.posted}/${parsed.approved.length} inline threads ` +
+    `Posted ${results.posted}/${comments.length} inline threads ` +
       `(${results.fallbackPosted} as general comments) on PR !${pullRequestId}.`,
   );
 
   if (
-    parsed.approved.length > 0 &&
+    comments.length > 0 &&
     results.posted === 0 &&
     results.fallbackPosted === 0
   ) {
     throw new Error(
-      `azure-devops-post-review: all ${parsed.approved.length} approved comments failed to post. ` +
+      `azure-devops-post-review: all ${comments.length} approved comments failed to post. ` +
+        `First error: ${results.failures[0]?.error ?? "unknown"}`,
+    );
+  }
+  if (results.failed > 0 && hosted) {
+    // No Pipelines agent reads the warning below, so the status says it.
+    throw new Error(
+      `azure-devops-post-review: ${results.failed} of ${comments.length} approved findings could not be posted. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
   }
@@ -154,7 +232,7 @@ export async function run(
     // Some findings reached the PR, so the review is not a failure, but the
     // build should say it is incomplete so someone re-queues it.
     console.log(
-      `##vso[task.logissue type=warning]${results.failed} of ${parsed.approved.length} approved findings could not be posted. ` +
+      `##vso[task.logissue type=warning]${results.failed} of ${comments.length} approved findings could not be posted. ` +
         `First error: ${results.failures[0]?.error ?? "unknown"}`,
     );
     console.log("##vso[task.complete result=SucceededWithIssues;]");
@@ -163,8 +241,34 @@ export async function run(
 }
 
 if (import.meta.main) {
-  run().catch((error) => {
+  try {
+    const result = await run();
+    if (result === null && isAzureDevopsHosted(process.env)) process.exit(78);
+  } catch (error) {
+    if (
+      isAzureDevopsHosted(process.env) &&
+      error instanceof ReviewHeadCheckError
+    ) {
+      console.error(
+        "azure-devops-post-review failed: could not verify the pull request head.",
+      );
+      process.exit(66);
+    }
+    // The old state may still authorize writes if the branch moves back.
+    if (error instanceof SkipPersistenceError) {
+      console.error(error.message);
+      process.exit(65);
+    }
+    if (
+      isAzureDevopsHosted(process.env) &&
+      error instanceof InvalidValidatedReviewError
+    ) {
+      console.error(
+        "azure-devops-post-review failed: invalid hosted validator output.",
+      );
+      process.exit(65);
+    }
     console.error("azure-devops-post-review failed:", error);
     process.exit(1);
-  });
+  }
 }

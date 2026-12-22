@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "child_process";
 import {
   MissingBitbucketCredentialsError,
   UnexpandedBitbucketTokenError,
+  bitbucketGitAuthEnv,
   resolveBitbucketAuth,
   withoutBitbucketCredentials,
 } from "../../src/bitbucket/token";
@@ -111,5 +113,41 @@ describe("withoutBitbucketCredentials", () => {
       // A username is not a secret; only token values are matched.
       AUTHOR_EMAIL: "dev@example.com",
     });
+  });
+});
+
+describe("bitbucketGitAuthEnv", () => {
+  const auth = resolveBitbucketAuth({ DROID_BITBUCKET_TOKEN: "bb-token" });
+  it.each([
+    ["no count", undefined, 0],
+    ["a count", "2", 2],
+    ["a fractional count", "1.5", 0],
+    ["a count with trailing text", "2abc", 0],
+  ])(
+    "appends its header after the inherited entries (%s)",
+    (_what, count, index) => {
+      const env = bitbucketGitAuthEnv("https://bb.example.com/", auth, {
+        ...(count === undefined ? {} : { GIT_CONFIG_COUNT: count }),
+      });
+      expect(env).toEqual({
+        GIT_CONFIG_COUNT: String(index + 1),
+        [`GIT_CONFIG_KEY_${index}`]: "http.https://bb.example.com/.extraHeader",
+        [`GIT_CONFIG_VALUE_${index}`]: `Authorization: ${auth.header}`,
+      });
+    },
+  );
+
+  it("gives git an environment it accepts when the inherited count is not a whole number", () => {
+    const env = bitbucketGitAuthEnv("https://bb.example.com", auth, {
+      GIT_CONFIG_COUNT: "1.5",
+    });
+    const result = spawnSync("git", ["config", "--list"], {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(
+      "http.https://bb.example.com/.extraheader=",
+    );
   });
 });

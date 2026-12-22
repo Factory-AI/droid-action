@@ -27,6 +27,7 @@ export type ReviewTrackingTelemetry = {
  * only after the API calls have been made.
  */
 export type ReviewPostOutcome = {
+  headSha?: string;
   /** Inline comments successfully posted. */
   posted?: number | null;
   /** Approved comments posted through a non-inline platform fallback. */
@@ -47,6 +48,7 @@ export type ReviewPostFailure = {
 
 /** Complete JSON contract written by deterministic platform posting steps. */
 export type ReviewPostResults = {
+  headSha?: string;
   posted: number;
   fallbackPosted: number;
   approved: number;

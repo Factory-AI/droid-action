@@ -1,6 +1,10 @@
+import { randomUUID } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
+import type { ReviewUxConfig } from "../core/review/config";
+import { redactSecrets } from "../utils/redact-credentials";
+import { azureDevopsSecretValues, isAzureDevopsHosted } from "./token";
 
 /**
  * Files shared by the Azure DevOps review steps. Each step is its own
@@ -37,6 +41,19 @@ export function candidatesFilePath(
     env.REVIEW_CANDIDATES_PATH ||
     path.join(promptsDir(env), "review_candidates.json")
   );
+}
+
+/** The `comments` array of the candidates file Pass 1 wrote. */
+export async function readCandidateComments(file: string): Promise<unknown[]> {
+  const parsed: unknown = JSON.parse(await fs.readFile(file, "utf8"));
+  const comments =
+    parsed && typeof parsed === "object"
+      ? (parsed as { comments?: unknown }).comments
+      : undefined;
+  if (!Array.isArray(comments)) {
+    throw new Error("Missing or invalid 'comments' array in candidates");
+  }
+  return comments;
 }
 
 export function validatedFilePath(
@@ -103,6 +120,12 @@ export type AzureDevopsPrepareState = {
   reviewGuidelines?: StoredReviewGuidelines | null;
   /** Set when Pass 1 left no usable candidates, so Pass 2 never really ran. */
   validatorSkippedReason?: string;
+  /** Hosted runs: the resolved `.factory/review.yaml` settings. */
+  reviewConfig?: ReviewUxConfig | null;
+  /** Hosted runs: status name saved for recovery before requesting pending. */
+  reviewStatusName?: string | null;
+  /** Hosted runs: the random id this run marks the tracking comment with. */
+  trackingRunId?: string | null;
 };
 
 export async function writeState(
@@ -111,7 +134,58 @@ export async function writeState(
 ): Promise<void> {
   const filePath = stateFilePath(env);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+  const serialized = JSON.stringify(state, null, 2);
+  if (isAzureDevopsHosted(env)) await replaceReviewFile(filePath, serialized);
+  else await fs.writeFile(filePath, serialized);
+}
+
+export async function replaceReviewFile(filePath: string, serialized: string) {
+  const partial = path.join(path.dirname(filePath), `${randomUUID()}.partial`);
+  try {
+    await fs.writeFile(partial, serialized);
+    await fs.rename(partial, filePath);
+  } catch (error) {
+    await fs.rm(partial, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/** A later finalizer must not resume a skipped run even if the head moves back. */
+export async function skipMovedReview(
+  state: AzureDevopsPrepareState,
+  env: NodeJS.ProcessEnv,
+) {
+  await writeState(
+    {
+      ...state,
+      shouldRunReview: false,
+      reviewStatusName: null,
+      trackingThreadId: null,
+      trackingCommentId: null,
+      trackingRunId: null,
+      reason: "could not confirm the reviewed head",
+    },
+    env,
+  );
+  console.log("Skipping review writes: could not confirm the reviewed head.");
+}
+
+/**
+ * Hosted runs report why a step failed through the file DROID_ERROR_FILE
+ * names, which the final step shows on the tracking thread.
+ */
+export async function writeHostedErrorFile(
+  error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (!isAzureDevopsHosted(env) || !env.DROID_ERROR_FILE) return;
+  const message = error instanceof Error ? error.message : String(error);
+  await fs
+    .writeFile(
+      env.DROID_ERROR_FILE,
+      `${redactSecrets(message, azureDevopsSecretValues(env))}\n`,
+    )
+    .catch(() => {});
 }
 
 export async function readState(

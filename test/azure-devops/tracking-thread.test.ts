@@ -14,6 +14,7 @@ import { createFakeAdo, json } from "./helpers";
 
 function client(fake: ReturnType<typeof createFakeAdo>) {
   return new AzureDevopsClient({
+    checkHead: null,
     collectionUri: "https://dev.azure.com/contoso",
     project: "proj",
     repositoryId: "repo",
@@ -96,6 +97,16 @@ describe("failure explanation", () => {
     expect(body).toContain("The review timed out before it could finish.");
     expect(body).toContain("Re-run the pipeline to retry.");
     expect(body).not.toContain("@droid");
+  });
+  it("leaves the retry advice out of a hosted run's failure", () => {
+    const body = buildTrackingCommentBody({
+      state: "failure",
+      errorDetails: "droid exec pass 2 (validator) failed",
+      errorCode: "timeout",
+      hosted: true,
+    });
+    expect(body).toContain("The review timed out before it could finish.");
+    expect(body).not.toMatch(/pipeline|to retry/i);
   });
 });
 
