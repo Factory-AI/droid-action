@@ -185,6 +185,16 @@ export class IsolatedDroidError extends Error {
   }
 }
 
+/** What one launch of Droid reports, whichever launcher ran it. */
+export type AttemptOutcome = {
+  exitCode: number;
+  errorCode: DroidErrorCode | undefined;
+  message: string | undefined;
+  sessionId: string | undefined;
+  /** False when another attempt could repeat work that already ran. */
+  retryable: boolean;
+};
+
 type PreparedConfig = {
   droidArgs: string[];
   promptPath: string;
@@ -505,6 +515,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let lastSessionId: string | undefined;
   let lastCliError: string | null = null;
   let lastErrorCode: DroidErrorCode | undefined;
+  let lastMessage: string | undefined;
   // Indirection defeats TS control-flow narrowing: the variables are only
   // assigned inside stream handler closures, so direct reads after the
   // retry loop would otherwise be narrowed to their initial values.
@@ -515,8 +526,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getLastSessionId = (): string | undefined => lastSessionId;
   const getLastCliError = (): string | null => lastCliError;
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
+  const getLastMessage = (): string | undefined => lastMessage;
 
-  const runDroidOnce = async (): Promise<number> => {
+  const runDroidOnce = async (): Promise<AttemptOutcome> => {
     if (options.singlePassOutput) {
       await rm(options.singlePassOutput, { force: true });
     }
@@ -527,10 +539,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     lastSessionId = undefined;
     lastCliError = null;
     lastErrorCode = undefined;
+    lastMessage = undefined;
     const turns = createTurnCounter();
     if (options.reviewSdk) {
       const { runReviewSdkAttempt } = await import("./run-droid-sdk");
-      const { result, message, code } = await runReviewSdkAttempt({
+      const { result, ...outcome } = await runReviewSdkAttempt({
         args: currentDroidArgs.slice(BASE_ARGS.length, -2),
         executable: droidExecutable,
         promptPath,
@@ -547,18 +560,14 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           ? (event) => console.log(sanitizeJsonOutput(event, true))
           : undefined,
       });
-      // Exec starts the review again after a refused operation.
-      stopReview =
-        (!!result?.interrupted && code !== "permission_denied") ||
-        result?.completionReason === "process_exit";
-      lastErrorCode = code;
-      // Exec reports a prompt veto as a CLI diagnostic, not an agent-loop usage error.
-      lastAgentLoopError =
-        result?.completionReason === "prompt_rejected"
-          ? null
-          : (message ?? null);
-      lastResultEvent = { is_error: !result?.success, result: message };
-      if (result)
+      if (result) {
+        const { message } = outcome;
+        // Exec reports a prompt veto as a CLI diagnostic, not an agent-loop usage error.
+        lastAgentLoopError =
+          result.completionReason === "prompt_rejected"
+            ? null
+            : (message ?? null);
+        lastResultEvent = { is_error: !result.success, result: message };
         console.log(
           sanitizeJsonOutput(
             {
@@ -567,13 +576,14 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               subtype: result.subtype,
               duration_ms: result.durationMs,
               num_turns: result.turnCount,
-              error_code: code,
+              error_code: outcome.errorCode,
               ...(showFullOutput && { result: message ?? result.text }),
             },
             showFullOutput,
           ),
         );
-      return result?.success ? 0 : 1;
+      }
+      return outcome;
     }
     let turnLimitHit = false;
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
@@ -746,7 +756,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     });
 
     // Wait for Droid Exec to finish
-    return new Promise<number>((resolve, reject) => {
+    const exitCode = await new Promise<number>((resolve, reject) => {
       droidProcess.on("close", (code) => {
         if (turnLimitHit) {
           reject(new MaxTurnsExceededError(maxTurns!));
@@ -770,6 +780,26 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         resolve(1);
       });
     });
+    const resultEvent = getLastResultEvent();
+    return {
+      exitCode,
+      errorCode: getLastErrorCode(),
+      message:
+        (resultEvent?.is_error && resultEvent.result?.trim()) ||
+        getLastAgentLoopError()?.trim() ||
+        getLastCliError()?.trim() ||
+        undefined,
+      sessionId,
+      retryable: true,
+    };
+  };
+  const attempt = async (): Promise<void> => {
+    const outcome = await runDroidOnce();
+    lastExitCode = outcome.exitCode;
+    lastErrorCode = outcome.errorCode;
+    lastMessage = outcome.message?.trim() || undefined;
+    lastSessionId = outcome.sessionId;
+    stopReview = !outcome.retryable;
   };
 
   let turnCapError: MaxTurnsExceededError | null = null;
@@ -781,7 +811,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     await retryWithBackoff(
       async () => {
         try {
-          lastExitCode = await runDroidOnce();
+          await attempt();
           // A CLI that predates tier aliases rejects them before doing any
           // work; rerun right away with the equivalent concrete model so the
           // review keeps its tier and the user sees no fallback note.
@@ -795,14 +825,14 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
             currentDroidArgs = replaceModelArg(currentDroidArgs, legacyModel);
-            lastExitCode = await runDroidOnce();
+            await attempt();
           }
         } catch (error) {
           if (options.reviewSdk) {
-            // A thrown SDK error leaves the attempt unsettled; never start another.
+            // An error the launcher did not settle; never start another attempt.
             stopReview = true;
             lastExitCode = 1;
-            lastCliError = redactCredentials(
+            lastMessage = redactCredentials(
               error instanceof Error ? error.message : String(error),
             ).slice(0, 1500);
           }
@@ -898,9 +928,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         `Droid Exec failed after 3 total attempts (exit code: ${lastExitCode})`,
       );
     }
-    const finalResultEvent = getLastResultEvent();
-    const finalStreamError =
-      getLastAgentLoopError()?.trim() || getLastCliError()?.trim();
+    const finalMessage = getLastMessage();
     let finalStderrTail = getStderrTail().trim();
     if (isInvalidModelError(finalStderrTail)) {
       finalStderrTail = condenseInvalidModelError(finalStderrTail);
@@ -909,13 +937,11 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       ? capError.message
       : limitError
         ? limitError.message
-        : finalResultEvent?.is_error && finalResultEvent.result?.trim()
-          ? finalResultEvent.result.trim()
-          : finalStreamError
-            ? finalStreamError
-            : finalStderrTail
-              ? `Droid Exec exited with code ${lastExitCode}:\n${finalStderrTail}`
-              : `Droid Exec exited with code ${lastExitCode}`;
+        : finalMessage
+          ? finalMessage
+          : finalStderrTail
+            ? `Droid Exec exited with code ${lastExitCode}:\n${finalStderrTail}`
+            : `Droid Exec exited with code ${lastExitCode}`;
     // The error message is posted to the pull request.
     const redactedErrorMessage = redactCredentials(rawErrorMessage);
     const errorMessage =

@@ -13,7 +13,8 @@ import {
 import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { resolve } from "path";
-import type { DroidErrorCode } from "./utils/error-codes";
+import type { AttemptOutcome } from "./run-droid";
+import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 
 type ReviewAttempt = {
   /** The review's `droid exec` flags, after the runner's retry rewrites. */
@@ -25,10 +26,9 @@ type ReviewAttempt = {
   onOutput?: (event: unknown) => void;
 };
 
-type ReviewOutcome = {
+type ReviewOutcome = AttemptOutcome & {
+  /** Absent when the attempt ended without a turn result. */
   result?: DroidResultMessage;
-  code?: DroidErrorCode;
-  message?: string;
 };
 
 /**
@@ -193,7 +193,7 @@ async function streamReview(
   session: DroidSession,
   prompt: string,
   input: ReviewAttempt,
-): Promise<ReviewOutcome> {
+): Promise<Omit<ReviewOutcome, "sessionId">> {
   const cap = new AbortController();
   const abortSignal = cap.signal;
   const unsubscribe = session.onNotification((event) => {
@@ -241,7 +241,13 @@ async function streamReview(
         // The SDK interrupts an aborted stream, but not an aborted background wait.
         if (abortSignal.aborted) await session.interrupt();
       }
-      return { result };
+      return {
+        exitCode: 0,
+        errorCode: undefined,
+        message: undefined,
+        retryable: true,
+        result,
+      };
     }
     // Displayable 402s and interruptions can finish without a live error.
     if (result.completionReason === Reason.ModelUsageExhausted)
@@ -257,9 +263,15 @@ async function streamReview(
     }
     if (result.completionReason === Reason.Cancelled) code = "aborted";
     return {
-      result,
-      code,
+      exitCode: 1,
+      errorCode: code,
       message: message || result.error?.message || result.completionReason,
+      // Exec starts the review again after a refused operation.
+      retryable: !(
+        (result.interrupted && code !== "permission_denied") ||
+        result.completionReason === Reason.ProcessExit
+      ),
+      result,
     };
   } finally {
     unsubscribe();
@@ -271,60 +283,85 @@ async function streamReview(
 export async function runReviewSdkAttempt(
   input: ReviewAttempt,
 ): Promise<ReviewOutcome> {
-  const { env } = input;
-  const {
-    cwd,
-    env: flagEnv,
-    settings,
-    ...options
-  } = await sessionOptions(input.args);
-  const execPath = Bun.which(input.executable, { PATH: env.PATH });
-  if (!execPath) throw new Error("Selected Droid executable not found");
-  const prompt = await readFile(input.promptPath, "utf8");
-  const daemon = await startDaemon(
-    {
-      execPath,
-      download: false,
-      apiKey: env.FACTORY_API_KEY,
-      // SDK launch env overlays the parent; explicitly remove withheld variables.
-      env: {
-        ...Object.fromEntries(
-          Object.keys(process.env).map((k) => [k, undefined]),
-        ),
-        ...env,
-        ...flagEnv,
-        // A fresh login-shell probe can replace the runner's prepared PATH.
-        FACTORY_SHELL_ENV_FROM_PARENT: "1",
-      },
-      // Exec's --no-telemetry and --no-cloud-sync.
-      ...(settings && { settings }),
-    },
-    { cwd },
-  );
+  let sessionId: string | undefined;
   try {
-    const session = await daemon.sessions.create({
+    const { env } = input;
+    const {
       cwd,
-      // Avoid an extra model request for automatic session naming.
-      title: "Code Review",
-      interactionMode: DroidInteractionMode.Auto,
-      autonomyLevel: AutonomyLevel.Low,
-      skipPermissionsUnsafe: true,
-      // Exec ends the review at the first operation it may not run.
-      permissionHandler: () => ToolConfirmationOutcome.Cancel,
-      ...options,
-    });
+      env: flagEnv,
+      settings,
+      ...options
+    } = await sessionOptions(input.args);
+    const execPath = Bun.which(input.executable, { PATH: env.PATH });
+    if (!execPath) throw new Error("Selected Droid executable not found");
+    const prompt = await readFile(input.promptPath, "utf8");
+    const daemon = await startDaemon(
+      {
+        execPath,
+        download: false,
+        apiKey: env.FACTORY_API_KEY,
+        // SDK launch env overlays the parent; explicitly remove withheld variables.
+        env: {
+          ...Object.fromEntries(
+            Object.keys(process.env).map((k) => [k, undefined]),
+          ),
+          ...env,
+          ...flagEnv,
+          // A fresh login-shell probe can replace the runner's prepared PATH.
+          FACTORY_SHELL_ENV_FROM_PARENT: "1",
+        },
+        // Exec's --no-telemetry and --no-cloud-sync.
+        ...(settings && { settings }),
+      },
+      { cwd },
+    );
     try {
-      console.log(`Detected Droid session: ${session.id}`);
-      return await streamReview(session, prompt, input);
+      const session = await daemon.sessions.create({
+        cwd,
+        // Avoid an extra model request for automatic session naming.
+        title: "Code Review",
+        interactionMode: DroidInteractionMode.Auto,
+        autonomyLevel: AutonomyLevel.Low,
+        skipPermissionsUnsafe: true,
+        // Exec ends the review at the first operation it may not run.
+        permissionHandler: () => ToolConfirmationOutcome.Cancel,
+        ...options,
+      });
+      sessionId = session.id;
+      try {
+        console.log(`Detected Droid session: ${sessionId}`);
+        return { ...(await streamReview(session, prompt, input)), sessionId };
+      } finally {
+        await session.close();
+      }
+    } catch (error) {
+      if (!(error instanceof JsonRpcRequestError)) throw error;
+      return {
+        exitCode: 1,
+        errorCode: refusalCode(error),
+        message: String(error),
+        sessionId,
+        retryable: true,
+      };
     } finally {
-      await session.close();
+      // The next attempt must not start while this droid still runs.
+      daemon.disconnect();
+      await daemon.exited;
     }
   } catch (error) {
-    if (!(error instanceof JsonRpcRequestError)) throw error;
-    return { code: refusalCode(error), message: String(error) };
-  } finally {
-    // The next attempt must not start while this droid still runs.
-    daemon.disconnect();
-    await daemon.exited;
+    // A thrown error leaves the attempt unsettled; never start another.
+    return {
+      exitCode: 1,
+      errorCode:
+        error && typeof error === "object" && "errorCode" in error
+          ? parseDroidErrorCode(error.errorCode)
+          : undefined,
+      message: (error instanceof Error ? error.message : String(error)).slice(
+        0,
+        1500,
+      ),
+      sessionId,
+      retryable: false,
+    };
   }
 }

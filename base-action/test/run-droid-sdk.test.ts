@@ -228,7 +228,10 @@ test("maps the review's exec flags to session options", async () => {
     "disconnect",
     "exit",
   ]);
-  expect(f.outputs).toEqual({ conclusion: "success" });
+  expect(f.outputs).toEqual({
+    conclusion: "success",
+    session_id: "test-session",
+  });
 });
 
 test("starts droid with the prepared PATH and without withheld variables", async () => {
@@ -272,7 +275,10 @@ test("a rejected tier alias retries with the equivalent model after droid exits"
   });
   expect(f.lifecycle.slice(0, 3)).toEqual(["disconnect", "exit", "wait"]);
   expect(await Bun.file(f.output).exists()).toBe(false);
-  expect(f.outputs).toEqual({ conclusion: "success" });
+  expect(f.outputs).toEqual({
+    conclusion: "success",
+    session_id: "test-session",
+  });
 });
 
 test.each(["create", "stream", "wait", "close", "exit", "cap", "quota"])(
@@ -303,6 +309,9 @@ test.each(["create", "stream", "wait", "close", "exit", "cap", "quota"])(
       });
     await expect(f.run()).rejects.toThrow("exit 1");
     expect(f.outputs.conclusion).toBe("failure");
+    // The session exists from the moment create returns.
+    if (stage === "create") expect(f.outputs.session_id).toBeUndefined();
+    else expect(f.outputs.session_id).toBe("test-session");
     expect(f.start).toHaveBeenCalledTimes(1);
     expect(f.exited).toHaveBeenCalledTimes(1);
     expect(f.lifecycle).toContain("disconnect");
