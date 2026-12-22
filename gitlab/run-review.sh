@@ -117,6 +117,7 @@ VALIDATOR_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
 WORK_DIR=
 # The prepared state of a review this part opened and has yet to close.
 PENDING_STATE=
+CLEAR_BEFORE_DIR=
 
 export GITLAB_HOSTED=true DROID_ACTION_DIR
 export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
@@ -172,6 +173,7 @@ finish() {
       echo "warning: could not close the review" >&2
     elif [ "$PART" = after ]; then
       : >"$CLOSED_FILE"
+      [ -z "$CLEAR_BEFORE_DIR" ] || rm -rf "$BEFORE_DIR"
     fi
   fi
   if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
@@ -202,7 +204,8 @@ close_stopped_before() {
     cp "$BEFORE_DIR/prepare-state.json" "$WORK_DIR/prepare-state.json" || exit 1
     # shellcheck disable=SC1091
     if [ -f "$BEFORE_DIR/resolved-env.sh" ]; then . "$BEFORE_DIR/resolved-env.sh"; fi
-    rm -rf "$BEFORE_DIR"
+    # Kept until finalization succeeds, so a retried after can close the review.
+    CLEAR_BEFORE_DIR=true
     PENDING_STATE="$WORK_DIR/prepare-state.json"
     fail "Droid was stopped while preparing the review; nothing was posted."
   fi

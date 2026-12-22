@@ -506,6 +506,22 @@ describe("gitlab/run-review.sh before", () => {
     expect(fs.existsSync(m.beforeDir)).toBe(false);
   });
 
+  it("is closed by a retried after when closing a stopped preparation fails", () => {
+    const m = machine();
+    expect(m.run("before", { STUB_KILL_BEFORE: "1" }).signal).toBe("SIGKILL");
+    const first = m.run("after", { STUB_FINALIZE_ERROR: "1" });
+    expect(first.status).toBe(1);
+    expect(first.calls).toContain("finalize success=false");
+    expect(fs.existsSync(m.beforeDir)).toBe(true);
+    const retry = m.run("after");
+    expect(retry.status).toBe(1);
+    expect(retry.calls).toContain(
+      `finalize success=false head=${m.head} marker=${m.stateDir}/status-written state=`,
+    );
+    expect(fs.existsSync(m.beforeDir)).toBe(false);
+    expect(m.run("after").entrypoints).toEqual([]);
+  });
+
   it("leaves the job-opened marker when preparing fails after the status write", () => {
     const m = machine();
     const r = m.run("before", {
