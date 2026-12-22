@@ -1,4 +1,4 @@
-import type { BitbucketVariant } from "./types";
+import type { BitbucketBuildStatus, BitbucketVariant } from "./types";
 import { BITBUCKET_CLOUD_API_URL } from "./api/cloud";
 import {
   BUILD_STATUS_KEY,
@@ -52,7 +52,7 @@ export type HostedBitbucketSettings = {
   skipForkStatus: boolean;
 };
 
-export type BuildStatusIdentity = { key: string; name: string };
+export type BuildStatusIdentity = Pick<BitbucketBuildStatus, "key" | "name">;
 
 type Common = {
   hosted: HostedBitbucketSettings | null;

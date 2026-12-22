@@ -2905,6 +2905,35 @@ describe("Bitbucket hosted review steps", () => {
     }
   });
 
+  it.each(["docs/a b/file", "docs/a\u2028b", "docs/a\u2029b"])(
+    "filters CRLF mode changes by the whole name %s",
+    async (name) => {
+      useHosted({
+        reviewYaml: `review_ignore_paths: ['${name}']\n`,
+        override: (req) =>
+          req.path.endsWith("/diff")
+            ? new Response(
+                `diff --git a/${name} b/${name}\r\nold mode 100644\r\nnew mode 100755\r\n`,
+              )
+            : undefined,
+      });
+      expect((await prepare(deps)).reason).toBe("all-files-ignored");
+    },
+  );
+
+  it("does not treat a literal backslash as a directory separator", async () => {
+    useHosted({
+      reviewYaml: "review_ignore_paths: ['docs/**']\n",
+      override: (req) =>
+        req.path.endsWith("/diff")
+          ? new Response(
+              'diff --git "a/docs\\\\file" "b/docs\\\\file"\nold mode 100644\nnew mode 100755\n',
+            )
+          : undefined,
+    });
+    expect((await prepare(deps)).shouldRunReview).toBe(true);
+  });
+
   it("skips an ignored-only diff before setup, tracking or checkout", async () => {
     const f = useHosted({ reviewYaml: "review_ignore_paths: ['src/**']\n" });
     let setup = false;

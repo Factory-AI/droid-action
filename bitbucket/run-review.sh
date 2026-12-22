@@ -33,7 +33,8 @@
 # the GIT_CONFIG_* variables the caller sets (an http.extraheader), never
 # with credentials in the clone's config or remote URL. before also needs
 # FACTORY_API_KEY and SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
-# `@droid review` comment run), DROID_BOT_LOGIN, REVIEW_MODEL,
+# `@droid review` comment run), DROID_BOT_LOGIN, INCLUDE_SUGGESTIONS,
+# FACTORY_API_BASE_URL (model policy), REVIEW_MODEL,
 # REASONING_EFFORT and the review settings: each .factory/review.yaml key in
 # upper case (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH,
 # REVIEW_DRAFTS, REVIEW_IGNORE_PATHS, REVIEW_SEVERITY_THRESHOLD,
@@ -313,7 +314,8 @@ fetch_pr_head() (
     fi
     remaining=$((deadline - SECONDS))
     [ "$remaining" -gt 0 ] || break
-    sleep "$((remaining < 5 ? remaining : 5))"
+    # Leave time for a retry even in short propagation windows.
+    if [ "$remaining" -gt 5 ]; then sleep 5; else sleep 0.25; fi
     limit=$((deadline - SECONDS))
     [ "$limit" -gt 0 ] || break
   done

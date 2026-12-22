@@ -29,7 +29,7 @@ import { loadBitbucketReviewConfig } from "../bitbucket/operations/review-config
 import {
   automaticReviewSkipReason,
   ReviewConfigError,
-  shouldIgnoreReviewPath,
+  shouldIgnoreGitPath,
   type ReviewUxConfig,
 } from "../core/review/config";
 import {
@@ -438,7 +438,7 @@ export async function run(
   if (hostedConfig) {
     const diff = await client.getDiff();
     const filtered = withoutIgnoredFiles(diff.text, (file) =>
-      shouldIgnoreReviewPath(file, hostedConfig),
+      shouldIgnoreGitPath(file, hostedConfig),
     );
     if (filtered.skipped.length > 0) {
       console.log(

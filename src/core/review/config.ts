@@ -324,7 +324,15 @@ export function shouldIgnoreReviewPath(
   filePath: string,
   config: Pick<ReviewUxConfig, "review_ignore_paths">,
 ): boolean {
-  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return shouldIgnoreGitPath(filePath.replace(/\\/g, "/"), config);
+}
+
+/** Git tree paths use slash separators; a backslash is a filename character. */
+export function shouldIgnoreGitPath(
+  filePath: string,
+  config: Pick<ReviewUxConfig, "review_ignore_paths">,
+): boolean {
+  const normalized = filePath.replace(/^\.\//, "");
   return config.review_ignore_paths.some((pattern) =>
     new Bun.Glob(pattern).match(normalized),
   );

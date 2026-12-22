@@ -885,7 +885,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
     git(m.origin, "update-ref", "refs/heads/feature/c", m.base);
     const r = m.run("before", {
       STUB_LAG: m.head,
-      BITBUCKET_PR_REF_WAIT_SECONDS: "10",
+      BITBUCKET_PR_REF_WAIT_SECONDS: "2",
     });
     expect(r.status).toBe(0);
     expect(r.fetches).toHaveLength(2);
@@ -1035,7 +1035,7 @@ describeLinux("bitbucket/run-review.sh before", () => {
       BITBUCKET_PR_REF_WAIT_SECONDS: "2",
     });
     expect(r.status).toBe(1);
-    expect(r.fetches).toHaveLength(1);
+    expect(r.fetches).toHaveLength(2);
     expect(Date.now() - started).toBeLessThan(8_000);
   }, 30_000);
 });

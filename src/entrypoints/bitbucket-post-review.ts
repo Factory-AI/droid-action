@@ -43,7 +43,7 @@ import {
 import { parseHostedValidatedReview } from "../core/review/validated/hosted";
 import { SECURITY_SEVERITY_RANK } from "../core/review/validated/finding";
 import {
-  shouldIgnoreReviewPath,
+  shouldIgnoreGitPath,
   type ReviewUxConfig,
 } from "../core/review/config";
 import type { ReviewPostResults } from "../core/review/tracking/types";
@@ -83,7 +83,7 @@ function droppedReason(
   finding: ReviewFinding,
   config: ReviewUxConfig,
 ): string | null {
-  if (shouldIgnoreReviewPath(path, config)) {
+  if (shouldIgnoreGitPath(path, config)) {
     return "the path matches review_ignore_paths";
   }
   if (
