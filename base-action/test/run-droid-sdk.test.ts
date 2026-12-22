@@ -532,10 +532,10 @@ test.each([
       const first = {
         type: "error",
         message: "initial",
-        errorType:
-          completionReason === "model_provider_unreachable"
-            ? sdk.DroidErrorType.TIMEOUT_ERROR
-            : sdk.DroidErrorType.ERROR,
+        // A coded reason is reported even after a live timeout.
+        errorType: code
+          ? sdk.DroidErrorType.TIMEOUT_ERROR
+          : sdk.DroidErrorType.ERROR,
       };
       yield first;
       yield {
@@ -555,8 +555,38 @@ test.each([
     if (code) expect(f.outputs.error_code).toBe(code);
     else expect(f.outputs.error_code).toBeUndefined();
     expect(f.outputs.error_message).toContain("final");
+    if (code === "usage_limit")
+      expect(f.outputs.error_message).toStartWith(
+        "Droid could not run because a usage limit was reached",
+      );
     expect(f.session.stream).toHaveBeenCalledTimes(attempts);
     expect(f.outputs.model_fallback_note).toBeUndefined();
+  },
+);
+
+test.each([
+  ["model_policy_blocked", "m", undefined, "is not allowed"],
+  ["model_invalid", "m", undefined, "is not a recognized model id"],
+  // A tier alias keeps its tier under the older name.
+  ["model_invalid", "openai-latest-balanced", "gpt-5.6-sol", undefined],
+] as const)(
+  "a turn that ends %s on model %s starts again without it or under its older name",
+  async (completionReason, modelId, next, note) => {
+    const f = await fixture({ modelId, reasoningEffort: "high" });
+    f.session.stream.mockImplementationOnce(async function* () {
+      yield {
+        ...f.result,
+        success: false,
+        completionReason,
+        error: { message: "refused" },
+      };
+    });
+    await f.run();
+    const used = f.create.mock.calls[1]![0].modelId;
+    if (next) expect(used).toBe(next);
+    else expect(used).toBeUndefined();
+    if (note) expect(f.outputs.model_fallback_note).toContain(note);
+    else expect(f.outputs.model_fallback_note).toBeUndefined();
   },
 );
 
@@ -572,7 +602,7 @@ test("words a refused operation as exec does", async () => {
   );
 });
 
-test("keeps a prompt veto as a CLI diagnostic, not a usage limit", async () => {
+test("a message that reads like a usage limit is not one unless the turn ended as one", async () => {
   const f = await fixture();
   const message = "credit limit reached";
   const error = { type: "error", message, errorType: "Error" };

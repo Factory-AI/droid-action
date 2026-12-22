@@ -586,23 +586,18 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           : undefined,
       });
       if (result) {
-        const { message } = outcome;
-        // Exec reports a prompt veto as a CLI diagnostic, not an agent-loop usage error.
-        lastAgentLoopError =
-          result.completionReason === "prompt_rejected"
-            ? null
-            : (message ?? null);
-        lastResultEvent = { is_error: !result.success, result: message };
         console.log(
           sanitizeJsonOutput(
             {
-              ...lastResultEvent,
+              is_error: !result.success,
               type: "result",
               subtype: result.subtype,
               duration_ms: result.durationMs,
               num_turns: result.turnCount,
               error_code: outcome.errorCode,
-              ...(showFullOutput && { result: message ?? result.text }),
+              ...(showFullOutput && {
+                result: outcome.message ?? result.text,
+              }),
             },
             showFullOutput,
           ),
@@ -889,6 +884,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               agentLoopError ||
               (resultEvent?.is_error ? resultEvent.result : undefined) ||
               getLastCliError() ||
+              // An SDK run has the outcome's message and no stderr.
+              getLastMessage() ||
               getStderrTail();
             usageLimitError = new UsageLimitError(
               describeUsageLimitError(detailSource),

@@ -14,6 +14,17 @@ import { readFile } from "fs/promises";
 import type { AttemptOutcome, ReviewSessionOptions } from "./run-droid";
 import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 
+// Keyed by wire value: the last two are newer than some SDK typings.
+const REASON_CODES = new Map<string, DroidErrorCode>([
+  ["model_usage_exhausted", "usage_limit"],
+  ["model_rate_limited", "rate_limit"],
+  ["model_authentication_failed", "auth_error"],
+  ["permission_rejected", "permission_denied"],
+  ["cancelled", "aborted"],
+  ["model_policy_blocked", "model_policy_blocked"],
+  ["model_invalid", "invalid_model"],
+]);
+
 type ReviewAttempt = {
   /** What the producer chose, after the runner's retry rewrites. */
   session: ReviewSessionOptions;
@@ -98,19 +109,11 @@ async function streamReview(
         result,
       };
     }
-    // Displayable 402s and interruptions can finish without a live error.
-    if (result.completionReason === Reason.ModelUsageExhausted)
-      code = "usage_limit";
-    if (result.completionReason === Reason.ModelRateLimited)
-      code = "rate_limit";
-    if (result.completionReason === Reason.ModelAuthenticationFailed)
-      code = "auth_error";
-    if (result.completionReason === Reason.PermissionRejected) {
-      code = "permission_denied";
-      // Exec's wording; its autonomy guidance never reaches SDK clients.
+    // The turn's reason outranks a live timeout.
+    code = REASON_CODES.get(result.completionReason) ?? code;
+    // Exec's wording; its autonomy guidance never reaches SDK clients.
+    if (result.completionReason === Reason.PermissionRejected)
       message ||= "Exec ended early: insufficient permission to proceed.";
-    }
-    if (result.completionReason === Reason.Cancelled) code = "aborted";
     return {
       exitCode: 1,
       errorCode: code,
