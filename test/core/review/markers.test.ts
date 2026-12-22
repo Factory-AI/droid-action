@@ -17,6 +17,7 @@ import {
   type ReviewState,
 } from "../../../src/core/review/markers";
 import { normalizeFinding } from "../../../src/core/review/validated/finding";
+import { redactCredentials } from "../../../src/utils/redact-credentials";
 import {
   renderInlineComment,
   renderReviewSummary,
@@ -235,6 +236,72 @@ describe("versioned review markers", () => {
     expect(marker).not.toContain("<img");
     expect(marker).not.toContain("ghp_fixture");
     expect(decodeFindingMarker(marker)?.id).toBe('--><img src="bad">');
+  });
+});
+
+describe("review state through later redaction passes", () => {
+  // Finding text that talks about credentials. Each one used to break the
+  // state JSON once the posted body was redacted again as a whole.
+  const bodies = [
+    'const password = req.body["password"];',
+    'secret = os.getenv("SECRET")',
+    'const apiKey = process.env["API_KEY"];',
+    "Read the value from access_token: ",
+    "Set GITHUB_TOKEN=\n in the job",
+    "Authorization: Bearer ",
+    "Clone from https://user",
+  ];
+  const stateWith = (body: string): ReviewState => ({
+    head: "a".repeat(40),
+    paused: true,
+    autoRunCount: 4,
+    securityReviewedHead: "b".repeat(40),
+    findings: [
+      {
+        id: "f-1",
+        sev: "P1",
+        state: "open",
+        finding: {
+          ...normalizeFinding({
+            id: "f-1",
+            title: "Credential handling",
+            severity: "P1",
+            path: "src/auth.ts",
+            line: 3,
+            body,
+          }),
+          threadUrl: "https://github.com/o/r/pull/1#discussion_r1",
+          state: "open",
+        },
+      },
+    ],
+  });
+
+  for (const body of bodies) {
+    it(`keeps the state when the body is redacted again: ${JSON.stringify(body)}`, () => {
+      const marker = encodeReviewState(stateWith(body));
+      const expected = decodeReviewState(marker);
+      expect(expected?.paused).toBe(true);
+      let posted = `Summary\n\n${marker}`;
+      for (let pass = 0; pass < 3; pass++) {
+        posted = redactCredentials(posted, {});
+        expect(posted).toContain(marker);
+      }
+      expect(decodeReviewState(posted)).toEqual(expected);
+    });
+  }
+
+  it("escapes : and = only inside strings and decodes them back", () => {
+    const marker = encodeReviewState(stateWith("a: b = c"));
+    expect(marker).not.toMatch(/a: b = c/);
+    expect(marker).toContain("a\\u003a b \\u003d c");
+    expect(marker).toContain('"head":"');
+    expect(decodeReviewState(marker)?.findings[0]?.finding?.body).toBe(
+      "a: b = c",
+    );
+    expect(decodeReviewState(marker)?.findings[0]?.finding?.threadUrl).toBe(
+      "https://github.com/o/r/pull/1#discussion_r1",
+    );
   });
 });
 

@@ -84,14 +84,41 @@ export type SeverityCounts = {
   security: number;
 };
 
-/** Escaping comment terminators prevents payload text from creating visible markup. */
+/**
+ * Escaping comment terminators prevents payload text from creating visible
+ * markup.
+ *
+ * Every string is redacted before it is serialized, but the body that carries
+ * the marker is redacted again as a whole on its way out (the GitHub client
+ * redacts every write). That pass reads `key: value` and `key=value` shapes,
+ * and in serialized JSON it can take a closing quote or an escape's backslash
+ * as part of a value: `access_token: ` at the end of a finding body would
+ * swallow the JSON after it. With `:` and `=` escaped inside strings, nothing
+ * in the marker can match such a pattern, so later passes leave it unchanged.
+ */
+const MARKER_ESCAPES: Record<string, string> = {
+  "<": "\\u003c",
+  ">": "\\u003e",
+  "&": "\\u0026",
+  ":": "\\u003a",
+  "=": "\\u003d",
+};
+
+// Serialized JSON has <, > and & only inside strings, and the structural `:`
+// between a key and its value must stay as it is, so only string literals are
+// rewritten.
+function escapeMarkerJson(json: string): string {
+  return json.replace(/"(?:[^"\\]|\\.)*"/g, (literal) =>
+    literal.replace(/[<>&:=]/g, (char) => MARKER_ESCAPES[char]!),
+  );
+}
+
 function jsonMarker(name: string, value: unknown): string {
-  return `<!-- ${name} ${JSON.stringify(value, (_key, item: unknown) =>
-    typeof item === "string" ? redactSecrets(item) : item,
-  )
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")} -->`;
+  return `<!-- ${name} ${escapeMarkerJson(
+    JSON.stringify(value, (_key, item: unknown) =>
+      typeof item === "string" ? redactSecrets(item) : item,
+    ),
+  )} -->`;
 }
 
 /**
@@ -279,9 +306,8 @@ export function summaryMarkerIn(body: string): string | undefined {
 export const MAX_CLOSED_STATE_BYTES = 32 * 1024;
 
 function markerBytes(value: unknown): number {
-  // jsonMarker writes <, > and & as six-byte \u escapes.
-  const json = JSON.stringify(value);
-  return outputBytes(json) + 5 * (json.match(/[<>&]/g)?.length ?? 0);
+  // Count the \u escapes jsonMarker writes, not the raw characters.
+  return outputBytes(escapeMarkerJson(JSON.stringify(value)));
 }
 
 /**

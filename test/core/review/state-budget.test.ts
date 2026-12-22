@@ -606,11 +606,13 @@ describe("adaptive closed-state retention", () => {
     expect(dropped).toBeGreaterThan(0);
     expect(dropped).toBeLessThan(200);
     expect(chosen.reviewState!.findings).toEqual(stageFindings.slice(dropped));
+    // Every candidate the search drops records from carries closedDropped.
     const oneMore = render({
       ...stageBase!,
       reviewState: {
         ...stageBase!.reviewState!,
         findings: stageFindings.slice(dropped - 1),
+        closedDropped: true,
       },
     });
     expect(outputBytes(oneMore)).toBeGreaterThan(MAX_REVIEW_OUTPUT_BYTES);
