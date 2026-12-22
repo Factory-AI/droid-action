@@ -1284,8 +1284,7 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(m.run("before", { SESSION_FACTORY_ENV: "" }).status).toBe(0);
   });
 
-  it("checks the head out after handing the clone over, as the session user, with none of before's environment", () => {
-    const m = machine();
+  function mockHandoff(m: Machine) {
     const user = splitUser(m.root);
     for (const [name, body] of [
       ["chown", `echo "chown $*" >> "${m.root}/calls.log"`],
@@ -1300,6 +1299,105 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
         `#!/usr/bin/env bash\n${body}\n`,
         { mode: 0o755 },
       );
+    return user;
+  }
+
+  it.each([
+    "sibling",
+    "dormant",
+    "include.path",
+    "includeIf",
+    "remote URL",
+    "pushurl",
+    "insteadOf",
+    "binary",
+    "nested objects",
+  ])("refuses hidden Git metadata before handoff: %s", (scenario) => {
+    const m = machine();
+    const git = path.join(m.checkout, ".git");
+    const sibling = path.join(git, "worktrees/other");
+    fs.mkdirSync(sibling, { recursive: true });
+    const config = path.join(sibling, "config.worktree");
+    const header = `[http "https://example.invalid/"]\nextraheader = Authorization: Basic ${BASIC}\n`;
+    if (scenario === "sibling") {
+      gitIn(m.checkout, "config", "extensions.worktreeConfig", "true");
+      fs.writeFileSync(config, header);
+    } else if (scenario === "dormant") {
+      fs.writeFileSync(path.join(git, "config.worktree"), header);
+    } else if (scenario.startsWith("include")) {
+      const section =
+        scenario === "include.path" ? "include" : 'includeIf "onbranch:other"';
+      fs.writeFileSync(config, `[${section}]\npath = extra settings\n`);
+      fs.writeFileSync(path.join(sibling, "extra settings"), header);
+    } else if (scenario === "binary") {
+      fs.writeFileSync(path.join(git, "data\nfile"), `\0${PAT}\0`);
+    } else if (scenario === "nested objects") {
+      fs.mkdirSync(path.join(sibling, "objects"));
+      fs.writeFileSync(path.join(sibling, "objects/data"), PAT);
+    } else {
+      const url = `https://bot:${PAT}@example.invalid/`;
+      fs.writeFileSync(
+        config,
+        scenario === "insteadOf"
+          ? `[url "${url}"]\ninsteadOf = test:\n`
+          : `[remote "origin"]\n${scenario === "pushurl" ? "pushurl" : "url"} = ${url}\n`,
+      );
+    }
+    const run = m.run("before", mockHandoff(m).env);
+    expect(run.status).toBe(1);
+    expect(run.calls).toBe("");
+    const error = fs.readFileSync(m.beforeErrorFile, "utf8");
+    expect(error).toContain("Git metadata");
+    expect(error + run.stdout + run.stderr).not.toContain(PAT);
+    expect(error + run.stdout + run.stderr).not.toContain(BASIC);
+  });
+
+  it("leaves dormant metadata alone without a session-user handoff", () => {
+    const m = machine();
+    fs.writeFileSync(
+      path.join(m.checkout, ".git/config.worktree"),
+      `[x]\ny=${PAT}\n`,
+    );
+    expect(m.run("before").status).toBe(0);
+  });
+
+  it("excludes only top-level object storage and does not follow symlinks", () => {
+    const m = machine();
+    const git = path.join(m.checkout, ".git");
+    const outside = path.join(m.root, "outside");
+    fs.writeFileSync(outside, PAT);
+    fs.symlinkSync(outside, path.join(git, "link"));
+    fs.writeFileSync(path.join(git, "objects/data"), PAT);
+    fs.writeFileSync(
+      path.join(git, "other"),
+      "Authorization: Bearer unrelated",
+    );
+    expect(m.run("before", mockHandoff(m).env).status).toBe(0);
+  });
+
+  // Root can read mode-000 files and directories.
+  it.each(process.getuid?.() === 0 ? [] : ["file", "directory"])(
+    "refuses an unreadable metadata %s",
+    (kind) => {
+      const m = machine();
+      const item = path.join(m.checkout, ".git/unreadable");
+      if (kind === "file") fs.writeFileSync(item, "");
+      else fs.mkdirSync(item);
+      fs.chmodSync(item, 0);
+      try {
+        const run = m.run("before", mockHandoff(m).env);
+        expect(run.status).toBe(1);
+        expect(run.calls).toBe("");
+        expect(run.stderr).toContain("Git metadata");
+      } finally {
+        fs.chmodSync(item, 0o700);
+      }
+    },
+  );
+
+  it("checks the head out after handing the clone over, as the session user, with none of before's environment", () => {
+    const m = machine();
+    const user = mockHandoff(m);
     const run = m.run("before", user.env);
     expect(run.status).toBe(0);
     const lines = run.calls.split("\n");

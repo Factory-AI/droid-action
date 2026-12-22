@@ -215,6 +215,22 @@ load_state() {
   done
 }
 
+# The session gets all of .git, including metadata the active config omits.
+# find -exec ... + propagates failed batches as well as traversal errors.
+check_handoff_metadata() (
+  cd -P -- "$1" || exit 1
+  export LC_ALL=C
+  # Pass both patterns on stdin, never in a process argument. Only a complete
+  # pattern write and grep's no-match exit allow the handoff.
+  # shellcheck disable=SC2016
+  find -P .git -path .git/objects -type d -prune -o -type f -exec "$BASH" -c '
+    set -o pipefail
+    basic="$(printf ":%s" "$AZURE_DEVOPS_PAT" | base64 -w 0)" || exit 1
+    printf "%s\n" "$AZURE_DEVOPS_PAT" "$basic" | grep -Fl -f - -- "$@"
+    [[ ${PIPESTATUS[0]} == 0 && ${PIPESTATUS[1]} == 1 ]]
+  ' check-metadata {} + >/dev/null 2>&1
+)
+
 before() {
   if [ "$SPLIT_USERS" = true ]; then
     check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" || exit 1
@@ -235,6 +251,10 @@ before() {
     fail "The clone's git config holds the Azure DevOps token, or could not be read; pass the token to before and after in the environment only."
   local clone
   check_hosted_clone
+  if [ "$SPLIT_USERS" = true ]; then
+    check_handoff_metadata "$clone" ||
+      fail "Git metadata holds the Azure DevOps token or could not be read; refusing handoff."
+  fi
   # No package scripts: droid-action has none, and none may run with the
   # token in this process's environment.
   install_bun "$WORK_DIR" && (cd -P -- "$DROID_ACTION_DIR" &&
