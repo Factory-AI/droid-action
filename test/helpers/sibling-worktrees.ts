@@ -12,6 +12,18 @@ export function testSiblingWorktrees(
 ) {
   it.each([
     ["dormant", "http.extraHeader", "Authorization: fixture-only"],
+    ["proxy", "http.proxy", "user:fixture-only@localhost:3128"],
+    [
+      "url proxy",
+      "http.https://example.org/.proxy",
+      "user:fixture-only@localhost:3128",
+    ],
+    [
+      "remote proxy",
+      "remote.fixture.proxy",
+      "user:fixture-only@localhost:3128",
+    ],
+    ["scheme proxy", "http.proxy", "https://user:fixture-only@localhost:3128"],
     ["include", "include.path", "fixture-only"],
     ["conditional", "includeIf.onbranch:inactive.path", "fixture-only"],
     ["url", "remote.fixture.url", "https://fixture-only@example.org/repo"],
@@ -54,6 +66,13 @@ export function testSiblingWorktrees(
     fs.symlinkSync(target, path.join(m.checkout, ".git/config.worktree"));
     expect(m.run("before").status).toBe(1);
     expect(fs.readFileSync(target, "utf8")).toBe(content);
+  });
+
+  it("accepts a scheme-less proxy without userinfo", () => {
+    const m = machine();
+    git(m.checkout, "config", "http.proxy", "localhost:3128");
+    const run = m.run("before");
+    expect(run.status, run.stderr).toBe(0);
   });
 
   const cases = [

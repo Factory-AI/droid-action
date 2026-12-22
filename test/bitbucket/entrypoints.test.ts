@@ -1933,6 +1933,73 @@ describe("Bitbucket hosted head checks", () => {
   });
 
   describe.skipIf(process.platform !== "linux")("hosted shell", () => {
+    it("recovers an opened review after SIGTERM following the pending assignment", async () => {
+      const f = useHosted();
+      const prepared = await prepare(deps);
+      expect(statuses(f)).toEqual(["INPROGRESS"]);
+      const checkout = path.join(tmp, "checkout");
+      expect(Bun.spawnSync(["git", "init", "-q", checkout]).exitCode).toBe(0);
+      const script = path.resolve(
+        import.meta.dir,
+        "../../bitbucket/run-review.sh",
+      );
+      const env = {
+        ...process.env,
+        RUNNER_TEMP: tmp,
+        HOME: tmp,
+        SESSION_FACTORY_DIR: path.join(tmp, "session"),
+        SESSION_USER: "",
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+      };
+      // Replay the real prepare result, then signal Bash during the first
+      // successful command after it records the pending state.
+      await fs.writeFile(
+        path.join(tmp, "opened.json"),
+        JSON.stringify(prepared, null, 2),
+      );
+      await fs.writeFile(
+        path.join(tmp, "bun"),
+        `#!/bin/bash
+[[ "$1" == install ]] && exit 0
+cp "$RUNNER_TEMP/opened.json" "$DROID_STATE_FILE"
+`,
+        { mode: 0o755 },
+      );
+      await fs.writeFile(
+        path.join(tmp, "grep"),
+        `#!/bin/bash
+if [[ "$2" == *shouldRunReview* ]]; then
+  kill -TERM "$PPID"
+  exit 0
+fi
+exec /usr/bin/grep "$@"
+`,
+        { mode: 0o755 },
+      );
+      const before = Bun.spawnSync(["bash", script, "before"], {
+        cwd: checkout,
+        stderr: "pipe",
+        env: { ...env, PATH: `${tmp}:/usr/bin:/bin` },
+      });
+      expect(before.signalCode, before.stderr.toString()).toBe("SIGTERM");
+      const after = Bun.spawn(["bash", script, "after"], {
+        cwd: checkout,
+        env,
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const stderr = await new Response(after.stderr).text();
+      expect(await after.exited, stderr).toBe(1);
+      expect(stderr).not.toContain("could not close the review");
+      expect(
+        f.comments.find((c) => c.id === prepared.trackingCommentId)?.body,
+      ).toContain("Droid encountered an error");
+      expect(statuses(f)).toEqual(["INPROGRESS", "FAILED"]);
+      expect(existsSync(path.join(tmp, "bitbucket-review", "closed"))).toBe(
+        true,
+      );
+    });
+
     it.each([
       "valid",
       "moved",

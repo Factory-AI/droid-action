@@ -138,7 +138,7 @@ fi
 if [ "$PART" = before ]; then
   : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
 fi
-HOSTED_TOKEN_VARS=(DROID_BITBUCKET_TOKEN DROID_BITBUCKET_USERNAME DROID_BITBUCKET_API_TOKEN)
+HOSTED_TOKEN_VARS=(DROID_BITBUCKET_TOKEN DROID_BITBUCKET_USERNAME DROID_BITBUCKET_API_TOKEN BITBUCKET_STEP_OIDC_TOKEN)
 # validate reads the prepared run as the session user.
 umask 022
 
@@ -223,21 +223,22 @@ finalize() {
 }
 
 finish() {
-  local code=$?
-  # SIGTERM may run this trap while prepare has opened a review but before
-  # its caller has recorded PENDING_STATE. Leave recovery to after.
-  if [ "$PART" = before ] && [ -z "$PENDING_STATE" ] && opened "$BEFORE_DIR/prepare-state.json"; then
-    WORK_DIR=
-  fi
+  local code=$? closed=false
   if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
     if finalize false "$PENDING_STATE"; then
+      closed=true
       if [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
       if [ "$PART" = after ]; then : >"$CLOSED_FILE"; fi
     else
       echo "warning: could not close the review" >&2
-      # after closes it from what before left.
-      if [ "$PART" = before ]; then WORK_DIR=; fi
     fi
+  fi
+  # Never delete the only state of an opened review before confirmed closure.
+  # STATE_FILE commits the prepared copy outside WORK_DIR. A signal can
+  # interrupt before on either side of the PENDING_STATE assignment.
+  if [ "$PART" = before ] && [ "$closed" = false ] && [ ! -f "$STATE_FILE" ] &&
+    opened "$BEFORE_DIR/prepare-state.json"; then
+    exit "$code"
   fi
   if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
   exit "$code"
@@ -379,11 +380,12 @@ before() {
   # A force push can make the admitted commit unreachable during fetch.
   TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/bitbucket-prepare.ts" --check-head
   local checked=$?
-  if [ "$checked" -eq "$NOTHING_TO_REVIEW" ]; then exit "$NOTHING_TO_REVIEW"; fi
   if [ "$checked" -ne 0 ]; then
-    # Never let recovery close the review after an unreadable head.
+    # Retain state outside the recovery path: a moved or unreadable head
+    # must not trigger a later finalizer. There is no committed STATE_FILE.
     PENDING_STATE=
-    rm -f "$prepared"
+    mv -- "$prepared" "$PREPARED_FILE" || exit 1
+    if [ "$checked" -eq "$NOTHING_TO_REVIEW" ]; then exit "$NOTHING_TO_REVIEW"; fi
     fail "Could not verify the pull request head after fetch."
   fi
   if [ "$fetched" -ne 0 ]; then

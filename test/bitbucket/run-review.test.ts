@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { testSiblingWorktrees } from "../helpers/sibling-worktrees";
+import { BITBUCKET_CREDENTIAL_ENV_VARS } from "../../src/bitbucket/token";
 
 const describeLinux = describe.skipIf(process.platform !== "linux");
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
@@ -1003,6 +1004,9 @@ describeLinux("bitbucket/run-review.sh before", () => {
       expect(r.fetches).toHaveLength(1);
       expect(r.calls).not.toContain("finalize success=");
       expect(git(m.checkout, "rev-parse", "HEAD")).toBe(m.base);
+      expect(fs.existsSync(path.join(m.stateDir, "prepare-state.json"))).toBe(
+        true,
+      );
       expect(m.run("after").entrypoints).toEqual([]);
     },
   );
@@ -1138,22 +1142,20 @@ describeLinux("bitbucket/run-review.sh before", () => {
 });
 
 describeLinux("bitbucket/run-review.sh validate", () => {
-  it.each([
-    "DROID_BITBUCKET_TOKEN",
-    "DROID_BITBUCKET_USERNAME",
-    "DROID_BITBUCKET_API_TOKEN",
-    "GIT_CONFIG_KEY_0",
-  ])("rejects %s at validate startup", (key) => {
-    const m = machine();
-    fs.mkdirSync(m.prompts);
-    const r = m.run("validate", {
-      [key]: key === "GIT_CONFIG_KEY_0" ? "http.extraheader" : TOKEN,
-    });
-    expect(r.status).toBe(1);
-    expect(r.calls).toBe("");
-    expect(r.stderr).toContain("validate");
-    expect(r.stderr).not.toContain(TOKEN);
-  });
+  it.each([...BITBUCKET_CREDENTIAL_ENV_VARS, "GIT_CONFIG_KEY_0"])(
+    "rejects %s at validate startup",
+    (key) => {
+      const m = machine();
+      fs.mkdirSync(m.prompts);
+      const r = m.run("validate", {
+        [key]: key === "GIT_CONFIG_KEY_0" ? "http.extraheader" : TOKEN,
+      });
+      expect(r.status).toBe(1);
+      expect(r.calls).toBe("");
+      expect(r.stderr).toContain("validate");
+      expect(r.stderr).not.toContain(TOKEN);
+    },
+  );
 
   it.each(["missing", "directory", "FIFO", "oversized"])(
     "refuses %s candidates before preparing a validator prompt",

@@ -180,6 +180,10 @@ check_handoff_configs() {
         while IFS= read -r -d '' entry; do
           key="${entry%%$'\n'*}"
           [[ ! "$key" =~ ^(http\..*extraheader|include(if\..*)?\.path)$ && ! "$entry" =~ $userinfo ]] || return 1
+          # Git also accepts proxy userinfo without a scheme.
+          if [[ "$key" =~ ^(http(\..*)?|remote\..*)\.proxy$ ]]; then
+            [[ ! "${entry#*$'\n'}" =~ ^[^/?#]*@ ]] || return 1
+          fi
         done || return 1
     done
 }
