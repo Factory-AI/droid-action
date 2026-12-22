@@ -20,7 +20,7 @@ import type { PrepareResult } from "../../prepare/types";
 import { resolveReviewConfig } from "../../utils/review-depth";
 import { applyModelPolicyFallback } from "../../utils/model-policy";
 import { assertDroidRunType, DroidRunType } from "../../run-type";
-import { prepareGitHubReviewPass } from "../../utils/review-session-tag";
+import { githubReviewSessionTagArg } from "../../utils/review-session-tag";
 import {
   prepareReviewLifecycle,
   readReviewLifecycle,
@@ -236,6 +236,12 @@ export async function prepareReviewMode({
     context,
   });
 
+  const droidArgParts: string[] = [];
+  droidArgParts.push(`--enabled-tools "${allowedTools.join(",")}"`);
+  droidArgParts.push(
+    githubReviewSessionTagArg({ pass: "candidates", runType, context }),
+  );
+
   const { model, reasoningEffort, fallbackNote } =
     await applyModelPolicyFallback(
       resolveReviewConfig({
@@ -251,17 +257,19 @@ export async function prepareReviewMode({
   core.setOutput("review_model", model || "auto");
   core.setOutput("review_reasoning_effort", reasoningEffort || "default");
 
+  if (model) {
+    droidArgParts.push(`--model "${model}"`);
+  }
+  if (reasoningEffort) {
+    droidArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
+  }
   if (fallbackNote) {
     core.setOutput("model_fallback_note", fallbackNote);
   }
 
-  const common = { runType, context, model, reasoningEffort };
-  const candidates = prepareGitHubReviewPass({
-    ...common,
-    pass: "candidates",
-    tools: allowedTools,
-    extraArgs: normalizedUserArgs,
-  });
+  if (normalizedUserArgs) {
+    droidArgParts.push(normalizedUserArgs);
+  }
 
   // Single-pass is strictly file-only (writes review_validated.json for the
   // trusted publisher), so it gets no GitHub MCP tools and strips caller tool
@@ -272,17 +280,23 @@ export async function prepareReviewMode({
       ...candidateGenerationTools,
     ]),
   );
-  const full = prepareGitHubReviewPass({
-    ...common,
-    pass: "full",
-    tools: singlePassTools,
-    extraArgs: sanitizeSinglePassDroidArgs(rawUserArgs),
-  });
+  const singlePassArgParts: string[] = [
+    `--enabled-tools "${singlePassTools.join(",")}"`,
+    githubReviewSessionTagArg({ pass: "full", runType, context }),
+  ];
+  if (model) {
+    singlePassArgParts.push(`--model "${model}"`);
+  }
+  if (reasoningEffort) {
+    singlePassArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
+  }
+  const sanitizedSinglePassUserArgs = sanitizeSinglePassDroidArgs(rawUserArgs);
+  if (sanitizedSinglePassUserArgs) {
+    singlePassArgParts.push(sanitizedSinglePassUserArgs);
+  }
 
-  core.setOutput("droid_args", candidates.args);
-  core.setOutput("droid_args_single", full.args);
-  core.setOutput("review_pass", candidates.input);
-  core.setOutput("review_pass_single", full.input);
+  core.setOutput("droid_args", droidArgParts.join(" ").trim());
+  core.setOutput("droid_args_single", singlePassArgParts.join(" ").trim());
   core.setOutput("review_single_pass_ready", "true");
   core.setOutput("mcp_tools", mcpTools);
   core.setOutput("review_pr_number", context.entityNumber.toString());

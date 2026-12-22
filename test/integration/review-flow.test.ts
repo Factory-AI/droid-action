@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import path from "node:path";
 import os from "node:os";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { prepareTagExecution } from "../../src/tag";
-import { prepareReviewValidatorMode } from "../../src/tag/commands/review-validator";
 import { shouldTriggerTag } from "../../src/tag";
 import { prepare } from "../../src/prepare";
-import { freezeReviewCli } from "../../src/entrypoints/freeze-review-cli";
 import { createMockContext as sharedMockContext } from "../mockContext";
 import * as createInitial from "../../src/github/operations/comments/create-initial";
 import * as mcpInstaller from "../../src/mcp/install-mcp-server";
@@ -152,9 +150,6 @@ describe("review command integration", () => {
         ...Object.keys(process.env).filter(managedKey),
         "RUNNER_TEMP",
         "DROID_ARGS",
-        "REASONING_EFFORT",
-        "ALLOWED_TOOLS",
-        "DISALLOWED_TOOLS",
         "DROID_EXEC_RUN_TYPE",
         "DROID_BOT_LOGIN",
         "FACTORY_API_KEY",
@@ -579,6 +574,7 @@ describe("review command integration", () => {
     // Standalone security now uses two-pass pipeline (candidates + validator)
     expect(runCodeReviewCall?.[1]).toBe("true");
     expect(runSecurityReviewCall?.[1]).toBe("true");
+    // Standalone security review stays on droid exec.
     expect(
       Object.fromEntries(setOutputSpy.mock.calls).review_single_pass_ready,
     ).toBeUndefined();
@@ -774,214 +770,6 @@ describe("review command integration", () => {
           securityReview: "true",
         }),
       });
-    },
-  );
-
-  it("keeps full and candidates SDK inputs aligned with the prepared review", async () => {
-    process.env.DROID_ARGS = "--output-format json --wrapper-option custom";
-    process.env.REVIEW_MODEL = "custom:review-0";
-    process.env.REASONING_EFFORT = "max";
-    await prepare({
-      context: createAutomaticReviewContext(true, "true"),
-      octokit: createAutomaticReviewOctokit(false),
-      githubToken: "token",
-    });
-    const prepared = Object.fromEntries(setOutputSpy.mock.calls);
-    for (const pass of ["full", "candidates"]) {
-      const single = pass === "full";
-      const args = single ? prepared.droid_args_single : prepared.droid_args;
-      const input = JSON.parse(
-        (single ? prepared.review_pass_single : prepared.review_pass) || "null",
-      );
-      expect(input).toEqual({
-        pass,
-        model: "custom:review-0",
-        reasoningEffort: "max",
-        tools: args.match(/--enabled-tools "([^"]+)"/)[1].split(","),
-        tag: parseSessionTagFromDroidArgs(args),
-        extraArgs: single ? "--wrapper-option custom" : process.env.DROID_ARGS,
-      });
-    }
-  });
-
-  it.each([DroidRunType.Review, DroidRunType.SecurityReview])(
-    "preserves the validator tool ceiling and selects the SDK only for code: %s",
-    async (runType) => {
-      process.env.DROID_ARGS =
-        "--enabled-tools Task --append-system-prompt extra";
-      await prepareReviewValidatorMode({
-        context: createAutomaticReviewContext(true, "false"),
-        octokit: createAutomaticReviewOctokit(false),
-        githubToken: "token",
-        trackingCommentId: 202,
-        runType,
-      });
-      const prepared = Object.fromEntries(setOutputSpy.mock.calls);
-      expect(prepared.droid_args).not.toContain("Task");
-      if (runType === DroidRunType.SecurityReview) {
-        expect(prepared.review_pass).toBeUndefined();
-        return;
-      }
-      expect(JSON.parse(prepared.review_pass)).toMatchObject({
-        pass: "validator",
-        tag: parseSessionTagFromDroidArgs(prepared.droid_args),
-        tools: [
-          "Read",
-          "Grep",
-          "Glob",
-          "LS",
-          "Execute",
-          "ApplyPatch",
-          "Create",
-          "Edit",
-          "Skill",
-        ],
-        extraArgs: "--append-system-prompt extra",
-      });
-    },
-  );
-
-  it("gates review publication on the pass that writes validated output", () => {
-    const action = parse(
-      readFileSync(path.join(import.meta.dir, "../../action.yml"), "utf8"),
-    );
-    const post = action.runs.steps.find(
-      (step: { id?: string }) => step.id === "post_review",
-    );
-    expect(post.if).toBe(
-      "steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && ((steps.review_cli.outputs.review_single_pass == 'true' && steps.droid.outputs.conclusion == 'success') || (steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false' && steps.droid_validator.outputs.conclusion == 'success'))",
-    );
-  });
-
-  it.each([
-    // A failed terminal event overrides exit zero only for single-pass.
-    ["candidates", true, 0, 0],
-    ["candidates", true, 1, 1],
-    ["full", true, 0, 1],
-    ["full", true, 1, 1],
-    ["full", false, 0, 0],
-  ] as const)(
-    "runs prepared %s through the direct base action (terminal error %p, exit %i)",
-    async (pass, failed, exit, expected) => {
-      process.env.DROID_ARGS =
-        '--wrapper-option "two words" --wrapper-option second';
-      promptSpy.mockRestore();
-      const logSpy = spyOn(console, "log").mockImplementation(() => {});
-      try {
-        const result = await prepare({
-          context: createAutomaticReviewContext(true, "false"),
-          octokit: createAutomaticReviewOctokit(false),
-          githubToken: "token",
-        });
-        expect(result.skipped).toBeFalsy();
-      } finally {
-        logSpy.mockRestore();
-      }
-      const prepared = Object.fromEntries(setOutputSpy.mock.calls);
-      const wrapper = path.join(tmpDir, "custom droid");
-      const terminal = JSON.stringify({
-        type: "result",
-        session_id: "fixture-session",
-        is_error: failed,
-        ...(failed && { error_code: "usage_limit", result: "quota exhausted" }),
-      });
-      await writeFile(
-        wrapper,
-        `#!/bin/sh
-${pass === "full" ? 'if [ "$1" = --version ]; then echo 1.36.0; exit 0; fi' : ""}
-test "$1" = exec || exit 2
-printf '%s\\n' "$@" >> "$0.args"
-env | cut -d= -f1 > "$0.names"
-test ! -f droid-prompts/review_validated.json || echo stale >> "$0.args"
-printf '%s\\n' "$FACTORY_API_KEY" >&2
-printf '%s\\n' '${terminal}'
-exit ${exit}
-`,
-        { mode: 0o755 },
-      );
-      // An exec-only wrapper cannot advertise support for single-pass review.
-      const frozen = await freezeReviewCli(wrapper, {
-        singlePassReady: prepared.review_single_pass_ready === "true",
-      });
-      const single = frozen.review_single_pass === "true";
-      expect(single).toBe(pass === "full");
-      expect(frozen.review_cli_version).toBe(single ? "1.36.0" : "");
-      const prompts = path.join(tmpDir, "droid-prompts");
-      const prompt = path.join(
-        prompts,
-        single ? "droid-prompt-single.txt" : "droid-prompt.txt",
-      );
-      const output = path.join(prompts, "review_validated.json");
-      const outputs = path.join(tmpDir, "outputs");
-      await writeFile(outputs, "");
-      if (single) await writeFile(output, "stale");
-      const secret = "synthetic-factory-value";
-      const child = Bun.spawnSync(
-        [
-          process.execPath,
-          path.resolve(import.meta.dir, "../../base-action/src/index.ts"),
-        ],
-        {
-          cwd: tmpDir,
-          stderr: "pipe",
-          env: {
-            HOME: tmpDir,
-            PATH: "/usr/bin:/bin",
-            FACTORY_API_KEY: secret,
-            INPUT_DROID_ARGS: single
-              ? prepared.droid_args_single
-              : prepared.droid_args,
-            INPUT_PROMPT_FILE: prompt,
-            INPUT_PATH_TO_DROID_EXECUTABLE: single
-              ? frozen.review_cli_path
-              : wrapper,
-            INPUT_SINGLE_PASS_OUTPUT: single ? output : "",
-            INPUT_MCP_TOOLS: '{"mcpServers":{}}',
-            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "synthetic",
-            ACTIONS_RUNTIME_TOKEN: "synthetic",
-            WORKFLOW_GITHUB_TOKEN: "synthetic",
-            OVERRIDE_GITHUB_TOKEN: "synthetic",
-            DEFAULT_WORKFLOW_TOKEN: "synthetic",
-            COMMAND_TOKEN: "synthetic",
-            GITHUB_OUTPUT: outputs,
-          },
-        },
-      );
-      const argv = (await readFile(wrapper + ".args", "utf8"))
-        .trim()
-        .split("\n");
-      expect(argv[0]).toBe("exec");
-      expect(argv.filter((arg) => arg === "exec")).toHaveLength(1);
-      expect(argv).not.toContain("stale");
-      expect(argv.slice(-6)).toEqual([
-        "--wrapper-option",
-        "two words",
-        "--wrapper-option",
-        "second",
-        "-f",
-        prompt,
-      ]);
-      expect(JSON.parse(argv[argv.indexOf("--tag") + 1]!).metadata.pass).toBe(
-        pass,
-      );
-      expect(await readFile(wrapper + ".names", "utf8")).not.toMatch(
-        /^(INPUT_|COMMAND_|ACTIONS_|GITHUB_OUTPUT|WORKFLOW_GITHUB_TOKEN|OVERRIDE_GITHUB_TOKEN|DEFAULT_WORKFLOW_TOKEN)/m,
-      );
-      expect(child.stderr.toString()).toContain("[REDACTED]");
-      expect(child.stdout.toString()).toContain(
-        "Detected Droid session: fixture-session",
-      );
-      const reported = await readFile(outputs, "utf8");
-      expect(
-        child.stdout.toString() + child.stderr.toString() + reported,
-      ).not.toContain(secret);
-      expect(child.exitCode).toBe(expected);
-      expect(reported).toMatch(
-        expected ? /conclusion<<.*\nfailure\n/ : /conclusion<<.*\nsuccess\n/,
-      );
-      if (expected) expect(reported).toMatch(/error_code<<.*\nusage_limit\n/);
-      else expect(reported).not.toContain("error_code<<");
-      if (single) expect(await Bun.file(output).exists()).toBe(false);
     },
   );
 

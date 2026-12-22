@@ -16,7 +16,7 @@ import { generateReviewValidatorPrompt } from "../../create-prompt/templates/rev
 import { resolveReviewConfig } from "../../utils/review-depth";
 import { applyModelPolicyFallback } from "../../utils/model-policy";
 import { assertDroidRunType, DroidRunType } from "../../run-type";
-import { prepareGitHubReviewPass } from "../../utils/review-session-tag";
+import { githubReviewSessionTagArg } from "../../utils/review-session-tag";
 
 export async function prepareReviewValidatorMode(options: {
   context: GitHubContext;
@@ -112,6 +112,12 @@ export async function prepareReviewValidatorMode(options: {
   const allowedTools = Array.from(new Set(baseTools));
   const mcpTools = JSON.stringify({ mcpServers: {} });
 
+  const droidArgParts: string[] = [];
+  droidArgParts.push(`--enabled-tools "${allowedTools.join(",")}"`);
+  droidArgParts.push(
+    githubReviewSessionTagArg({ pass: "validator", runType, context }),
+  );
+
   const { model, reasoningEffort, fallbackNote } =
     await applyModelPolicyFallback(
       resolveReviewConfig({
@@ -122,22 +128,21 @@ export async function prepareReviewValidatorMode(options: {
       { flowLabel: "code review", modelInputName: "review_model" },
     );
 
+  if (model) {
+    droidArgParts.push(`--model "${model}"`);
+  }
+  if (reasoningEffort) {
+    droidArgParts.push(`--reasoning-effort "${reasoningEffort}"`);
+  }
   if (fallbackNote) {
     core.setOutput("model_fallback_note", fallbackNote);
   }
 
-  const validator = prepareGitHubReviewPass({
-    pass: "validator",
-    runType,
-    context,
-    tools: allowedTools,
-    model,
-    reasoningEffort,
-    extraArgs: normalizedUserArgs,
-  });
-  core.setOutput("droid_args", validator.args);
-  if (runType !== DroidRunType.SecurityReview)
-    core.setOutput("review_pass", validator.input);
+  if (normalizedUserArgs) {
+    droidArgParts.push(normalizedUserArgs);
+  }
+
+  core.setOutput("droid_args", droidArgParts.join(" ").trim());
   core.setOutput("mcp_tools", mcpTools);
   core.setOutput("review_pr_number", context.entityNumber.toString());
   core.setOutput("droid_comment_id", trackingCommentId.toString());

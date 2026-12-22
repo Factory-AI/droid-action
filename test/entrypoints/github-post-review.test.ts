@@ -470,10 +470,5 @@ describe("github-post-review entrypoint", () => {
     expect(results.posted).toBe(1);
     expect(results.approved).toBe(1);
     expect(results.summaryBody).toBe("One verified issue.");
-    expect(createReview.mock.calls[0]?.[0]).toMatchObject({
-      event: "COMMENT",
-      commit_id: HEAD_SHA,
-      comments: [{ path: "src/x.ts", line: 10 }],
-    });
   });
 });

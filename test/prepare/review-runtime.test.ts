@@ -133,12 +133,6 @@ describe("trusted review publisher artifacts", () => {
               INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
               INPUT_PROMPT_FILE: prompt,
               INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
-              INPUT_REVIEW_PASS: JSON.stringify({
-                pass: "validator",
-                tag,
-                tools: ["Read"],
-                extraArgs: "",
-              }),
             },
           },
         );

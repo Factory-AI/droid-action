@@ -675,7 +675,6 @@ runs:
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
         INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args }}
         INPUT_REVIEW_ENTRY: ${{ steps.prepare.outputs.review_single_pass_ready == 'true' && 'root-action' || '' }}
-        INPUT_REVIEW_PASS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && (steps.prepare.outputs.review_pass_single || '{}') || steps.prepare.outputs.review_pass }}
         INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || (steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '') }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ steps.prepare.outputs.command_mode == '' && format('{0}/slash-commands', github.action_path) || '' }}
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}
@@ -1119,7 +1118,6 @@ runs:
           INPUT_PROMPT_FILE="${INPUT_PROMPT_FILE:-}" \
           INPUT_SETTINGS="${INPUT_SETTINGS:-}" \
           INPUT_DROID_ARGS="${INPUT_DROID_ARGS:-}" \
-          INPUT_REVIEW_PASS="${INPUT_REVIEW_PASS:-}" \
           INPUT_MCP_TOOLS="${INPUT_MCP_TOOLS:-}" \
           INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR="${INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR:-}" \
           INPUT_ACTION_INPUTS_PRESENT="${INPUT_ACTION_INPUTS_PRESENT:-}" \
@@ -1174,7 +1172,6 @@ runs:
         INPUT_SETTINGS: ${{ inputs.settings }}
         INPUT_DROID_ARGS: ${{ steps.prepare_validator.outputs.droid_args }}
         INPUT_REVIEW_ENTRY: ${{ steps.prepare.outputs.review_single_pass_ready == 'true' && 'root-action' || '' }}
-        INPUT_REVIEW_PASS: ${{ steps.prepare_validator.outputs.review_pass }}
         INPUT_MCP_TOOLS: ${{ steps.prepare_validator.outputs.mcp_tools }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ github.action_path }}/slash-commands
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}
