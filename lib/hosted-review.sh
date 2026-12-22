@@ -166,12 +166,17 @@ check_sibling_configs() {
   [[ -d "$common_dir" && -x "$common_dir" ]] || return 1
   worktrees="$common_dir/worktrees"
   [ ! -L "$worktrees" ] || return 1
-  [ -e "$worktrees" ] || return 0
-  [[ -d "$worktrees" && -r "$worktrees" && -x "$worktrees" ]] || return 1
-  find "$worktrees" -mindepth 1 -maxdepth 1 -print0 |
+  # The main checkout uses the common directory as its worktree Git directory.
+  {
+    printf '%s\0' "$common_dir" || return 1
+    if [ -e "$worktrees" ]; then
+      [[ -d "$worktrees" && -r "$worktrees" && -x "$worktrees" ]] || return 1
+      find "$worktrees" -mindepth 1 -maxdepth 1 -print0
+    fi
+  } |
     while IFS= read -r -d '' sibling; do
       [[ -d "$sibling" && ! -L "$sibling" && -r "$sibling" && -x "$sibling" ]] || return 1
-      # The active linked checkout gets the normal --worktree cleanup.
+      # The active checkout gets the normal --worktree cleanup.
       [ "$sibling" -ef "$git_dir" ] && continue
       config="$sibling/config.worktree"
       [ ! -L "$config" ] || return 1

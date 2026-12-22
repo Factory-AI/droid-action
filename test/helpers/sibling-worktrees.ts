@@ -18,6 +18,7 @@ export function testSiblingWorktrees(
     "malformed",
     "linked-clean",
     "linked-header",
+    "linked-main-header",
     "include",
     "includeIf",
   ];
@@ -45,7 +46,10 @@ export function testSiblingWorktrees(
     const worktrees = path.join(main, ".git/worktrees");
     if (scenario === "linked-clean")
       git(first, "config", "--worktree", "http.extraheader", "active-fixture");
-    const config = path.join(worktrees, "second/config.worktree");
+    const checkMain = scenario === "linked-main-header";
+    const config = checkMain
+      ? path.join(main, ".git/config.worktree")
+      : path.join(worktrees, "second/config.worktree");
     if (scenario === "include" || scenario === "includeIf") {
       const included = path.join(worktrees, "second", "fixture");
       git(
@@ -69,10 +73,11 @@ export function testSiblingWorktrees(
     if (
       scenario === "header" ||
       scenario === "disabled" ||
-      scenario === "linked-header"
+      scenario === "linked-header" ||
+      checkMain
     )
       git(
-        second,
+        checkMain ? main : second,
         "config",
         "--worktree",
         "http.https://example.org/.extraheader",
