@@ -86,9 +86,13 @@ state that skips a review or hides findings.
   create a project access token, GitLab creates a bot user and associates it
   with the token" ([project access tokens](https://docs.gitlab.com/user/project/settings/project_access_tokens/#bot-users-for-projects);
   the same holds for [group access tokens](https://docs.gitlab.com/user/group/settings/group_access_tokens/#bot-users-for-groups)).
-  After you switch to a new token, each open merge request is reviewed again
-  in full once: a second summary note, and earlier findings posted again as
-  new threads. Later runs use the new bot's notes as usual.
+  After you switch to a new token, the next eligible review of each open
+  merge request starts from scratch: a second summary note, and earlier
+  findings posted again as new threads. Later runs use the new bot's notes
+  as usual. If `review_auto_triggers` allows `synchronize` but not
+  `opened`, existing merge requests count as never reviewed, so automatic
+  reviews keep being skipped until a manual `@droid review` succeeds or you
+  allow `opened`.
 - To keep the identity, **rotate** the existing token instead of creating a
   new one: "The new token uses the same bot user as the original token"
   ([rotate a project access token](https://docs.gitlab.com/user/project/settings/project_access_tokens/#rotate-a-project-access-token)).
