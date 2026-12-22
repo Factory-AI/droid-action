@@ -720,7 +720,6 @@ describe("prepare's run plan", () => {
     expect(outputs).toMatchObject({
       run_autoapprove: "true",
       autoapprove_manual: "false",
-      prepare_failed: "true",
       prepare_error: "synthetic configuration failure",
     });
   });
@@ -732,7 +731,6 @@ describe("prepare's run plan", () => {
     await run();
     expect(outputs).toMatchObject({
       run_autoapprove: "true",
-      prepare_failed: "true",
       prepare_error_code: "permission_denied",
     });
     expect(events).not.toContain("tag");

@@ -372,7 +372,7 @@ describe("autoapprove inside the full action", () => {
 
   it("tells the frozen begin step when prepare failed", () => {
     expect(begin.env?.AUTOAPPROVE_PREPARE_FAILED).toBe(
-      "${{ steps.prepare.outputs.prepare_failed == 'true' || steps.prepare.outcome == 'failure' }}",
+      "${{ steps.prepare.outcome == 'failure' }}",
     );
     expect(begin.run).toContain(
       'AUTOAPPROVE_PREPARE_FAILED="${AUTOAPPROVE_PREPARE_FAILED:-}"',

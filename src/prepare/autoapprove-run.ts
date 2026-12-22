@@ -7,7 +7,6 @@ import {
   parseRunMode,
   resolveRunPlan,
   runCapabilitiesFor,
-  type RunCapability,
   type RunPlan,
   type RunSelector,
 } from "../github/autoapprove/run-plan";
@@ -121,8 +120,6 @@ export function planRun(
 }
 
 export type PublishedRunPlan = RunPlan & {
-  /** Canonical ordered capabilities published after the OIDC check. */
-  capabilities: readonly RunCapability[];
   /** The plan asked for an assessment the job cannot authenticate. */
   idTokenMissing: boolean;
 };
@@ -158,7 +155,6 @@ export function publishRunPlan(
   console.log(`Run plan: ${plan.reason}`);
   return {
     ...plan,
-    capabilities,
     autoapprove,
     autoapproveManual,
     idTokenMissing,

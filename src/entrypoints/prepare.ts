@@ -179,7 +179,6 @@ export async function run() {
       core.setOutput("mcp_tools", result.mcpTools);
     }
   } catch (error) {
-    core.setOutput("prepare_failed", "true");
     if (context && autoapproveInputs && !runPlanPublished) {
       // The autoapprove steps still run after a failed prepare, so Factory is
       // told the run failed and holds the assessment instead of leaving an

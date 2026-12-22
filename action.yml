@@ -1902,7 +1902,7 @@ runs:
         # A comment on a pull request is an issue_comment event, which names
         # the pull request as an issue.
         AUTOAPPROVE_PR_NUMBER: ${{ inputs.autoapprove_pr_number || (github.event.issue.pull_request && github.event.issue.number) || '' }}
-        AUTOAPPROVE_PREPARE_FAILED: ${{ steps.prepare.outputs.prepare_failed == 'true' || steps.prepare.outcome == 'failure' }}
+        AUTOAPPROVE_PREPARE_FAILED: ${{ steps.prepare.outcome == 'failure' }}
         # How the steps above ended. `skipped` when they reviewed nothing:
         # the plan turned the review off, nothing triggered it, or review
         # preparation skipped it (a draft, or an event not in
