@@ -1,8 +1,12 @@
 # Disabled: Factory-hosted Code Review runs on this repository's pull
 # requests instead (the Factory GitHub Code Review automation). Every job's
 # `if:` is `${{ false }}`, which is how Factory recognizes a turned-off Droid
-# workflow. Revert the change that added this comment to turn CI review back
-# on.
+# workflow. To turn CI review back on, replace each job's `if:` with the
+# condition in the comment above it.
+#
+# The review and the autoapprove assessment run in separate jobs so that only
+# the autoapprove job, which runs no other repository or PR code, can request
+# an OIDC token (autoapprove/README.md "Security").
 name: Droid Auto Review
 
 on:
@@ -20,7 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  droid-review:
+  review:
+    # Enabled: if: github.event_name == 'pull_request'
     if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -28,7 +33,6 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      id-token: write
       actions: read
     steps:
       - name: Checkout repository
@@ -37,14 +41,29 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run Droid Auto Review and Risk Assessment
+      - name: Run Droid Auto Review
         uses: Factory-AI/droid-action@dev-internal
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          github_token: ${{ github.token }}
           automatic_review: true
           automatic_security_review: true
           review_auto_triggers: opened,reopened,ready_for_review
           allowed_bots: "dependabot,factory-droid"
-          automatic_approve: true
-          autoapprove_pr_number: ${{ inputs.pr_number }}
-          autoapprove_dry_run: ${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
+
+  autoapprove:
+    needs: review
+    # Enabled: if: ${{ !cancelled() }}
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Run Droid Risk Assessment
+        uses: Factory-AI/droid-action/autoapprove@dev-internal
+        with:
+          factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          review_outcome: ${{ needs.review.result }}
+          pr_number: ${{ inputs.pr_number }}
+          dry_run: ${{ github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch }}
