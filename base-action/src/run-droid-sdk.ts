@@ -284,6 +284,8 @@ export async function runReviewSdkAttempt(
   input: ReviewAttempt,
 ): Promise<ReviewOutcome> {
   let sessionId: string | undefined;
+  // Nothing has run until the prompt is dispatched.
+  let retryable = true;
   try {
     const { env } = input;
     const {
@@ -330,6 +332,7 @@ export async function runReviewSdkAttempt(
       sessionId = session.id;
       try {
         console.log(`Detected Droid session: ${sessionId}`);
+        retryable = false;
         return { ...(await streamReview(session, prompt, input)), sessionId };
       } finally {
         await session.close();
@@ -346,10 +349,14 @@ export async function runReviewSdkAttempt(
     } finally {
       // The next attempt must not start while this droid still runs.
       daemon.disconnect();
-      await daemon.exited;
+      try {
+        await daemon.exited;
+      } catch (error) {
+        retryable = false;
+        throw error;
+      }
     }
   } catch (error) {
-    // A thrown error leaves the attempt unsettled; never start another.
     return {
       exitCode: 1,
       errorCode:
@@ -361,7 +368,7 @@ export async function runReviewSdkAttempt(
         1500,
       ),
       sessionId,
-      retryable: false,
+      retryable,
     };
   }
 }

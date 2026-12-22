@@ -205,6 +205,8 @@ describe("trusted review publisher artifacts", () => {
         expect(sdk.stderr.toString()).toMatch(
           /native droid executable|exited before it was ready/,
         );
+        // No prompt was sent, so the launch is retried, and never through exec.
+        expect(sdk.stdout.toString()).toMatch(/Attempt 3 of 3/);
         expect(
           (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
         ).toHaveLength(1);
@@ -217,5 +219,5 @@ describe("trusted review publisher artifacts", () => {
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
-  });
+  }, 60000);
 });

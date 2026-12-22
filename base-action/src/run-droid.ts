@@ -829,8 +829,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           }
         } catch (error) {
           if (options.reviewSdk) {
-            // An error the launcher did not settle; never start another attempt.
-            stopReview = true;
+            // The launcher settles every error it throws once it has started.
             lastExitCode = 1;
             lastMessage = redactCredentials(
               error instanceof Error ? error.message : String(error),

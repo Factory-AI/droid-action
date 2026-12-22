@@ -49,30 +49,19 @@ test("only the root review uses the SDK and never falls back to exec", async () 
     // The shell wrapper is not a droid the SDK can start.
     const result = launch(root);
     expect(result.exitCode).toBe(1);
+    const log = result.stdout.toString() + result.stderr.toString();
     // The wording is the SDK's own and varies by version.
-    expect(result.stdout.toString() + result.stderr.toString()).toMatch(
-      /native droid executable|exited before it was ready/,
-    );
-    for (const input of [
-      { INPUT_DROID_ARGS: `${args} --only-tools Execute` },
-      { INPUT_DROID_ARGS: "--model m" },
-      { INPUT_PATH_TO_DROID_EXECUTABLE: join(cwd, "missing") },
-    ]) {
-      const failure = launch(root, input);
-      expect(failure.exitCode).toBe(1);
-      const log = failure.stdout.toString() + failure.stderr.toString();
-      expect(log).toMatch(
-        /Unsupported review argument|tool list is missing|executable not found/,
-      );
-      expect(log).not.toMatch(/Attempt 2|synthetic-only/);
-    }
+    expect(log).toMatch(/native droid executable|exited before it was ready/);
+    // No prompt was sent, so the launch is retried, and never through exec.
+    expect(log).toMatch(/Attempt 3 of 3/);
+    expect(log).not.toMatch(/synthetic-only/);
     expect(
       (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
     ).toHaveLength(3);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
-});
+}, 40000);
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -81,7 +70,7 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
 });
 
-async function fixture(extraArgs = "") {
+async function fixture(extraArgs = "", reviewArgs = args) {
   const dir = await mkdtemp(join(tmpdir(), "review-attempt-"));
   dirs.push(dir);
   const prompt = join(dir, "prompt");
@@ -157,7 +146,7 @@ async function fixture(extraArgs = "") {
       reviewSdk: true,
       pathToDroidExecutable: executable,
       singlePassOutput: output,
-      droidArgs: `${args} ${extraArgs}`,
+      droidArgs: `${reviewArgs} ${extraArgs}`,
       maxTurns: "1",
     });
   return {
@@ -281,14 +270,74 @@ test("a rejected tier alias retries with the equivalent model after droid exits"
   });
 });
 
-test.each(["create", "stream", "wait", "close", "exit", "cap", "quota"])(
+test("a launch that fails before the prompt is sent is retried", async () => {
+  const f = await fixture();
+  f.start.mockRejectedValueOnce(
+    new sdk.ConnectionError("droid exited before it was ready"),
+  );
+  await f.run();
+  expect(f.start).toHaveBeenCalledTimes(2);
+  expect(f.session.stream).toHaveBeenCalledTimes(1);
+  expect(f.outputs).toEqual({
+    conclusion: "success",
+    session_id: "test-session",
+  });
+});
+
+test.each([
+  ["argument", /Unsupported review argument/],
+  ["tools", /tool list is missing/],
+  ["executable", /executable not found/],
+  ["start", /exited before it was ready/],
+  ["coded start", /exited before it was ready/],
+  ["create", /lost/],
+  ["refusal", /refused/],
+] as const)(
+  "%s failure before the prompt is sent uses every attempt, then fails with its message",
+  async (stage, message) => {
+    const f = await fixture(
+      stage === "argument" ? "--only-tools Execute" : "",
+      stage === "tools" ? "--model m" : args,
+    );
+    const log = spyOn(console, "log");
+    const ready = new sdk.ConnectionError("droid exited before it was ready");
+    if (stage === "executable") await rm(f.executable);
+    if (stage === "start") f.start.mockRejectedValue(ready);
+    if (stage === "coded start")
+      f.start.mockRejectedValue(
+        Object.assign(ready, { errorCode: "auth_error" }),
+      );
+    if (stage === "create")
+      f.create.mockRejectedValue(new sdk.ConnectionError("lost"));
+    if (stage === "refusal") f.create.mockRejectedValue(refusal("other"));
+    await expect(f.run()).rejects.toThrow("exit 1");
+    expect(log.mock.calls.flat().join("\n")).toContain("Attempt 3 of 3");
+    expect(f.session.stream).not.toHaveBeenCalled();
+    // Each droid that started has exited before the next attempt.
+    const started = stage === "create" || stage === "refusal" ? 3 : 0;
+    expect(f.exited).toHaveBeenCalledTimes(started);
+    expect(f.outputs.conclusion).toBe("failure");
+    expect(f.outputs.error_message).toMatch(message);
+    expect(f.outputs.session_id).toBeUndefined();
+    // Only a code the failure already carries is reported.
+    if (stage === "coded start")
+      expect(f.outputs.error_code).toBe("auth_error");
+    else expect(f.outputs.error_code).toBeUndefined();
+  },
+);
+
+test.each(["teardown", "stream", "wait", "close", "exit", "cap", "quota"])(
   "%s failure fails the review without a second session",
   async (stage) => {
     const f = await fixture();
     const fail = async () => {
       throw new Error("unconfirmed");
     };
-    if (stage === "create") f.create.mockRejectedValue(refusal("other"));
+    // No prompt was sent, but the droid that started may still be running.
+    if (stage === "teardown") {
+      f.create.mockRejectedValue(new sdk.ConnectionError("lost"));
+      f.exited.mockImplementation(fail);
+    }
     if (stage === "stream")
       f.session.stream.mockImplementation(async function* () {
         throw new sdk.ConnectionError("lost");
@@ -310,7 +359,7 @@ test.each(["create", "stream", "wait", "close", "exit", "cap", "quota"])(
     await expect(f.run()).rejects.toThrow("exit 1");
     expect(f.outputs.conclusion).toBe("failure");
     // The session exists from the moment create returns.
-    if (stage === "create") expect(f.outputs.session_id).toBeUndefined();
+    if (stage === "teardown") expect(f.outputs.session_id).toBeUndefined();
     else expect(f.outputs.session_id).toBe("test-session");
     expect(f.start).toHaveBeenCalledTimes(1);
     expect(f.exited).toHaveBeenCalledTimes(1);
