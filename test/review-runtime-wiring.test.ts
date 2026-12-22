@@ -41,6 +41,9 @@ describe("frozen review executable workflow boundary", () => {
     expect(JSON.stringify(manifest)).not.toMatch(
       /INPUT_REVIEW_ENTRY|root-action/,
     );
+    // Either launcher can run in these steps.
+    expect(step("droid").name).toBe("Run Droid");
+    expect(step("droid_validator").name).toBe("Run Droid (validator)");
   });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));

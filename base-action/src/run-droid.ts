@@ -259,9 +259,12 @@ export function createTurnCounter() {
 export class MaxTurnsExceededError extends Error {
   readonly errorCode: DroidErrorCode = "max_turns_exceeded";
 
-  constructor(public readonly maxTurns: number) {
+  constructor(
+    public readonly maxTurns: number,
+    name = "Droid Exec",
+  ) {
     super(
-      `Droid Exec exceeded the maximum of ${maxTurns} turns and was stopped. ` +
+      `${name} exceeded the maximum of ${maxTurns} turns and was stopped. ` +
         "This usually means the agent got stuck in a loop.",
     );
     this.name = "MaxTurnsExceededError";
@@ -360,6 +363,8 @@ export function prepareRunConfig(
 
 export async function runDroid(promptPath: string, options: DroidOptions) {
   const launch: DroidLaunch = options.launch ?? { kind: "exec" };
+  // What logs and error messages call the running droid.
+  const name = launch.kind === "sdk" ? "Droid" : "Droid Exec";
   const registeredMcpServers: string[] = [];
   // If MCP tools config is provided, register servers via `droid mcp add` before running exec
   if (options.mcpTools && options.mcpTools.trim()) {
@@ -467,7 +472,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   }
 
   // Output to console
-  console.log(`Running Droid Exec with prompt from file: ${config.promptPath}`);
+  console.log(`Running ${name} with prompt from file: ${config.promptPath}`);
   if (launch.kind !== "sdk")
     console.log(`Full command: droid ${config.droidArgs.join(" ")}`);
 
@@ -483,7 +488,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     console.log("Debug mode detected - showing full output");
     showFullOutput = true;
   } else if (!showFullOutput) {
-    console.log("Running Droid Exec (full output hidden for security)...");
+    console.log(`Running ${name} (full output hidden for security)...`);
     console.log(
       "Rerun in debug mode or enable `show_full_output: true` in your workflow file for full output.",
     );
@@ -562,7 +567,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             : (id) =>
                 turns.observe({ type: "message", role: "assistant", id }) >
                 maxTurns
-                  ? new MaxTurnsExceededError(maxTurns)
+                  ? new MaxTurnsExceededError(maxTurns, name)
                   : undefined,
         onOutput: showFullOutput
           ? (event) => console.log(sanitizeJsonOutput(event, true))
@@ -852,7 +857,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           throw error;
         }
         if (lastExitCode !== 0) {
-          console.log(`Droid Exec exited with code ${lastExitCode}`);
+          console.log(`${name} exited with code ${lastExitCode}`);
           const errorCode = getLastErrorCode();
           const agentLoopError = getLastAgentLoopError();
           const resultEvent = getLastResultEvent();
@@ -902,7 +907,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               describeModelFallback({ policyBlocked, model: requestedModel }),
             );
           }
-          throw new Error(`Droid Exec exited with code ${lastExitCode}`);
+          throw new Error(`${name} exited with code ${lastExitCode}`);
         }
       },
       {
@@ -934,7 +939,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     if (!stopReview && !capError && !limitError) {
       // All retry attempts exhausted
       console.error(
-        `Droid Exec failed after 3 total attempts (exit code: ${lastExitCode})`,
+        `${name} failed after 3 total attempts (exit code: ${lastExitCode})`,
       );
     }
     const finalMessage = getLastMessage();
@@ -949,8 +954,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         : finalMessage
           ? finalMessage
           : finalStderrTail
-            ? `Droid Exec exited with code ${lastExitCode}:\n${finalStderrTail}`
-            : `Droid Exec exited with code ${lastExitCode}`;
+            ? `${name} exited with code ${lastExitCode}:\n${finalStderrTail}`
+            : `${name} exited with code ${lastExitCode}`;
     // The error message is posted to the pull request.
     const redactedErrorMessage = redactCredentials(rawErrorMessage);
     const errorMessage =
@@ -959,7 +964,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
         : redactedErrorMessage;
     const finalErrorCode: DroidErrorCode | undefined =
       capError?.errorCode ?? limitError?.errorCode ?? getLastErrorCode();
-    console.error(`Droid Exec failed: ${errorMessage}`);
+    console.error(`${name} failed: ${errorMessage}`);
     const finalSessionId = getLastSessionId();
     if (finalSessionId) {
       core.setOutput("session_id", finalSessionId);

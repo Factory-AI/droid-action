@@ -651,7 +651,7 @@ runs:
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'reviewing' || 'candidates' }}
 
-    - name: Run Droid Exec
+    - name: Run Droid
       id: droid
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
@@ -1047,7 +1047,7 @@ runs:
         REASONING_EFFORT: ${{ steps.prepare.outputs.review_reasoning_effort != 'default' && steps.prepare.outputs.review_reasoning_effort || '' }}
         INCLUDE_SUGGESTIONS: ${{ inputs.include_suggestions }}
 
-    - name: Run Droid Exec (validator)
+    - name: Run Droid (validator)
       id: droid_validator
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.run_code_review == 'true' && steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare_validator.outputs.validator_should_run != 'false'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}

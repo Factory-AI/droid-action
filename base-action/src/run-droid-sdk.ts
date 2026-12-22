@@ -285,8 +285,19 @@ export async function runReviewSdkAttempt(
 ): Promise<ReviewOutcome> {
   let sessionId: string | undefined;
   // Nothing has run until the prompt is dispatched.
-  let retryable = true;
-  try {
+  let dispatched = false;
+  // A droid that may still be running rules out another attempt, but does not
+  // change what the review itself reported.
+  let stopped = true;
+  const shutDown = async (step: () => Promise<unknown>) => {
+    try {
+      await step();
+    } catch (error) {
+      stopped = false;
+      console.warn(`Droid did not shut down cleanly: ${error}`);
+    }
+  };
+  const settle = async (): Promise<ReviewOutcome> => {
     const { env } = input;
     const {
       cwd,
@@ -318,57 +329,54 @@ export async function runReviewSdkAttempt(
       { cwd },
     );
     try {
-      const session = await daemon.sessions.create({
-        cwd,
-        // Avoid an extra model request for automatic session naming.
-        title: "Code Review",
-        interactionMode: DroidInteractionMode.Auto,
-        autonomyLevel: AutonomyLevel.Low,
-        skipPermissionsUnsafe: true,
-        // Exec ends the review at the first operation it may not run.
-        permissionHandler: () => ToolConfirmationOutcome.Cancel,
-        ...options,
-      });
+      let session: DroidSession;
+      try {
+        session = await daemon.sessions.create({
+          cwd,
+          // Avoid an extra model request for automatic session naming.
+          title: "Code Review",
+          interactionMode: DroidInteractionMode.Auto,
+          autonomyLevel: AutonomyLevel.Low,
+          skipPermissionsUnsafe: true,
+          // Exec ends the review at the first operation it may not run.
+          permissionHandler: () => ToolConfirmationOutcome.Cancel,
+          ...options,
+        });
+      } catch (error) {
+        if (!(error instanceof JsonRpcRequestError)) throw error;
+        return {
+          exitCode: 1,
+          errorCode: refusalCode(error),
+          message: String(error),
+          sessionId,
+          retryable: true,
+        };
+      }
       sessionId = session.id;
       try {
         console.log(`Detected Droid session: ${sessionId}`);
-        retryable = false;
+        dispatched = true;
         return { ...(await streamReview(session, prompt, input)), sessionId };
       } finally {
-        await session.close();
+        await shutDown(() => session.close());
       }
-    } catch (error) {
-      if (!(error instanceof JsonRpcRequestError)) throw error;
-      return {
-        exitCode: 1,
-        errorCode: refusalCode(error),
-        message: String(error),
-        sessionId,
-        retryable: true,
-      };
     } finally {
       // The next attempt must not start while this droid still runs.
       daemon.disconnect();
-      try {
-        await daemon.exited;
-      } catch (error) {
-        retryable = false;
-        throw error;
-      }
+      await shutDown(() => daemon.exited);
     }
-  } catch (error) {
-    return {
+  };
+  const outcome = await settle().catch(
+    (error): ReviewOutcome => ({
       exitCode: 1,
       errorCode:
         error && typeof error === "object" && "errorCode" in error
           ? parseDroidErrorCode(error.errorCode)
           : undefined,
-      message: (error instanceof Error ? error.message : String(error)).slice(
-        0,
-        1500,
-      ),
+      message: error instanceof Error ? error.message : String(error),
       sessionId,
-      retryable,
-    };
-  }
+      retryable: !dispatched,
+    }),
+  );
+  return stopped ? outcome : { ...outcome, retryable: false };
 }

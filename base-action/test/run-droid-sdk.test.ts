@@ -326,26 +326,101 @@ test.each([
   },
 );
 
-test.each(["teardown", "stream", "wait", "close", "exit", "cap", "quota"])(
+test("a refusal after the session exists is not read as a model refusal", async () => {
+  const f = await fixture("--model m");
+  f.session.stream.mockImplementation(async function* () {
+    throw refusal("model_unavailable");
+  });
+  await expect(f.run()).rejects.toThrow("exit 1");
+  expect(f.start).toHaveBeenCalledTimes(1);
+  expect(f.outputs.error_code).toBeUndefined();
+  expect(f.outputs.model_fallback_note).toBeUndefined();
+});
+
+const unconfirmed = async () => {
+  throw new Error("unconfirmed");
+};
+
+test.each(["close", "exit"])(
+  "%s failing does not replace a completed review",
+  async (stage) => {
+    const f = await fixture();
+    const warn = spyOn(console, "warn");
+    if (stage === "close") f.session.close.mockImplementation(unconfirmed);
+    if (stage === "exit") f.exited.mockImplementation(unconfirmed);
+    await f.run();
+    expect(f.outputs).toEqual({
+      conclusion: "success",
+      session_id: "test-session",
+    });
+    expect(warn.mock.calls.flat().join("\n")).toContain("unconfirmed");
+    expect(f.start).toHaveBeenCalledTimes(1);
+    expect(f.lifecycle).toContain("disconnect");
+  },
+);
+
+test("a teardown failure keeps a failed review's own error and rules out another attempt", async () => {
+  const f = await fixture();
+  Object.assign(f.result, {
+    success: false,
+    completionReason: "model_rate_limited",
+    error: { message: "slow down" },
+  });
+  f.exited.mockImplementation(unconfirmed);
+  await expect(f.run()).rejects.toThrow("exit 1");
+  expect(f.outputs.error_code).toBe("rate_limit");
+  expect(f.outputs.error_message).toBe("slow down");
+  expect(f.start).toHaveBeenCalledTimes(1);
+});
+
+test("redacts a credential before the error message is cut", async () => {
+  const f = await fixture();
+  const secret = "synthetic-credential-0123456789abcdef";
+  const before = process.env.FACTORY_API_KEY;
+  process.env.FACTORY_API_KEY = secret;
+  try {
+    f.session.stream.mockImplementation(async function* () {
+      throw new Error("x".repeat(1490) + secret);
+    });
+    await expect(f.run()).rejects.toThrow("exit 1");
+  } finally {
+    if (before === undefined) delete process.env.FACTORY_API_KEY;
+    else process.env.FACTORY_API_KEY = before;
+  }
+  expect(f.outputs.error_message).not.toContain(secret.slice(0, 10));
+});
+
+test("an SDK run is not logged as Droid Exec", async () => {
+  const f = await fixture();
+  const lines: string[] = [];
+  for (const level of ["log", "warn", "error"] as const)
+    spyOn(console, level).mockImplementation((...args) => {
+      lines.push(args.join(" "));
+    });
+  f.start.mockRejectedValue(
+    new sdk.ConnectionError("droid exited before it was ready"),
+  );
+  await expect(f.run()).rejects.toThrow("exit 1");
+  const log = lines.join("\n");
+  expect(log).toContain("Droid failed after 3 total attempts");
+  expect(log).not.toContain("Droid Exec");
+});
+
+test.each(["teardown", "stream", "wait", "cap", "quota"])(
   "%s failure fails the review without a second session",
   async (stage) => {
     const f = await fixture();
-    const fail = async () => {
-      throw new Error("unconfirmed");
-    };
     // No prompt was sent, but the droid that started may still be running.
     if (stage === "teardown") {
       f.create.mockRejectedValue(new sdk.ConnectionError("lost"));
-      f.exited.mockImplementation(fail);
+      f.exited.mockImplementation(unconfirmed);
     }
     if (stage === "stream")
       f.session.stream.mockImplementation(async function* () {
         throw new sdk.ConnectionError("lost");
       });
     if (stage === "wait")
-      f.session.waitForBackgroundWork.mockImplementation(fail);
-    if (stage === "close") f.session.close.mockImplementation(fail);
-    if (stage === "exit") f.exited.mockImplementation(fail);
+      f.session.waitForBackgroundWork.mockImplementation(unconfirmed);
     if (stage === "cap")
       f.session.waitForBackgroundWork.mockImplementation(async () => {
         f.assistant("wake");
@@ -359,14 +434,20 @@ test.each(["teardown", "stream", "wait", "close", "exit", "cap", "quota"])(
     await expect(f.run()).rejects.toThrow("exit 1");
     expect(f.outputs.conclusion).toBe("failure");
     // The session exists from the moment create returns.
-    if (stage === "teardown") expect(f.outputs.session_id).toBeUndefined();
-    else expect(f.outputs.session_id).toBe("test-session");
+    if (stage === "teardown") {
+      expect(f.outputs.session_id).toBeUndefined();
+      // The failed shutdown does not replace the error that came first.
+      expect(f.outputs.error_message).toBe("lost");
+    } else expect(f.outputs.session_id).toBe("test-session");
     expect(f.start).toHaveBeenCalledTimes(1);
     expect(f.exited).toHaveBeenCalledTimes(1);
     expect(f.lifecycle).toContain("disconnect");
     if (stage === "cap") {
       expect(f.lifecycle).toContain("interrupt");
       expect(f.outputs.error_code).toBe("max_turns_exceeded");
+      expect(f.outputs.error_message).toStartWith(
+        "Droid exceeded the maximum of 1 turns",
+      );
     } else if (stage === "quota") {
       expect(f.outputs.error_code).toBe("usage_limit");
       expect(f.outputs.error_message).not.toContain("synthetic-private");
