@@ -675,7 +675,7 @@ runs:
         INPUT_PATH_TO_BUN_EXECUTABLE: ${{ inputs.path_to_bun_executable }}
         INPUT_SHOW_FULL_OUTPUT: ${{ inputs.show_full_output }}
         INPUT_MAX_TURNS: ${{ steps.prepare.outputs.run_code_review == 'true' && inputs.review_candidates_max_turns || '' }}
-        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && inputs.review_validated_path || '' }}
+        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && (inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)) || '' }}
 
         # Model configuration
         GITHUB_TOKEN: ${{ steps.prepare.outputs.command_mode == '' && steps.review_cli.outputs.review_single_pass != 'true' && steps.prepare.outputs.github_token || '' }}

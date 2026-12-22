@@ -144,6 +144,18 @@ describe("review configuration action wiring", () => {
         'FACTORY_REVIEW_BASE_REF="${FACTORY_REVIEW_BASE_REF:-}"',
       );
     });
+    if (file === "action.yml" || file === "review/action.yml")
+      it(`${file} keeps the single-pass output checks on when review_validated_path is empty`, () => {
+        // Same fallback as the prompt and the publisher, which read the
+        // default path when the input is empty.
+        const singlePass = manifest.runs.steps.filter(
+          (step) => step.env?.INPUT_SINGLE_PASS_OUTPUT !== undefined,
+        );
+        expect(singlePass).toHaveLength(1);
+        expect(singlePass[0]!.env?.INPUT_SINGLE_PASS_OUTPUT).toBe(
+          "${{ steps.review_cli.outputs.review_single_pass == 'true' && (inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)) || '' }}",
+        );
+      });
   }
   it("removes the unsupported label trigger default", () => {
     const manifest: Manifest = parse(

@@ -431,7 +431,7 @@ runs:
         INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || steps.prompt.outputs.mcp_tools }}
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.review_cli.outputs.review_cli_path || '' }}
         INPUT_MAX_TURNS: ${{ inputs.candidates_max_turns }}
-        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && inputs.review_validated_path || '' }}
+        INPUT_SINGLE_PASS_OUTPUT: ${{ steps.review_cli.outputs.review_single_pass == 'true' && (inputs.review_validated_path || format('{0}/droid-prompts/review_validated.json', runner.temp)) || '' }}
         FACTORY_API_KEY: ${{ inputs.factory_api_key }}
         GITHUB_TOKEN: ${{ steps.review_cli.outputs.review_single_pass != 'true' && steps.token.outputs.github_token || '' }}
         DROID_OUTPUT_FILE: ${{ inputs.output_file }}
