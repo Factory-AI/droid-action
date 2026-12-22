@@ -74,6 +74,38 @@ integrity checking, not protection from every same-user attack or race.
   your project's variables unless you opt in to running them in the parent
   project. Only do that for forks you trust.
 
+### Replacing the token
+
+Droid recognises its earlier summary note, review state and inline threads
+only when they were written by the GitLab user the current token belongs to.
+Notes by any other user, including an earlier bot user, are never treated as
+Droid's own, because anyone who can comment could otherwise plant a review
+state that skips a review or hides findings.
+
+- Each new project or group access token gets its own bot user: "When you
+  create a project access token, GitLab creates a bot user and associates it
+  with the token" ([project access tokens](https://docs.gitlab.com/user/project/settings/project_access_tokens/#bot-users-for-projects);
+  the same holds for [group access tokens](https://docs.gitlab.com/user/group/settings/group_access_tokens/#bot-users-for-groups)).
+  After you switch to a new token, each open merge request is reviewed again
+  in full once: a second summary note, and earlier findings posted again as
+  new threads. Later runs use the new bot's notes as usual.
+- To keep the identity, **rotate** the existing token instead of creating a
+  new one: "The new token uses the same bot user as the original token"
+  ([rotate a project access token](https://docs.gitlab.com/user/project/settings/project_access_tokens/#rotate-a-project-access-token)).
+  A personal access token of a dedicated bot user account also keeps the same
+  user when replaced.
+- A revoked token cannot be rotated back: "If you attempt to use this
+  endpoint to rotate a token that was previously revoked, any active tokens
+  from the same token family are revoked"
+  ([project access tokens API](https://docs.gitlab.com/api/project_access_tokens/#rotate-a-project-access-token)).
+  GitLab can revoke a project access token when the project moves to another
+  namespace ([gitlab-org/gitlab#389565](https://gitlab.com/gitlab-org/gitlab/-/work_items/389565));
+  after that, a new token, and so a new bot user, is the only option.
+
+The full re-review after a new project access token was observed on a hosted
+run. Rotation keeping reviews recognised, and the group access token case,
+follow from GitLab's documentation and have not been tested.
+
 ### 2. Add the CI/CD Component
 
 Drop-in samples live in [`gitlab/examples/`](../gitlab/examples/). The
