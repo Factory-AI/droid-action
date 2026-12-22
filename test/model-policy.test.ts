@@ -619,3 +619,125 @@ describe("applyModelPolicyFallback when the policy denies every Factory model", 
     expect(result.model).toBe("claude-opus-5-5");
   });
 });
+
+describe("applyModelPolicyFallback with selectors the tier-alias regex misses", () => {
+  const options = { flowLabel: "code review", modelInputName: "review_model" };
+  const denyAll = { allowAllFactoryModels: false, allowedModelIds: [] };
+
+  it("keeps openai-latest-medium when an org custom model runs one of its models", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse(denyAll, [
+        { id: "custom:azure-luna-0", model: "gpt-6-luna" },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "openai-latest-medium" },
+      options,
+    );
+    expect(result.model).toBe("openai-latest-medium");
+  });
+
+  it("checks anthropic-latest-medium against its models under an allow list", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-sonnet-5"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "anthropic-latest-medium" },
+      options,
+    );
+    expect(result.model).toBe("anthropic-latest-medium");
+  });
+
+  it("drops anthropic-latest-opus-tier when the policy allows none of its models", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-sonnet-5"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "anthropic-latest-opus-tier" },
+      options,
+    );
+    expect(result.model).toBeUndefined();
+  });
+
+  it("keeps a version wildcard under a deny-all policy while custom models are on", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse(denyAll, [
+        { id: "custom:azure-sol-0", model: "gpt-5.6-sol" },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "gpt-*-sol" },
+      options,
+    );
+    expect(result.model).toBe("gpt-*-sol");
+  });
+
+  it("drops a version wildcard under a deny-all policy when custom models are off", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ ...denyAll, allowCustomModels: false }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "gpt-*-sol" },
+      options,
+    );
+    expect(result.model).toBeUndefined();
+  });
+
+  it("keeps the preset when an org custom model serves one of its models through baseModelId", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse(denyAll, [
+        {
+          id: "custom:azure-deployment-0",
+          model: "azure-deployment",
+          baseModelId: "gpt-6-luna",
+        },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-fast");
+  });
+
+  it("drops a concrete Factory model under a deny-all policy despite unrelated custom models", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse(denyAll, [
+        { id: "custom:azure-deployment-0", baseModelId: "gpt-6-luna" },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "claude-opus-5-5" },
+      options,
+    );
+    expect(result.model).toBeUndefined();
+  });
+
+  it("says the run may use a model set in droid_args", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-opus-5-5"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result.fallbackNote).toContain("unless `droid_args` sets a model");
+    expect(result.fallbackNote).not.toContain("so Droid used");
+  });
+});

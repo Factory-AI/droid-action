@@ -38,10 +38,12 @@ export function isModelPolicyError(text: string | undefined | null): boolean {
 /**
  * Collect the ids a custom model can be addressed by. The CLI accepts the
  * canonical `custom:<name>-<index>` id, the same id without the `custom:`
- * prefix, and (legacy) the provider model name, so all three are kept. The
- * unprefixed forms can collide with Factory model ids (a BYOK proxy for
- * `gpt-5.2` has `model: "gpt-5.2"`), so {@link isModelAllowedByPolicy} only
- * uses them to admit a model, never to reject one.
+ * prefix, and (legacy) the provider model name, so all three are kept. It
+ * also runs a model through a custom model whose `baseModelId` names it, so
+ * that id is kept too. The unprefixed forms can collide with Factory model
+ * ids (a BYOK proxy for `gpt-5.2` has `model: "gpt-5.2"`), so
+ * {@link isModelAllowedByPolicy} only uses them to admit a model, never to
+ * reject one.
  */
 function collectCustomModelIds(customModels: unknown): string[] {
   if (!Array.isArray(customModels)) {
@@ -52,7 +54,11 @@ function collectCustomModelIds(customModels: unknown): string[] {
     if (typeof entry !== "object" || entry === null) {
       continue;
     }
-    const { id, model } = entry as { id?: unknown; model?: unknown };
+    const { id, model, baseModelId } = entry as {
+      id?: unknown;
+      model?: unknown;
+      baseModelId?: unknown;
+    };
     if (typeof id === "string" && id) {
       ids.add(id);
       if (id.startsWith(CUSTOM_MODEL_PREFIX)) {
@@ -62,6 +68,9 @@ function collectCustomModelIds(customModels: unknown): string[] {
     if (typeof model === "string" && model) {
       ids.add(model);
       ids.add(`${CUSTOM_MODEL_PREFIX}${model}`);
+    }
+    if (typeof baseModelId === "string" && baseModelId) {
+      ids.add(baseModelId);
     }
   }
   return [...ids];
@@ -170,7 +179,8 @@ export function isModelTierAlias(modelId: string): boolean {
  * makes this action drop the alias, so the run uses the org default model
  * instead of the alias; a candidate the CLI removed and the policy allows
  * alone makes this action keep the alias, so the CLI refuses the run as it
- * did before these lists existed.
+ * did before these lists existed. The `-medium` and `-opus-tier` aliases do
+ * not match {@link isModelTierAlias}, so they are looked up here by name.
  */
 const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
   "openai-latest-premium": [
@@ -187,6 +197,7 @@ const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
     "gpt-5.6-terra",
   ],
   "openai-latest-fast": ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini"],
+  "openai-latest-medium": ["gpt-5.6-terra", "gpt-6-luna"],
   "anthropic-latest-premium": [
     "claude-fable-5.2",
     "claude-fable-5.1",
@@ -195,8 +206,18 @@ const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
     "claude-fable-5",
     "claude-opus-4-8",
   ],
+  "anthropic-latest-opus-tier": [
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+  ],
   "anthropic-latest-balanced": [
     "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+  ],
+  "anthropic-latest-medium": [
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-sonnet-4-6",
@@ -242,7 +263,10 @@ export function isModelAllowedByPolicy(
   if (!policy) {
     return true;
   }
-  if (isModelTierAlias(modelId)) {
+  if (
+    isModelTierAlias(modelId) ||
+    Object.hasOwn(TIER_ALIAS_CANDIDATES, modelId)
+  ) {
     const candidates = Object.hasOwn(TIER_ALIAS_CANDIDATES, modelId)
       ? TIER_ALIAS_CANDIDATES[modelId]
       : undefined;
@@ -275,9 +299,22 @@ export function isModelAllowedByPolicy(
   if (policy.allowedModelIds && policy.allowedModelIds.length > 0) {
     return policy.allowedModelIds.includes(modelId);
   }
+  if (policy.allowAllFactoryModels !== false) {
+    return true;
+  }
   // `allowAllFactoryModels: false` with no allowed ids denies every Factory
-  // model on the server and in the CLI; only an unset flag means no list.
-  return policy.allowAllFactoryModels !== false;
+  // model on the server and in the CLI. A version wildcard such as
+  // `gpt-*-sol` can still resolve to an org custom model, and its candidates
+  // are not known here, so it is left to the CLI while custom models are on.
+  return isModelWildcard(modelId) && policy.allowCustomModels !== false;
+}
+
+/**
+ * Matches the CLI's version wildcards (`claude-opus-*`, `gpt-*-sol`). A
+ * `custom:` id may contain `*` in its display name, so it never counts.
+ */
+function isModelWildcard(modelId: string): boolean {
+  return !modelId.startsWith(CUSTOM_MODEL_PREFIX) && modelId.includes("*");
 }
 
 export type PolicyCheckedModelConfig = {
@@ -310,10 +347,10 @@ export async function applyModelPolicyFallback(
 
   const fallbackNote =
     `The ${options.flowLabel} model \`${model}\` is not allowed by your ` +
-    `organization's model policy, so Droid used your organization's default ` +
-    `model instead. To choose the model, set the ` +
-    `\`${options.modelInputName}\` input to a model or model tier alias ` +
-    `approved by your organization.`;
+    `organization's model policy, so Droid did not request it. The run uses ` +
+    `your organization's default model unless \`droid_args\` sets a model. ` +
+    `To choose the model, set the \`${options.modelInputName}\` input to a ` +
+    `model or model tier alias approved by your organization.`;
 
   core.warning(
     `Model "${model}" is not allowed by the organization's model policy; ` +
