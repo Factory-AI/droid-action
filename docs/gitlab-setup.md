@@ -87,12 +87,15 @@ state that skips a review or hides findings.
   with the token" ([project access tokens](https://docs.gitlab.com/user/project/settings/project_access_tokens/#bot-users-for-projects);
   the same holds for [group access tokens](https://docs.gitlab.com/user/group/settings/group_access_tokens/#bot-users-for-groups)).
   After you switch to a new token, the next eligible review of each open
-  merge request starts from scratch: a second summary note, and earlier
-  findings posted again as new threads. Later runs use the new bot's notes
-  as usual. If `review_auto_triggers` allows `synchronize` but not
-  `opened`, existing merge requests count as never reviewed, so automatic
-  reviews keep being skipped until a manual `@droid review` succeeds or you
-  allow `opened`.
+  merge request starts from scratch. With the default
+  `review_summary: comment` it posts a second summary note; with
+  `description` it updates the marked block in the description in place.
+  In every mode, earlier findings are posted again as new threads. Later
+  runs use the new bot's notes as usual. If `review_auto_triggers` allows
+  `synchronize` but not `opened`, existing merge requests count as never
+  reviewed, so automatic reviews keep being skipped until a manual review
+  (`@droid review`, or the security review `@droid security`) succeeds or
+  you allow `opened`.
 - To keep the identity, **rotate** the existing token instead of creating a
   new one: "The new token uses the same bot user as the original token"
   ([rotate a project access token](https://docs.gitlab.com/user/project/settings/project_access_tokens/#rotate-a-project-access-token)).
@@ -102,17 +105,23 @@ state that skips a review or hides findings.
   endpoint to rotate a token that was previously revoked, any active tokens
   from the same token family are revoked"
   ([project access tokens API](https://docs.gitlab.com/api/project_access_tokens/#rotate-a-project-access-token)).
-  A token that is gone cannot be rotated either. One closed GitLab issue
-  reports that after a project moved to another namespace, "the token is no
-  longer present, but the bot user is listed as a member"
-  ([gitlab-org/gitlab#389565](https://gitlab.com/gitlab-org/gitlab/-/work_items/389565),
-  reported on GitLab 15.x). GitLab's current documentation does not describe
-  what a transfer does to project access tokens. Once the token is gone, a
-  new token, and so a new bot user, is the only option.
+  A token that is gone cannot be rotated either. GitLab's documentation
+  lists "Project access tokens" in what "A project transfer includes"
+  ([what data gets transferred](https://docs.gitlab.com/user/project/working_with_projects/#what-data-gets-transferred)),
+  except that "When you transfer a project from a namespace licensed for
+  GitLab.com Premium or Ultimate to GitLab Free: Project access tokens are
+  revoked" ([transfer to a different subscription tier](https://docs.gitlab.com/user/project/working_with_projects/#transfer-a-gitlabcom-project-to-a-different-subscription-tier)).
+  One closed GitLab issue, reported on GitLab 15.x, says that after a
+  project moved to another namespace, "the token is no longer present, but
+  the bot user is listed as a member"
+  ([gitlab-org/gitlab#389565](https://gitlab.com/gitlab-org/gitlab/-/work_items/389565)).
+  Once the token is gone, a new token, and so a new bot user, is the only
+  option.
 
 The full re-review after a new project access token was observed on a hosted
-run. Rotation keeping reviews recognised, and the group access token case,
-follow from GitLab's documentation and have not been tested.
+run. Rotation keeping reviews recognised, the group access token case, and
+what a project transfer does to the token follow from GitLab's documentation
+and have not been tested.
 
 ### 2. Add the CI/CD Component
 
