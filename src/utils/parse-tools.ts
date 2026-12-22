@@ -19,6 +19,8 @@ const TOOL_SELECTION_FLAGS = new Set([
   "--enabledTools",
   "--disallowed-tools",
   "--disallowedTools",
+  "--additional-tools",
+  "--restrict-tools",
 ]);
 
 const SAFE_UNQUOTED_TOKEN = /^[A-Za-z0-9_./:=,@+-]+$/;

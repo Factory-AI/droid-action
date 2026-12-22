@@ -127,6 +127,10 @@ describe("single-pass argument sanitization (P2 fixes)", () => {
       "--enabledTools Read",
       "--disallowed-tools Execute",
       "--disallowedTools=Task",
+      "--additional-tools WebSearch",
+      "--additional-tools=FetchUrl",
+      '--restrict-tools "Read,Grep"',
+      "--restrict-tools=Read",
       '--model "gpt-5.4"',
       "--verbose",
     ].join(" ");
@@ -135,6 +139,9 @@ describe("single-pass argument sanitization (P2 fixes)", () => {
     expect(cleaned).not.toContain("tools");
     expect(cleaned).not.toContain("Tools");
     expect(cleaned).not.toContain("github_pr");
+    expect(cleaned).not.toContain("WebSearch");
+    expect(cleaned).not.toContain("FetchUrl");
+    expect(cleaned).not.toContain("Grep");
     expect(cleaned).toContain("--model");
     expect(cleaned).toContain("gpt-5.4");
     expect(cleaned).toContain("--verbose");
