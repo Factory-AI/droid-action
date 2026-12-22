@@ -806,6 +806,16 @@ describeLinux("bitbucket/run-review.sh before", () => {
 
   testSiblingWorktrees(machine, git);
 
+  it("accepts a hosted clone with a clean HTTPS origin and proxy", () => {
+    const m = machine();
+    const origin = "https://bitbucket.org/acme/web-app.git";
+    git(m.checkout, "remote", "set-url", "origin", origin);
+    git(m.checkout, "config", "http.proxy", "http://localhost:29418");
+    const run = m.run("before");
+    expect(run.status, run.stderr).toBe(0);
+    expect(git(m.checkout, "config", "remote.origin.url")).toBe(origin);
+  });
+
   it.each([
     ["false", false],
     ["false", true],

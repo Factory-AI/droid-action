@@ -157,43 +157,41 @@ load_prepared() {
   . "$SHIM_FILE" || exit 1
 }
 
-# The handoff includes sibling metadata even when worktreeConfig is disabled.
-# Refuse unsafe siblings rather than changing another checkout's settings.
-check_sibling_configs() {
-  local git_dir common_dir worktrees sibling config keys
-  git_dir="$(git rev-parse --absolute-git-dir)" || return 1
-  common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
-  [[ -d "$common_dir" && -x "$common_dir" ]] || return 1
-  worktrees="$common_dir/worktrees"
+# The session can read dormant files too. Never follow includes or edit siblings.
+check_handoff_configs() {
+  local worktrees="$1/worktrees" config dir entry key
+  local userinfo='[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#[:space:]]*@'
   [ ! -L "$worktrees" ] || return 1
-  # The main checkout uses the common directory as its worktree Git directory.
   {
-    printf '%s\0' "$common_dir" || return 1
+    printf '%s\0' "$1/config" "$1/config.worktree" || return 1
     if [ -e "$worktrees" ]; then
       [[ -d "$worktrees" && -r "$worktrees" && -x "$worktrees" ]] || return 1
-      find "$worktrees" -mindepth 1 -maxdepth 1 -print0
+      find "$worktrees" -mindepth 1 -maxdepth 1 -printf '%p/config.worktree\0'
     fi
   } |
-    while IFS= read -r -d '' sibling; do
-      [[ -d "$sibling" && ! -L "$sibling" && -r "$sibling" && -x "$sibling" ]] || return 1
-      # The active checkout gets the normal --worktree cleanup.
-      [ "$sibling" -ef "$git_dir" ] && continue
-      config="$sibling/config.worktree"
+    while IFS= read -r -d '' config; do
+      dir="${config%/*}"
+      [[ -d "$dir" && ! -L "$dir" && -r "$dir" && -x "$dir" ]] || return 1
       [ ! -L "$config" ] || return 1
       [ -e "$config" ] || continue
       [ -f "$config" ] && [ -r "$config" ] || return 1
-      # Even an inactive include is unverifiable without reading another file.
-      keys="$(git config --file "$config" --no-includes --name-only --list)" || return 1
-      grep -E '^(http\..*extraheader|include(if\..*)?\.path)$' <<<"$keys" >/dev/null
-      [ "$?" -eq 1 ] || return 1
+      # Git separates key from value with LF and terminates each entry with NUL.
+      git config --file "$config" --no-includes --null --list |
+        while IFS= read -r -d '' entry; do
+          key="${entry%%$'\n'*}"
+          [[ ! "$key" =~ ^(http\..*extraheader|include(if\..*)?\.path)$ && ! "$entry" =~ $userinfo ]] || return 1
+        done || return 1
     done
 }
 
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
-  local scope keys key enabled
+  local scope keys key enabled common_dir git_dir
   local -a scopes=(--local)
-  check_sibling_configs || return 1
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  git_dir="$(git rev-parse --absolute-git-dir)" || return 1
+  # Do not let --unset-all write through a link before the final check.
+  [[ -d "$common_dir" && ! -L "$common_dir/config" && ! -L "$git_dir/config.worktree" ]] || return 1
   # Git rejects --worktree with multiple worktrees unless the extension is active.
   enabled="$(git config --local --type=bool --get extensions.worktreeConfig)"
   case $? in
@@ -213,6 +211,7 @@ drop_credential_config() {
       git config "$scope" --unset-all "$key" || return 1
     done <<<"$keys"
   done
+  check_handoff_configs "$common_dir"
 }
 
 check_hosted_clone() {

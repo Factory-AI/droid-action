@@ -402,6 +402,18 @@ describe("gitlab/run-review.sh before", () => {
 
   testSiblingWorktrees(machine, git);
 
+  it("accepts a hosted clone with a clean HTTPS origin and transient auth", () => {
+    const m = machine();
+    const origin = "https://gitlab.example/group/repo.git";
+    git(m.checkout, "remote", "set-url", "origin", origin);
+    // Route the fixture's HTTPS fetch to the local bare repository.
+    git(m.checkout, "config", `url.${m.origin}.insteadOf`, origin);
+    const run = m.run("before");
+    expect(run.status, run.stderr).toBe(0);
+    expect(git(m.checkout, "config", "remote.origin.url")).toBe(origin);
+    expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
+  });
+
   it.each([
     ["false", false],
     ["false", true],

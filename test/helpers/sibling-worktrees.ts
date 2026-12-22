@@ -10,6 +10,52 @@ export function testSiblingWorktrees(
   },
   git: (cwd: string, ...args: string[]) => string,
 ) {
+  it.each([
+    ["dormant", "http.extraHeader", "Authorization: fixture-only"],
+    ["include", "include.path", "fixture-only"],
+    ["conditional", "includeIf.onbranch:inactive.path", "fixture-only"],
+    ["url", "remote.fixture.url", "https://fixture-only@example.org/repo"],
+    [
+      "pushurl",
+      "remote.fixture.pushurl",
+      "https://fixture-only@example.org/repo",
+    ],
+    ["key", "url.https://fixture-only@example.org/.insteadOf", "alias:"],
+    ["common", "url.https://fixture-only@example.org/.insteadOf", "alias:"],
+  ])("refuses unsafe handed-over config: %s", (scenario, key, value) => {
+    const m = machine();
+    git(m.checkout, "config", "extensions.worktreeConfig", "true");
+    git(
+      m.checkout,
+      "config",
+      scenario === "common" ? "--local" : "--worktree",
+      key,
+      value,
+    );
+    if (scenario === "dormant")
+      git(
+        m.checkout,
+        "config",
+        "--local",
+        "extensions.worktreeConfig",
+        "false",
+      );
+    const run = m.run("before");
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).not.toContain("fixture-only");
+  });
+
+  it("refuses an active configuration symlink without editing its target", () => {
+    const m = machine();
+    git(m.checkout, "config", "extensions.worktreeConfig", "true");
+    const target = path.join(m.root, "fixture");
+    const content = "[http]\nextraHeader = fixture-only\n";
+    fs.writeFileSync(target, content);
+    fs.symlinkSync(target, path.join(m.checkout, ".git/config.worktree"));
+    expect(m.run("before").status).toBe(1);
+    expect(fs.readFileSync(target, "utf8")).toBe(content);
+  });
+
   const cases = [
     "none",
     "clean",
