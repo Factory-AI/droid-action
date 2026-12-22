@@ -85,4 +85,16 @@ describe("readDroidCliVersion", () => {
       await readDroidCliVersion(join(dir, "does-not-exist")),
     ).toBeUndefined();
   });
+
+  it("kills a probe that ignores SIGTERM once the timeout passes", async () => {
+    const stubborn = await writeFakeCli(
+      "droid-stubborn",
+      "trap '' TERM\nexec sleep 30",
+    );
+    const started = Date.now();
+    expect(
+      await readDroidCliVersion(stubborn, process.env, 200),
+    ).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(3_000);
+  }, 10_000);
 });
