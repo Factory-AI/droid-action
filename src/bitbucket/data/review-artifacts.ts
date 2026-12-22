@@ -6,10 +6,12 @@
 
 import { writeReviewArtifacts } from "../../core/review/artifacts/write";
 import type { ReviewArtifactPaths } from "../../core/review/artifacts/types";
+import { filterDiffFiles } from "../../core/review/artifacts/filter-diff";
 import { isOwnComment } from "../operations/tracking-comment";
 import type {
   BitbucketClient,
   BitbucketComment,
+  BitbucketDiff,
   BitbucketPullRequest,
 } from "../types";
 
@@ -21,15 +23,31 @@ export function buildDescriptionContent(pr: BitbucketPullRequest): string {
   return `Title: ${pr.title}\n\n${pr.description}\n`;
 }
 
+/** `diff` without the files `ignored` matches, and the paths it dropped. */
+export function withoutIgnoredFiles(
+  diff: string,
+  ignored: (filePath: string) => boolean,
+): { diff: string; skipped: string[] } {
+  const skipped: string[] = [];
+  const kept = filterDiffFiles(diff, (file) => {
+    if (!ignored(file)) return false;
+    skipped.push(file);
+    return true;
+  });
+  return { diff: kept.diff, skipped };
+}
+
 export async function computeReviewArtifacts(opts: {
   client: BitbucketClient;
   pr: BitbucketPullRequest;
   comments: BitbucketComment[];
   postingAccountId: string | null;
   outDir: string;
+  /** A diff already fetched; fetched here when absent. */
+  diff?: BitbucketDiff;
 }): Promise<BitbucketReviewArtifacts> {
   const { client, pr, comments, postingAccountId, outDir } = opts;
-  const diff = await client.getDiff();
+  const diff = opts.diff ?? (await client.getDiff());
   const paths = await writeReviewArtifacts(
     outDir,
     {

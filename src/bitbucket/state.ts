@@ -7,8 +7,10 @@
  */
 
 import * as fs from "fs/promises";
+import { replaceReviewFile } from "../core/review/artifacts/replace";
 import * as path from "path";
 import type { BitbucketTarget } from "./api/client";
+import type { ReviewUxConfig } from "../core/review/config";
 import type { StoredReviewGuidelines } from "../core/review/artifacts/guidelines";
 
 export type BitbucketPrepareState = {
@@ -19,6 +21,9 @@ export type BitbucketPrepareState = {
   prId: number | null;
   prWebUrl: string | null;
   trackingCommentId: number | null;
+  postingAccountId?: string | null;
+  /** Resolved hosted settings may exceed the per-entry environment limit. */
+  reviewConfig?: ReviewUxConfig;
   headSha: string | null;
   /** Target branch head when the diff was fetched (Data Center anchors). */
   baseSha?: string | null;
@@ -87,10 +92,31 @@ export function resolvedEnvShimPath(): string {
   );
 }
 
+/**
+ * Factory's hosted runs (bitbucket/run-review.sh sets BITBUCKET_HOSTED=true).
+ * Every other run must behave as a CI install always has.
+ */
+export function isBitbucketHosted(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.BITBUCKET_HOSTED === "true";
+}
+
+/**
+ * A hosted run replaces the file whole: a step stopped mid-write leaves the
+ * previous state, which may be all that records the tracking comment to
+ * close. A CI run writes through the path, which a pipeline may have made a
+ * symlink to a file its stages share.
+ */
 export async function writeState(state: BitbucketPrepareState): Promise<void> {
   const filePath = stateFilePath();
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2));
+  const body = JSON.stringify(state, null, 2);
+  if (!isBitbucketHosted()) {
+    await fs.writeFile(filePath, body);
+    return;
+  }
+  await replaceReviewFile(filePath, body);
 }
 
 /** Null when the file is missing or unreadable. */

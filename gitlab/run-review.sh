@@ -94,6 +94,8 @@ esac
 # validate reads the prepared run as the session user.
 umask 022
 DROID_ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=SCRIPTDIR/../lib/hosted-review.sh
+. "$DROID_ACTION_DIR/lib/hosted-review.sh" || exit 1
 # shellcheck source=SCRIPTDIR/../lib/factory-run.sh
 . "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
 
@@ -179,22 +181,6 @@ finish() {
 }
 trap finish EXIT
 
-load_prepared() {
-  if [ "$PART" = after ] && [ ! -f "$STATE_FILE" ] && [ -d "$BEFORE_DIR" ]; then
-    if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
-    close_stopped_before
-  fi
-  if [ ! -f "$STATE_FILE" ]; then
-    echo "No prepared run ($STATE_FILE is missing); nothing to do."
-    exit 0
-  fi
-  if [ "$SPLIT_USERS" = true ]; then
-    check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
-  fi
-  # shellcheck disable=SC1090
-  . "$SHIM_FILE" || exit 1
-}
-
 # Exits after closing the review gitlab-prepare.ts opened, if it got that far,
 # from what it left in $BEFORE_DIR.
 close_stopped_before() {
@@ -247,17 +233,6 @@ fetch_mr_head() {
     sleep "$((remaining < 5 ? remaining : 5))"
   done
   fail "refs/merge-requests/$GITLAB_MR_IID/head did not reach $GITLAB_HEAD_SHA within ${wait}s (it is at ${head:-nothing fetched})."
-}
-
-# The session gets the clone: no credential header may stay in its config.
-drop_credential_config() {
-  local keys key
-  # Exit status 1 only means there is no such key.
-  keys="$(git config --local --name-only --get-regexp '^http\..*extraheader$')"
-  case $? in 0 | 1) ;; *) return 1 ;; esac
-  for key in $(printf '%s\n' "$keys" | sort -u); do
-    git config --local --unset-all "$key" || return 1
-  done
 }
 
 # The session user must be able to enter $1 to read its prompts.

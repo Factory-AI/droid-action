@@ -119,14 +119,19 @@ const SECRET_ENV_VARS = [
   "BITBUCKET_STEP_OIDC_TOKEN",
 ] as const;
 
+const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/;
+
 /**
  * Copy of `env` without any Bitbucket credential, for `droid exec`. CI
  * systems often keep the original secret under another name (Bamboo's
  * `bamboo_..._SECRET` that the template copies into DROID_BITBUCKET_TOKEN),
- * so any variable holding the same value goes too.
+ * so any variable holding the same value goes too. `dropGitConfig` also
+ * removes git configuration passed in the environment, which can carry an
+ * auth header.
  */
 export function withoutBitbucketCredentials(
   env: NodeJS.ProcessEnv,
+  options: { dropGitConfig?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const secrets = new Set(
     SECRET_ENV_VARS.map((name) => env[name]?.trim()).filter((v): v is string =>
@@ -136,7 +141,11 @@ export function withoutBitbucketCredentials(
   const out = { ...env };
   for (const name of BITBUCKET_CREDENTIAL_ENV_VARS) delete out[name];
   for (const [name, value] of Object.entries(out)) {
-    if (value !== undefined && secrets.has(value.trim())) delete out[name];
+    if (
+      (options.dropGitConfig && GIT_CONFIG_ENV.test(name)) ||
+      (value !== undefined && secrets.has(value.trim()))
+    )
+      delete out[name];
   }
   return out;
 }

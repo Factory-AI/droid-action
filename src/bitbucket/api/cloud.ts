@@ -16,6 +16,15 @@ export const BITBUCKET_CLOUD_API_URL = "https://api.bitbucket.org/2.0";
 
 type CloudPage<T> = { values: T[]; next?: string };
 
+async function nullOn404<T>(request: Promise<T>): Promise<T | null> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof BitbucketApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export type CloudPullRequest = {
   id: number;
   title: string;
@@ -23,7 +32,11 @@ export type CloudPullRequest = {
   state: string;
   draft?: boolean;
   author?: { display_name?: string; nickname?: string } | null;
-  source: { branch: { name: string }; commit?: { hash: string } | null };
+  source: {
+    branch: { name: string };
+    commit?: { hash: string } | null;
+    repository?: { full_name?: string } | null;
+  };
   destination: { branch: { name: string }; commit?: { hash: string } | null };
   links?: { html?: { href: string } };
 };
@@ -96,31 +109,29 @@ export class BitbucketCloudClient implements BitbucketClient {
     }
   }
 
-  async getFileAtRef(filePath: string, ref: string): Promise<string | null> {
+  private srcUrl(filePath: string, ref: string): string {
     const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
-    try {
-      return await this.http.text(
-        `${this.repoUrl}/src/${encodeURIComponent(ref)}/${encodedPath}`,
-      );
-    } catch (error) {
-      if (error instanceof BitbucketApiError && error.status === 404) {
-        return null;
-      }
-      throw error;
-    }
+    return `${this.repoUrl}/src/${encodeURIComponent(ref)}/${encodedPath}`;
   }
 
-  async getPullRequest(): Promise<BitbucketPullRequest> {
+  async getFileAtRef(filePath: string, ref: string): Promise<string | null> {
+    return nullOn404(this.http.text(this.srcUrl(filePath, ref)));
+  }
+
+  async getPullRequest({
+    resolveCommits = true,
+  } = {}): Promise<BitbucketPullRequest> {
     const pr = await this.http.json<CloudPullRequest>(this.prUrl);
     const shortHead = pr.source?.commit?.hash ?? null;
     const shortBase = pr.destination?.commit?.hash ?? null;
     const [headSha, baseSha] = await Promise.all(
       [shortHead, shortBase].map((hash) =>
-        hash ? this.resolveCommitOrKeep(hash) : null,
+        hash && resolveCommits ? this.resolveCommitOrKeep(hash) : hash,
       ),
     );
     return {
       id: pr.id,
+      ...(!resolveCommits && { state: pr.state }),
       title: pr.title ?? "",
       description: pr.description ?? "",
       draft: pr.draft === true,
@@ -129,6 +140,55 @@ export class BitbucketCloudClient implements BitbucketClient {
       headSha: headSha ?? null,
       baseSha: baseSha ?? null,
       webUrl: pr.links?.html?.href ?? null,
+      sourceRepoFullName: pr.source?.repository?.full_name ?? null,
+    };
+  }
+
+  // The destination may not know a private fork's commit. Match the PR's
+  // abbreviation rather than assuming a particular commit list order.
+  async getPullRequestHead(prefix: string): Promise<string | null> {
+    let url = `${this.prUrl}/commits?pagelen=100&fields=next,values.hash`;
+    let match: string | null = null;
+    for (let page = 0; page < 100; page++) {
+      const data = await this.http.json<CloudPage<{ hash: string }>>(url);
+      for (const { hash } of data.values) {
+        if (!hash.toLowerCase().startsWith(prefix)) continue;
+        if (match !== null) return null;
+        match = hash;
+      }
+      if (!data.next) return match;
+      url = data.next;
+    }
+    throw new Error("Too many Bitbucket pull request commit pages.");
+  }
+
+  /** Full hash of the commit branch `name` points at. */
+  async getBranchHead(name: string): Promise<string | null> {
+    const branch = await this.http.json<{ target?: { hash?: string } }>(
+      `${this.repoUrl}/refs/branches/${encodeURIComponent(name)}`,
+    );
+    return branch?.target?.hash ?? null;
+  }
+
+  /**
+   * What `filePath` is at commit `sha`: `commit_file` for a file, whose
+   * `attributes` name a symlink (`link`) or submodule (`subrepository`).
+   * Null when nothing is there.
+   */
+  async getFileMeta(
+    filePath: string,
+    sha: string,
+  ): Promise<{ type: string; attributes: string[]; size?: number } | null> {
+    const meta = await nullOn404(
+      this.http.json<{ type?: string; attributes?: string[]; size?: number }>(
+        `${this.srcUrl(filePath, sha)}?format=meta`,
+      ),
+    );
+    if (meta === null) return null;
+    return {
+      type: meta?.type ?? "",
+      attributes: meta?.attributes ?? [],
+      ...(typeof meta?.size === "number" && { size: meta.size }),
     };
   }
 
@@ -148,7 +208,7 @@ export class BitbucketCloudClient implements BitbucketClient {
     return commit.hash;
   }
 
-  private async resolveCommitOrKeep(hash: string): Promise<string> {
+  async resolveCommitOrKeep(hash: string): Promise<string> {
     try {
       return await this.resolveCommit(hash);
     } catch (error) {
@@ -248,6 +308,7 @@ export class BitbucketCloudClient implements BitbucketClient {
           name: status.name,
           url: status.url,
           description: status.description,
+          ...(status.refname ? { refname: status.refname } : {}),
         },
       },
     );

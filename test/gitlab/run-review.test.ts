@@ -3,6 +3,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { testSiblingWorktrees } from "../helpers/sibling-worktrees";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const TOKEN = "glpat-bot-token";
@@ -144,7 +145,11 @@ function machine() {
   const action = path.join(root, "action");
   fs.mkdirSync(path.join(action, "gitlab"), { recursive: true });
   fs.mkdirSync(path.join(action, "lib"));
-  for (const file of ["gitlab/run-review.sh", "lib/factory-run.sh"])
+  for (const file of [
+    "gitlab/run-review.sh",
+    "lib/factory-run.sh",
+    "lib/hosted-review.sh",
+  ])
     fs.copyFileSync(path.join(REPO_ROOT, file), path.join(action, file));
   fs.cpSync(
     path.join(REPO_ROOT, ".factory/droids"),
@@ -395,17 +400,66 @@ describe("gitlab/run-review.sh before", () => {
     expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
 
-  it("removes a credential header the clone's config kept", () => {
+  testSiblingWorktrees(machine, git);
+
+  it("accepts a hosted clone with a clean HTTPS origin and transient auth", () => {
     const m = machine();
-    git(
-      m.checkout,
-      "config",
-      "http.https://gitlab.example/.extraheader",
-      "Authorization: Basic secret",
-    );
-    expect(m.run("before").status).toBe(0);
-    expect(git(m.checkout, "config", "--list")).not.toContain("secret");
+    const origin = "https://gitlab.example/group/repo.git";
+    git(m.checkout, "remote", "set-url", "origin", origin);
+    // Route the fixture's HTTPS fetch to the local bare repository.
+    git(m.checkout, "config", `url.${m.origin}.insteadOf`, origin);
+    const run = m.run("before");
+    expect(run.status, run.stderr).toBe(0);
+    expect(git(m.checkout, "config", "remote.origin.url")).toBe(origin);
+    expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
   });
+
+  it.each([
+    ["false", false],
+    ["false", true],
+    ["true", false],
+    ["true", true],
+    [undefined, true],
+  ] as const)(
+    "removes clone headers with worktreeConfig=%p and additional worktree=%p",
+    (enabled, additional) => {
+      const m = machine();
+      if (additional)
+        git(
+          m.checkout,
+          "worktree",
+          "add",
+          "--detach",
+          path.join(m.root, "extra"),
+        );
+      if (enabled !== undefined)
+        git(
+          m.checkout,
+          "config",
+          "--local",
+          "extensions.worktreeConfig",
+          enabled,
+        );
+      git(
+        m.checkout,
+        "config",
+        "--local",
+        "http.https://gitlab.example/.extraheader",
+        "local-fixture",
+      );
+      if (enabled === "true")
+        git(
+          m.checkout,
+          "config",
+          "--worktree",
+          "http.extraheader",
+          "worktree-fixture",
+        );
+      const run = m.run("before");
+      expect(run.status, run.stderr).toBe(0);
+      expect(git(m.checkout, "config", "--list")).not.toContain("extraheader");
+    },
+  );
 
   it("refuses a clone whose remote URL holds credentials, before opening a review", () => {
     const m = machine();

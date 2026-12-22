@@ -141,6 +141,83 @@ token_in_git_config() {
   return 1
 }
 
+load_prepared() {
+  if [ "$PART" = after ] && [ ! -f "$STATE_FILE" ] && [ -d "$BEFORE_DIR" ]; then
+    if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
+    close_stopped_before
+  fi
+  if [ ! -f "$STATE_FILE" ]; then
+    echo "No prepared run ($STATE_FILE is missing); nothing to do."
+    exit 0
+  fi
+  if [ "$SPLIT_USERS" = true ]; then
+    check_owned "$DROID_ACTION_DIR" && check_owned "$STATE_DIR" || exit 1
+  fi
+  # shellcheck disable=SC1090
+  . "$SHIM_FILE" || exit 1
+}
+
+# The session can read dormant files too. Never follow includes or edit siblings.
+check_handoff_configs() {
+  local worktrees="$1/worktrees" config dir entry key
+  local userinfo='[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#[:space:]]*@'
+  [ ! -L "$worktrees" ] || return 1
+  {
+    printf '%s\0' "$1/config" "$1/config.worktree" || return 1
+    if [ -e "$worktrees" ]; then
+      [[ -d "$worktrees" && -r "$worktrees" && -x "$worktrees" ]] || return 1
+      find "$worktrees" -mindepth 1 -maxdepth 1 -printf '%p/config.worktree\0'
+    fi
+  } |
+    while IFS= read -r -d '' config; do
+      dir="${config%/*}"
+      [[ -d "$dir" && ! -L "$dir" && -r "$dir" && -x "$dir" ]] || return 1
+      [ ! -L "$config" ] || return 1
+      [ -e "$config" ] || continue
+      [ -f "$config" ] && [ -r "$config" ] || return 1
+      # Git separates key from value with LF and terminates each entry with NUL.
+      git config --file "$config" --no-includes --null --list |
+        while IFS= read -r -d '' entry; do
+          key="${entry%%$'\n'*}"
+          [[ ! "$key" =~ ^(http\..*extraheader|include(if\..*)?\.path)$ && ! "$entry" =~ $userinfo ]] || return 1
+          # Git also accepts proxy userinfo without a scheme.
+          if [[ "$key" =~ ^(http(\..*)?|remote\..*)\.proxy$ ]]; then
+            [[ ! "${entry#*$'\n'}" =~ ^[^/?#]*@ ]] || return 1
+          fi
+        done || return 1
+    done
+}
+
+# The session gets the clone: no credential header may stay in its config.
+drop_credential_config() {
+  local scope keys key enabled common_dir git_dir
+  local -a scopes=(--local)
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  git_dir="$(git rev-parse --absolute-git-dir)" || return 1
+  # Do not let --unset-all write through a link before the final check.
+  [[ -d "$common_dir" && ! -L "$common_dir/config" && ! -L "$git_dir/config.worktree" ]] || return 1
+  # Git rejects --worktree with multiple worktrees unless the extension is active.
+  enabled="$(git config --local --type=bool --get extensions.worktreeConfig)"
+  case $? in
+    0) if [ "$enabled" = true ]; then scopes+=(--worktree); fi ;;
+    1) ;; # Absent means local only.
+    *) return 1 ;;
+  esac
+  for scope in "${scopes[@]}"; do
+    keys="$(git config "$scope" --name-only --get-regexp '^http\..*extraheader$')"
+    case $? in
+      0) ;;
+      1) continue ;; # No matching keys.
+      *) return 1 ;;
+    esac
+    keys="$(printf '%s\n' "$keys" | sort -u)" || return 1
+    while IFS= read -r key; do
+      git config "$scope" --unset-all "$key" || return 1
+    done <<<"$keys"
+  done
+  check_handoff_configs "$common_dir"
+}
+
 check_hosted_clone() {
   # The clone is handed to the session user whole, and after must still own
   # its state.

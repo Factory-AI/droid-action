@@ -1,0 +1,541 @@
+#!/usr/bin/env bash
+# Droid review of a Bitbucket Cloud pull request outside Bitbucket
+# Pipelines, for Factory's hosted runs: bitbucket/droid-review.sh with its two
+# droid exec passes split around a session the caller runs.
+#
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh before     # before the session
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh validate   # after the session, also when it failed
+#   /bin/bash /path/to/droid-action/bitbucket/run-review.sh after      # after validate, also when it failed
+#
+# Run before from the target repository's clone. It runs
+# bitbucket-prepare.ts, which opens the review (tracking comment, build
+# status) and writes the session's prompt to
+# $RUNNER_TEMP/droid-prompts/droid-prompt.txt. $RUNNER_TEMP/bitbucket-review/
+# state then holds the model prepare chose in its REVIEW_MODEL= and
+# REASONING_EFFORT= lines, and the review base in its REVIEW_BASE_SHA= line.
+# Leave FACTORY_REVIEW_BASE_REF unset for the review session so it reads
+# REVIEW.md from the change under review. Only the separate validator uses
+# the review base, or 40 zeros when the base is empty.
+# before then fetches the pull request's source branch, from the fork for a
+# fork, into a private bare repo, waiting up to BITBUCKET_PR_REF_WAIT_SECONDS
+# (default 60) for BITBUCKET_COMMIT to arrive, and checks that commit out,
+# detached, in the same clone. validate writes the validator prompt with
+# bitbucket-prepare-validator.ts and runs the validator pass. after posts the
+# review with bitbucket-post-review.ts and closes it with
+# bitbucket-update-comment-link.ts.
+#
+# Every part needs RUNNER_TEMP (an absolute directory only this run uses),
+# the same in each. before and after need BITBUCKET_WORKSPACE,
+# BITBUCKET_REPO_SLUG, BITBUCKET_PR_ID, BITBUCKET_COMMIT (the head the event
+# was sent for), BITBUCKET_RUN_ID, REVIEW_STATUS_KEY, REVIEW_STATUS_NAME and
+# DROID_BITBUCKET_TOKEN, the same in both. Never pass Bitbucket credentials
+# or Git authorization headers to validate. Git in before authenticates with
+# the GIT_CONFIG_* variables the caller sets (an http.extraheader), never
+# with credentials in the clone's config or remote URL. before also needs
+# FACTORY_API_KEY and SESSION_FACTORY_DIR, and reads DROID_TRIGGER_COMMENT_ID (set for a
+# `@droid review` comment run), DROID_BOT_LOGIN, INCLUDE_SUGGESTIONS,
+# FACTORY_API_BASE_URL (model policy), REVIEW_MODEL,
+# REASONING_EFFORT and the review settings: each .factory/review.yaml key in
+# upper case (AUTOMATIC_REVIEW, AUTOMATIC_SECURITY_REVIEW, REVIEW_DEPTH,
+# REVIEW_DRAFTS, REVIEW_IGNORE_PATHS, REVIEW_SEVERITY_THRESHOLD,
+# SECURITY_SEVERITY_THRESHOLD and the rest). A nonblank value overrides the
+# file; a blank one leaves the file's value. To clear a list, such as
+# REVIEW_IGNORE_PATHS, set it to [] or off. SECURITY_SEVERITY_THRESHOLD applies
+# only to explicitly graded security findings, not the usual ungraded ones.
+# before and after read FACTORY_SKIP_FORK_STATUS and
+# REVIEW_JOB_URL, the link shown with the review, which after can change (to
+# link the session, say). validate needs FACTORY_API_KEY and
+# SESSION_FACTORY_ENV, and runs the droid on its PATH with
+# FACTORY_ENV=$SESSION_FACTORY_ENV and FACTORY_API_BASE_URL when set.
+# after posts a review only with
+# VALIDATE_RESULT=succeeded, which says validate exited 0. When the session
+# failed, set SESSION_ERROR_MESSAGE, why, in validate and after: validate then
+# skips the validator, and after closes the review with that reason. When
+# validate failed without writing its own error, set VALIDATE_ERROR_MESSAGE,
+# why, in after. SESSION_ERROR_CODE and VALIDATE_ERROR_CODE count as a
+# failure too, and after passes them on to classify it in the tracking
+# comment (VALIDATE_ERROR_CODE only when validate wrote no error of its own).
+#
+# before exits 78 when there is nothing to review (a draft without
+# review_drafts, automatic review off for a run no comment asked for, or a
+# pull request that moved on from BITBUCKET_COMMIT): skip the session then;
+# validate and after do nothing. Any other non-zero exit is a failure;
+# $RUNNER_TEMP/bitbucket-review/before-error then holds the reason, unless
+# before failed setting itself up. Run after even when before failed or was
+# stopped: it closes a review before left open, and its build status FAILED.
+#
+# Run the session and validate from the target repository's clone that
+# before prepared, with the pull request head checked out.
+#
+# Run before and after as root and the session and validate as SESSION_USER,
+# with droid-action and RUNNER_TEMP in directories only root can change, and
+# RUNNER_TEMP one SESSION_USER can enter, both outside the clone.
+# before hands the clone and prompts to SESSION_USER before checking out
+# the head. after runs no git in the clone and reads what the session wrote
+# as SESSION_USER.
+#
+# Start run-review.sh as an absolute bash given the script's absolute path
+# (/bin/bash /path/to/droid-action/bitbucket/run-review.sh before), never
+# through its shebang, which looks bash up in PATH, with a PATH of absolute
+# directories outside the clone. before and after refuse a PATH or HOME in
+# the clone before running any command.
+#
+# Trust boundary: what the hosted caller sets (the environment, root's HOME
+# and PATH directories, the Bun install directory, RUNNER_TEMP and the paths
+# it passes) is trusted to follow this contract, and the checks on it guard
+# against a mistake, not an attacker. The caller must give root a HOME, PATH
+# directories and a Bun directory that SESSION_USER cannot write; this
+# script checks where they are, not who owns them. What is treated as hostile
+# is the clone's config, the clone's work tree and the content under review.
+set -uo pipefail
+unset CDPATH
+
+PART="${1:-}"
+case "$PART" in
+  before | validate | after) ;;
+  *)
+    echo "usage: $0 before|validate|after" >&2
+    exit 2
+    ;;
+esac
+case "${BASH_SOURCE[0]}" in
+  */*) DROID_ACTION_DIR="${BASH_SOURCE[0]%/*}" ;;
+  *) DROID_ACTION_DIR=. ;;
+esac
+DROID_ACTION_DIR="$(cd -P -- "$DROID_ACTION_DIR/.." && pwd -P)" || exit 1
+{
+  # shellcheck source=SCRIPTDIR/../lib/hosted-review.sh
+  [ -f "$DROID_ACTION_DIR/lib/hosted-review.sh" ] &&
+    [ -r "$DROID_ACTION_DIR/lib/hosted-review.sh" ] &&
+    . "$DROID_ACTION_DIR/lib/hosted-review.sh"
+} || {
+  echo "Cannot load hosted review library." >&2 || :
+  exit 1
+}
+
+# Git config checks and token.ts must use exactly the same token.
+check_hosted_token() {
+  local LC_ALL=C
+  case "$DROID_BITBUCKET_TOKEN" in
+    ' '* | *' ' | *[![:print:]]*)
+      hosted_refuse "DROID_BITBUCKET_TOKEN must be printable ASCII without surrounding whitespace." ;;
+  esac
+}
+
+check_hosted_environment
+if [ "$PART" != validate ]; then
+  : "${BITBUCKET_WORKSPACE:?must be the workspace slug}" \
+    "${BITBUCKET_REPO_SLUG:?must be the target repository slug}" \
+    "${BITBUCKET_PR_ID:?must be the pull request id}" \
+    "${BITBUCKET_COMMIT:?must be the pull request head sha}" \
+    "${BITBUCKET_RUN_ID:?is required}" \
+    "${REVIEW_STATUS_KEY:?is required}" \
+    "${REVIEW_STATUS_NAME:?is required}" \
+    "${DROID_BITBUCKET_TOKEN:?is required}"
+  check_hosted_token
+  check_hosted_paths
+fi
+if [ "$PART" = before ]; then
+  : "${SESSION_FACTORY_DIR:?must be the Factory config directory the session droid reads}"
+fi
+HOSTED_TOKEN_VARS=(DROID_BITBUCKET_TOKEN DROID_BITBUCKET_USERNAME DROID_BITBUCKET_API_TOKEN BITBUCKET_STEP_OIDC_TOKEN)
+# validate reads the prepared run as the session user.
+umask 022
+
+PROMPTS_DIR="$RUNNER_TEMP/droid-prompts"
+# Written by before and after only.
+STATE_DIR="$RUNNER_TEMP/bitbucket-review"
+STATE_FILE="$STATE_DIR/state"
+PREPARED_FILE="$STATE_DIR/prepare-state.json"
+SHIM_FILE="$STATE_DIR/resolved-env.sh"
+DIFF_FILE="$STATE_DIR/pr.diff"
+BEFORE_DIR="$STATE_DIR/before"
+BEFORE_ERROR_FILE="$STATE_DIR/before-error"
+# Written by after once the review is posted, so a retry only closes it.
+POSTED_FILE="$STATE_DIR/review_post_results.json"
+# Claim publication once, before the first possible provider write. Only a
+# durable result or closure can supersede a claim left by a stopped attempt.
+PUBLICATION_PENDING="$STATE_DIR/publication-pending"
+# Written by after once the review is closed, so a replay changes nothing.
+CLOSED_FILE="$STATE_DIR/closed"
+# Written by validate, as the session user.
+ERROR_FILE="$PROMPTS_DIR/bitbucket-review-error"
+PR_REF=refs/droid/pr-head
+VALIDATOR_TOOLS="Read,Grep,Glob,LS,Execute,Edit,Create,ApplyPatch,Skill"
+WORK_DIR=
+# The prepared state of a review this part opened and has yet to close.
+PENDING_STATE=
+# Removed once that review is closed, and kept until then so a later after
+# can retry.
+RECOVERY_DIR=
+# The caller's code for why the review failed, for the finalizer.
+ERROR_CODE=
+
+export BITBUCKET_HOSTED=true DROID_ACTION_DIR
+export DROID_PROMPT_FILE="$PROMPTS_DIR/droid-prompt.txt"
+export REVIEW_CANDIDATES_PATH="$PROMPTS_DIR/review_candidates.json"
+export REVIEW_VALIDATED_PATH="$PROMPTS_DIR/review_validated.json"
+
+use_work_dir() {
+  [ -d "$1" ] || exit 1
+  WORK_DIR="$1"
+}
+
+# Runs droid-action's entrypoint $1 through BUN_RUN, so neither bunfig.toml
+# nor .env is read from the clone. Leading arguments go to env(1), where any
+# user can read them in /proc: the token stays in the environment.
+run_entrypoint() {
+  local file="$1"
+  shift
+  env "$@" TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/$file"
+}
+
+fail() {
+  if [ "$PART" = after ]; then
+    # Session and validator errors belong in the redacted tracking comment.
+    echo "Bitbucket review failed." >&2
+  else
+    [ -z "$1" ] || echo "$1" >&2
+  fi
+  if [ "$PART" = validate ]; then
+    printf '%s\n' "${1:-The validator pass failed.}" >"$ERROR_FILE"
+  else
+    if [ "$PART" = before ] && [ -n "$WORK_DIR" ]; then printf '%s\n' "$1" >"$BEFORE_ERROR_FILE"; fi
+    if [ -n "$WORK_DIR" ]; then printf '%s\n' "$1" >"$WORK_DIR/error"; fi
+  fi
+  exit 1
+}
+
+# Whether the prepared state $1 records a tracking comment, which says the
+# review was opened.
+opened() {
+  grep -q '"trackingCommentId": [0-9]' "$1" 2>/dev/null
+}
+
+# Brings the tracking comment and build status of the review opened with the
+# prepared state $2 to their final state, successful when $1 is true.
+finalize() {
+  run_entrypoint bitbucket-update-comment-link.ts DROID_STATE_FILE="$2" \
+    DROID_SUCCESS="$1" DROID_ERROR_FILE="$WORK_DIR/error" \
+    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json" \
+    DROID_PASS1_LOG="$WORK_DIR/no-pass-log" DROID_PASS2_LOG="$WORK_DIR/no-pass-log" \
+    DROID_ERROR_CODE="$ERROR_CODE"
+}
+
+finish() {
+  local code=$? closed=false
+  if [ "$code" -ne 0 ] && [ "$code" -ne "$NOTHING_TO_REVIEW" ] && [ -n "$PENDING_STATE" ]; then
+    if finalize false "$PENDING_STATE"; then
+      closed=true
+      if [ -n "$RECOVERY_DIR" ]; then rm -rf "$RECOVERY_DIR"; fi
+      if [ "$PART" = after ]; then : >"$CLOSED_FILE"; fi
+    else
+      echo "warning: could not close the review" >&2
+    fi
+  fi
+  # Never delete the only state of an opened review before confirmed closure.
+  # STATE_FILE commits the prepared copy outside WORK_DIR. A signal can
+  # interrupt before on either side of the PENDING_STATE assignment.
+  if [ "$PART" = before ] && [ "$closed" = false ] && [ ! -f "$STATE_FILE" ] &&
+    opened "$BEFORE_DIR/prepare-state.json"; then
+    exit "$code"
+  fi
+  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR"; fi
+  exit "$code"
+}
+if [ "$PART" = validate ]; then
+  reject_validator_credentials "${HOSTED_TOKEN_VARS[@]}"
+fi
+# shellcheck source=SCRIPTDIR/../lib/factory-run.sh
+. "$DROID_ACTION_DIR/lib/factory-run.sh" || exit 1
+trap finish EXIT
+
+# Exits after closing the review bitbucket-prepare.ts opened, if it got that
+# far, from what it left in $BEFORE_DIR.
+close_stopped_before() {
+  if opened "$BEFORE_DIR/prepare-state.json"; then
+    PENDING_STATE="$BEFORE_DIR/prepare-state.json"
+    RECOVERY_DIR="$BEFORE_DIR"
+    local error
+    error="$(head -c 2000 "$BEFORE_ERROR_FILE" 2>/dev/null)"
+    fail "${error:-Droid was stopped while preparing the review; nothing was posted.}"
+  fi
+  rm -rf "$BEFORE_DIR"
+  echo "before was stopped before it opened a review; nothing to do."
+  exit 0
+}
+
+# Never derive a credentialed fetch URL from the clone.
+repo_url() {
+  [[ "$1" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || return 1
+  printf 'https://bitbucket.org/%s.git' "$1"
+}
+
+init_fetch_repo() (
+  local target
+  target="$(repo_url "$BITBUCKET_WORKSPACE/$BITBUCKET_REPO_SLUG")" &&
+    cd "$WORK_DIR" && git init -q --bare --template= "$fetch_repo" &&
+    git -C "$fetch_repo" remote add origin "$target"
+)
+
+# Fetches the pull request's source branch into $PR_REF until
+# BITBUCKET_COMMIT is available: Bitbucket has no pull request refs, and a
+# branch can already be past the commit the event named.
+fetch_pr_head() (
+  cd "$fetch_repo" || return 1
+  local wait="${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" deadline url remaining
+  url="$(repo_url "$DROID_PR_SOURCE_REPO")" || return 1
+  deadline=$((SECONDS + 10#$wait))
+  # The first try gets at least 10 seconds, so even no wait makes one; a
+  # retry gets only what is left of the wait.
+  local limit=$((10#$wait > 10 ? 10#$wait : 10))
+  while :; do
+    GIT_TERMINAL_PROMPT=0 timeout -k 5 "$limit" \
+      git fetch -q --no-tags "$url" "+refs/heads/$DROID_PR_SOURCE_BRANCH:$PR_REF"
+    if git cat-file -e "$BITBUCKET_COMMIT^{commit}" 2>/dev/null; then
+      local -a commits=("$BITBUCKET_COMMIT")
+      if [[ "${FACTORY_REVIEW_BASE_REF:-}" =~ ^[[:xdigit:]]{40}$ ]] &&
+        git cat-file -e "$FACTORY_REVIEW_BASE_REF^{commit}" 2>/dev/null; then
+        commits+=("$FACTORY_REVIEW_BASE_REF")
+      fi
+      printf '%s\n' "${commits[@]}" | git pack-objects --stdout --revs >"$pack"
+      return $?
+    fi
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || break
+    # Leave time for a retry even in short propagation windows.
+    if [ "$remaining" -gt 5 ]; then sleep 5; else sleep 0.25; fi
+    limit=$((deadline - SECONDS))
+    [ "$limit" -gt 0 ] || break
+  done
+  return 1
+)
+
+no_local_includes() {
+  # Even inactive conditional includes may hold credentials inside the clone.
+  git config --local --no-includes --name-only --get-regexp '^include(if\..*)?\.path$' >/dev/null
+  case $? in 1) ;; *) return 1 ;; esac
+}
+
+# The session user must be able to enter $1 to read its prompts.
+check_searchable() {
+  if ! as_session_user test -x "$1"; then
+    echo "SESSION_USER $SESSION_USER cannot enter $1." >&2
+    return 1
+  fi
+}
+
+before() {
+  # Preflight inspects only the clone, without the caller's auth environment.
+  git() { without_hosted_credentials git "$@"; }
+  if [ "$SPLIT_USERS" = true ]; then
+    check_owned "$DROID_ACTION_DIR" && check_owned "$RUNNER_TEMP" &&
+      check_searchable "$RUNNER_TEMP" || exit 1
+  fi
+  local clone
+  check_hosted_clone
+  if [ "$SPLIT_USERS" = true ]; then check_searchable "$(dirname -- "$clone")" || exit 1; fi
+  # New directories, so nothing another user left in them is written through.
+  mkdir "$STATE_DIR" "$PROMPTS_DIR" && mkdir -m 700 "$BEFORE_DIR" || exit 1
+  use_work_dir "$BEFORE_DIR"
+  [[ "$BITBUCKET_COMMIT" =~ ^[[:xdigit:]]{40}$ ]] || fail "Expected a full Bitbucket commit SHA."
+  # Leave room for SECONDS when computing the signed fetch deadline.
+  [[ "${BITBUCKET_PR_REF_WAIT_SECONDS:-60}" =~ ^0*[0-9]{1,18}$ ]] ||
+    fail "BITBUCKET_PR_REF_WAIT_SECONDS must be a whole number of seconds."
+  # The session gets the clone's config, and the token goes in a header.
+  if git config --local --get-regexp '^remote\..*url$' 2>/dev/null | grep -qi 'https\{0,1\}://[^/]*@'; then
+    fail "The clone's remote URL holds credentials; clone without them."
+  fi
+
+  if ! no_local_includes || ! drop_credential_config; then
+    fail "The clone must have no local Git includes and allow removal of credential headers."
+  fi
+  ! token_in_git_config DROID_BITBUCKET_TOKEN ||
+    fail "The clone's Git config must not contain the Bitbucket token."
+  unset -f git
+  install_bun "$WORK_DIR" && (cd "$DROID_ACTION_DIR" && bun install --frozen-lockfile) || exit 1
+  local fetch_repo="$WORK_DIR/fetch.git" pack="$WORK_DIR/review.pack"
+  init_fetch_repo || fail "Could not initialize the fetch repository."
+  local prepared="$WORK_DIR/prepare-state.json"
+  run_entrypoint bitbucket-prepare.ts DROID_STATE_FILE="$prepared" \
+    DROID_RESOLVED_ENV_FILE="$WORK_DIR/resolved-env.sh" \
+    DROID_PREPARE_ERROR_FILE="$WORK_DIR/prepare-error" DROID_WORK_DIR="$fetch_repo"
+  local status=$?
+  if opened "$prepared"; then PENDING_STATE="$prepared"; fi
+  if [ "$status" -ne 0 ]; then
+    local error
+    error="$(head -c 2000 "$WORK_DIR/prepare-error" 2>/dev/null)"
+    [ -n "$error" ] || error="Preparing the review failed with exit status $status; see the run's log."
+    fail "$error"
+  fi
+  if ! grep -q '"shouldRunReview": true' "$prepared"; then
+    echo "Nothing to review: $(sed -n 's/^  "reason": "\(.*\)",\{0,1\}$/\1/p' "$prepared")."
+    exit "$NOTHING_TO_REVIEW"
+  fi
+  # shellcheck disable=SC1091
+  . "$WORK_DIR/resolved-env.sh" || fail "bitbucket-prepare.ts left no resolved settings."
+
+  fetch_pr_head
+  local fetched=$?
+  # A force push can make the admitted commit unreachable during fetch.
+  TMPDIR="$WORK_DIR" "${BUN_RUN[@]}" "$DROID_ACTION_DIR/src/entrypoints/bitbucket-prepare.ts" --check-head
+  local checked=$?
+  if [ "$checked" -ne 0 ]; then
+    # Retain state outside the recovery path: a moved or unreadable head
+    # must not trigger a later finalizer. There is no committed STATE_FILE.
+    PENDING_STATE=
+    mv -- "$prepared" "$PREPARED_FILE" || exit 1
+    if [ "$checked" -eq "$NOTHING_TO_REVIEW" ]; then exit "$NOTHING_TO_REVIEW"; fi
+    fail "Could not verify the pull request head after fetch."
+  fi
+  if [ "$fetched" -ne 0 ]; then
+    fail "Branch $DROID_PR_SOURCE_BRANCH of $DROID_PR_SOURCE_REPO did not reach $BITBUCKET_COMMIT within ${BITBUCKET_PR_REF_WAIT_SECONDS:-60}s."
+  fi
+  cp -- "$PROMPTS_DIR/pr.diff" "$DIFF_FILE" ||
+    fail "Could not keep a copy of the pull request diff for posting."
+  copy_review_droids ||
+    fail "Could not copy the review droids into $SESSION_FACTORY_DIR/droids."
+  if [ "$SPLIT_USERS" = true ]; then
+    chown -R "$SESSION_USER:" -- "$PROMPTS_DIR" "$clone" ||
+      fail "Could not hand the clone and prompts over to $SESSION_USER."
+  fi
+  checkout_head "$clone" "${BITBUCKET_COMMIT,,}" "$pack" refs/droid-review/bitbucket/head ||
+    fail "Could not check out the pull request head."
+  if ! {
+    printf 'REVIEW_MODEL=%s\nREASONING_EFFORT=%s\nREVIEW_BASE_SHA=%s\n' \
+      "${RESOLVED_MODEL:-}" "${RESOLVED_REASONING_EFFORT:-}" \
+      "${FACTORY_REVIEW_BASE_REF:-}" >"$WORK_DIR/state" &&
+      cp -- "$prepared" "$PREPARED_FILE" &&
+      cp -- "$WORK_DIR/resolved-env.sh" "$SHIM_FILE" &&
+      mv -- "$WORK_DIR/state" "$STATE_FILE"
+  }; then
+    fail "Could not save the prepared run."
+  fi
+  echo "Ready for the session: prompt $DROID_PROMPT_FILE."
+}
+
+validate() {
+  # after then finds this run's outcome only.
+  rm -f "$ERROR_FILE" "$REVIEW_VALIDATED_PATH" || fail "Could not clear previous validator output."
+  load_prepared
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    echo "The review session failed; skipping the validator pass."
+    exit 0
+  fi
+  local name
+  for name in FACTORY_API_KEY SESSION_FACTORY_ENV; do
+    [ -n "${!name:-}" ] || fail "$name is required for the validator pass."
+  done
+  WORK_DIR="$(mktemp -d)" || exit 1
+  WORK_DIR="$(cd -P -- "$WORK_DIR" && pwd -P)" || exit 1
+  [ -f "$REVIEW_CANDIDATES_PATH" ] || fail "review_candidates.json must be a regular file."
+  copy_review_artifact candidates || fail "Could not read review_candidates.json within the size limit."
+  install_bun "$WORK_DIR" || fail "Could not install bun."
+  # Prompt preparation reads candidatesPath from state and can record a skip.
+  bun --config=/dev/null --env-file=/dev/null -e '
+    const [source, dir] = process.argv.slice(1);
+    const state = await Bun.file(source).json();
+    state.candidatesPath = dir + "/review_candidates.json";
+    await Bun.write(dir + "/prepare-state.json", JSON.stringify(state));
+  ' "$PREPARED_FILE" "$WORK_DIR" || fail "Could not read the prepared run."
+  run_entrypoint bitbucket-prepare-validator.ts DROID_STATE_FILE="$WORK_DIR/prepare-state.json" ||
+    fail "Could not write the validator prompt."
+  if grep -q '"validatorSkippedReason"' "$WORK_DIR/prepare-state.json"; then
+    fail "The review session did not write valid candidates to $REVIEW_CANDIDATES_PATH."
+  fi
+  local REVIEW_BASE_SHA="${FACTORY_REVIEW_BASE_REF:-}"
+  local -a args=(exec -f "$DROID_PROMPT_FILE" --enabled-tools "$VALIDATOR_TOOLS"
+    --output-format stream-json --skip-permissions-unsafe)
+  if [ -n "${RESOLVED_MODEL:-}" ]; then args+=(--model "$RESOLVED_MODEL"); fi
+  if [ -n "${RESOLVED_REASONING_EFFORT:-}" ]; then
+    args+=(--reasoning-effort "$RESOLVED_REASONING_EFFORT")
+  fi
+  if [ -n "${DROID_SESSION_TAG_VALIDATOR:-}" ]; then args+=(--tag "$DROID_SESSION_TAG_VALIDATOR"); fi
+  run_validator "${args[@]}" || fail "The validator pass failed with exit status $?."
+  [[ -f "$REVIEW_VALIDATED_PATH" && ! -L "$REVIEW_VALIDATED_PATH" && -s "$REVIEW_VALIDATED_PATH" ]] ||
+    fail "The validator pass did not write $REVIEW_VALIDATED_PATH."
+}
+
+post_review() {
+  # A copy, read as SESSION_USER: root would follow a link the session
+  # planted to one of its own files.
+  local name
+  for name in validated candidates; do
+    copy_review_artifact "$name" || case $? in
+      1) continue ;;
+      *) return 65 ;;
+    esac
+  done
+  # A failed artifact copy has not started publication and can be retried.
+  mkdir "$PUBLICATION_PENDING" && sync -f "$STATE_DIR" || exit 1
+  run_entrypoint bitbucket-post-review.ts DROID_STATE_FILE="$PREPARED_FILE" \
+    REVIEW_CANDIDATES_PATH="$WORK_DIR/review_candidates.json" \
+    REVIEW_VALIDATED_PATH="$WORK_DIR/review_validated.json" REVIEW_DIFF_PATH="$DIFF_FILE" \
+    REVIEW_POST_RESULTS_PATH="$WORK_DIR/review_post_results.json"
+}
+
+after() {
+  if [ ! -d "$STATE_DIR" ]; then
+    echo "No prepared run ($STATE_DIR is missing); nothing to do."
+    exit 0
+  fi
+  if [ "$SPLIT_USERS" = true ]; then check_owned "$STATE_DIR" || exit 1; fi
+  use_work_dir "$(mktemp -d "$STATE_DIR/after.XXXXXXXX")"
+  # The session could have planted git config that runs commands, in the
+  # clone or a parent directory, and after needs neither.
+  export GIT_DIR=/dev/null
+  cd "$WORK_DIR" || exit 1
+  load_prepared
+  if [ -f "$CLOSED_FILE" ]; then
+    echo "This run's review is already closed; nothing to do."
+    exit 0
+  fi
+  if [ -f "$POSTED_FILE" ]; then
+    cp -- "$POSTED_FILE" "$WORK_DIR/review_post_results.json" || exit 1
+    close_posted
+    exit 0
+  fi
+  if [ -e "$PUBLICATION_PENDING" ]; then
+    fail "Publication was interrupted or stopped; refusing to post again."
+  fi
+  PENDING_STATE="$PREPARED_FILE"
+  if [ -n "${SESSION_ERROR_MESSAGE:-}" ] || [ -n "${SESSION_ERROR_CODE:-}" ]; then
+    ERROR_CODE="${SESSION_ERROR_CODE:-}"
+    fail "${SESSION_ERROR_MESSAGE:-The review session failed.}"
+  fi
+  [ -n "${VALIDATE_RESULT:-}" ] || fail "VALIDATE_RESULT is required to post the review."
+  if [ "$VALIDATE_RESULT" != succeeded ] || [ -n "${VALIDATE_ERROR_CODE:-}" ]; then
+    local error
+    error="$(read_session_file "$ERROR_FILE" 2000 2>/dev/null)"
+    if [ -z "$error" ]; then ERROR_CODE="${VALIDATE_ERROR_CODE:-}"; fi
+    fail "${error:-${VALIDATE_ERROR_MESSAGE:-The validator pass failed.}}"
+  fi
+  PENDING_STATE=
+  post_review
+  local posted=$?
+  case "$posted" in
+    "$NOTHING_TO_REVIEW")
+      : >"$CLOSED_FILE" || exit 1
+      exit 0 ;;
+    65 | 66) exit 1 ;;
+    0) ;;
+    *)
+      PENDING_STATE="$PREPARED_FILE"
+      fail "Posting the review failed; see the run's log." ;;
+  esac
+  [ -s "$WORK_DIR/review_post_results.json" ] || fail "Missing publication results."
+  cp -- "$WORK_DIR/review_post_results.json" "$POSTED_FILE.tmp" || exit 1
+  mv -- "$POSTED_FILE.tmp" "$POSTED_FILE" || exit 1
+  close_posted
+}
+
+close_posted() {
+  sync -f "$STATE_DIR" || exit 1
+  finalize true "$PREPARED_FILE" || {
+    echo "Could not update the review's tracking comment." >&2
+    exit 1
+  }
+  : >"$CLOSED_FILE" || exit 1
+}
+
+"$PART"

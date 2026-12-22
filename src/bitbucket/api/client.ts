@@ -2,6 +2,7 @@ import { BitbucketCloudClient } from "./cloud";
 import { BitbucketDataCenterClient } from "./datacenter";
 import type { BitbucketAuth } from "./http";
 import type { BitbucketClient } from "../types";
+import { checkReviewHead } from "../operations/review-head";
 
 /** Repository coordinates, as persisted in the prepare state file. */
 export type BitbucketTarget =
@@ -23,10 +24,30 @@ export type BitbucketTarget =
 export function createBitbucketClient(
   target: BitbucketTarget,
   auth: BitbucketAuth,
-  options: { retryDelayMs?: number } = {},
+  options: {
+    retryDelayMs?: number;
+    hostedHead?: string;
+    requireOpen?: boolean;
+  } = {},
 ): BitbucketClient {
   if (target.variant === "cloud") {
-    return new BitbucketCloudClient({ ...target, auth, ...options });
+    const expected = options.hostedHead;
+    const client: BitbucketCloudClient = new BitbucketCloudClient({
+      ...target,
+      auth,
+      ...options,
+      beforeWrite: expected
+        ? () =>
+            checkReviewHead(
+              client,
+              target.prId,
+              expected,
+              undefined,
+              options.requireOpen,
+            )
+        : undefined,
+    });
+    return client;
   }
   return new BitbucketDataCenterClient({ ...target, auth, ...options });
 }
