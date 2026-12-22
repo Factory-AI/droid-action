@@ -713,6 +713,24 @@ describe("applyModelPolicyFallback with selectors the tier-alias regex misses", 
     expect(result.model).toBe("openai-latest-fast");
   });
 
+  it("drops the preset when custom models are off, even if a custom model serves a candidate through baseModelId", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ ...denyAll, allowCustomModels: false }, [
+        {
+          id: "custom:azure-deployment-0",
+          model: "azure-deployment",
+          baseModelId: "gpt-6-luna",
+        },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBeUndefined();
+  });
   for (const [label, policy] of [
     ["a deny-all policy", denyAll],
     ["an allow list of another model", { allowedModelIds: ["gpt-5.5"] }],
