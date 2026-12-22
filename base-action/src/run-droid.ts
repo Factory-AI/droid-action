@@ -501,6 +501,9 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let lastSessionId: string | undefined;
   let lastCliError: string | null = null;
   let lastErrorCode: DroidErrorCode | undefined;
+  // Set when the CLI did not exit on its own: a signal (the runner's OOM
+  // killer, a crash, an external kill) ended it before it reported a status.
+  let lastTerminationSignal: string | null = null;
   // Indirection defeats TS control-flow narrowing: the variables are only
   // assigned inside stream handler closures, so direct reads after the
   // retry loop would otherwise be narrowed to their initial values.
@@ -511,11 +514,19 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getLastSessionId = (): string | undefined => lastSessionId;
   const getLastCliError = (): string | null => lastCliError;
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
+  const getLastTerminationSignal = (): string | null => lastTerminationSignal;
+  const describeExit = (code: number): string => {
+    const signal = getLastTerminationSignal();
+    return signal
+      ? `Droid Exec was terminated by ${signal} before it finished`
+      : `Droid Exec exited with code ${code}`;
+  };
 
   const runDroidOnce = async (): Promise<number> => {
     if (options.singlePassOutput) {
       await rm(options.singlePassOutput, { force: true });
     }
+    lastTerminationSignal = null;
     lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
@@ -696,22 +707,28 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
     // Wait for Droid Exec to finish
     return new Promise<number>((resolve, reject) => {
-      droidProcess.on("close", (code) => {
+      droidProcess.on("close", (code, signal) => {
         if (turnLimitHit) {
           reject(new MaxTurnsExceededError(maxTurns!));
           return;
         }
+        // Node reports a null code when a signal ended the process. Such a
+        // run never completed, whatever it printed before it was killed.
+        if (code === null) {
+          lastTerminationSignal = signal ?? "a signal";
+          resolve(1);
+          return;
+        }
         if (
           options.singlePassOutput &&
-          (code === null ||
-            getLastResultEvent()?.is_error ||
+          (getLastResultEvent()?.is_error ||
             (!getLastResultEvent() &&
               (getLastAgentLoopError() !== null || getLastCliError() !== null)))
         ) {
           resolve(code || 1);
           return;
         }
-        resolve(code || 0);
+        resolve(code);
       });
 
       droidProcess.on("error", (error) => {
@@ -754,7 +771,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           throw error;
         }
         if (lastExitCode !== 0) {
-          console.log(`Droid Exec exited with code ${lastExitCode}`);
+          console.log(describeExit(lastExitCode));
           const errorCode = getLastErrorCode();
           const agentLoopError = getLastAgentLoopError();
           const resultEvent = getLastResultEvent();
@@ -804,7 +821,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
               describeModelFallback({ policyBlocked, model: requestedModel }),
             );
           }
-          throw new Error(`Droid Exec exited with code ${lastExitCode}`);
+          throw new Error(describeExit(lastExitCode));
         }
       },
       {
@@ -854,8 +871,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           : finalStreamError
             ? finalStreamError
             : finalStderrTail
-              ? `Droid Exec exited with code ${lastExitCode}:\n${finalStderrTail}`
-              : `Droid Exec exited with code ${lastExitCode}`;
+              ? `${describeExit(lastExitCode)}:\n${finalStderrTail}`
+              : describeExit(lastExitCode);
     // The error message is posted to the pull request.
     const redactedErrorMessage = redactCredentials(rawErrorMessage);
     const errorMessage =

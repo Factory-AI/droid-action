@@ -200,6 +200,8 @@ kill -TERM $$
 
     expect(exit.getCode()).toBe(1);
     expect(outputs.conclusion).toBe("failure");
-    expect(outputs.error_message).toContain("exited with code 1");
+    expect(outputs.error_message).toContain(
+      "Droid Exec was terminated by SIGTERM before it finished",
+    );
   }, 25000);
 });
