@@ -202,7 +202,6 @@ test("maps the review's exec flags to session options", async () => {
     interactionMode: "auto",
     autonomyLevel: "low",
     skipPermissionsUnsafe: true,
-    autoRejectPermissionRequests: true,
     restrictToolIds: ["Read", "Grep", "Task"],
     blockOnStartupLoad: true,
     tags: [{ name: "exec" }, tag, { name: "extra" }],
@@ -214,6 +213,9 @@ test("maps the review's exec flags to session options", async () => {
       append: "from file\n\ntwo words",
     },
   });
+  // Refusing a prompt ends the turn as exec does; auto-reject lets it continue.
+  expect(options).not.toHaveProperty("autoRejectPermissionRequests");
+  expect(await options.permissionHandler?.({} as never)).toBe("cancel");
   expect(f.session.stream.mock.calls[0]?.[0]).toBe("  review\n");
   expect(await Bun.file(f.output).exists()).toBe(false);
   expect(f.lifecycle).toEqual([
@@ -311,13 +313,23 @@ test.each(["create", "stream", "wait", "close", "exit", "cap", "quota"])(
   },
 );
 
+test("keeps Task callable, as exec does under --skip-permissions-unsafe", async () => {
+  const f = await fixture();
+  await f.run();
+  expect(f.create.mock.calls[0]?.[0].restrictToolIds).toEqual([
+    "Read",
+    "Grep",
+    "Task",
+  ]);
+});
+
 test.each([
   ["model_authentication_failed", "auth_error", 3],
   ["model_usage_exhausted", "usage_limit", 1],
   ["model_rate_limited", "rate_limit", 3],
   ["model_request_rejected", undefined, 3],
   ["model_provider_unreachable", "timeout", 3],
-  ["permission_rejected", "permission_denied", 1],
+  ["permission_rejected", "permission_denied", 3],
   ["cancelled", "aborted", 1],
 ] as const)(
   "reports %s as %s after %i attempts",
@@ -341,7 +353,7 @@ test.each([
       yield {
         ...f.result,
         success: false,
-        interrupted: attempts === 1 && code !== "usage_limit",
+        interrupted: code === "permission_denied" || code === "aborted",
         completionReason,
         error: first,
       };
@@ -354,6 +366,18 @@ test.each([
     expect(f.outputs.model_fallback_note).toBeUndefined();
   },
 );
+
+test("words a refused operation as exec does", async () => {
+  const f = await fixture();
+  Object.assign(f.result, {
+    success: false,
+    completionReason: "permission_rejected",
+  });
+  await expect(f.run()).rejects.toThrow("exit 1");
+  expect(f.outputs.error_message).toBe(
+    "Exec ended early: insufficient permission to proceed.",
+  );
+});
 
 test("keeps a prompt veto as a CLI diagnostic, not a usage limit", async () => {
   const f = await fixture();

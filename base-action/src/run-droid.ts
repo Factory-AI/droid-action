@@ -547,8 +547,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           ? (event) => console.log(sanitizeJsonOutput(event, true))
           : undefined,
       });
+      // Exec starts the review again after a refused operation.
       stopReview =
-        !!result?.interrupted || result?.completionReason === "process_exit";
+        (!!result?.interrupted && code !== "permission_denied") ||
+        result?.completionReason === "process_exit";
       lastErrorCode = code;
       // Exec reports a prompt veto as a CLI diagnostic, not an agent-loop usage error.
       lastAgentLoopError =

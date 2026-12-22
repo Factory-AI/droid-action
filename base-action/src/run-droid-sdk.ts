@@ -8,6 +8,7 @@ import {
   JsonRpcRequestError,
   ReasoningEffort,
   startDaemon,
+  ToolConfirmationOutcome,
 } from "@factory/droid-sdk/node";
 import { readFile } from "fs/promises";
 import type { DroidErrorCode } from "./utils/error-codes";
@@ -107,7 +108,8 @@ async function sessionOptions(args: string[]) {
         append: appended,
       } as const,
     }),
-    restrictToolIds: tools,
+    // Exec keeps Task callable under --skip-permissions-unsafe, listed or not.
+    restrictToolIds: [...new Set([...tools, "Task"])],
     // Exec waits for the MCP catalog whenever a tool flag is given.
     blockOnStartupLoad: true,
     tags,
@@ -184,8 +186,11 @@ async function streamReview(
       code = "rate_limit";
     if (result.completionReason === Reason.ModelAuthenticationFailed)
       code = "auth_error";
-    if (result.completionReason === Reason.PermissionRejected)
+    if (result.completionReason === Reason.PermissionRejected) {
       code = "permission_denied";
+      // Exec's wording; its autonomy guidance never reaches SDK clients.
+      message ||= "Exec ended early: insufficient permission to proceed.";
+    }
     if (result.completionReason === Reason.Cancelled) code = "aborted";
     return {
       result,
@@ -233,7 +238,8 @@ export async function runReviewSdkAttempt(
       interactionMode: DroidInteractionMode.Auto,
       autonomyLevel: AutonomyLevel.Low,
       skipPermissionsUnsafe: true,
-      autoRejectPermissionRequests: true,
+      // Exec ends the review at the first operation it may not run.
+      permissionHandler: () => ToolConfirmationOutcome.Cancel,
       ...options,
     });
     try {
