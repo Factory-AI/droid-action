@@ -35,7 +35,9 @@ async function run() {
     });
 
     await runDroid(resolve(promptConfig.path), {
-      reviewSdk: !profile && process.argv[2] === "root-action",
+      launch: profile
+        ? { kind: "profile", cwd: profile.cwd, env: profile.env }
+        : { kind: process.env.INPUT_LAUNCHER === "sdk" ? "sdk" : "exec" },
       droidArgs: profile?.args ?? process.env.INPUT_DROID_ARGS,
       reasoningEffort: profile ? undefined : process.env.INPUT_REASONING_EFFORT,
       allowedTools: profile ? undefined : process.env.INPUT_ALLOWED_TOOLS,
@@ -51,7 +53,6 @@ async function run() {
       singlePassOutput: profile
         ? undefined
         : process.env.INPUT_SINGLE_PASS_OUTPUT?.trim() || undefined,
-      isolatedProfile: profile,
     });
   } catch (error) {
     const errorCode =

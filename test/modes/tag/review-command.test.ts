@@ -281,6 +281,9 @@ describe("prepareReviewMode", () => {
       (call: unknown[]) => call[0] === "review_single_pass_ready",
     ) as [string, string] | undefined;
     expect(singleReadyCall?.[1]).toBe("true");
+    expect(Object.fromEntries(setOutputSpy.mock.calls).review_kind).toBe(
+      "code",
+    );
     const singleArgsCall = setOutputSpy.mock.calls.find(
       (call: unknown[]) => call[0] === "droid_args_single",
     ) as [string, string] | undefined;

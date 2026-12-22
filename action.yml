@@ -533,6 +533,9 @@ runs:
         LD_AUDIT: ""
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ inputs.path_to_droid_executable }}
         REVIEW_SINGLE_PASS_READY: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
+        # What decides the review's launcher, together with the frozen CLI.
+        REVIEW_CODE_REVIEW: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_kind == 'code' && 'true' || 'false' }}
+        DROID_ARGS: ${{ inputs.droid_args }}
 
     - name: Review lifecycle candidates
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true'
@@ -655,7 +658,7 @@ runs:
       run: |
 
         # Run the base-action
-        bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/base-action/src/index.ts "${INPUT_REVIEW_ENTRY:-}"
+        bun --config=/dev/null --env-file=/dev/null run ${GITHUB_ACTION_PATH}/base-action/src/index.ts
       env:
         FACTORY_DROID_AUTO_UPDATE_ENABLED: "false"
         LD_AUDIT: ""
@@ -674,7 +677,7 @@ runs:
         INPUT_PROMPT_FILE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && format('{0}/droid-prompts/droid-prompt-single.txt', runner.temp) || format('{0}/droid-prompts/droid-prompt.txt', runner.temp) }}
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
         INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args }}
-        INPUT_REVIEW_ENTRY: ${{ steps.prepare.outputs.review_single_pass_ready == 'true' && 'root-action' || '' }}
+        INPUT_LAUNCHER: ${{ steps.review_cli.outputs.launcher }}
         INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || (steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '') }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ steps.prepare.outputs.command_mode == '' && format('{0}/slash-commands', github.action_path) || '' }}
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}
@@ -1118,6 +1121,7 @@ runs:
           INPUT_PROMPT_FILE="${INPUT_PROMPT_FILE:-}" \
           INPUT_SETTINGS="${INPUT_SETTINGS:-}" \
           INPUT_DROID_ARGS="${INPUT_DROID_ARGS:-}" \
+          INPUT_LAUNCHER="${INPUT_LAUNCHER:-}" \
           INPUT_MCP_TOOLS="${INPUT_MCP_TOOLS:-}" \
           INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR="${INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR:-}" \
           INPUT_ACTION_INPUTS_PRESENT="${INPUT_ACTION_INPUTS_PRESENT:-}" \
@@ -1128,7 +1132,7 @@ runs:
           NODE_VERSION="${NODE_VERSION:-}" \
           DETAILED_PERMISSION_MESSAGES="${DETAILED_PERMISSION_MESSAGES:-}" \
           FACTORY_API_KEY="${FACTORY_API_KEY:-}" \
-          "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH" "${INPUT_REVIEW_ENTRY:-}"
+          "$REVIEW_RUNTIME_PATH" --config=/dev/null --env-file=/dev/null run "$REVIEW_PUBLISHER_PATH"
       env:
         DROID_EXEC_RUN_TYPE: ${{ steps.prepare.outputs.droid_exec_run_type }}
         DROID_COMMAND_MODE: ""
@@ -1171,7 +1175,7 @@ runs:
         INPUT_PROMPT_FILE: ${{ runner.temp }}/droid-prompts/droid-prompt.txt
         INPUT_SETTINGS: ${{ inputs.settings }}
         INPUT_DROID_ARGS: ${{ steps.prepare_validator.outputs.droid_args }}
-        INPUT_REVIEW_ENTRY: ${{ steps.prepare.outputs.review_single_pass_ready == 'true' && 'root-action' || '' }}
+        INPUT_LAUNCHER: ${{ steps.review_cli.outputs.launcher }}
         INPUT_MCP_TOOLS: ${{ steps.prepare_validator.outputs.mcp_tools }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ github.action_path }}/slash-commands
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}

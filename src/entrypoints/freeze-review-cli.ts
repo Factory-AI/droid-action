@@ -2,13 +2,31 @@ import * as core from "@actions/core";
 import { createHash } from "crypto";
 import { readFile, realpath } from "fs/promises";
 import { isAbsolute } from "path";
-import { evaluateSinglePassCliVersion } from "../utils/cli-version";
+import {
+  evaluateSinglePassCliVersion,
+  isCliVersionAtLeast,
+  MIN_SDK_LAUNCHER_CLI_VERSION,
+} from "../utils/cli-version";
 import { readDroidCliVersion } from "../utils/droid-cli";
+import { sanitizeSinglePassDroidArgs } from "../utils/parse-tools";
 
 export type FreezeReviewCliOptions = {
   singlePassReady?: boolean;
   minVersion?: string;
+  codeReview?: boolean;
+  sdkMinVersion?: string;
+  /** The workflow's own `droid_args` input. */
+  callerArgs?: string;
 };
+
+/** A launcher script is not a droid an SDK session can be started on. */
+function isNativeExecutable(bytes: Buffer): boolean {
+  const magic = bytes.toString("hex", 0, 4);
+  if (process.platform === "win32") return magic.startsWith("4d5a");
+  if (process.platform === "darwin")
+    return ["cffaedfe", "cafebabe", "cafebabf"].includes(magic);
+  return magic === "7f454c46";
+}
 
 /** Runs after CLI installation and before the first model starts. */
 export async function freezeReviewCli(
@@ -38,6 +56,31 @@ export async function freezeReviewCli(
       };
   const useSinglePass = singlePassReady && evaluation.supported;
 
+  // Below the floor exec is the only launcher, so nothing is logged.
+  const sdkCandidate =
+    (options.codeReview ?? process.env.REVIEW_CODE_REVIEW === "true") &&
+    isCliVersionAtLeast(
+      reviewCliVersion,
+      options.sdkMinVersion ?? MIN_SDK_LAUNCHER_CLI_VERSION,
+    );
+  // The caller's flags are checked as the single-pass review passes them on.
+  const execReason = !useSinglePass
+    ? "the review runs in two passes"
+    : !isNativeExecutable(bytes)
+      ? "the Droid executable is not a native binary"
+      : sanitizeSinglePassDroidArgs(
+            options.callerArgs ?? process.env.DROID_ARGS ?? "",
+          )
+        ? "the caller's droid_args are passed to droid exec"
+        : null;
+  const launcher = sdkCandidate && !execReason ? "sdk" : "exec";
+  if (sdkCandidate)
+    console.log(
+      execReason
+        ? `Review launcher: exec (${execReason}).`
+        : "Review launcher: sdk.",
+    );
+
   if (singlePassReady) {
     if (useSinglePass) {
       console.log(
@@ -58,6 +101,7 @@ export async function freezeReviewCli(
     review_home: process.env.HOME || "",
     review_single_pass_supported: evaluation.supported ? "true" : "false",
     review_single_pass: useSinglePass ? "true" : "false",
+    launcher,
   };
   for (const [key, value] of Object.entries(outputs))
     core.setOutput(key, value);

@@ -298,6 +298,7 @@ export async function prepareReviewMode({
   core.setOutput("droid_args", droidArgParts.join(" ").trim());
   core.setOutput("droid_args_single", singlePassArgParts.join(" ").trim());
   core.setOutput("review_single_pass_ready", "true");
+  core.setOutput("review_kind", "code");
   core.setOutput("mcp_tools", mcpTools);
   core.setOutput("review_pr_number", context.entityNumber.toString());
   core.setOutput("droid_comment_id", commentId.toString());

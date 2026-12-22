@@ -173,7 +173,7 @@ describe("trusted review publisher artifacts", () => {
             pass: "validator",
           },
         };
-        const launch = async (entry: string[]) =>
+        const launch = async (overrides: NodeJS.ProcessEnv = {}) =>
           Bun.spawnSync(
             [
               outputs.review_runtime_path!,
@@ -181,7 +181,6 @@ describe("trusted review publisher artifacts", () => {
               "--config=/dev/null",
               "--env-file=/dev/null",
               isolated,
-              ...entry,
             ],
             {
               cwd: fixture,
@@ -193,12 +192,13 @@ describe("trusted review publisher artifacts", () => {
                 INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
                 INPUT_PROMPT_FILE: prompt,
                 INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
+                ...overrides,
               },
             },
           );
-        expect((await launch([])).exitCode).toBe(0);
+        expect((await launch()).exitCode).toBe(0);
         expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
-        const sdk = await launch(["root-action"]);
+        const sdk = await launch({ INPUT_LAUNCHER: "sdk" });
         expect(sdk.exitCode).toBe(1);
         // The shell wrapper is not a droid the SDK can start. The wording is
         // the SDK's own and varies by version.

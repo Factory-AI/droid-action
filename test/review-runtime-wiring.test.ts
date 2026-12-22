@@ -23,6 +23,25 @@ describe("frozen review executable workflow boundary", () => {
     );
     expect(output.review_cli_version.length).toBeGreaterThan(0);
   });
+  it("chooses the launcher in the step that freezes the CLI and forwards it by name", () => {
+    const step = (id: string) =>
+      manifest.runs.steps.find((step: { id?: string }) => step.id === id);
+    const cli = step("review_cli");
+    expect(cli.env.REVIEW_CODE_REVIEW).toBe(
+      "${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_kind == 'code' && 'true' || 'false' }}",
+    );
+    expect(cli.env.DROID_ARGS).toBe("${{ inputs.droid_args }}");
+    for (const id of ["droid", "droid_validator"]) {
+      expect(step(id).env.INPUT_LAUNCHER).toBe(
+        "${{ steps.review_cli.outputs.launcher }}",
+      );
+      // The launcher is a named input, never a positional argument.
+      expect(step(id).run).toMatch(/(index\.ts|"\$REVIEW_PUBLISHER_PATH")\n$/);
+    }
+    expect(JSON.stringify(manifest)).not.toMatch(
+      /INPUT_REVIEW_ENTRY|root-action/,
+    );
+  });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));
     try {
@@ -60,7 +79,7 @@ describe("frozen review executable workflow boundary", () => {
                 Object.entries(step.env).filter(([, value]) => value === ""),
               ),
               GITHUB_TOKEN: "synthetic-only",
-              INPUT_REVIEW_ENTRY: "root-action",
+              INPUT_LAUNCHER: "sdk",
               REVIEW_PUBLISHER_PATH: publisher,
               REVIEW_PUBLISHER_SHA256: digest(source),
               REVIEW_RUNTIME_PATH: runtime.review_cli_path,
@@ -88,7 +107,8 @@ describe("frozen review executable workflow boundary", () => {
       await rm(capture);
       expect((await execute(validator)).exit).toBe(0);
       const isolated = JSON.parse(await readFile(capture, "utf8"));
-      expect(isolated.entry).toBe("root-action");
+      expect(isolated.INPUT_LAUNCHER).toBe("sdk");
+      expect(isolated.entry).toBeUndefined();
       expect(isolated.GITHUB_TOKEN).toBeUndefined();
       await rm(capture);
       await writeFile(cli, "altered cli");

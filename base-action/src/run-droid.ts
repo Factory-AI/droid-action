@@ -152,9 +152,17 @@ function sanitizeJsonOutput(
   return null;
 }
 
+/** How Droid is started. One run uses one launcher for every attempt. */
+export type DroidLaunch =
+  | { kind: "exec" }
+  /** `droid exec` in a fix or question command's own CLI profile. */
+  | { kind: "profile"; cwd: string; env: Record<string, string> }
+  /** The review through the Droid SDK instead of spawning `droid exec`. */
+  | { kind: "sdk" };
+
 export type DroidOptions = {
-  /** Run the review through the Droid SDK instead of spawning `droid exec`. */
-  reviewSdk?: boolean;
+  /** Defaults to exec. */
+  launch?: DroidLaunch;
   droidArgs?: string;
   reasoningEffort?: string;
   pathToDroidExecutable?: string;
@@ -171,7 +179,6 @@ export type DroidOptions = {
   appendSystemPrompt?: string;
   showFullOutput?: string;
   singlePassOutput?: string;
-  isolatedProfile?: { cwd: string; env: Record<string, string> };
 };
 
 export class IsolatedDroidError extends Error {
@@ -352,6 +359,7 @@ export function prepareRunConfig(
 }
 
 export async function runDroid(promptPath: string, options: DroidOptions) {
+  const launch: DroidLaunch = options.launch ?? { kind: "exec" };
   const registeredMcpServers: string[] = [];
   // If MCP tools config is provided, register servers via `droid mcp add` before running exec
   if (options.mcpTools && options.mcpTools.trim()) {
@@ -460,7 +468,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
 
   // Output to console
   console.log(`Running Droid Exec with prompt from file: ${config.promptPath}`);
-  if (!options.reviewSdk)
+  if (launch.kind !== "sdk")
     console.log(`Full command: droid ${config.droidArgs.join(" ")}`);
 
   // Use custom executable path if provided, otherwise default to "droid"
@@ -541,7 +549,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     lastErrorCode = undefined;
     lastMessage = undefined;
     const turns = createTurnCounter();
-    if (options.reviewSdk) {
+    if (launch.kind === "sdk") {
       const { runReviewSdkAttempt } = await import("./run-droid-sdk");
       const { result, ...outcome } = await runReviewSdkAttempt({
         args: currentDroidArgs.slice(BASE_ARGS.length, -2),
@@ -589,8 +597,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     const droidProcess = spawn(droidExecutable, currentDroidArgs, {
       stdio: ["ignore", "pipe", "pipe"],
       env:
-        options.isolatedProfile?.env ?? buildDroidEnv(process.env, config.env),
-      ...(options.isolatedProfile ? { cwd: options.isolatedProfile.cwd } : {}),
+        launch.kind === "profile"
+          ? launch.env
+          : buildDroidEnv(process.env, config.env),
+      ...(launch.kind === "profile" ? { cwd: launch.cwd } : {}),
     });
 
     const stopForTurnLimit = () => {
@@ -828,7 +838,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             await attempt();
           }
         } catch (error) {
-          if (options.reviewSdk) {
+          if (launch.kind === "sdk") {
             // The launcher settles every error it throws once it has started.
             lastExitCode = 1;
             lastMessage = redactCredentials(
@@ -959,7 +969,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     }
     core.setOutput("error_message", errorMessage);
     core.setOutput("conclusion", "failure");
-    if (options.isolatedProfile)
+    if (launch.kind === "profile")
       throw new IsolatedDroidError(errorMessage, lastExitCode, finalErrorCode);
     process.exit(lastExitCode);
   }

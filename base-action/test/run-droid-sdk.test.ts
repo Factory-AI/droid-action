@@ -12,7 +12,7 @@ const tag = {
 };
 const args = `--enabled-tools "Read,Grep" --tag '${JSON.stringify(tag)}'`;
 
-test("only the root review uses the SDK and never falls back to exec", async () => {
+test("the SDK runs only when it is the chosen launcher, and never falls back to exec", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "root-review-"));
   try {
     const wrapper = join(cwd, "droid");
@@ -23,9 +23,9 @@ test("only the root review uses the SDK and never falls back to exec", async () 
       `#!/bin/sh\nprintf '%s\\n' "$1" >> "$0.calls"\ntest "$1" = exec\n`,
       { mode: 0o755 },
     );
-    const launch = (entry: string[], overrides: NodeJS.ProcessEnv = {}) =>
+    const launch = (overrides: NodeJS.ProcessEnv = {}) =>
       Bun.spawnSync(
-        [process.execPath, join(import.meta.dir, "../src/index.ts"), ...entry],
+        [process.execPath, join(import.meta.dir, "../src/index.ts")],
         {
           cwd,
           stderr: "pipe",
@@ -42,12 +42,12 @@ test("only the root review uses the SDK and never falls back to exec", async () 
           },
         },
       );
-    const root = ["root-action"];
-    expect(launch([]).exitCode).toBe(0);
+    const sdk = { INPUT_LAUNCHER: "sdk" };
+    expect(launch().exitCode).toBe(0);
     for (const mode of ["fix", "question"])
-      expect(launch(root, { DROID_COMMAND_MODE: mode }).exitCode).toBe(0);
+      expect(launch({ ...sdk, DROID_COMMAND_MODE: mode }).exitCode).toBe(0);
     // The shell wrapper is not a droid the SDK can start.
-    const result = launch(root);
+    const result = launch(sdk);
     expect(result.exitCode).toBe(1);
     const log = result.stdout.toString() + result.stderr.toString();
     // The wording is the SDK's own and varies by version.
@@ -143,7 +143,7 @@ async function fixture(extraArgs = "", reviewArgs = args) {
   );
   const run = () =>
     runDroid(prompt, {
-      reviewSdk: true,
+      launch: { kind: "sdk" },
       pathToDroidExecutable: executable,
       singlePassOutput: output,
       droidArgs: `${reviewArgs} ${extraArgs}`,

@@ -575,9 +575,9 @@ describe("review command integration", () => {
     expect(runCodeReviewCall?.[1]).toBe("true");
     expect(runSecurityReviewCall?.[1]).toBe("true");
     // Standalone security review stays on droid exec.
-    expect(
-      Object.fromEntries(setOutputSpy.mock.calls).review_single_pass_ready,
-    ).toBeUndefined();
+    const outputs = Object.fromEntries(setOutputSpy.mock.calls);
+    expect(outputs.review_single_pass_ready).toBeUndefined();
+    expect(outputs.review_kind).toBeUndefined();
   });
 
   for (const { name, input } of [

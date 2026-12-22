@@ -587,6 +587,108 @@ describe("freezeReviewCli version gating", () => {
   });
 });
 
+describe("freezeReviewCli launcher selection", () => {
+  let dir: string;
+  let outputs: Record<string, string>;
+  // Bun is a native executable whose --version output parses as a CLI version.
+  const native = process.execPath;
+  const sdkRun = {
+    codeReview: true,
+    sdkMinVersion: "1.0.0",
+    callerArgs: "",
+    singlePassReady: true,
+    minVersion: "1.0.0",
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "freeze-cli-launcher-"));
+    outputs = {};
+    spyOn(core, "setOutput").mockImplementation((k, v) => {
+      outputs[k] = String(v);
+    });
+  });
+
+  afterEach(async () => {
+    mock.restore();
+    delete process.env.REVIEW_CODE_REVIEW;
+    delete process.env.REVIEW_SINGLE_PASS_READY;
+    delete process.env.DROID_ARGS;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("selects the SDK for a code review on a native CLI at the floor with no caller flags", async () => {
+    const res = await freezeReviewCli(native, sdkRun);
+    expect(res.launcher).toBe("sdk");
+    expect(outputs.launcher).toBe("sdk");
+  });
+
+  it.each([
+    '--session-title "Shipping review"',
+    "--log-group-id group",
+    "--use-spec",
+    "--file notes.md",
+    "--skip-permissions-unsafe",
+  ])("selects exec when the caller passes %s", async (callerArgs) => {
+    const res = await freezeReviewCli(native, { ...sdkRun, callerArgs });
+    expect(res.launcher).toBe("exec");
+    expect(outputs.launcher).toBe("exec");
+  });
+
+  it("ignores caller flags the single-pass review never passes on", async () => {
+    const res = await freezeReviewCli(native, {
+      ...sdkRun,
+      callerArgs: "--enabled-tools Read -o json",
+    });
+    expect(res.launcher).toBe("sdk");
+  });
+
+  it("selects exec for a run that is not a code review", async () => {
+    const res = await freezeReviewCli(native, { ...sdkRun, codeReview: false });
+    expect(res.launcher).toBe("exec");
+  });
+
+  it("selects exec for a review that runs in two passes", async () => {
+    const res = await freezeReviewCli(native, {
+      ...sdkRun,
+      singlePassReady: false,
+    });
+    expect(res.launcher).toBe("exec");
+  });
+
+  it("selects exec below the floor, and by default for every released CLI", async () => {
+    const log = spyOn(console, "log");
+    const below = await freezeReviewCli(native, {
+      ...sdkRun,
+      sdkMinVersion: "99.0.0",
+    });
+    expect(below.launcher).toBe("exec");
+    const { sdkMinVersion: _, ...defaultFloor } = sdkRun;
+    const byDefault = await freezeReviewCli(native, defaultFloor);
+    expect(byDefault.launcher).toBe("exec");
+    // Nothing about the launcher is logged while exec is the only choice.
+    expect(log.mock.calls.flat().join("\n")).not.toContain("launcher");
+  });
+
+  it("selects exec for a launcher script, whatever version it reports", async () => {
+    const cli = join(dir, "droid");
+    await writeFile(cli, '#!/bin/sh\necho "99.0.0"\n');
+    await chmod(cli, 0o755);
+    const res = await freezeReviewCli(cli, sdkRun);
+    expect(res.review_cli_version).toBe("99.0.0");
+    expect(res.launcher).toBe("exec");
+  });
+
+  it("reads the run kind and the caller's droid_args from the step environment", async () => {
+    const floor = { sdkMinVersion: "1.0.0", minVersion: "1.0.0" };
+    process.env.REVIEW_SINGLE_PASS_READY = "true";
+    expect((await freezeReviewCli(native, floor)).launcher).toBe("exec");
+    process.env.REVIEW_CODE_REVIEW = "true";
+    expect((await freezeReviewCli(native, floor)).launcher).toBe("sdk");
+    process.env.DROID_ARGS = "--use-spec";
+    expect((await freezeReviewCli(native, floor)).launcher).toBe("exec");
+  });
+});
+
 describe("single-pass GitHub review lifecycle phases", () => {
   const savedEnv = { ...process.env };
   afterEach(() => {
