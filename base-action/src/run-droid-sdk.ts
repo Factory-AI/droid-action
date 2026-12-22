@@ -327,7 +327,12 @@ export async function runReviewSdkAttempt(
         ...(settings && { settings }),
       },
       { cwd },
-    );
+    ).catch((error) => {
+      // The SDK ends a droid that failed to start on its own time; only one
+      // it reports as exited is known to be gone.
+      stopped = /exited before it was ready/.test(String(error));
+      throw error;
+    });
     try {
       let session: DroidSession;
       try {
@@ -363,7 +368,11 @@ export async function runReviewSdkAttempt(
     } finally {
       // The next attempt must not start while this droid still runs.
       daemon.disconnect();
-      await shutDown(() => daemon.exited);
+      await shutDown(async () => {
+        if (!("exited" in daemon))
+          throw new Error("this Droid SDK does not report when droid exits");
+        await daemon.exited;
+      });
     }
   };
   const outcome = await settle().catch(

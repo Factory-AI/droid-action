@@ -835,7 +835,12 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           const tierErrorCode = getLastErrorCode();
           const tierInvalidModel =
             tierErrorCode === "invalid_model" || getInvalidModelSeen();
-          if (lastExitCode !== 0 && legacyModel && tierInvalidModel) {
+          if (
+            lastExitCode !== 0 &&
+            !stopReview &&
+            legacyModel &&
+            tierInvalidModel
+          ) {
             console.log(
               `The installed Droid CLI does not recognize the tier alias ${currentModel}; using ${legacyModel}`,
             );
@@ -888,6 +893,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             errorCode === "invalid_model" || getInvalidModelSeen();
           if (
             !modelArgsStripped &&
+            !stopReview &&
             (policyBlocked || invalidModel) &&
             currentDroidArgs.some(
               (arg) => arg === "--model" || arg.startsWith("--model="),
