@@ -161,6 +161,57 @@ export function isModelTierAlias(modelId: string): boolean {
 }
 
 /**
+ * The models each tier alias can resolve to, copied from the Droid CLI's
+ * `packages/utils/src/llm/model-tier-aliases.json` in Factory-AI/factory-mono.
+ * The CLI runs an alias on the first candidate the org policy allows and
+ * refuses the run (`model_policy_blocked`) when it allows none, so these let
+ * the pre-flight see that refusal coming. Update them whenever the CLI's lists
+ * change. If they drift: a candidate the CLI added and the policy allows alone
+ * makes this action drop the alias, so the run uses the org default model
+ * instead of the alias; a candidate the CLI removed and the policy allows
+ * alone makes this action keep the alias, so the CLI refuses the run as it
+ * did before these lists existed.
+ */
+const TIER_ALIAS_CANDIDATES: Record<string, readonly string[]> = {
+  "openai-latest-premium": [
+    "gpt-6-astra",
+    "gpt-6.1-sol",
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    "gpt-5.5",
+  ],
+  "openai-latest-balanced": [
+    "gpt-6.1-sol",
+    "gpt-6-sol",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+  ],
+  "openai-latest-fast": ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini"],
+  "anthropic-latest-premium": [
+    "claude-fable-5.2",
+    "claude-fable-5.1",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-fable-5",
+    "claude-opus-4-8",
+  ],
+  "anthropic-latest-balanced": [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+  ],
+  "anthropic-latest-fast": [
+    "claude-haiku-5-5",
+    "claude-haiku-4-5-20251001",
+    "claude-sonnet-5",
+  ],
+  "oss-latest-premium": ["kimi-k3", "glm-5.3", "glm-5.2"],
+  "oss-latest-balanced": ["glm-5.3", "glm-5.2", "kimi-k3"],
+  "oss-latest-fast": ["glm-5.3-flash", "deepseek-v4.1-flash", "minimax-m3"],
+};
+
+/**
  * Whether the id may name a BYOK custom model rather than a Factory model: an
  * explicit `custom:` id, or an id that matches one of the org-managed custom
  * models (the CLI also resolves unprefixed ids against them). Only the
@@ -181,13 +232,24 @@ export function isCustomModel(
  * Conservative client-side mirror of the server-side model policy check.
  * Only returns false when the policy definitively disallows the model;
  * any ambiguity resolves to allowed (the server remains the enforcer).
+ * A tier alias is allowed when the policy allows any model it can resolve
+ * to; an alias without a known candidate list is left to the CLI.
  */
 export function isModelAllowedByPolicy(
   modelId: string,
   policy: ModelPolicy | null | undefined,
 ): boolean {
-  if (!policy || isModelTierAlias(modelId)) {
+  if (!policy) {
     return true;
+  }
+  if (isModelTierAlias(modelId)) {
+    const candidates = Object.hasOwn(TIER_ALIAS_CANDIDATES, modelId)
+      ? TIER_ALIAS_CANDIDATES[modelId]
+      : undefined;
+    return (
+      !candidates ||
+      candidates.some((candidate) => isModelAllowedByPolicy(candidate, policy))
+    );
   }
   // Custom models are governed only by the custom-model toggle; the Factory
   // allow/block lists never name them, so checking them there would reject

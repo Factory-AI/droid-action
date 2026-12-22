@@ -6,6 +6,7 @@ import {
   isModelAllowedByPolicy,
   isModelPolicyError,
 } from "../src/utils/model-policy";
+import { resolveReviewConfig } from "../src/utils/review-depth";
 
 const originalFetch = globalThis.fetch;
 const originalApiKey = process.env.FACTORY_API_KEY;
@@ -86,13 +87,21 @@ describe("isModelAllowedByPolicy", () => {
     expect(isModelAllowedByPolicy("gpt-5.2", policy)).toBe(false);
   });
 
-  it("defers tier aliases to the CLI, which checks the resolved model", () => {
+  it("allows a tier alias when the policy allows one of its models", () => {
     const policy = {
-      allowedModelIds: ["gpt-5.6-sol"],
+      allowedModelIds: ["gpt-5.6-sol", "glm-5.3-flash"],
       blockedModelIds: ["glm-5.3"],
     };
     expect(isModelAllowedByPolicy("openai-latest-balanced", policy)).toBe(true);
     expect(isModelAllowedByPolicy("oss-latest-fast", policy)).toBe(true);
+  });
+
+  it("denies a tier alias when the policy allows none of its models", () => {
+    const policy = { allowedModelIds: ["gpt-5.6-sol"] };
+    expect(isModelAllowedByPolicy("oss-latest-fast", policy)).toBe(false);
+    expect(isModelAllowedByPolicy("anthropic-latest-premium", policy)).toBe(
+      false,
+    );
   });
 
   it("still enforces the policy on IDs that only resemble tier aliases", () => {
@@ -379,5 +388,134 @@ describe("applyModelPolicyFallback", () => {
     const result = await applyModelPolicyFallback({}, options);
     expect(result.model).toBeUndefined();
     expect(fetchCalled).toBe(false);
+  });
+});
+
+// Every review path (GitLab prepare, GitHub review and validator) feeds the
+// depth preset through this pre-flight when no review model is configured.
+describe("applyModelPolicyFallback with the review depth preset", () => {
+  const options = { flowLabel: "code review", modelInputName: "review_model" };
+
+  for (const reviewDepth of ["deep", "shallow"]) {
+    it(`drops the ${reviewDepth} preset when the allow list names no model it can resolve to`, async () => {
+      process.env.FACTORY_API_KEY = "fk-test";
+      mockFetch(() =>
+        managedSettingsResponse({
+          allowedModelIds: ["claude-opus-5-5", "claude-sonnet-5-5"],
+        }),
+      );
+
+      const result = await applyModelPolicyFallback(
+        resolveReviewConfig({ reviewDepth }),
+        options,
+      );
+      expect(result.model).toBeUndefined();
+      expect(result.reasoningEffort).toBeUndefined();
+      expect(result.fallbackNote).toContain("`review_model`");
+    });
+  }
+
+  it("drops the preset when the block list covers every model it can resolve to", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({
+        allowAllFactoryModels: true,
+        blockedModelIds: ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.4-mini"],
+      }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBeUndefined();
+  });
+
+  it("keeps the preset when the policy allows one model it can resolve to", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["gpt-5.6-terra"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result).toEqual({
+      model: "openai-latest-balanced",
+      reasoningEffort: "medium",
+    });
+  });
+  it("still admits a tier alias it has no candidate list for", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-opus-5-5"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "newvendor-latest-fast" },
+      options,
+    );
+    expect(result).toEqual({
+      model: "newvendor-latest-fast",
+      reasoningEffort: undefined,
+    });
+  });
+
+  it("keeps the preset when the policy lookup fails", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => {
+      throw new Error("connection refused");
+    });
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-balanced");
+  });
+
+  it("keeps the preset when the org has no model policy", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => Response.json({ success: true, settings: {} }));
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-fast");
+  });
+
+  it("keeps the preset when an org custom model runs one of its models", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-opus-5-5"] }, [
+        { id: "custom:azure-luna-0", model: "gpt-6-luna" },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-fast");
+  });
+
+  it("drops a configured review_model tier alias the policy denies", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["gpt-6-luna"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({
+        reviewModel: "anthropic-latest-balanced",
+        reasoningEffort: "high",
+      }),
+      options,
+    );
+    expect(result.model).toBeUndefined();
+    expect(result.reasoningEffort).toBeUndefined();
+    expect(result.fallbackNote).toContain("`anthropic-latest-balanced`");
   });
 });
