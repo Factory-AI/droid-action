@@ -3,6 +3,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { testSiblingWorktrees } from "../helpers/sibling-worktrees";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
 const TOKEN = "glpat-bot-token";
@@ -398,6 +399,8 @@ describe("gitlab/run-review.sh before", () => {
     );
     expect(git(m.checkout, "config", "--list")).not.toContain(TOKEN);
   });
+
+  testSiblingWorktrees(machine, git);
 
   it.each([
     ["false", false],

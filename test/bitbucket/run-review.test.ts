@@ -3,6 +3,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { testSiblingWorktrees } from "../helpers/sibling-worktrees";
 
 const describeLinux = describe.skipIf(process.platform !== "linux");
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
@@ -802,6 +803,8 @@ describeLinux("bitbucket/run-review.sh before", () => {
       }
     },
   );
+
+  testSiblingWorktrees(machine, git);
 
   it.each([
     ["false", false],

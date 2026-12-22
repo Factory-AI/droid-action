@@ -157,10 +157,32 @@ load_prepared() {
   . "$SHIM_FILE" || exit 1
 }
 
+# The handoff includes sibling metadata even when worktreeConfig is disabled.
+# Refuse unsafe siblings rather than changing another checkout's settings.
+check_sibling_configs() {
+  local git_dir sibling config keys
+  git_dir="$(git rev-parse --absolute-git-dir)" || return 1
+  [ ! -L "$git_dir/worktrees" ] || return 1
+  [ -e "$git_dir/worktrees" ] || return 0
+  [ -d "$git_dir/worktrees" ] || return 1
+  find "$git_dir/worktrees" -mindepth 1 -maxdepth 1 -print0 |
+    while IFS= read -r -d '' sibling; do
+      [[ -d "$sibling" && ! -L "$sibling" && -r "$sibling" && -x "$sibling" ]] || return 1
+      config="$sibling/config.worktree"
+      [ ! -L "$config" ] || return 1
+      [ -e "$config" ] || continue
+      [ -f "$config" ] && [ -r "$config" ] || return 1
+      keys="$(git config --file "$config" --name-only --list)" || return 1
+      grep -E '^http\..*extraheader$' <<<"$keys" >/dev/null
+      [ "$?" -eq 1 ] || return 1
+    done
+}
+
 # The session gets the clone: no credential header may stay in its config.
 drop_credential_config() {
   local scope keys key enabled
   local -a scopes=(--local)
+  check_sibling_configs || return 1
   # Git rejects --worktree with multiple worktrees unless the extension is active.
   enabled="$(git config --local --type=bool --get extensions.worktreeConfig)"
   case $? in
