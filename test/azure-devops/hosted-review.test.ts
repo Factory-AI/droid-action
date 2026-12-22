@@ -1352,6 +1352,50 @@ describeLinux("azure-devops/run-review.sh before (hosted)", () => {
     expect(error + run.stdout + run.stderr).not.toContain(BASIC);
   });
 
+  it.each([
+    ["config.worktree", "build", ""],
+    ["included", "build", ""],
+    ["config.worktree", "", ""],
+    ["config.worktree", "x", ""],
+    ["config.worktree", "xy", ""],
+    ["config.worktree", "xyz", ""],
+    ["config.worktree", "builder", ""],
+    ["included", "user", ":suffix"],
+  ])("refuses an encoded PAT in dormant %s (%s%s)", (file, user, suffix) => {
+    const m = machine();
+    const dir = path.join(m.checkout, ".git");
+    if (file === "included") {
+      fs.writeFileSync(
+        path.join(dir, "config.worktree"),
+        "[include]\npath = included\n",
+      );
+    }
+    const encoded = Buffer.from(`${user}:${PAT}${suffix}`).toString("base64");
+    fs.writeFileSync(
+      path.join(dir, file!),
+      `[http]\nextraheader = Authorization: Basic ${encoded}\n`,
+    );
+    const run = m.run("before", mockHandoff(m).env);
+    expect(run.status).toBe(1);
+    expect(run.calls).toBe("");
+    const error = fs.readFileSync(m.beforeErrorFile, "utf8");
+    expect(error).toContain("Git metadata");
+    expect(error + run.stdout + run.stderr).not.toContain(PAT);
+    expect(error + run.stdout + run.stderr).not.toContain(encoded);
+  });
+
+  it("accepts a pipeline header with a different credential", () => {
+    const m = machine();
+    const encoded = Buffer.from("build:other-pipeline-marker").toString(
+      "base64",
+    );
+    fs.writeFileSync(
+      path.join(m.checkout, ".git/config.worktree"),
+      `[http]\nextraheader = Authorization: Basic ${encoded}\n`,
+    );
+    expect(m.run("before", mockHandoff(m).env).status).toBe(0);
+  });
+
   it("leaves dormant metadata alone without a session-user handoff", () => {
     const m = machine();
     fs.writeFileSync(

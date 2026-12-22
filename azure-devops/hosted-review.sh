@@ -220,13 +220,22 @@ load_state() {
 check_handoff_metadata() (
   cd -P -- "$1" || exit 1
   export LC_ALL=C
-  # Pass both patterns on stdin, never in a process argument. Only a complete
+  # Pass patterns on stdin, never in a process argument. Only a complete
   # pattern write and grep's no-match exit allow the handoff.
   # shellcheck disable=SC2016
   find -P .git -path .git/objects -type d -prune -o -type f -exec "$BASH" -c '
     set -o pipefail
-    basic="$(printf ":%s" "$AZURE_DEVOPS_PAT" | base64 -w 0)" || exit 1
-    printf "%s\n" "$AZURE_DEVOPS_PAT" "$basic" | grep -Fl -f - -- "$@"
+    patterns=("$AZURE_DEVOPS_PAT")
+    # At each byte alignment keep only six-bit groups wholly inside the PAT,
+    # independent of both the username before it and any bytes after it.
+    for prefix in "" x xx; do
+      encoded="$(printf "%s%s" "$prefix" "$AZURE_DEVOPS_PAT" | base64 -w 0)" || exit 1
+      start=$(( (8 * ${#prefix} + 5) / 6 ))
+      end=$(( 8 * (${#prefix} + ${#AZURE_DEVOPS_PAT}) / 6 ))
+      (( end > start && ${#encoded} >= end )) || exit 1
+      patterns+=("${encoded:start:end-start}")
+    done
+    printf "%s\n" "${patterns[@]}" | grep -Fl -f - -- "$@"
     [[ ${PIPESTATUS[0]} == 0 && ${PIPESTATUS[1]} == 1 ]]
   ' check-metadata {} + >/dev/null 2>&1
 )
