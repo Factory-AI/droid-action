@@ -200,6 +200,8 @@ describe("trusted review publisher artifacts", () => {
         expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
         const sdk = await launch({
           INPUT_LAUNCHER: "sdk",
+          // The action sends an SDK run no exec arguments.
+          INPUT_DROID_ARGS: "",
           INPUT_SESSION_OPTIONS: JSON.stringify({
             restrictToolIds: ["Read"],
             tags: [tag],
@@ -209,7 +211,7 @@ describe("trusted review publisher artifacts", () => {
         });
         expect(sdk.exitCode).toBe(1);
         expect(sdk.stderr.toString()).toMatch(/exited before it was ready/);
-        // No prompt was sent, so the launch is retried, and never through exec.
+        // No prompt was sent, so the launch is retried. Exec would have exited 0.
         expect(sdk.stdout.toString()).toMatch(/Attempt 3 of 3/);
         expect(
           (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),

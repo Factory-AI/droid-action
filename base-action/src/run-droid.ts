@@ -514,7 +514,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   let stopReview = false;
   let currentDroidArgs = config.droidArgs;
   // An SDK session has no argv; the retries below rewrite its options instead.
-  let session = launch.kind === "sdk" ? launch.session : undefined;
+  // Copied, so an SDK launch with no options is still one, not droid exec.
+  let session = launch.kind === "sdk" ? { ...launch.session } : undefined;
   const requestedModel = session
     ? session.modelId
     : getModelArg(config.droidArgs);

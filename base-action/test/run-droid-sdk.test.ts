@@ -49,6 +49,8 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
     const sdk = {
       INPUT_LAUNCHER: "sdk",
       INPUT_SESSION_OPTIONS: JSON.stringify(chosen),
+      // The action sends an SDK run no exec arguments.
+      INPUT_DROID_ARGS: "",
     };
     expect(launch().exitCode).toBe(0);
     for (const mode of ["fix", "question"])
@@ -61,9 +63,10 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
     expect(result.exitCode).toBe(1);
     const log = result.stdout.toString() + result.stderr.toString();
     expect(log).toMatch(/exited before it was ready/);
-    // No prompt was sent, so the launch is retried, and never through exec.
+    // No prompt was sent, so the launch is retried. Exec would have exited 0.
     expect(log).toMatch(/Attempt 3 of 3/);
     expect(log).not.toMatch(/synthetic-only/);
+    // Only the three exec launches above ran the wrapper.
     expect(
       (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
     ).toHaveLength(3);
@@ -216,6 +219,30 @@ test("creates the session from the options the producer chose", async () => {
     conclusion: "success",
     session_id: "test-session",
   });
+});
+
+test("session options cannot replace what the launcher fixes", async () => {
+  const f = await fixture({
+    autonomyLevel: "high",
+    cwd: "/elsewhere",
+  } as object);
+  await f.run();
+  expect(f.create.mock.calls[0]![0]).toMatchObject({
+    autonomyLevel: "low",
+    cwd: process.cwd(),
+  });
+});
+
+test("an SDK launch without session options fails, and never runs exec", async () => {
+  const f = await fixture();
+  await expect(
+    runDroid(join(f.dir, "prompt"), {
+      launch: { kind: "sdk", session: null as never },
+      pathToDroidExecutable: f.executable,
+    }),
+  ).rejects.toThrow("exit 1");
+  expect(f.outputs.error_message).toContain("Review tool list is missing");
+  expect(f.start).not.toHaveBeenCalled();
 });
 
 test("starts droid with the prepared PATH and without withheld variables", async () => {
@@ -590,16 +617,18 @@ test.each([
   },
 );
 
-test("words a refused operation as exec does", async () => {
+test("words a refused operation as exec does, and starts the review again", async () => {
   const f = await fixture();
   Object.assign(f.result, {
     success: false,
+    interrupted: true,
     completionReason: "permission_rejected",
   });
   await expect(f.run()).rejects.toThrow("exit 1");
   expect(f.outputs.error_message).toBe(
     "Exec ended early: insufficient permission to proceed.",
   );
+  expect(f.session.stream).toHaveBeenCalledTimes(3);
 });
 
 test("a message that reads like a usage limit is not one unless the turn ended as one", async () => {
@@ -611,7 +640,7 @@ test("a message that reads like a usage limit is not one unless the turn ended a
     yield {
       ...f.result,
       success: false,
-      completionReason: "prompt_rejected",
+      completionReason: "model_request_rejected",
       error,
     };
   });

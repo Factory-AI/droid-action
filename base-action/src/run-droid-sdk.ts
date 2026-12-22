@@ -120,7 +120,8 @@ async function streamReview(
       message: message || result.error?.message || result.completionReason,
       // Exec starts the review again after a refused operation.
       retryable: !(
-        (result.interrupted && code !== "permission_denied") ||
+        (result.interrupted &&
+          result.completionReason !== Reason.PermissionRejected) ||
         result.completionReason === Reason.ProcessExit
       ),
       result,
@@ -192,9 +193,10 @@ export async function runReviewSdkAttempt(
           skipPermissionsUnsafe: true,
           // Exec ends the review at the first operation it may not run.
           permissionHandler: () => ToolConfirmationOutcome.Cancel,
-          ...chosen,
+          restrictToolIds: chosen.restrictToolIds,
           // The CLI refuses a tool it does not know, as it does for exec's flags.
           refuseUnknownToolIds: true,
+          modelId: chosen.modelId,
           // The CLI decides which efforts exist, as it does for exec's flag.
           reasoningEffort: chosen.reasoningEffort as
             | ReasoningEffort
