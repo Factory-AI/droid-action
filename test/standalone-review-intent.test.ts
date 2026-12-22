@@ -25,6 +25,7 @@ import { run } from "../src/entrypoints/generate-review-prompt";
 import { prepareReviewMode } from "../src/tag/commands/review";
 import { prepareReviewValidatorMode } from "../src/tag/commands/review-validator";
 import { resolveReviewUxConfig } from "../src/core/review/config";
+import { encodeReviewState, SUMMARY_MARKER } from "../src/core/review/markers";
 import { createMockContext } from "./mockContext";
 
 let saved: NodeJS.ProcessEnv;
@@ -152,13 +153,15 @@ function bodyRequest(body: string, automatic: boolean, eventAction = "opened") {
   });
 }
 describe("standalone adapter preserves submitted review focus without granting automatic full overrides", () => {
-  it.each(["initial", "automatic follow-up", "manual --full"])(
+  it.each(["initial", "automatic follow-up", "manual", "manual --full"])(
     "scopes the P2 summary instruction: %s",
     async (mode) => {
       candidateSpy.mockRestore();
-      const automatic = mode !== "manual --full";
+      const automatic = !mode.startsWith("manual");
+      const fullReview = mode === "manual --full";
       if (automatic) bodyRequest("", true, "synchronize");
-      else (context.payload as any).comment.body = "@droid review --full";
+      else if (fullReview)
+        (context.payload as any).comment.body = "@droid review --full";
       const state = {
         head: mode === "initial" ? "" : "b".repeat(40),
         findings: [],
@@ -174,7 +177,19 @@ describe("standalone adapter preserves submitted review focus without granting a
         trackingCommentId: 55,
       };
       await run();
-      await prepareReviewMode({ ...options, fullReview: !automatic });
+      await prepareReviewMode({ ...options, fullReview });
+      if (fullReview || mode === "automatic follow-up") {
+        process.env.REVIEW_HEAD_SHA = "a".repeat(40);
+        if (fullReview) readLifecycleSpy.mockRejectedValue(new SyntaxError());
+        else readLifecycleSpy.mockResolvedValue(null);
+        const summary: ReturnType<typeof spyOn> = spyOn(
+          lifecycle,
+          "findReviewSummary",
+        );
+        summary.mockResolvedValue({
+          body: `${SUMMARY_MARKER}\n${encodeReviewState(state)}`,
+        });
+      }
       await prepareReviewValidatorMode(options);
       const prepared = prompt.prepareContext(context);
       const standalone = promptSpy.mock.calls[0]![0];
@@ -191,7 +206,7 @@ describe("standalone adapter preserves submitted review focus without granting a
           text.includes(
             "Do not mention or count new non-security P2 findings anywhere in `reviewSummary`",
           ),
-        ).toBe(mode === "automatic follow-up");
+        ).toBe(mode !== "initial");
       }
     },
   );

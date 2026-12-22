@@ -1,12 +1,11 @@
 import { reviewConfigFromEnvironment } from "../config";
-import { isAutomaticFollowUp } from "../incremental";
+import { isFollowUpReview } from "../incremental";
 import type { ReviewPromptSettings } from "./types";
 
 export function followUpSummaryInstruction(
-  automatic: boolean,
   previousHead: string | undefined,
 ): string {
-  return isAutomaticFollowUp(automatic, previousHead)
+  return isFollowUpReview(previousHead)
     ? "\n\nDo not mention or count new non-security P2 findings anywhere in `reviewSummary`."
     : "";
 }

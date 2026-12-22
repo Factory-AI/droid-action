@@ -1847,17 +1847,18 @@ describe("review lifecycle production boundaries", () => {
   });
   it.each<[string, string[]]>([
     ["initial", ["P0", "P1", "P2", "high"]],
-    ["manual", ["P0", "P1", "P2", "high"]],
+    ["manual", ["P0", "P1", "high"]],
+    ["manual --full", ["P0", "P1", "high"]],
     ["automatic follow-up", ["P0", "P1", "high"]],
     ["P0 follow-up", ["P0", "high"]],
   ])("publishes the expected findings: %s", async (mode, ids) => {
     const f = fixture([]);
     if (mode === "initial") f.setSummary(SUMMARY_MARKER);
-    if (mode === "manual") f.context.eventName = "issue_comment";
+    if (mode.startsWith("manual")) f.context.eventName = "issue_comment";
     if (mode === "P0 follow-up") process.env.REVIEW_SEVERITY_THRESHOLD = "P0";
     process.env.REVIEW_REACTIONS = "false";
     process.env.SECURITY_SEVERITY_THRESHOLD = "high";
-    await f.prepare();
+    await f.prepare(undefined, mode === "manual --full");
     const candidates = [
       { id: "P0", severity: "P0" },
       { id: "P1", severity: "P1" },

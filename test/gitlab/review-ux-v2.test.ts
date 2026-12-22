@@ -2909,43 +2909,28 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
-  it.each(["initial", "automatic follow-up", "manual --full"])(
-    "scopes the P2 summary instruction with incremental review off: %s",
+  it.each(["initial", "automatic follow-up", "manual", "manual --full"])(
+    "applies the same P2 policy to summaries and posts with incremental review off: %s",
     async (mode) => {
+      const initial = mode === "initial";
       setup({
-        noState: mode === "initial",
+        noState: initial,
         yaml: "review_incremental: false",
-        command: "@droid review --full",
+        command:
+          mode === "manual --full" ? "@droid review --full" : "@droid review",
       });
       await environment(async (directory) => {
-        if (mode === "manual --full") process.env.DROID_TRIGGER_NOTE_ID = "20";
+        if (mode.startsWith("manual")) process.env.DROID_TRIGGER_NOTE_ID = "20";
         await prepareRun();
         const promptPath = path.join(directory, "prompt.txt");
         const candidates = await fs.readFile(promptPath, "utf8");
+        const comment = { ...finding, id: "new", title: "New", severity: "P2" };
         await fs.writeFile(
           path.join(directory, "review_candidates.json"),
-          JSON.stringify({ comments: [] }),
+          JSON.stringify({ comments: [comment] }),
         );
         await validatorPrepareRun();
         const validator = await fs.readFile(promptPath, "utf8");
-        for (const prompt of [candidates, validator]) {
-          expect(
-            prompt.includes(
-              "Do not mention or count new non-security P2 findings anywhere in `reviewSummary`",
-            ),
-          ).toBe(mode === "automatic follow-up");
-        }
-      });
-    },
-  );
-
-  for (const manual of [false, true]) {
-    it(`filters new P2s with incremental review off, manual=${manual}`, async () => {
-      setup({ yaml: "review_incremental: false", command: "@droid review" });
-      await environment(async (directory) => {
-        if (manual) process.env.DROID_TRIGGER_NOTE_ID = "20";
-        await prepareRun();
-        const comment = { ...finding, id: "new", title: "New", severity: "P2" };
         const results = [{ status: "approved", comment }];
         await fs.writeFile(
           path.join(directory, "validated.json"),
@@ -2955,13 +2940,20 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         const { posted, renderInput } = JSON.parse(
           await fs.readFile(path.join(directory, "results.json"), "utf8"),
         );
-        expect(posted).toBe(manual ? 1 : 0);
+        expect(posted).toBe(initial ? 1 : 0);
         expect(renderInput.findings.map((f: ReviewFinding) => f.id)).toEqual(
-          manual ? [finding.id, "new"] : [finding.id],
+          initial ? ["new"] : [finding.id],
         );
+        for (const prompt of [candidates, validator]) {
+          expect(
+            prompt.includes(
+              "Do not mention or count new non-security P2 findings anywhere in `reviewSummary`",
+            ),
+          ).toBe(!initial);
+        }
       });
-    });
-  }
+    },
+  );
   it("reports effective security blocking flags and all configured-filter drop reasons", async () => {
     const t = setup({
       noState: true,
