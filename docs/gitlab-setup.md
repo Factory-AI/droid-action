@@ -446,6 +446,18 @@ needs and the files they write. Notable differences from the CI template:
   run, so a run that failed after GitLab accepted its first status ends with a
   failed status; on a project with "Pipelines must succeed", that blocks
   merging until the review is run again.
+- A skip on a head that was already reviewed (`@droid review` or a repeated
+  event with no new changes, a rebase whose diff is the same, or a reviewed
+  head that became a draft or was paused) re-posts that review's result
+  instead of `skipped`: the newest `success` or `failed` status the bot wrote
+  for the reviewed head, else `success`, and `failed` when a configured
+  threshold blocks an open finding. GitLab treats a `skipped` status as not
+  passing when "Pipelines must succeed" is on and skipped pipelines are not
+  counted as successful, and the status lands in the same pipeline as the
+  earlier result. A head no review has passed (a draft with
+  `review_drafts` off, automatic review off, every file ignored, or paused or
+  over the automatic-run limit on a new head) still gets `skipped`; to merge
+  those, count skipped pipelines as successful or run the review.
 - There is no GitHub review object or empty "reviewed" timeline entry to
   submit or rewrite as stale. GitLab discussions stay attached to their
   original diff versions; the sticky summary carries current/re-review state.

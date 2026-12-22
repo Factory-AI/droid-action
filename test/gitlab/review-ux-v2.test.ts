@@ -149,6 +149,9 @@ function setup(
     guidelines?: string;
     scopedGuidelines?: string;
     compareTimeout?: boolean;
+    emptyCompare?: boolean;
+    /** Statuses GitLab lists for a commit, by sha. */
+    commitStatuses?: Record<string, unknown[]>;
   } = {},
 ) {
   const trigger = note(20, options.command ?? "@droid help", 5);
@@ -321,15 +324,16 @@ function setup(
     if (url.pathname.endsWith("/repository/compare"))
       return json({
         compare_timeout: options.compareTimeout ?? false,
-        diffs: options.compareTimeout
-          ? []
-          : [
-              {
-                old_path: "src/x.ts",
-                new_path: "src/x.ts",
-                diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-              },
-            ],
+        diffs:
+          options.compareTimeout || options.emptyCompare
+            ? []
+            : [
+                {
+                  old_path: "src/x.ts",
+                  new_path: "src/x.ts",
+                  diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+                },
+              ],
       });
     if (url.pathname.endsWith("/award_emoji") && req.method === "GET")
       return json([
@@ -340,6 +344,13 @@ function setup(
       return json({ id: 3 });
     if (/\/award_emoji\/\d+$/.test(url.pathname) && req.method === "DELETE")
       return new Response(null, { status: 204 });
+    const listed = /\/repository\/commits\/([0-9a-f]+)\/statuses$/.exec(
+      url.pathname,
+    );
+    if (listed && req.method === "GET")
+      return url.searchParams.get("name") === "Droid Review"
+        ? json(options.commitStatuses?.[listed[1]!] ?? [])
+        : notFound();
     if (url.pathname.includes("/statuses/"))
       return options.statusDenied
         ? new Response("Forbidden", { status: 403 })
@@ -1965,7 +1976,9 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     humanResolved?: boolean;
     previousFailure?: boolean;
     reviewed?: string[];
-    status: "failed" | "skipped" | "off";
+    emptyCompare?: boolean;
+    commitStatuses?: Record<string, unknown[]>;
+    status: "failed" | "skipped" | "success" | "off";
   }[] = [
     {
       name: "keeps the same-head gate when legacy history lists another head last",
@@ -1988,15 +2001,59 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "does not block P1 at the P0 threshold",
       yaml: "fail_on_severity: P0",
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block P2 at the P1 threshold",
       yaml: "fail_on_severity: P1",
       finding: { severity: "P2" },
-      status: "skipped",
+      status: "success",
     },
-    { name: "keeps nonblocking defaults", status: "skipped" },
+    { name: "keeps nonblocking defaults", status: "success" },
+    {
+      name: "keeps the earlier failed result of a reviewed head",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+          { id: 8, name: "Droid Review", status: "skipped", author: { id: 1 } },
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "ignores an earlier status another user wrote",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 9, name: "Droid Review", status: "failed", author: { id: 5 } },
+        ],
+      },
+      status: "success",
+    },
+    {
+      name: "keeps the reviewed result when a new head adds no changes",
+      priorHead: BASE,
+      emptyCompare: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "passes a new head that adds no changes to a passing review",
+      priorHead: BASE,
+      emptyCompare: true,
+      status: "success",
+    },
+    {
+      name: "blocks a new head that adds no changes to a blocked review",
+      priorHead: BASE,
+      emptyCompare: true,
+      finding: { security: true, securitySeverity: "critical" },
+      status: "failed",
+    },
     {
       name: "preserves the historical orphan classification gate",
       finding: { category: "recovered-unclassified", severity: "P2" },
@@ -2012,13 +2069,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "keeps historical orphans nonblocking with security policies off",
       yaml: "security_block_on_critical: false\nsecurity_block_on_high: false",
       finding: { category: "recovered-unclassified", severity: "P2" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block a human-resolved unclassified orphan",
       humanResolved: true,
       finding: { category: "recovered-unclassified", severity: "P2" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block a dismissed unclassified orphan",
@@ -2027,7 +2084,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         severity: "P2",
         state: "dismissed",
       },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "blocks retained critical security findings by default",
@@ -2037,7 +2094,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "keeps high security findings nonblocking by default",
       finding: { security: true, securitySeverity: "high" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "honors the high security blocking setting",
@@ -2049,7 +2106,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "honors disabled critical blocking",
       yaml: "security_block_on_critical: false",
       finding: { security: true, securitySeverity: "critical" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "includes critical findings at the high security threshold",
@@ -2061,30 +2118,30 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "does not block medium security at the high threshold",
       yaml: "security_block_on_high: true",
       finding: { security: true, securitySeverity: "medium" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "ignores already resolved findings",
       yaml: "fail_on_severity: P1",
       finding: { state: "resolved" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "honors human dismissal before recomputing the gate",
       yaml: "fail_on_severity: P1",
       humanResolved: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "keeps no-issues skips nonblocking",
       empty: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "keeps a paused review with no issues nonblocking",
       paused: true,
       empty: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not clear a same-head blocking gate when paused",
@@ -2117,6 +2174,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         priorHead: testCase.priorHead ?? HEAD,
         yaml: testCase.yaml,
         humanResolved: testCase.humanResolved,
+        emptyCompare: testCase.emptyCompare,
+        commitStatuses: testCase.commitStatuses,
       });
       const retained = {
         ...finding,
@@ -2145,7 +2204,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         );
         expect(prepared.shouldRunReview).toBe(false);
         if (testCase.paused) expect(prepared.reason).toContain("paused");
-        else if (testCase.priorHead)
+        else if (testCase.priorHead && !testCase.emptyCompare)
           expect(prepared.reason).toContain("all changed files are excluded");
         else expect(prepared.reason).toContain("No new changes");
         expect(prepared.reviewState.findings).toHaveLength(
@@ -2517,6 +2576,28 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(t.requests.find((r) => r.method === "PUT")?.body.body).toContain(
         "draft MR",
       );
+      // No review ever passed this head, so the skip is not shown as a pass.
+      expect(
+        t.requests
+          .filter((r) => r.path.includes("/statuses/"))
+          .map((r) => r.body.state),
+      ).toEqual(["skipped"]);
+    });
+  });
+
+  it("keeps the passing result when a reviewed head becomes a draft", async () => {
+    const t = setup({ draft: true, priorHead: HEAD });
+    await environment(async (directory) => {
+      await prepareRun();
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.reason).toContain("draft MR");
+      expect(
+        t.requests
+          .filter((r) => r.path.includes("/statuses/"))
+          .map((r) => r.body.state),
+      ).toEqual(["success"]);
     });
   });
 

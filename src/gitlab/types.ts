@@ -79,6 +79,12 @@ export type GitlabDiscussion = {
 };
 
 export type GitlabAward = { id: number; name: string; user: GitlabUser };
+export type GitlabCommitStatus = {
+  id: number;
+  name: string;
+  status: string;
+  author?: Pick<GitlabUser, "id"> | null;
+};
 export type GitlabProject = {
   id: number;
   default_branch: string;

@@ -272,6 +272,39 @@ export async function statusWrittenByThisRun(): Promise<boolean> {
   return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
 }
 
+export function reviewStatusName(env: NodeJS.ProcessEnv = process.env): string {
+  return env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+}
+
+/**
+ * The result this bot last gave `sha`: the state of its newest terminal
+ * review status there, or null when it wrote none or the lookup failed.
+ * Pending, running, canceled and skipped statuses carry no review result.
+ */
+export async function earlierReviewResult(
+  client: GitlabClient,
+  projectId: string | number,
+  sha: string,
+  userId: number,
+): Promise<"success" | "failed" | null> {
+  const name = reviewStatusName();
+  try {
+    const statuses = await client.listCommitStatuses(projectId, sha, name);
+    const newest = statuses
+      .filter(
+        (status) =>
+          status.name === name &&
+          status.author?.id === userId &&
+          (status.status === "success" || status.status === "failed"),
+      )
+      .sort((a, b) => b.id - a.id)[0];
+    return newest ? (newest.status as "success" | "failed") : null;
+  } catch (error) {
+    warnCapability("earlier commit statuses", error);
+    return null;
+  }
+}
+
 /**
  * Resolves the job id when GitLab accepted the status with one, else null.
  * An accepted status also updates the status-written marker.
@@ -284,6 +317,8 @@ export async function updateReviewStatus(
   enabled = true,
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
+  /** What a skip posts instead of `skipped`, for a head already reviewed. */
+  skippedAs?: "success" | "failed",
 ): Promise<number | null> {
   if (!enabled || !sha) return null;
   const env = process.env;
@@ -318,9 +353,9 @@ export async function updateReviewStatus(
         : input.blocked || (hosted && input.state === "failed")
           ? "failed"
           : input.state === "skipped"
-            ? "skipped"
+            ? (skippedAs ?? "skipped")
             : "success";
-  const name = env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+  const name = reviewStatusName(env);
   try {
     const response = await client.setCommitStatus(projectId, sha, {
       state,

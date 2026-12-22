@@ -79,6 +79,7 @@ import type { ReviewState } from "../core/review/markers";
 import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import {
   descriptionWithReview,
+  earlierReviewResult,
   findingFromState,
   loadReviewMemory,
   reconcileDiscussionState,
@@ -526,7 +527,9 @@ async function run(): Promise<void> {
   const diffHash = createHash("sha256")
     .update(buildDiffContent(fullChanges))
     .digest("hex");
-  if (!skipReason && config.review_incremental)
+  // Set when the skip is because the diff equals the reviewed one, on any head.
+  let sameDiffAsReviewed = false;
+  if (!skipReason && config.review_incremental) {
     skipReason = identicalReviewDiffSkipReason({
       full: fullReview,
       incrementalUsed: false,
@@ -535,6 +538,8 @@ async function run(): Promise<void> {
       previousHash: covered.diffHash,
       previousHead: covered.head || undefined,
     });
+    sameDiffAsReviewed = Boolean(skipReason);
+  }
   let selectedChanges = fullChanges;
   let reviewBase: string | undefined;
   if (!skipReason && plan.incrementalBaseSha) {
@@ -558,6 +563,7 @@ async function run(): Promise<void> {
         hash: diffHash,
         previousHead: plan.incrementalBaseSha,
       });
+      sameDiffAsReviewed = Boolean(skipReason);
     } catch (error) {
       warnCapability("incremental compare (using full MR diff)", error);
     }
@@ -605,13 +611,19 @@ async function run(): Promise<void> {
     command?.security || config.automatic_security_review,
   );
 
-  // A skip of a head either scope covered does not revalidate or clear
-  // retained open findings.
-  const blocked = Boolean(
+  // A skip of a head either scope covered, or of a head whose diff equals the
+  // reviewed one, keeps that review's result: it does not revalidate or clear
+  // retained open findings, and its status is not downgraded to skipped.
+  const reviewedResultApplies = Boolean(
     skipReason &&
       previous &&
       (previous.head === mr.diff_refs.head_sha ||
-        previous.securityReviewedHead === mr.diff_refs.head_sha) &&
+        previous.securityReviewedHead === mr.diff_refs.head_sha ||
+        sameDiffAsReviewed),
+  );
+  const blocked = Boolean(
+    reviewedResultApplies &&
+      previous &&
       previous.findings
         .filter((f) => f.state === "open")
         .map(findingFromState)
@@ -677,6 +689,20 @@ async function run(): Promise<void> {
       summaryBody: existing?.body,
       ...(skipReason ? { reason: skipReason } : {}),
     });
+    // GitLab counts a skipped status as not passing when "Pipelines must
+    // succeed" is on, and it lands in the same pipeline as the earlier result,
+    // so a skip of a reviewed head re-posts that result. A head that was never
+    // reviewed (draft, automatic review off, every file ignored, paused or
+    // over the automatic limit) still gets skipped: no review passed it.
+    const skippedAs =
+      reviewedResultApplies && !blocked && config.review_check_run
+        ? ((await earlierReviewResult(
+            client,
+            projectId,
+            covered.head || mr.diff_refs.head_sha,
+            memory.user.id,
+          )) ?? "success")
+        : undefined;
     statusAccepted =
       (await updateReviewStatus(
         client,
@@ -686,6 +712,7 @@ async function run(): Promise<void> {
         config.review_check_run,
         skipReason ? undefined : "queued",
         mr,
+        skippedAs,
       )) !== null;
     lifecycleAward = await updateLifecycleAward(
       client,

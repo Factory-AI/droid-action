@@ -11,6 +11,7 @@ import type {
   GitlabProject,
   GitlabBranch,
   GitlabCommitAction,
+  GitlabCommitStatus,
 } from "../types";
 import {
   redactDeep,
@@ -378,6 +379,16 @@ export class GitlabClient {
 
   getMember(projectId: string | number, userId: number): Promise<GitlabMember> {
     return this.request(`${this.projectPath(projectId)}/members/all/${userId}`);
+  }
+
+  listCommitStatuses(
+    projectId: string | number,
+    sha: string,
+    name: string,
+  ): Promise<GitlabCommitStatus[]> {
+    return this.pages<GitlabCommitStatus>(
+      `${this.projectPath(projectId)}/repository/commits/${encodeURIComponent(sha)}/statuses?all=true&name=${encodeURIComponent(name)}`,
+    );
   }
 
   setCommitStatus(
