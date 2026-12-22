@@ -45,11 +45,13 @@ export async function run(
     );
     return null;
   }
+  // Pass 1 exiting cleanly without usable candidates means nothing was
+  // validated or posted; a passing build must not let the PR merge unreviewed.
   if (state.validatorSkippedReason) {
-    console.log(
-      `Pass 2 was skipped (${state.validatorSkippedReason}); nothing to post.`,
+    throw new Error(
+      `azure-devops-post-review: Pass 1 did not produce valid review candidates ` +
+        `(${state.validatorSkippedReason}); nothing was validated or posted.`,
     );
-    return null;
   }
   const target = resolvePostTarget(state, env);
   const pullRequestId = target.pullRequestId;

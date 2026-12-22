@@ -56,7 +56,13 @@ export async function run(
   }
 
   const target = resolvePostTarget(state, env);
-  const success = env.DROID_SUCCESS !== "false";
+  // Pass 1 exiting cleanly without usable candidates means nothing was
+  // validated or posted; the thread must not report that as a finished review.
+  const skippedValidation = state.validatorSkippedReason
+    ? `Pass 1 did not produce valid review candidates (${state.validatorSkippedReason}), so no findings were validated or posted.`
+    : null;
+  const jobFailed = env.DROID_SUCCESS === "false";
+  const success = !jobFailed && !skippedValidation;
   const telemetry = await collectExecTelemetry({
     pass1LogPath:
       env.DROID_PASS1_LOG || path.join(promptsDir(env), "pass1-output.jsonl"),
@@ -81,7 +87,9 @@ export async function run(
     pipelineUrl: state.buildUrl,
     jobUrl: state.jobUrl,
     triggerUsername: state.triggeredBy,
-    errorDetails: success ? null : await errorDetails(env),
+    errorDetails: success
+      ? null
+      : ((jobFailed ? await errorDetails(env) : null) ?? skippedValidation),
     errorCode: success ? null : telemetry.errorCode,
     securityReviewRan: state.securityReviewEnabled,
     telemetry: {
