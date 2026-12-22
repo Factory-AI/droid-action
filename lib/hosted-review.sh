@@ -160,20 +160,26 @@ load_prepared() {
 # The handoff includes sibling metadata even when worktreeConfig is disabled.
 # Refuse unsafe siblings rather than changing another checkout's settings.
 check_sibling_configs() {
-  local git_dir sibling config keys
+  local git_dir common_dir worktrees sibling config keys
   git_dir="$(git rev-parse --absolute-git-dir)" || return 1
-  [ ! -L "$git_dir/worktrees" ] || return 1
-  [ -e "$git_dir/worktrees" ] || return 0
-  [ -d "$git_dir/worktrees" ] || return 1
-  find "$git_dir/worktrees" -mindepth 1 -maxdepth 1 -print0 |
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  [[ -d "$common_dir" && -x "$common_dir" ]] || return 1
+  worktrees="$common_dir/worktrees"
+  [ ! -L "$worktrees" ] || return 1
+  [ -e "$worktrees" ] || return 0
+  [[ -d "$worktrees" && -r "$worktrees" && -x "$worktrees" ]] || return 1
+  find "$worktrees" -mindepth 1 -maxdepth 1 -print0 |
     while IFS= read -r -d '' sibling; do
       [[ -d "$sibling" && ! -L "$sibling" && -r "$sibling" && -x "$sibling" ]] || return 1
+      # The active linked checkout gets the normal --worktree cleanup.
+      [ "$sibling" -ef "$git_dir" ] && continue
       config="$sibling/config.worktree"
       [ ! -L "$config" ] || return 1
       [ -e "$config" ] || continue
       [ -f "$config" ] && [ -r "$config" ] || return 1
-      keys="$(git config --file "$config" --name-only --list)" || return 1
-      grep -E '^http\..*extraheader$' <<<"$keys" >/dev/null
+      # Even an inactive include is unverifiable without reading another file.
+      keys="$(git config --file "$config" --no-includes --name-only --list)" || return 1
+      grep -E '^(http\..*extraheader|include(if\..*)?\.path)$' <<<"$keys" >/dev/null
       [ "$?" -eq 1 ] || return 1
     done
 }

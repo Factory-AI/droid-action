@@ -10,9 +10,19 @@ export function testSiblingWorktrees(
   },
   git: (cwd: string, ...args: string[]) => string,
 ) {
-  const cases = ["none", "clean", "header", "disabled", "malformed"];
+  const cases = [
+    "none",
+    "clean",
+    "header",
+    "disabled",
+    "malformed",
+    "linked-clean",
+    "linked-header",
+    "include",
+    "includeIf",
+  ];
   // Root can read mode 000 files.
-  if (process.getuid?.() !== 0) cases.push("unreadable");
+  if (process.getuid?.() !== 0) cases.push("unreadable", "unlistable");
   it.each(cases)("checks sibling metadata before handoff: %s", (scenario) => {
     const m = machine();
     git(m.checkout, "config", "extensions.worktreeConfig", "true");
@@ -21,18 +31,48 @@ export function testSiblingWorktrees(
       expect(run.status, run.stderr).toBe(0);
       return;
     }
-    for (const name of ["first", "second"]) {
-      const sibling = path.join(m.root, name);
-      git(m.checkout, "worktree", "add", "--detach", sibling);
+    let main = m.checkout;
+    if (scenario.startsWith("linked-")) {
+      main = path.join(m.root, "main");
+      fs.renameSync(m.checkout, main);
+    }
+    const first = main === m.checkout ? path.join(m.root, "first") : m.checkout;
+    const second = path.join(m.root, "second");
+    for (const sibling of [first, second]) {
+      git(main, "worktree", "add", "--detach", sibling);
       git(sibling, "config", "--worktree", "fixture.keep", "yes");
     }
-    const config = path.join(
-      m.checkout,
-      ".git/worktrees/second/config.worktree",
-    );
-    if (scenario === "header" || scenario === "disabled")
+    const worktrees = path.join(main, ".git/worktrees");
+    if (scenario === "linked-clean")
+      git(first, "config", "--worktree", "http.extraheader", "active-fixture");
+    const config = path.join(worktrees, "second/config.worktree");
+    if (scenario === "include" || scenario === "includeIf") {
+      const included = path.join(worktrees, "second", "fixture");
       git(
-        path.join(m.root, "second"),
+        second,
+        "config",
+        "--file",
+        included,
+        "http.extraheader",
+        "Authorization: sibling-fixture",
+      );
+      git(
+        second,
+        "config",
+        "--worktree",
+        scenario === "include"
+          ? "include.path"
+          : "includeIf.onbranch:inactive.path",
+        included,
+      );
+    }
+    if (
+      scenario === "header" ||
+      scenario === "disabled" ||
+      scenario === "linked-header"
+    )
+      git(
+        second,
         "config",
         "--worktree",
         "http.https://example.org/.extraheader",
@@ -49,10 +89,21 @@ export function testSiblingWorktrees(
     if (scenario === "malformed") fs.appendFileSync(config, "[broken\n");
     const before = fs.readFileSync(config);
     if (scenario === "unreadable") fs.chmodSync(config, 0);
+    if (scenario === "unlistable") {
+      fs.chmodSync(worktrees, 0o100);
+      expect(() => fs.readdirSync(worktrees)).toThrow(/EACCES/);
+    }
     const run = m.run("before");
+    if (scenario === "unlistable") fs.chmodSync(worktrees, 0o700);
     if (scenario === "unreadable") fs.chmodSync(config, 0o600);
-    expect(run.status, run.stderr).toBe(scenario === "clean" ? 0 : 1);
+    expect(run.status, run.stderr).toBe(
+      scenario === "clean" || scenario === "linked-clean" ? 0 : 1,
+    );
     expect(run.stderr).not.toContain("sibling-fixture");
+    if (scenario === "linked-clean")
+      expect(git(first, "config", "--worktree", "--list")).not.toContain(
+        "active-fixture",
+      );
     expect(fs.readFileSync(config)).toEqual(before);
   });
 }
