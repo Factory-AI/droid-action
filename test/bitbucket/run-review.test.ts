@@ -14,9 +14,11 @@ const BASE_REF = "b".repeat(40);
 // branch, whoever runs it; the runuser stub never switches to it.
 const SESSION_USER = "droid-session-stub";
 const dirs: string[] = [];
-afterAll(() => {
+// Bun 1.4.5 accepts a hook timeout, but the pinned types omit it.
+const afterAllWithTimeout: (fn: () => void, timeout: number) => void = afterAll;
+afterAllWithTimeout(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
-});
+}, 30_000);
 
 /**
  * Stub `bun` (entrypoints), `git` (logging fetches) and `droid` binaries
