@@ -1,7 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { GitlabApiError, type GitlabClient } from "../api/client";
-import type { GitlabDiscussion, GitlabMr } from "../types";
+import type { GitlabCommitStatus, GitlabDiscussion, GitlabMr } from "../types";
 import {
   findReviewSummaryRange,
   decodeFindingMarker,
@@ -272,37 +272,78 @@ export async function statusWrittenByThisRun(): Promise<boolean> {
   return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
 }
 
-export function reviewStatusName(env: NodeJS.ProcessEnv = process.env): string {
-  return env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+function reviewStatusName(): string {
+  return process.env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+}
+
+/** The ref review statuses are written with, when one is sent. */
+function reviewStatusRef(mr?: Pick<GitlabMr, "iid">): string | undefined {
+  return isGitlabHosted() && process.env.GITLAB_STATUS_SEND_REF === "true" && mr
+    ? `refs/merge-requests/${mr.iid}/head`
+    : undefined;
 }
 
 /**
- * The result this bot last gave `sha`: the state of its newest terminal
- * review status there, or null when it wrote none or the lookup failed.
- * Pending, running, canceled and skipped statuses carry no review result.
+ * This bot's review statuses on `sha` under the ref its writes use, newest
+ * first, or null when GitLab could not list them.
  */
-export async function earlierReviewResult(
+async function ownReviewStatuses(
   client: GitlabClient,
   projectId: string | number,
   sha: string,
   userId: number,
-): Promise<"success" | "failed" | null> {
+  mr: Pick<GitlabMr, "iid">,
+): Promise<GitlabCommitStatus[] | null> {
   const name = reviewStatusName();
+  const ref = reviewStatusRef(mr);
   try {
-    const statuses = await client.listCommitStatuses(projectId, sha, name);
-    const newest = statuses
+    const statuses = await client.listCommitStatuses(projectId, sha, name, ref);
+    return statuses
       .filter(
         (status) =>
           status.name === name &&
           status.author?.id === userId &&
-          (status.status === "success" || status.status === "failed"),
+          (!ref || status.ref === ref),
       )
-      .sort((a, b) => b.id - a.id)[0];
-    return newest ? (newest.status as "success" | "failed") : null;
+      .sort((a, b) => b.id - a.id);
   } catch (error) {
     warnCapability("earlier commit statuses", error);
     return null;
   }
+}
+
+/**
+ * What a skip of an already reviewed `head` posts instead of `skipped`: the
+ * newest success or failed status this bot gave `reviewedHead` (the head
+ * itself, or the head whose diff it shares), else success. Without complete
+ * evidence it never inherits a pass: null (post nothing, leaving the head's
+ * status as it is) while a review status on `head` is still open or its
+ * statuses cannot be read, and `skipped` when `reviewedHead`'s cannot.
+ */
+export async function reviewedSkipStatus(
+  client: GitlabClient,
+  projectId: string | number,
+  options: {
+    head: string;
+    reviewedHead: string;
+    userId: number;
+    mr: Pick<GitlabMr, "iid">;
+  },
+): Promise<"success" | "failed" | "skipped" | null> {
+  const { head, reviewedHead, userId, mr } = options;
+  const current = await ownReviewStatuses(client, projectId, head, userId, mr);
+  if (!current) return reviewedHead === head ? null : "skipped";
+  const newest = current[0]?.status;
+  if (newest === "pending" || newest === "running") return null;
+  const reviewed =
+    reviewedHead === head
+      ? current
+      : await ownReviewStatuses(client, projectId, reviewedHead, userId, mr);
+  if (!reviewed) return "skipped";
+  const result = reviewed.find(
+    (status) => status.status === "success" || status.status === "failed",
+  )?.status;
+  return result === "failed" ? "failed" : "success";
 }
 
 /**
@@ -318,7 +359,7 @@ export async function updateReviewStatus(
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
   /** What a skip posts instead of `skipped`, for a head already reviewed. */
-  skippedAs?: "success" | "failed",
+  skippedAs?: "success" | "failed" | "skipped",
 ): Promise<number | null> {
   if (!enabled || !sha) return null;
   const env = process.env;
@@ -334,10 +375,7 @@ export async function updateReviewStatus(
     );
     return null;
   }
-  const ref =
-    hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
-      ? `refs/merge-requests/${mr.iid}/head`
-      : undefined;
+  const ref = reviewStatusRef(mr);
   const resolvedPhase =
     phase ?? (input.state === "in_progress" ? "in_progress" : "completed");
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
@@ -355,7 +393,7 @@ export async function updateReviewStatus(
           : input.state === "skipped"
             ? (skippedAs ?? "skipped")
             : "success";
-  const name = reviewStatusName(env);
+  const name = reviewStatusName();
   try {
     const response = await client.setCommitStatus(projectId, sha, {
       state,

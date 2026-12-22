@@ -79,10 +79,10 @@ import type { ReviewState } from "../core/review/markers";
 import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import {
   descriptionWithReview,
-  earlierReviewResult,
   findingFromState,
   loadReviewMemory,
   reconcileDiscussionState,
+  reviewedSkipStatus,
   renderGitlabSummary,
   stateOnlyNote,
   updateLifecycleAward,
@@ -527,8 +527,10 @@ async function run(): Promise<void> {
   const diffHash = createHash("sha256")
     .update(buildDiffContent(fullChanges))
     .digest("hex");
-  // Set when the skip is because the diff equals the reviewed one, on any head.
-  let sameDiffAsReviewed = false;
+  // The reviewed head whose diff this head's diff equals, when that is the
+  // skip reason. A partial changes response or a changed merge base leaves it
+  // unset: the diffs may still differ, so the skip inherits no result.
+  let sameDiffAs: string | undefined;
   if (!skipReason && config.review_incremental) {
     skipReason = identicalReviewDiffSkipReason({
       full: fullReview,
@@ -538,7 +540,14 @@ async function run(): Promise<void> {
       previousHash: covered.diffHash,
       previousHead: covered.head || undefined,
     });
-    sameDiffAsReviewed = Boolean(skipReason);
+    if (
+      skipReason &&
+      !fullChanges.overflow &&
+      !fullChanges.changes.some(
+        (change) => change.too_large || change.collapsed,
+      )
+    )
+      sameDiffAs = covered.head;
   }
   let selectedChanges = fullChanges;
   let reviewBase: string | undefined;
@@ -563,7 +572,14 @@ async function run(): Promise<void> {
         hash: diffHash,
         previousHead: plan.incrementalBaseSha,
       });
-      sameDiffAsReviewed = Boolean(skipReason);
+      // An empty source comparison says nothing about the target side, so it
+      // needs the merge base the general review recorded with its head.
+      if (
+        skipReason &&
+        !securityOnly &&
+        previous?.base === mr.diff_refs.base_sha
+      )
+        sameDiffAs = plan.incrementalBaseSha;
     } catch (error) {
       warnCapability("incremental compare (using full MR diff)", error);
     }
@@ -619,7 +635,7 @@ async function run(): Promise<void> {
       previous &&
       (previous.head === mr.diff_refs.head_sha ||
         previous.securityReviewedHead === mr.diff_refs.head_sha ||
-        sameDiffAsReviewed),
+        sameDiffAs),
   );
   const blocked = Boolean(
     reviewedResultApplies &&
@@ -694,26 +710,33 @@ async function run(): Promise<void> {
     // so a skip of a reviewed head re-posts that result. A head that was never
     // reviewed (draft, automatic review off, every file ignored, paused or
     // over the automatic limit) still gets skipped: no review passed it.
+    // Statuses are read on this head when a review covered it, else on the
+    // head whose diff it shares.
     const skippedAs =
       reviewedResultApplies && !blocked && config.review_check_run
-        ? ((await earlierReviewResult(
-            client,
-            projectId,
-            covered.head || mr.diff_refs.head_sha,
-            memory.user.id,
-          )) ?? "success")
+        ? await reviewedSkipStatus(client, projectId, {
+            head: mr.diff_refs.head_sha,
+            reviewedHead: sameDiffAs ?? mr.diff_refs.head_sha,
+            userId: memory.user.id,
+            mr,
+          })
         : undefined;
-    statusAccepted =
-      (await updateReviewStatus(
-        client,
-        projectId,
-        mr.diff_refs.head_sha,
-        renderInput,
-        config.review_check_run,
-        skipReason ? undefined : "queued",
-        mr,
-        skippedAs,
-      )) !== null;
+    if (skippedAs === null)
+      console.log(
+        "Leaving the review status alone: a review status on this head is still open, or its statuses could not be read.",
+      );
+    else
+      statusAccepted =
+        (await updateReviewStatus(
+          client,
+          projectId,
+          mr.diff_refs.head_sha,
+          renderInput,
+          config.review_check_run,
+          skipReason ? undefined : "queued",
+          mr,
+          skippedAs,
+        )) !== null;
     lifecycleAward = await updateLifecycleAward(
       client,
       projectId,

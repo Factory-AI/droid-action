@@ -29,7 +29,12 @@ import {
   updateLifecycleAward,
   updateReviewStatus,
 } from "../../src/gitlab/operations/review-ux";
-import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
+import type {
+  GitlabMr,
+  GitlabMrDiff,
+  GitlabNote,
+} from "../../src/gitlab/types";
+import { buildDiffContent } from "../../src/gitlab/data/review-artifacts";
 import {
   json,
   notFound,
@@ -152,6 +157,10 @@ function setup(
     emptyCompare?: boolean;
     /** Statuses GitLab lists for a commit, by sha. */
     commitStatuses?: Record<string, unknown[]>;
+    /** Whether GitLab refuses to list commit statuses. */
+    statusListFails?: boolean;
+    /** Whether the changes response says GitLab left files out. */
+    changesOverflow?: boolean;
   } = {},
 ) {
   const trigger = note(20, options.command ?? "@droid help", 5);
@@ -320,6 +329,7 @@ function setup(
           },
         ],
         diff_refs: mr.diff_refs,
+        ...(options.changesOverflow ? { overflow: true } : {}),
       });
     if (url.pathname.endsWith("/repository/compare"))
       return json({
@@ -347,6 +357,8 @@ function setup(
     const listed = /\/repository\/commits\/([0-9a-f]+)\/statuses$/.exec(
       url.pathname,
     );
+    if (listed && req.method === "GET" && options.statusListFails)
+      return new Response("Forbidden", { status: 403 });
     if (listed && req.method === "GET")
       return url.searchParams.get("name") === "Droid Review"
         ? json(options.commitStatuses?.[listed[1]!] ?? [])
@@ -1978,7 +1990,15 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     reviewed?: string[];
     emptyCompare?: boolean;
     commitStatuses?: Record<string, unknown[]>;
-    status: "failed" | "skipped" | "success" | "off";
+    statusListFails?: boolean;
+    changesOverflow?: boolean;
+    /** The merge base and security-reviewed head the review state records. */
+    base?: string;
+    securityReviewedHead?: string;
+    /** The general review's diff hash equals the current one. */
+    sameDiffHash?: boolean;
+    /** "none": the skip posts no status. */
+    status: "failed" | "skipped" | "success" | "off" | "none";
   }[] = [
     {
       name: "keeps the same-head gate when legacy history lists another head last",
@@ -2033,6 +2053,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "keeps the reviewed result when a new head adds no changes",
       priorHead: BASE,
+      base: BASE,
       emptyCompare: true,
       commitStatuses: {
         [BASE]: [
@@ -2044,12 +2065,92 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "passes a new head that adds no changes to a passing review",
       priorHead: BASE,
+      base: BASE,
       emptyCompare: true,
       status: "success",
     },
     {
+      name: "skips a new head that adds no changes after the merge base moved",
+      priorHead: BASE,
+      base: START,
+      emptyCompare: true,
+      status: "skipped",
+    },
+    {
+      name: "reads the result of a head the security review covered, not the general review's",
+      priorHead: BASE,
+      securityReviewedHead: HEAD,
+      paused: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+        [HEAD]: [
+          { id: 5, name: "Droid Review", status: "failed", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "posts nothing when the reviewed head's statuses cannot be read",
+      statusListFails: true,
+      status: "none",
+    },
+    {
+      name: "still posts the blocking gate when statuses cannot be read",
+      yaml: "fail_on_severity: P1",
+      statusListFails: true,
+      status: "failed",
+    },
+    {
+      name: "skips a new head with the same diff when statuses cannot be read",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      statusListFails: true,
+      status: "skipped",
+    },
+    {
+      name: "posts nothing while a review of the head is still running",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+          { id: 7, name: "Droid Review", status: "running", author: { id: 1 } },
+        ],
+      },
+      status: "none",
+    },
+    {
+      name: "posts nothing while a review of the head is still pending",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "pending", author: { id: 1 } },
+        ],
+      },
+      status: "none",
+    },
+    {
+      name: "keeps the result of a reviewed head whose full diff is the same",
+      priorHead: BASE,
+      sameDiffHash: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "skips a new head whose same diff hash comes from a partial changes response",
+      priorHead: BASE,
+      sameDiffHash: true,
+      changesOverflow: true,
+      status: "skipped",
+    },
+    {
       name: "blocks a new head that adds no changes to a blocked review",
       priorHead: BASE,
+      base: BASE,
       emptyCompare: true,
       finding: { security: true, securitySeverity: "critical" },
       status: "failed",
@@ -2176,6 +2277,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         humanResolved: testCase.humanResolved,
         emptyCompare: testCase.emptyCompare,
         commitStatuses: testCase.commitStatuses,
+        statusListFails: testCase.statusListFails,
+        changesOverflow: testCase.changesOverflow,
       });
       const retained = {
         ...finding,
@@ -2187,6 +2290,28 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         head: testCase.priorHead ?? HEAD,
         paused: testCase.paused,
         ...(testCase.reviewed ? { reviewed: testCase.reviewed } : {}),
+        ...(testCase.base ? { base: testCase.base } : {}),
+        ...(testCase.securityReviewedHead
+          ? { securityReviewedHead: testCase.securityReviewedHead }
+          : {}),
+        ...(testCase.sameDiffHash
+          ? {
+              diffHash: createHash("sha256")
+                .update(
+                  buildDiffContent({
+                    changes: [
+                      {
+                        old_path: "src/x.ts",
+                        new_path: "src/x.ts",
+                        diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+                      } as GitlabMrDiff,
+                    ],
+                    diff_refs: mr.diff_refs,
+                  }),
+                )
+                .digest("hex"),
+            }
+          : {}),
         findings: testCase.empty ? [] : [stateFinding(retained)],
       })}`;
       await environment(async (directory) => {
@@ -2204,7 +2329,11 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         );
         expect(prepared.shouldRunReview).toBe(false);
         if (testCase.paused) expect(prepared.reason).toContain("paused");
-        else if (testCase.priorHead && !testCase.emptyCompare)
+        else if (
+          testCase.priorHead &&
+          !testCase.emptyCompare &&
+          !testCase.sameDiffHash
+        )
           expect(prepared.reason).toContain("all changed files are excluded");
         else expect(prepared.reason).toContain("No new changes");
         expect(prepared.reviewState.findings).toHaveLength(
@@ -2220,7 +2349,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         expect(statuses.map((r) => r.body.state)).toEqual(
           testCase.previousFailure
             ? ["failed", "failed"]
-            : testCase.status === "off"
+            : testCase.status === "off" || testCase.status === "none"
               ? []
               : [testCase.status],
         );
@@ -2233,6 +2362,54 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         ).rejects.toThrow();
       });
     });
+
+  it("reads only the statuses written with this merge request's ref", async () => {
+    const ref = "refs/merge-requests/7/head";
+    const t = setup({
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 6,
+            name: "Droid Review",
+            status: "success",
+            ref,
+            author: { id: 1 },
+          },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "running",
+            ref: "refs/merge-requests/8/head",
+            author: { id: 1 },
+          },
+        ],
+      },
+    });
+    const saved = {
+      GITLAB_HOSTED: process.env.GITLAB_HOSTED,
+      GITLAB_STATUS_SEND_REF: process.env.GITLAB_STATUS_SEND_REF,
+    };
+    Object.assign(process.env, {
+      GITLAB_HOSTED: "true",
+      GITLAB_STATUS_SEND_REF: "true",
+    });
+    try {
+      expect(
+        await reviewUx.reviewedSkipStatus(t.client, 42, {
+          head: HEAD,
+          reviewedHead: HEAD,
+          userId: 1,
+          mr,
+        }),
+      ).toBe("success");
+    } finally {
+      for (const [key, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+    const listed = t.requests.find((r) => r.path.includes("/statuses?"));
+    expect(listed?.path).toContain(`ref=${encodeURIComponent(ref)}`);
+  });
 
   it("GitLab diff contract prepares eligible old-side findings from real API hunks", async () => {
     const t = setup();

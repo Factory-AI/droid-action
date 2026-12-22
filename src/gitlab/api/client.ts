@@ -385,9 +385,10 @@ export class GitlabClient {
     projectId: string | number,
     sha: string,
     name: string,
+    ref?: string,
   ): Promise<GitlabCommitStatus[]> {
     return this.pages<GitlabCommitStatus>(
-      `${this.projectPath(projectId)}/repository/commits/${encodeURIComponent(sha)}/statuses?all=true&name=${encodeURIComponent(name)}`,
+      `${this.projectPath(projectId)}/repository/commits/${encodeURIComponent(sha)}/statuses?all=true&name=${encodeURIComponent(name)}${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`,
     );
   }
 
