@@ -625,9 +625,10 @@ describe("autoapprove inside the full action", () => {
   });
 });
 
-// A workflow that runs the review and the assessment as two steps hands
-// what the review read from one to the other.
-describe("what the review read, passed between two steps", () => {
+// Factory no longer reads what the review read of .factory/review.yaml, so
+// the full action does not publish it; workflows that still pass it to the
+// standalone action keep working.
+describe("what the review read of .factory/review.yaml", () => {
   type Declared = {
     inputs?: Record<string, { required?: boolean; default?: string }>;
     outputs?: Record<string, { value?: string }>;
@@ -641,11 +642,10 @@ describe("what the review read, passed between two steps", () => {
     ["review_base_sha", "AUTOAPPROVE_REVIEW_BASE_SHA"],
     ["review_has_rules", "AUTOAPPROVE_REVIEW_HAS_RULES"],
   ])(
-    "leaves the full action as %s and reaches the standalone begin step as %s",
+    "%s is no output of the full action, and the standalone begin step still reads it as %s",
     (name, variable) => {
       const fromPrepare = `\${{ steps.prepare.outputs.${name} }}`;
-      expect(root.outputs?.[name]?.value).toBe(fromPrepare);
-      // The bundled assessment is told the same thing the output says.
+      expect(root.outputs).not.toHaveProperty(name);
       expect(rootSteps[rootAutoapproveStart]?.env?.[variable]).toBe(
         fromPrepare,
       );
