@@ -753,9 +753,9 @@ async function run(): Promise<void> {
       `Artifacts written:\n  ${artifacts.diffPath}\n  ${artifacts.commentsPath}\n  ${artifacts.descriptionPath}`,
     );
 
-    // Swap an unsupported alias before the policy pre-flight: the pre-flight
-    // passes every alias, so only the concrete stand-in can be checked, and
-    // the template has no runtime retry to catch a blocked model.
+    // Swap an unsupported alias before the policy pre-flight so it checks the
+    // model that will run; the template has no runtime retry to catch a
+    // blocked model.
     const reviewConfig = resolveReviewConfig({
       reviewModel: context.inputs.reviewModel,
       reasoningEffort: context.inputs.reasoningEffort,

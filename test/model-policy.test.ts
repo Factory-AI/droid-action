@@ -518,4 +518,104 @@ describe("applyModelPolicyFallback with the review depth preset", () => {
     expect(result.reasoningEffort).toBeUndefined();
     expect(result.fallbackNote).toContain("`anthropic-latest-balanced`");
   });
+
+  it("does not tell the user to remove a review_model input they never set", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ allowedModelIds: ["claude-opus-5-5"] }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result.model).toBeUndefined();
+    expect(result.fallbackNote).toContain("`openai-latest-balanced`");
+    expect(result.fallbackNote).toContain("`review_model`");
+    expect(result.fallbackNote).not.toContain("Remove the");
+    expect(result.fallbackNote).not.toContain("recommended default");
+  });
+});
+
+// The server and the CLI read `allowAllFactoryModels: false` with no allowed
+// ids as "deny every Factory model"; the managed-inference lock serves it.
+describe("applyModelPolicyFallback when the policy denies every Factory model", () => {
+  const options = { flowLabel: "code review", modelInputName: "review_model" };
+  const denyAll = { allowAllFactoryModels: false, allowedModelIds: [] };
+
+  it("drops the depth preset", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => managedSettingsResponse(denyAll));
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result.model).toBeUndefined();
+    expect(result.reasoningEffort).toBeUndefined();
+  });
+
+  it("drops a concrete Factory model", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => managedSettingsResponse({ allowAllFactoryModels: false }));
+
+    const result = await applyModelPolicyFallback(
+      { model: "claude-opus-5-5" },
+      options,
+    );
+    expect(result.model).toBeUndefined();
+    expect(result.fallbackNote).toContain("`claude-opus-5-5`");
+  });
+
+  it("keeps a custom: model while custom models are on", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse({ ...denyAll, allowCustomModels: true }),
+    );
+
+    const result = await applyModelPolicyFallback(
+      { model: "custom:bedrock-sonnet-5-5" },
+      options,
+    );
+    expect(result.model).toBe("custom:bedrock-sonnet-5-5");
+  });
+
+  it("keeps the preset when an org custom model runs one of its models", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() =>
+      managedSettingsResponse(denyAll, [
+        { id: "custom:azure-luna-0", model: "gpt-6-luna" },
+      ]),
+    );
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "shallow" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-fast");
+  });
+
+  it("still admits a model when allowAllFactoryModels is unset and the allow list is empty", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => managedSettingsResponse({ allowedModelIds: [] }));
+
+    const result = await applyModelPolicyFallback(
+      resolveReviewConfig({ reviewDepth: "deep" }),
+      options,
+    );
+    expect(result.model).toBe("openai-latest-balanced");
+  });
+
+  it("keeps the model when the policy lookup fails", async () => {
+    process.env.FACTORY_API_KEY = "fk-test";
+    mockFetch(() => {
+      throw new Error("connection refused");
+    });
+
+    const result = await applyModelPolicyFallback(
+      { model: "claude-opus-5-5" },
+      options,
+    );
+    expect(result.model).toBe("claude-opus-5-5");
+  });
 });

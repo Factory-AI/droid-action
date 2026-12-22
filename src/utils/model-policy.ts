@@ -275,7 +275,9 @@ export function isModelAllowedByPolicy(
   if (policy.allowedModelIds && policy.allowedModelIds.length > 0) {
     return policy.allowedModelIds.includes(modelId);
   }
-  return true;
+  // `allowAllFactoryModels: false` with no allowed ids denies every Factory
+  // model on the server and in the CLI; only an unset flag means no list.
+  return policy.allowAllFactoryModels !== false;
 }
 
 export type PolicyCheckedModelConfig = {
@@ -309,9 +311,9 @@ export async function applyModelPolicyFallback(
   const fallbackNote =
     `The ${options.flowLabel} model \`${model}\` is not allowed by your ` +
     `organization's model policy, so Droid used your organization's default ` +
-    `model instead. Remove the \`${options.modelInputName}\` input to use ` +
-    `the recommended default, or set it to a model tier alias approved ` +
-    `by your organization.`;
+    `model instead. To choose the model, set the ` +
+    `\`${options.modelInputName}\` input to a model or model tier alias ` +
+    `approved by your organization.`;
 
   core.warning(
     `Model "${model}" is not allowed by the organization's model policy; ` +
