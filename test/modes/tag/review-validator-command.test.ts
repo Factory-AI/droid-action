@@ -62,7 +62,7 @@ describe("prepareReviewValidatorMode", () => {
       (call: unknown[]) => call[0] === "droid_args",
     )?.[1] as string;
     expect(args).toContain(
-      "Read,Grep,Glob,LS,Execute,ApplyPatch,Create,Edit,Skill,Task",
+      "Read,Grep,Glob,LS,Execute,ApplyPatch,Create,Edit,Skill",
     );
     expect(args).toContain("--verbose");
     expect(args).not.toContain("github_pr___submit_review");

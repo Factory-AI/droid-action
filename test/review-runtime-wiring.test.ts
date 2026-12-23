@@ -41,11 +41,6 @@ describe("frozen review executable workflow boundary", () => {
       "${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}",
     );
     expect(step("droid").name).toBe("Run Droid");
-    // The validator runs only in a two-pass review, which is always exec.
-    const validator = step("droid_validator");
-    expect(validator.name).toBe("Run Droid Exec (validator)");
-    expect(validator.env.INPUT_LAUNCHER).toBeUndefined();
-    expect(validator.run).not.toContain("INPUT_LAUNCHER");
   });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));

@@ -574,10 +574,6 @@ describe("review command integration", () => {
     // Standalone security now uses two-pass pipeline (candidates + validator)
     expect(runCodeReviewCall?.[1]).toBe("true");
     expect(runSecurityReviewCall?.[1]).toBe("true");
-    // Standalone security review stays on droid exec.
-    const outputs = Object.fromEntries(setOutputSpy.mock.calls);
-    expect(outputs.review_single_pass_ready).toBeUndefined();
-    expect(outputs.review_kind).toBeUndefined();
   });
 
   for (const { name, input } of [

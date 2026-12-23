@@ -107,9 +107,6 @@ export async function prepareReviewValidatorMode(options: {
     "Create",
     "Edit",
     "Skill",
-    // Exec keeps Task callable whether or not it is listed; a session started
-    // through the SDK gets exactly this list.
-    "Task",
   ];
 
   const allowedTools = Array.from(new Set(baseTools));
