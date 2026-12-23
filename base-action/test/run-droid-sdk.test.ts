@@ -1,7 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import * as core from "@actions/core";
 import * as sdk from "@factory/droid-sdk/node";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { runDroid, type ReviewSessionOptions } from "../src/run-droid";
@@ -55,6 +55,9 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
     expect(launch().exitCode).toBe(0);
     for (const mode of ["fix", "question"])
       expect(launch({ ...sdk, DROID_COMMAND_MODE: mode }).exitCode).toBe(0);
+    // Only an SDK launch changes the user settings.
+    const settings = join(cwd, ".factory", "settings.json");
+    expect(await Bun.file(settings).exists()).toBe(false);
     // A native program that is not droid: the SDK starts it, and it exits.
     const result = launch({
       ...sdk,
@@ -66,6 +69,9 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
     // No prompt was sent, so the launch is retried. Exec would have exited 0.
     expect(log).toMatch(/Attempt 3 of 3/);
     expect(log).not.toMatch(/synthetic-only/);
+    expect(await Bun.file(settings).json()).toEqual({
+      omitReasoningSummary: true,
+    });
     // Only the three exec launches above ran the wrapper.
     expect(
       (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
@@ -76,8 +82,11 @@ test("the SDK runs only when it is the chosen launcher, and never falls back to 
 }, 40000);
 
 const dirs: string[] = [];
+const home = process.env.HOME;
 afterEach(async () => {
   mock.restore();
+  if (home === undefined) delete process.env.HOME;
+  else process.env.HOME = home;
   for (const dir of dirs.splice(0))
     await rm(dir, { recursive: true, force: true });
 });
@@ -85,6 +94,8 @@ afterEach(async () => {
 async function fixture(options: Partial<ReviewSessionOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "review-attempt-"));
   dirs.push(dir);
+  // An SDK launch writes to the user settings of this home.
+  process.env.HOME = dir;
   const prompt = join(dir, "prompt");
   const output = join(dir, "result");
   const executable = join(dir, "selected droid");
@@ -269,6 +280,44 @@ test("starts droid with the prepared PATH and without withheld variables", async
     }
   }
 });
+
+test.each([
+  ["no file", undefined, { omitReasoningSummary: true }],
+  [
+    "other settings",
+    '{"hooksDisabled":true}',
+    { hooksDisabled: true, omitReasoningSummary: true },
+  ],
+  // Anything else is left byte for byte, and the review still runs.
+  ["summaries already off", '{"omitReasoningSummary":true}', undefined],
+  // The CLI also accepts comments.
+  ["comments", '{\n  // mine\n  "hooksDisabled": true\n}', undefined],
+  ["no object", "[]", undefined],
+] as const)(
+  "user settings with %s, when the SDK session starts",
+  async (_name, existing, merged) => {
+    const f = await fixture();
+    const warn = spyOn(console, "warn");
+    const dir = join(f.dir, ".factory");
+    const path = join(dir, "settings.json");
+    if (existing) {
+      await mkdir(dir);
+      await writeFile(path, existing);
+    }
+    // The key must be in place before the session, and so any subagent, starts.
+    let seen: string | undefined;
+    f.create.mockImplementationOnce(async () => {
+      seen = await readFile(path, "utf8").catch(() => undefined);
+      return f.session;
+    });
+    await f.run();
+    expect(f.outputs.conclusion).toBe("success");
+    if (merged) expect(seen && JSON.parse(seen)).toEqual(merged);
+    else expect(seen).toBe(existing);
+    // The file can hold credentials.
+    expect(warn.mock.calls.flat().join("\n")).not.toContain("mine");
+  },
+);
 
 test("a rejected tier alias retries with the equivalent model after droid exits", async () => {
   const f = await fixture({
