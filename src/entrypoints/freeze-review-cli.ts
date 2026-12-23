@@ -64,6 +64,7 @@ export async function freezeReviewCli(
       options.sdkMinVersion ?? MIN_SDK_LAUNCHER_CLI_VERSION,
     );
   // The caller's flags are checked as the single-pass review passes them on.
+  // An SDK launch names its own runtime settings file, replacing the workflow's.
   const execReason = !useSinglePass
     ? "the review runs in two passes"
     : !isNativeExecutable(bytes)
@@ -72,7 +73,9 @@ export async function freezeReviewCli(
             options.callerArgs ?? process.env.DROID_ARGS ?? "",
           )
         ? "the caller's droid_args are passed to droid exec"
-        : null;
+        : process.env.FACTORY_RUNTIME_SETTINGS_PATH
+          ? "the workflow sets FACTORY_RUNTIME_SETTINGS_PATH"
+          : null;
   const launcher = sdkCandidate && !execReason ? "sdk" : "exec";
   if (sdkCandidate)
     console.log(

@@ -613,6 +613,7 @@ describe("freezeReviewCli launcher selection", () => {
     delete process.env.REVIEW_CODE_REVIEW;
     delete process.env.REVIEW_SINGLE_PASS_READY;
     delete process.env.DROID_ARGS;
+    delete process.env.FACTORY_RUNTIME_SETTINGS_PATH;
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -670,6 +671,12 @@ describe("freezeReviewCli launcher selection", () => {
     await chmod(cli, 0o755);
     const res = await freezeReviewCli(cli, sdkRun);
     expect(res.review_cli_version).toBe("99.0.0");
+    expect(res.launcher).toBe("exec");
+  });
+
+  it("selects exec when the workflow names its own runtime settings file", async () => {
+    process.env.FACTORY_RUNTIME_SETTINGS_PATH = join(dir, "settings.json");
+    const res = await freezeReviewCli(native, sdkRun);
     expect(res.launcher).toBe("exec");
   });
 
