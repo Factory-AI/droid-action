@@ -145,6 +145,7 @@ export async function fetchModelPolicy(
     }
 
     const policy = rawPolicy as Record<string, unknown>;
+    const customModels = (settings as { customModels?: unknown }).customModels;
     const toStringArray = (value: unknown): string[] | undefined =>
       Array.isArray(value)
         ? value.filter((item): item is string => typeof item === "string")
@@ -161,12 +162,8 @@ export async function fetchModelPolicy(
         typeof policy.allowCustomModels === "boolean"
           ? policy.allowCustomModels
           : undefined,
-      customModelIds: collectCustomModelIds(
-        (settings as { customModels?: unknown }).customModels,
-      ),
-      customBaseModelIds: collectCustomBaseModelIds(
-        (settings as { customModels?: unknown }).customModels,
-      ),
+      customModelIds: collectCustomModelIds(customModels),
+      customBaseModelIds: collectCustomBaseModelIds(customModels),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -317,15 +314,8 @@ export function isModelAllowedByPolicy(
   // model on the server and in the CLI. A version wildcard such as
   // `gpt-*-sol` can still resolve to an org custom model, and its candidates
   // are not known here, so it is left to the CLI while custom models are on.
-  return isModelWildcard(modelId) && policy.allowCustomModels !== false;
-}
-
-/**
- * Matches the CLI's version wildcards (`claude-opus-*`, `gpt-*-sol`). A
- * `custom:` id may contain `*` in its display name, so it never counts.
- */
-function isModelWildcard(modelId: string): boolean {
-  return !modelId.startsWith(CUSTOM_MODEL_PREFIX) && modelId.includes("*");
+  // `custom:` ids, whose display names may contain `*`, returned above.
+  return modelId.includes("*") && policy.allowCustomModels !== false;
 }
 
 export type PolicyCheckedModelConfig = {

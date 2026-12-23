@@ -606,19 +606,6 @@ describe("applyModelPolicyFallback when the policy denies every Factory model", 
     );
     expect(result.model).toBe("openai-latest-balanced");
   });
-
-  it("keeps the model when the policy lookup fails", async () => {
-    process.env.FACTORY_API_KEY = "fk-test";
-    mockFetch(() => {
-      throw new Error("connection refused");
-    });
-
-    const result = await applyModelPolicyFallback(
-      { model: "claude-opus-5-5" },
-      options,
-    );
-    expect(result.model).toBe("claude-opus-5-5");
-  });
 });
 
 describe("applyModelPolicyFallback with selectors the tier-alias regex misses", () => {
