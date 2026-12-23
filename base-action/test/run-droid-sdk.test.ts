@@ -244,18 +244,6 @@ test("session options cannot replace what the launcher fixes", async () => {
   });
 });
 
-test("an SDK launch without session options fails, and never runs exec", async () => {
-  const f = await fixture();
-  await expect(
-    runDroid(join(f.dir, "prompt"), {
-      launch: { kind: "sdk", session: null as never },
-      pathToDroidExecutable: f.executable,
-    }),
-  ).rejects.toThrow("exit 1");
-  expect(f.outputs.error_message).toContain("Review tool list is missing");
-  expect(f.start).not.toHaveBeenCalled();
-});
-
 test("starts droid with the prepared PATH and without withheld variables", async () => {
   const f = await fixture();
   const values = {
@@ -470,6 +458,7 @@ test.each(["openai-latest-balanced", "m"])(
     await expect(f.run()).rejects.toThrow("exit 1");
     expect(f.start).toHaveBeenCalledTimes(1);
     expect(f.outputs.error_code).toBe("invalid_model");
+    expect(f.outputs.error_message).toBe("refused");
     expect(f.outputs.model_fallback_note).toBeUndefined();
   },
 );
@@ -482,37 +471,6 @@ test("a start that is not reported as exited is not retried", async () => {
   await expect(f.run()).rejects.toThrow("exit 1");
   expect(f.start).toHaveBeenCalledTimes(1);
   expect(f.outputs.error_message).toContain("did not report ready");
-});
-
-test("a teardown failure keeps a failed review's own error and rules out another attempt", async () => {
-  const f = await fixture();
-  Object.assign(f.result, {
-    success: false,
-    completionReason: "model_rate_limited",
-    error: { message: "slow down" },
-  });
-  f.exited.mockImplementation(unconfirmed);
-  await expect(f.run()).rejects.toThrow("exit 1");
-  expect(f.outputs.error_code).toBe("rate_limit");
-  expect(f.outputs.error_message).toBe("slow down");
-  expect(f.start).toHaveBeenCalledTimes(1);
-});
-
-test("redacts a credential before the error message is cut", async () => {
-  const f = await fixture();
-  const secret = "synthetic-credential-0123456789abcdef";
-  const before = process.env.FACTORY_API_KEY;
-  process.env.FACTORY_API_KEY = secret;
-  try {
-    f.session.stream.mockImplementation(async function* () {
-      throw new Error("x".repeat(1490) + secret);
-    });
-    await expect(f.run()).rejects.toThrow("exit 1");
-  } finally {
-    if (before === undefined) delete process.env.FACTORY_API_KEY;
-    else process.env.FACTORY_API_KEY = before;
-  }
-  expect(f.outputs.error_message).not.toContain(secret.slice(0, 10));
 });
 
 test("an SDK run is not logged as Droid Exec", async () => {

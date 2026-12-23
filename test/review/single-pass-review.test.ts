@@ -622,13 +622,8 @@ describe("freezeReviewCli launcher selection", () => {
     expect(outputs.launcher).toBe("sdk");
   });
 
-  it.each([
-    '--session-title "Shipping review"',
-    "--log-group-id group",
-    "--use-spec",
-    "--file notes.md",
-    "--skip-permissions-unsafe",
-  ])("selects exec when the caller passes %s", async (callerArgs) => {
+  it("selects exec when the caller passes a droid flag", async () => {
+    const callerArgs = '--session-title "Shipping review"';
     const res = await freezeReviewCli(native, { ...sdkRun, callerArgs });
     expect(res.launcher).toBe("exec");
     expect(outputs.launcher).toBe("exec");

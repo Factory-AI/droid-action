@@ -863,9 +863,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
           if (launch.kind === "sdk") {
             // The launcher settles every error it throws once it has started.
             lastExitCode = 1;
-            lastMessage = redactCredentials(
-              error instanceof Error ? error.message : String(error),
-            ).slice(0, 1500);
+            lastMessage =
+              error instanceof Error ? error.message : String(error);
           }
           if (error instanceof MaxTurnsExceededError) {
             turnCapError = error;

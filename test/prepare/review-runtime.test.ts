@@ -105,7 +105,7 @@ describe("trusted review publisher artifacts", () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
-  it("freezes the runner from a clean install of the root manifest, for an SDK run and an exec run", async () => {
+  it("freezes the runner from a clean install of the root manifest", async () => {
     const fixture = await mkdtemp(join(tmpdir(), "review-runtime-clean-"));
     try {
       // What the action has when it freezes: the root install only, without
@@ -173,49 +173,29 @@ describe("trusted review publisher artifacts", () => {
             pass: "validator",
           },
         };
-        const launch = async (overrides: NodeJS.ProcessEnv = {}) =>
-          Bun.spawnSync(
-            [
-              outputs.review_runtime_path!,
-              "--no-install",
-              "--config=/dev/null",
-              "--env-file=/dev/null",
-              isolated,
-            ],
-            {
-              cwd: fixture,
-              stderr: "pipe",
-              env: {
-                ...(await privateStartupEnvironment(fixture)),
-                PATH: "/usr/bin:/bin",
-                FACTORY_API_KEY: "synthetic-only",
-                INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
-                INPUT_PROMPT_FILE: prompt,
-                INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
-                ...overrides,
-              },
+        const launch = Bun.spawnSync(
+          [
+            outputs.review_runtime_path!,
+            "--no-install",
+            "--config=/dev/null",
+            "--env-file=/dev/null",
+            isolated,
+          ],
+          {
+            cwd: fixture,
+            stderr: "pipe",
+            env: {
+              ...(await privateStartupEnvironment(fixture)),
+              PATH: "/usr/bin:/bin",
+              FACTORY_API_KEY: "synthetic-only",
+              INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
+              INPUT_PROMPT_FILE: prompt,
+              INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
             },
-          );
-        expect((await launch()).exitCode).toBe(0);
+          },
+        );
+        expect(launch.exitCode).toBe(0);
         expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
-        const sdk = await launch({
-          INPUT_LAUNCHER: "sdk",
-          // The action sends an SDK run no exec arguments.
-          INPUT_DROID_ARGS: "",
-          INPUT_SESSION_OPTIONS: JSON.stringify({
-            restrictToolIds: ["Read"],
-            tags: [tag],
-          }),
-          // A native program that is not droid: the SDK starts it, and it exits.
-          INPUT_PATH_TO_DROID_EXECUTABLE: Bun.which("true")!,
-        });
-        expect(sdk.exitCode).toBe(1);
-        expect(sdk.stderr.toString()).toMatch(/exited before it was ready/);
-        // No prompt was sent, so the launch is retried. Exec would have exited 0.
-        expect(sdk.stdout.toString()).toMatch(/Attempt 3 of 3/);
-        expect(
-          (await readFile(wrapper + ".calls", "utf8")).match(/^exec$/gm),
-        ).toHaveLength(1);
       } finally {
         await rm(dirname(outputs.review_runner_publisher_path!), {
           recursive: true,

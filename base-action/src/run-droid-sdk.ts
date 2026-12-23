@@ -243,7 +243,7 @@ export async function runReviewSdkAttempt(
         return {
           exitCode: 1,
           errorCode: refusalCode(error),
-          message: String(error),
+          message: error.message,
           sessionId,
           retryable: true,
         };

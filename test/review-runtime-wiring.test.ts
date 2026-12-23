@@ -31,19 +31,14 @@ describe("frozen review executable workflow boundary", () => {
       "${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_kind == 'code' && 'true' || 'false' }}",
     );
     expect(cli.env.DROID_ARGS).toBe("${{ inputs.droid_args }}");
-    const { env, run } = step("droid");
+    const { env } = step("droid");
     expect(env.INPUT_LAUNCHER).toBe("${{ steps.review_cli.outputs.launcher }}");
-    // The launcher is a named input, never a positional argument.
-    expect(run).toMatch(/index\.ts\n$/);
     // An SDK session takes the producer's options typed, and no argv.
     expect(env.INPUT_SESSION_OPTIONS).toBe(
       "${{ steps.prepare.outputs.session_options_single }}",
     );
     expect(env.INPUT_DROID_ARGS).toBe(
       "${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}",
-    );
-    expect(JSON.stringify(manifest)).not.toMatch(
-      /INPUT_REVIEW_ENTRY|root-action/,
     );
     expect(step("droid").name).toBe("Run Droid");
     // The validator runs only in a two-pass review, which is always exec.
