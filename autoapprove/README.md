@@ -4,6 +4,17 @@
 > without notice, and Factory only answers it for repositories and workflows
 > it has been set up to trust.
 
+> **Off in GitHub Actions until the judge runs as a separate user.** In
+> GitHub Actions this sub-action, and the full action's `automatic_approve`,
+> assess, approve and dismiss nothing: they log a warning titled "Autoapprove
+> is off in GitHub Actions", no judge runs and no token is minted. The judge
+> runs pull request code, and in a job it runs as the same OS user as the
+> credentials that report its verdict to Factory, so code in a pull request
+> could change the verdict reported for it (see [Security](#security)). No
+> input turns it back on. Autoapprove that Factory runs itself, outside
+> GitHub Actions, is not affected. The rest of this page describes how an
+> assessment runs when it is on.
+
 This sub-action asks Factory whether a pull request should be assessed for
 auto-approval, runs the judge Factory serves against the pull request's exact
 head commit, and hands the answer back to Factory. Factory decides the outcome
@@ -42,8 +53,8 @@ Adding the action to a workflow does not grant approval rights.
 - **The judge and checks are not sandboxed.** They run as the job's OS user.
   A process that outlives them could read other processes' credentials or
   change the plan or result before settlement. A fresh home and restricted
-  environment do not prevent this. Separate-user or sandbox isolation is a
-  follow-up, not a guarantee of this version.
+  environment do not prevent this. Until the judge runs as a separate user,
+  autoapprove in GitHub Actions is off.
 
 ## How a run goes
 
@@ -212,8 +223,10 @@ the workflow.
 
 ## Bundled with the review
 
-The full action still supports `automatic_approve: true` for bundled
-workflows. **Bundled review and autoapprove share a job and OS user.**
+The full action accepts `automatic_approve: true` for bundled workflows,
+and, like this sub-action, assesses nothing in GitHub Actions for now: an
+`@droid autoapprove` comment gets a reply saying autoapprove in GitHub
+Actions is off. **Bundled review and autoapprove share a job and OS user.**
 Freezing scripts does not prevent a review process from outliving the review
 or using the job's OIDC credentials. Use the [separate job](#after-a-review)
 to keep review code out of the autoapprove job.

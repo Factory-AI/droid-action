@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "fs";
+import { spawnSync } from "child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { parse } from "yaml";
 import { parseAppTokenPermissions } from "../../src/github/token-permissions";
@@ -360,11 +362,12 @@ describe("autoapprove inside the full action", () => {
     AUTOAPPROVE_PR_NUMBER: "${{ inputs.autoapprove_pr_number }}",
   };
 
-  it("runs only when prepare's run plan asks for an assessment", () => {
+  // In GitHub Actions the judge would run pull request code in the job that
+  // holds the credentials that report its verdict. Every step after begin
+  // waits on begin's answer, so none of them runs either.
+  it("never runs: begin is switched off whatever the inputs say", () => {
     expect(rootAutoapproveStart).toBeGreaterThan(0);
-    expect(begin.if).toBe(
-      "${{ !cancelled() && steps.prepare.outputs.run_autoapprove == 'true' }}",
-    );
+    expect(begin.if).toBe("${{ false }}");
     expect(JSON.stringify(autoapprove)).not.toContain(
       "inputs.automatic_approve",
     );
@@ -748,5 +751,49 @@ describe("inputs and outputs that choose what runs", () => {
     expect(outputs.run_output_path?.value).toBe(
       "${{ steps.run_summary.outputs.run_output_path }}",
     );
+  });
+});
+
+describe("the standalone autoapprove action in GitHub Actions", () => {
+  const steps = load("autoapprove/action.yml");
+  const begin = steps.findIndex((candidate) => candidate.id === "begin");
+
+  it("only warns: the steps up to begin are switched off, and every later one waits on begin", () => {
+    const [first, ...rest] = steps;
+    expect(first?.name).toBe("Autoapprove is off in GitHub Actions");
+    expect(first?.if).toBeUndefined();
+    expect(begin).toBe(3);
+    expect(rest.slice(0, begin).map((candidate) => candidate.if)).toEqual([
+      "${{ false }}",
+      "${{ false }}",
+      "${{ false }}",
+    ]);
+    const after = steps.slice(begin + 1);
+    expect(after.length).toBeGreaterThan(0);
+    for (const candidate of after)
+      expect(candidate.if).toMatch(
+        /steps\.begin\.outputs\.action == 'judge'|steps\.token\.outputs\.github_token != ''/,
+      );
+  });
+
+  it("says autoapprove in GitHub Actions is off until the judge runs as a separate user", () => {
+    const warning = steps[0]!;
+    expect(warning.shell).toBe(HARDENED_SHELL);
+    const dir = mkdtempSync(join(tmpdir(), "autoapprove-off-"));
+    try {
+      const script = join(dir, "step.sh");
+      writeFileSync(script, warning.run!);
+      const result = spawnSync(
+        "/bin/bash",
+        ["--noprofile", "--norc", "-p", "-eo", "pipefail", script],
+        { encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...warning.env } },
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(
+        "::warning title=Autoapprove is off in GitHub Actions::Autoapprove in GitHub Actions is off until the judge runs as a separate user: nothing is assessed, approved or dismissed, and no token is minted.\n",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

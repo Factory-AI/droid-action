@@ -276,35 +276,35 @@ inputs:
     default: ""
 
   automatic_approve:
-    description: "Preview. Set to 'true' to run pull request autoapprove automatically, after the review, on the events `run` selects: the action asks Factory whether to assess, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish. Factory's autoapprove settings can still skip the assessment. When it is 'true', an `@droid autoapprove` comment on a pull request runs a manual assessment; a workflow_dispatch with autoapprove_pr_number runs one whatever this says. Needs the id-token: write permission; without it the assessment is skipped with a warning and the review still runs."
+    description: "Preview. Set to 'true' to ask for pull request autoapprove after the review. Autoapprove in GitHub Actions is off until the judge runs as a separate user: with 'true' the run logs a warning and assesses, approves and dismisses nothing, and an `@droid autoapprove` comment gets a reply saying so. The review is not affected."
     required: false
     default: ""
   run:
-    description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove). An explicit run value that names autoapprove enables autoapprove without setting automatic_approve: true. Use this instead of an if: on the step, which also stops autoapprove."
+    description: "What this step runs: auto (default; decide from the event and automatic_approve), all (every supported capability; currently review and autoapprove), or a comma-separated list of review, autoapprove (for example review, autoapprove, or review,autoapprove). Autoapprove in GitHub Actions is off until the judge runs as a separate user: a value that names it logs a warning and assesses nothing, so run: autoapprove runs nothing."
     required: false
     default: "auto"
   autoapprove_pr_number:
-    description: "Pull request to assess for autoapprove. Empty uses the pull request of the triggering event."
+    description: "Pull request to assess for autoapprove. Empty uses the pull request of the triggering event. Autoapprove in GitHub Actions is off until the judge runs as a separate user, so a workflow_dispatch that sets it logs a warning and runs nothing."
     required: false
     default: ""
   autoapprove_factory_api_key:
-    description: "Factory API key for autoapprove only: the begin and settle requests and the judge session. Empty uses factory_api_key. Set it when autoapprove_api_base_url is a Factory deployment that does not accept the review's key."
+    description: "Factory API key for autoapprove only: the begin and settle requests and the judge session. Empty uses factory_api_key. Set it when autoapprove_api_base_url is a Factory deployment that does not accept the review's key. Unused while autoapprove in GitHub Actions is off."
     required: false
     default: ""
   autoapprove_api_base_url:
-    description: "Factory API host that answers the autoapprove begin and settle requests. Defaults to https://app.factory.ai."
+    description: "Factory API host that answers the autoapprove begin and settle requests. Defaults to https://app.factory.ai. Unused while autoapprove in GitHub Actions is off."
     required: false
     default: ""
   autoapprove_judge_api_base_url:
-    description: "Factory API host for the autoapprove judge session only. Empty uses the Droid CLI's default."
+    description: "Factory API host for the autoapprove judge session only. Empty uses the Droid CLI's default. Unused while autoapprove in GitHub Actions is off."
     required: false
     default: ""
   autoapprove_dry_run:
-    description: "Set to 'true' to tell Factory the autoapprove assessment is a dry run."
+    description: "Set to 'true' to tell Factory the autoapprove assessment is a dry run. Unused while autoapprove in GitHub Actions is off."
     required: false
     default: ""
   autoapprove_manual:
-    description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch."
+    description: "Set to 'true' to make the run an explicit request to assess for autoapprove. Defaults to true for workflow_dispatch. Unused while autoapprove in GitHub Actions is off."
     required: false
     default: ""
 outputs:
@@ -313,16 +313,16 @@ outputs:
     value: ${{ steps.prepare.outputs.github_token }}
 
   autoapprove_action:
-    description: "What Factory asked autoapprove to do: skip, hold or judge. Empty when no autoapprove assessment ran."
+    description: "What Factory asked autoapprove to do: skip, hold or judge. Empty when no autoapprove assessment ran, which is always while autoapprove in GitHub Actions is off."
     value: ${{ steps.autoapprove_begin.outputs.action }}
   autoapprove_outcome:
-    description: "Set after an autoapprove judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
+    description: "Set after an autoapprove judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it. Empty while autoapprove in GitHub Actions is off."
     value: ${{ steps.autoapprove_settle.outputs.outcome || steps.autoapprove_begin.outputs.outcome }}
   autoapprove_head_sha:
-    description: "The head commit Factory named for an autoapprove hold or judge run."
+    description: "The head commit Factory named for an autoapprove hold or judge run. Empty while autoapprove in GitHub Actions is off."
     value: ${{ steps.autoapprove_begin.outputs.head_sha }}
   run_capabilities:
-    description: "Comma-separated canonical list of capabilities planned for this workflow run (for example review, autoapprove, review,autoapprove, or empty)."
+    description: "Comma-separated canonical list of capabilities planned for this workflow run: review, or empty. It never names autoapprove while autoapprove in GitHub Actions is off."
     value: ${{ steps.prepare.outputs.run_capabilities }}
   run_output_path:
     description: "Absolute path under runner.temp to droid-run-output.json written by the local run summary step, or empty if skipped."
@@ -1835,8 +1835,15 @@ runs:
         GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
         OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token }}
 
-    # PR autoapprove, when prepare's run plan asks for one
-    # (steps.prepare.outputs.run_autoapprove). These steps are the last of the
+    # PR autoapprove is off in GitHub Actions until the judge runs as a
+    # separate user: the judge runs pull request code in this job, next to the
+    # credentials that report its verdict to Factory. So begin, which every
+    # later autoapprove step waits on, never runs, and no input turns it back
+    # on; prepare plans no assessment and freezes none of these scripts.
+    # Factory's hosted runs judge through github/run-autoapprove.sh instead.
+    #
+    # When on, these steps run when prepare's run plan asks for an assessment
+    # (steps.prepare.outputs.run_autoapprove). They are the last of the
     # action so the review's App token is already revoked, and they run after a
     # failed review too: Factory is told how the steps above ended
     # (github.action_status) and holds the assessment instead of leaving an
@@ -1850,7 +1857,7 @@ runs:
     # changed. A run whose prepare step froze nothing assesses nothing.
     - name: Ask Factory whether to autoapprove
       id: autoapprove_begin
-      if: ${{ !cancelled() && steps.prepare.outputs.run_autoapprove == 'true' }}
+      if: ${{ false }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail

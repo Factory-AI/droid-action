@@ -1,5 +1,5 @@
 name: "Droid PR Autoapprove"
-description: "Preview. Asks Factory whether a pull request should be assessed for autoapprove, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish."
+description: "Preview, and off in GitHub Actions until the judge runs as a separate user: the action logs a warning and assesses, approves and dismisses nothing. When on, it asks Factory whether a pull request should be assessed for autoapprove, runs the judge Factory serves against the exact head, and reports the answer back for Factory to publish."
 
 inputs:
   factory_api_key:
@@ -40,24 +40,47 @@ inputs:
 
 outputs:
   action:
-    description: "What Factory asked this run to do: skip, hold or judge."
+    description: "What Factory asked this run to do: skip, hold or judge. Empty while autoapprove in GitHub Actions is off."
     value: ${{ steps.begin.outputs.action }}
   outcome:
-    description: "Set after a judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it."
+    description: "Set after a judge run: approve, doNotApprove, unavailable, shadow (the repository's rules keep approval off), stale_head, skipped when Factory took the report and published nothing, unknown when Factory answered in a way this version does not know, or failed when Factory could not be asked or the result could not be reported. An autoapprove run that fails never fails the job: read this output to act on it. Empty while autoapprove in GitHub Actions is off."
     value: ${{ steps.settle.outputs.outcome || steps.begin.outputs.outcome }}
   head_sha:
-    description: "The head commit Factory named for a hold or a judge run."
+    description: "The head commit Factory named for a hold or a judge run. Empty while autoapprove in GitHub Actions is off."
     value: ${{ steps.begin.outputs.head_sha }}
 
 runs:
   using: "composite"
   steps:
+    # Autoapprove in GitHub Actions is off until the judge runs as a separate
+    # user: the judge runs pull request code in this job, next to the
+    # credentials that report its verdict to Factory. So the steps up to begin
+    # are switched off, every later step waits on begin, and no input turns
+    # them back on. Factory's hosted runs judge through
+    # github/run-autoapprove.sh instead.
+    - name: Autoapprove is off in GitHub Actions
+      id: disabled
+      shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
+      run: |
+        echo "::warning title=Autoapprove is off in GitHub Actions::Autoapprove in GitHub Actions is off until the judge runs as a separate user: nothing is assessed, approved or dismissed, and no token is minted."
+      env:
+        LD_AUDIT: ""
+        LD_LIBRARY_PATH: ""
+        LD_PRELOAD: ""
+        NODE_PATH: ""
+        BUN_OPTIONS: ""
+        NODE_OPTIONS: ""
+        ENV: ""
+        BASH_ENV: ""
+
     - name: Install Bun
+      if: ${{ false }}
       uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
       with:
         bun-version: 1.4.5
 
     - name: Install Dependencies
+      if: ${{ false }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         set -euo pipefail
@@ -79,6 +102,7 @@ runs:
     # caller's checkout into a process holding the job's credentials.
     - name: Ask Factory what to do
       id: begin
+      if: ${{ false }}
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
       run: |
         bun --config=/dev/null --env-file=/dev/null run ${{ github.action_path }}/../src/entrypoints/autoapprove-begin.ts

@@ -109,6 +109,27 @@ describe("github/run-autoapprove.sh", () => {
     });
   });
 
+  // Autoapprove is off in GitHub Actions because the actions run no judge,
+  // not because of anything in the environment, so a hosted judge runs
+  // wherever it is started.
+  it("judge still runs where the environment looks like GitHub Actions", () => {
+    const actionsEnv = {
+      GITHUB_ACTIONS: "true",
+      CI: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      RUNNER_ENVIRONMENT: "github-hosted",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.example.test",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request",
+    };
+    const { run, read } = setup();
+    expect(run("prepare", actionsEnv).status).toBe(0);
+    const result = run("judge", { ...JUDGE_ENV, ...actionsEnv });
+    expect(result.status).toBe(0);
+    expect(read("bun.args").trim().split("\n").at(-1)).toMatch(
+      /^--config=\/dev\/null --env-file=\/dev\/null run .*\/src\/entrypoints\/autoapprove-assess\.ts$/,
+    );
+  });
+
   it("leaves repository creation to assess and ignores the caller's repository", () => {
     const { run, runnerTemp, read } = setup();
     expect(run("prepare").status).toBe(0);

@@ -23,19 +23,17 @@ import { collectActionInputsPresence } from "./collect-inputs";
 import { classifyActionErrorCode } from "../github/operations/review-checks";
 import { initializeReviewConfig } from "../prepare/review-config";
 import {
-  AUTOAPPROVE_RUNTIME_KINDS,
   freezeReviewRuntime,
   RUN_SUMMARY_RUNTIME_KINDS,
 } from "../prepare/review-runtime";
 import {
-  acknowledgeAutoapproveRequest,
-  autoapproveEnabledForInputs,
-  autoapproveRuntimeNeeded,
+  AUTOAPPROVE_OFF_WARNING,
+  AUTOAPPROVE_OFF_WARNING_TITLE,
+  autoapproveRequested,
   planRun,
   publishRunPlan,
   readAutoapproveRunInputs,
-  replyAutoapproveNeedsIdToken,
-  warnAutoapproveSkippedForWorkflow,
+  replyAutoapproveOff,
   type AutoapproveRunInputs,
 } from "../prepare/autoapprove-run";
 
@@ -65,18 +63,22 @@ export async function run() {
         );
       }
     }
-    // The autoapprove steps run after the review's model session, so their
-    // scripts are frozen with the review's.
-    if (autoapproveRuntimeNeeded(autoapproveInputs, context.eventName)) {
-      await freezeReviewRuntime(AUTOAPPROVE_RUNTIME_KINDS);
+    if (autoapproveRequested(autoapproveInputs, context.eventName)) {
+      core.warning(AUTOAPPROVE_OFF_WARNING, {
+        title: AUTOAPPROVE_OFF_WARNING_TITLE,
+      });
     }
 
-    const plannedRun = planRun(context, autoapproveInputs);
-    if (plannedRun.autoapproveManual && !isEntityContext(context)) {
-      // A dispatch's autoapprove request reviews nothing, has no actor to
-      // check and no comment to answer, and the autoapprove steps mint their
-      // own token. So none is minted here.
-      publishRunPlan(plannedRun);
+    const plan = planRun(context, autoapproveInputs);
+    // An @droid autoapprove comment is answered, after the checks tag mode
+    // makes before it answers any command.
+    const refusedComment =
+      plan.refusedAutoapprove === "manual" && isEntityContext(context)
+        ? context
+        : undefined;
+    if (plan.review === "off" && !refusedComment) {
+      // Nothing to review and no one to answer, so no token is minted.
+      publishRunPlan(plan);
       runPlanPublished = true;
       core.setOutput("contains_trigger", "false");
       console.log("This run does not review, skipping the review steps");
@@ -89,13 +91,6 @@ export async function run() {
       process.env.SCOPE_APP_TOKEN === "true"
         ? appTokenPermissionsFor(context)
         : undefined,
-      {
-        onWorkflowValidationSkip: () =>
-          warnAutoapproveSkippedForWorkflow(plannedRun),
-        // With autoapprove on, the catch below publishes the run plan before
-        // it fails the step.
-        throwOnFailure: autoapproveEnabledForInputs(autoapproveInputs),
-      },
     );
     core.setOutput("github_token", githubToken);
     const octokit = createOctokit(githubToken);
@@ -120,24 +115,14 @@ export async function run() {
 
     await initializeReviewConfig(context, octokit);
 
-    // After the write check: a comment's autoapprove request is a manual request.
-    const plan = planRun(context, autoapproveInputs);
-    if (plan.autoapproveManual && isEntityContext(context)) {
-      // Tag mode checks this before it acts on any other command.
-      await checkHumanActor(octokit.rest, context);
-    }
-    const published = publishRunPlan(plan);
+    if (refusedComment) await checkHumanActor(octokit.rest, refusedComment);
+    publishRunPlan(plan);
     runPlanPublished = true;
 
     if (plan.review === "off") {
       // The same exit as a run with no trigger, so every review step skips.
       core.setOutput("contains_trigger", "false");
-      if (isEntityContext(context) && context.eventName === "issue_comment") {
-        if (published.autoapproveManual)
-          await acknowledgeAutoapproveRequest(octokit, context);
-        else if (plan.autoapproveManual && published.idTokenMissing)
-          await replyAutoapproveNeedsIdToken(octokit, context);
-      }
+      if (refusedComment) await replyAutoapproveOff(octokit, refusedComment);
       console.log("This run does not review, skipping the review steps");
       return;
     }
@@ -180,9 +165,7 @@ export async function run() {
     }
   } catch (error) {
     if (context && autoapproveInputs && !runPlanPublished) {
-      // The autoapprove steps still run after a failed prepare, so Factory is
-      // told the run failed and holds the assessment instead of leaving an
-      // approval of an older commit standing. No manual request is made: the
+      // The run summary still reports the plan. Commands are ignored: the
       // failure may be the requester's write check.
       publishRunPlan(planRun(context, autoapproveInputs, { requests: false }));
     }

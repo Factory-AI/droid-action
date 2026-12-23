@@ -1,6 +1,5 @@
 import * as core from "@actions/core";
 import * as github from "@actions/github";
-import { reviewConfigFromEnvironment } from "../core/review/config";
 import { describeFailure, parseFlag } from "../core/autoapprove/plan";
 import {
   isAutoapproveEnabled,
@@ -13,7 +12,6 @@ import {
 import type { Octokits } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import type { ParsedGitHubContext } from "../github/context";
-import { addEyesReaction } from "../github/operations/review-lifecycle";
 import { extractCommandFromContext } from "../github/utils/command-parser";
 import { replyToPullRequestComment } from "../github/operations/comments/reply";
 
@@ -25,19 +23,17 @@ export type AutoapproveRunInputs = {
   autoapprovePrNumber: string;
 };
 
-export const ID_TOKEN_WARNING_TITLE =
-  "Autoapprove skipped: needs id-token: write";
-export const ID_TOKEN_REPLY =
-  "Autoapprove couldn't start: the workflow job needs `permissions: id-token: write`.";
-
-export const WORKFLOW_DIFFERS_WARNING_TITLE =
-  "Autoapprove skipped: workflow file differs from the default branch";
+export const AUTOAPPROVE_OFF_WARNING_TITLE =
+  "Autoapprove is off in GitHub Actions";
+export const AUTOAPPROVE_OFF_WARNING =
+  "Autoapprove in GitHub Actions is off until the judge runs as a separate user: nothing is assessed, approved or dismissed, and no judge token is minted. The review is not affected.";
+export const AUTOAPPROVE_OFF_REPLY =
+  "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.";
 
 /**
  * Reads the inputs that decide what runs. `run` is parsed whenever autoapprove
- * steps are available (the full action); effective autoapprove enablement is
- * computed via `isAutoapproveEnabled(inputs.automaticApprove, inputs.run)`
- * in runtime selection and planning.
+ * steps are available (the full action), so an invalid value fails the run
+ * whatever autoapprove does.
  */
 export function readAutoapproveRunInputs(
   env: NodeJS.ProcessEnv = process.env,
@@ -59,48 +55,45 @@ export function readAutoapproveRunInputs(
   };
 }
 
-/** Whether autoapprove is enabled via flag or explicit `run:` selector. */
-export function autoapproveEnabledForInputs(
-  inputs: AutoapproveRunInputs,
-): boolean {
-  return (
-    inputs.available &&
-    isAutoapproveEnabled(inputs.automaticApprove, inputs.run)
-  );
-}
-
 /**
- * Whether this run may run autoapprove, so prepare freezes the autoapprove
- * scripts. A dispatch with autoapprove_pr_number asks for an assessment
- * whatever the automatic setting says.
+ * Whether the workflow asks for autoapprove: automatic_approve, a `run` value
+ * that names it, or a dispatch's autoapprove_pr_number.
  */
-export function autoapproveRuntimeNeeded(
+export function autoapproveRequested(
   inputs: AutoapproveRunInputs,
   eventName: string,
 ): boolean {
   return (
-    autoapproveEnabledForInputs(inputs) ||
-    (inputs.available &&
-      eventName === "workflow_dispatch" &&
-      inputs.autoapprovePrNumber !== "")
+    inputs.available &&
+    (isAutoapproveEnabled(inputs.automaticApprove, inputs.run) ||
+      (eventName === "workflow_dispatch" && inputs.autoapprovePrNumber !== ""))
   );
 }
 
+export type CiRunPlan = RunPlan & {
+  /** The assessment the event asked for, which this run refused. */
+  refusedAutoapprove: "automatic" | "manual" | false;
+};
+
 /**
- * The run plan for this event. Without `requests`, or where the action has
- * no autoapprove steps, comment commands and autoapprove_pr_number are
- * ignored, so no manual request is made.
+ * The run plan for this event. It never assesses: in GitHub Actions the judge
+ * would run pull request code in the job that holds the credentials that
+ * report its verdict, so autoapprove stays off there until the judge runs as
+ * a separate user. Factory's hosted runs judge through
+ * github/run-autoapprove.sh and never plan here. Without `requests`, or where
+ * the action has no autoapprove steps, comment commands and
+ * autoapprove_pr_number are ignored.
  */
 export function planRun(
   context: GitHubContext,
   inputs: AutoapproveRunInputs,
   { requests = true }: { requests?: boolean } = {},
-): RunPlan {
+): CiRunPlan {
   requests &&= inputs.available;
   const payload = context.payload as
     | { pull_request?: { draft?: boolean } }
     | undefined;
-  return resolveRunPlan({
+  const plan = resolveRunPlan({
     automaticApprove: inputs.automaticApprove,
     run: inputs.run,
     // The parsed context reads pull_request_target as pull_request, but
@@ -117,65 +110,28 @@ export function planRun(
       : undefined,
     autoapprovePrNumber: requests ? inputs.autoapprovePrNumber : undefined,
   });
-}
-
-export type PublishedRunPlan = RunPlan & {
-  /** The plan asked for an assessment the job cannot authenticate. */
-  idTokenMissing: boolean;
-};
-
-/**
- * Writes the plan as step outputs and returns the plan the autoapprove steps
- * will follow. Without an OIDC token no read-only token can be minted for the
- * judge, dry run or not, so the assessment is skipped here with a warning;
- * the review and the job are unaffected.
- */
-export function publishRunPlan(
-  plan: RunPlan,
-  env: NodeJS.ProcessEnv = process.env,
-): PublishedRunPlan {
-  const idTokenMissing =
-    plan.autoapprove && !env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
-  if (idTokenMissing)
-    core.warning(
-      'Add "id-token: write" under the job\'s permissions so Factory can verify this run. The review is not affected.',
-      { title: ID_TOKEN_WARNING_TITLE },
-    );
-  const autoapprove = plan.autoapprove && !idTokenMissing;
-  const autoapproveManual = autoapprove && plan.autoapproveManual;
-  const capabilities = runCapabilitiesFor({
-    review: plan.review,
-    autoapprove,
-  });
-  core.setOutput("run_review", plan.review);
-  core.setOutput("run_autoapprove", String(autoapprove));
-  core.setOutput("autoapprove_manual", String(autoapproveManual));
-  core.setOutput("run_reason", plan.reason);
-  core.setOutput("run_capabilities", capabilities.join(","));
-  console.log(`Run plan: ${plan.reason}`);
+  if (!plan.autoapprove) return { ...plan, refusedAutoapprove: false };
   return {
-    ...plan,
-    autoapprove,
-    autoapproveManual,
-    idTokenMissing,
+    review: plan.review,
+    autoapprove: false,
+    autoapproveManual: false,
+    reason: `${plan.reason}; autoapprove refused: it is off in GitHub Actions until the judge runs as a separate user`,
+    refusedAutoapprove: plan.autoapproveManual ? "manual" : "automatic",
   };
 }
 
-/**
- * Factory exchanges a token only for a workflow file that matches the default
- * branch's copy, and the action exits before begin when it does not. Without
- * this warning the only trace is the generic validation skip, which does not
- * say an assessment was wanted.
- */
-export function warnAutoapproveSkippedForWorkflow(plan: RunPlan): void {
-  if (!plan.autoapprove) return;
-  core.warning("Workflow differs from default branch", {
-    title: WORKFLOW_DIFFERS_WARNING_TITLE,
-  });
+/** Writes the plan as step outputs. */
+export function publishRunPlan(plan: RunPlan): void {
+  core.setOutput("run_review", plan.review);
+  core.setOutput("run_autoapprove", String(plan.autoapprove));
+  core.setOutput("autoapprove_manual", String(plan.autoapproveManual));
+  core.setOutput("run_reason", plan.reason);
+  core.setOutput("run_capabilities", runCapabilitiesFor(plan).join(","));
+  console.log(`Run plan: ${plan.reason}`);
 }
 
 /** Tells the requester why their PR comment's assessment did not start. */
-export async function replyAutoapproveNeedsIdToken(
+export async function replyAutoapproveOff(
   octokit: Octokits,
   context: ParsedGitHubContext,
 ): Promise<void> {
@@ -185,7 +141,7 @@ export async function replyAutoapproveNeedsIdToken(
       ...context.repository,
       prNumber: context.entityNumber,
       commentId: 0,
-      body: ID_TOKEN_REPLY,
+      body: AUTOAPPROVE_OFF_REPLY,
       type: "issue",
     });
   } catch (error) {
@@ -193,14 +149,4 @@ export async function replyAutoapproveNeedsIdToken(
       `Could not reply to the autoapprove request: ${describeFailure(error)}`,
     );
   }
-}
-
-/** The eyes reaction tag mode gives a command, for a comment's autoapprove request. */
-export async function acknowledgeAutoapproveRequest(
-  octokit: Octokits,
-  context: ParsedGitHubContext,
-): Promise<void> {
-  const config = context.inputs.reviewConfig ?? reviewConfigFromEnvironment();
-  if (!config.review_reactions || context.eventName !== "issue_comment") return;
-  await addEyesReaction(octokit, context, (message) => core.warning(message));
 }
