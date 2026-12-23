@@ -1,3 +1,8 @@
+export const AUTOAPPROVE_UNAVAILABLE_REPLY =
+  "Autoapprove isn't available in this workflow.";
+export const AUTOAPPROVE_OFF_REPLY =
+  "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.";
+
 /** Shared parser. Platform adapters decide whether free text is a thread question. */
 export type DroidCommand =
   | "fill"
@@ -9,6 +14,7 @@ export type DroidCommand =
   | "resolve"
   | "pause"
   | "resume"
+  | "autoapprove"
   | "question"
   | "unknown"
   | "default";
@@ -149,6 +155,7 @@ function parseMentions(text: string): ParsedMention[] {
         "resolve",
         "pause",
         "resume",
+        "autoapprove",
       ].includes(name)
     )
       return {
@@ -223,10 +230,23 @@ export function parseDroidMentions(text: string): ParsedCommand[] {
   return parseMentions(text).map((mention) => mention.command);
 }
 
-export function parseDroidCommand(text: string): ParsedCommand | null {
+/**
+ * The command the text asks for. A `prose` name is not a command where the
+ * text comes from, so its mention yields to a command as free text does.
+ */
+export function parseDroidCommand(
+  text: string,
+  { prose = [] }: { prose?: readonly DroidCommand[] } = {},
+): ParsedCommand | null {
   const mentions = parseMentions(text);
   return (
-    (mentions.find((mention) => !mention.fallback) ?? mentions[0])?.command ??
-    null
+    (
+      mentions.find(
+        ({ fallback, command }) =>
+          !fallback && !prose.includes(command.command),
+      ) ??
+      mentions.find(({ command }) => !prose.includes(command.command)) ??
+      mentions[0]
+    )?.command ?? null
   );
 }

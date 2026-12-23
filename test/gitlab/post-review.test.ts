@@ -524,6 +524,9 @@ describe("gitlab-post-review entrypoint", () => {
     "DROID_STATE_FILE",
     "REVIEW_VALIDATED_PATH",
     "REVIEW_POST_RESULTS_PATH",
+    "DROID_SINGLE_PASS",
+    "DROID_PASS1_LOG",
+    "DROID_REVIEW_HEAD_SHA",
     "DROID_PROMPT_FILE",
     "CI_PROJECT_DIR",
     "CI_PROJECT_ID",
@@ -746,6 +749,64 @@ describe("gitlab-post-review entrypoint", () => {
     stubFetch(posted);
 
     await expect(postReviewRun()).rejects.toThrow(/unexpanded/i);
+    expect(calls).toHaveLength(0);
+  });
+
+  for (const [name, events, refused] of [
+    ["an error result", ['{"type":"result","is_error":true}'], true],
+    [
+      "an agent-loop error and no result",
+      ['{"type":"error","source":"agent_loop","message":"402"}'],
+      true,
+    ],
+    ["a successful result", ['{"type":"result","is_error":false}'], false],
+  ] as const)
+    it(`${refused ? "refuses" : "publishes"} a single-pass review whose session ended with ${name}`, async () => {
+      const HEAD = "0123456789abcdef0123456789abcdef01234567";
+      process.env.DROID_SINGLE_PASS = "true";
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      process.env.DROID_PASS1_LOG = path.join(tmpDir, "pass1-output.jsonl");
+      await fs.writeFile(process.env.DROID_PASS1_LOG, events.join("\n"));
+      await writeState({ headSha: HEAD });
+      await fs.writeFile(
+        path.join(tmpDir, "review_validated.json"),
+        JSON.stringify({
+          version: 1,
+          meta: { headSha: HEAD },
+          results: [],
+          reviewSummary: { body: "LGTM" },
+        }),
+      );
+      stubFetch(posted);
+
+      const run = postReviewRun();
+      if (refused) {
+        await expect(run).rejects.toThrow(/ended with an error/);
+        expect(calls).toHaveLength(0);
+      } else {
+        await run;
+        expect((await readPostResults()).summaryBody).toBe("LGTM");
+      }
+    });
+
+  it("enforces strict single-pass validation and headSha match when DROID_SINGLE_PASS=true", async () => {
+    const EXPECTED_HEAD = "0123456789abcdef0123456789abcdef01234567";
+    const STALE_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
+    process.env.DROID_SINGLE_PASS = "true";
+    process.env.DROID_REVIEW_HEAD_SHA = EXPECTED_HEAD;
+    await writeState({ headSha: EXPECTED_HEAD });
+    await fs.writeFile(
+      path.join(tmpDir, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: STALE_HEAD },
+        results: [],
+        reviewSummary: { body: "LGTM" },
+      }),
+    );
+    stubFetch(posted);
+
+    await expect(postReviewRun()).rejects.toThrow(/headSha/i);
     expect(calls).toHaveLength(0);
   });
 });

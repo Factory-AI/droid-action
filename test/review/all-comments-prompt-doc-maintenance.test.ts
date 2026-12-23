@@ -28,7 +28,7 @@ import {
 } from "../../src/azure-devops/prompts";
 import { GITHUB_TERMINOLOGY } from "../../src/create-prompt/terminology";
 import { generateCandidatesPrompt } from "../../src/core/review/prompts/candidates";
-import { generateValidatorPrompt } from "../../src/core/review/prompts/validator";
+import { generateFinalReviewPrompt } from "../../src/core/review/prompts/validator";
 import type { ReviewPromptContext } from "../../src/core/review/prompts/types";
 import { enrichReviewSummary } from "../../src/core/review/validated/metadata";
 import { promptOutput } from "../helpers/legacy-review-contract";
@@ -74,10 +74,13 @@ describe("QA75 prompt output behavior", () => {
     });
   }
   it("validator leaves deterministic counts/reviewers/checks/security to runtime enrichment", () => {
-    const prompt = generateValidatorPrompt({
-      ...common,
-      terminology: GITHUB_TERMINOLOGY,
-    });
+    const prompt = generateFinalReviewPrompt(
+      {
+        ...common,
+        terminology: GITHUB_TERMINOLOGY,
+      },
+      "validator",
+    );
     const summary = z
       .record(z.unknown())
       .parse(promptOutput(prompt, "results").reviewSummary);

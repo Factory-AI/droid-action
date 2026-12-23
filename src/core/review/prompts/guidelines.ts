@@ -41,7 +41,7 @@ function guidelinesText(
     Buffer.byteLength(guidelines.body, "utf8") <= INLINE_GUIDELINES_MAX_BYTES
   ) {
     const subagentNote =
-      pass === "candidates"
+      pass !== "validator"
         ? " If you spawn subagents to review the change, copy the `<review-guidelines>` block below verbatim into each subagent's prompt."
         : "";
     return `The full text is reproduced below, so do not invoke the \`review-guidelines\` skill to load it again.${subagentNote}
@@ -51,7 +51,7 @@ ${guidelines.body}
 </review-guidelines>`;
   }
   const subagentNote =
-    pass === "candidates"
+    pass !== "validator"
       ? " If you spawn subagents to review the change, instruct each one to read that file in full before reviewing."
       : "";
   return `The full text is too long to repeat here; it is stored at \`${guidelines.path}\`. Read that file in full before you start, and do not invoke the \`review-guidelines\` skill to load it again.${subagentNote}`;
@@ -70,7 +70,7 @@ export function buildRepoGuidelinesSection(
     return undefined;
   }
   const application =
-    pass === "candidates"
+    pass !== "validator"
       ? "Apply it on top of the review skill's methodology when deciding what to flag, how to rank severity, what to leave alone, and how to word findings."
       : "Apply it when judging each candidate: whether it is worth posting under these guidelines, which severity tag it deserves, and how it is worded.";
   return `## Repository review guidelines

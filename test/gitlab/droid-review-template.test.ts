@@ -123,6 +123,13 @@ describe("templates/droid-review.yml", () => {
     expect(await exists(path.join(tmp, "pwned"))).toBe(false);
   }, 30_000);
 
+  it("hands the pass-1 session log to the publisher", async () => {
+    const job = await loadJob();
+    expect(job.script.join("\n")).toContain(
+      'DROID_PASS1_LOG="$PASS1_LOG" droid_run_trusted gitlab-post-review',
+    );
+  });
+
   it("never starts bun in the MR checkout", async () => {
     const job = await loadJob();
     const steps = job.script.filter((s) => /droid_run_trusted gitlab-/.test(s));

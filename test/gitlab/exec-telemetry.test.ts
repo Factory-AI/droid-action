@@ -3,6 +3,7 @@ import {
   collectExecTelemetry,
   extractPassTelemetry,
   parseTelemetryFile,
+  passReportedError,
 } from "../../src/gitlab/data/exec-telemetry";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -51,6 +52,28 @@ describe("extractPassTelemetry", () => {
     const out = extractPassTelemetry(lines);
     expect(out!.numTurns).toBe(3);
     expect(out!.sessionId).toBe("x");
+  });
+});
+
+describe("passReportedError", () => {
+  const result = (isError: boolean) =>
+    `{"type":"result","is_error":${isError}}`;
+  const loopError = '{"type":"error","source":"agent_loop","message":"402"}';
+  const cliError = '{"type":"error","source":"cli","message":"bad flag"}';
+  const toolError = '{"type":"error","source":"tool","message":"exit 1"}';
+  const completion = '{"type":"completion"}';
+  it.each([
+    ["an error result", [result(true)], true],
+    ["a successful last result", [result(true), result(false)], false],
+    ["an error after a successful result", [result(false), loopError], false],
+    ["an agent-loop error and no result", [loopError], true],
+    ["a CLI error and no result", [cliError], true],
+    ["a non-terminal error", [toolError], false],
+    ["an error before the last completion", [loopError, completion], false],
+    ["an error after the last completion", [completion, cliError], true],
+    ["no events", ["not json"], false],
+  ])("%s", (_name, lines, failed) => {
+    expect(passReportedError(lines)).toBe(failed);
   });
 });
 

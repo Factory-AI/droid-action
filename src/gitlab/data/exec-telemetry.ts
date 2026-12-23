@@ -127,6 +127,36 @@ export function extractPassTelemetry(lines: string[]): PassTelemetry | null {
     : null;
 }
 
+/**
+ * Whether a pass's stream ended in a failure that `droid exec` can still
+ * exit 0 after: an error result, or, with no result at all, an agent-loop or
+ * CLI error after the last completion. base-action/src/run-droid.ts fails a
+ * GitHub single-pass run on the same events.
+ */
+export function passReportedError(lines: string[]): boolean {
+  let sawError = false;
+  let errorAfterCompletion: boolean | null = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim();
+    if (!line || !line.startsWith("{")) continue;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (event.type === "result") return event.is_error === true;
+    if (event.type === "completion" && errorAfterCompletion === null)
+      errorAfterCompletion = sawError;
+    if (
+      event.type === "error" &&
+      (event.source === "agent_loop" || event.source === "cli") &&
+      readString(event.message)?.trim()
+    )
+      sawError = true;
+  }
+  return errorAfterCompletion ?? sawError;
+}
 export async function parseTelemetryFile(
   filePath: string,
 ): Promise<PassTelemetry | null> {

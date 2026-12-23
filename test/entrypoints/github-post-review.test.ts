@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import * as core from "@actions/core";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -258,6 +267,8 @@ describe("github-post-review entrypoint", () => {
     "REVIEW_VALIDATED_PATH",
     "REVIEW_DIFF_PATH",
     "REVIEW_POST_RESULTS_PATH",
+    "REVIEW_SINGLE_PASS",
+    "REVIEW_HEAD_SHA",
     "GITHUB_TOKEN",
   ] as const;
   let savedEnv: Record<string, string | undefined>;
@@ -366,5 +377,114 @@ describe("github-post-review entrypoint", () => {
     expect(results.posted).toBe(0);
     expect(results.rejected).toBe(1);
     expect(results.summaryBody).toBe("LGTM — no issues found.");
+  });
+
+  it("skips a malformed single-pass entry with a warning and posts the rest when REVIEW_SINGLE_PASS=true", async () => {
+    const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_SINGLE_PASS = "true";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
+    const prompts = path.join(tmpDir, "droid-prompts");
+    await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
+    await fs.writeFile(
+      path.join(prompts, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD_SHA },
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "dup-1",
+              title: "First finding",
+              severity: "P1",
+              verification: "checked",
+              commit_id: HEAD_SHA,
+            },
+          },
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "dup-1",
+              title: "Duplicate finding",
+              severity: "P1",
+              verification: "checked again",
+              commit_id: HEAD_SHA,
+            },
+          },
+        ],
+        reviewSummary: { body: "Duplicate findings." },
+      }),
+    );
+
+    const createReview = mock(async (_payload: any) => ({ data: { id: 1 } }));
+    const context = createMockContext({
+      isPR: true,
+      entityNumber: 42,
+      repository: { owner: "o", repo: "r", full_name: "o/r" },
+    });
+
+    const warning = spyOn(core, "warning").mockImplementation(() => {});
+    try {
+      const results = await run({
+        context,
+        client: { rest: { pulls: { createReview } } },
+      });
+      expect(createReview).toHaveBeenCalledTimes(1);
+      expect(results.posted).toBe(1);
+      expect(results.skipped).toBe(1);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('duplicate approved finding id "dup-1"'),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("posts valid single-pass review output when REVIEW_SINGLE_PASS=true", async () => {
+    const HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+    process.env.REVIEW_SINGLE_PASS = "true";
+    process.env.REVIEW_HEAD_SHA = HEAD_SHA;
+    const prompts = path.join(tmpDir, "droid-prompts");
+    await fs.writeFile(path.join(prompts, "pr.diff"), DIFF);
+    await fs.writeFile(
+      path.join(prompts, "review_validated.json"),
+      JSON.stringify({
+        version: 1,
+        meta: { headSha: HEAD_SHA },
+        results: [
+          {
+            status: "approved",
+            comment: {
+              ...comment(),
+              id: "finding-1",
+              title: "Null check missing",
+              severity: "P1",
+              verification: "Traced caller in src/x.ts",
+              commit_id: HEAD_SHA,
+            },
+          },
+        ],
+        reviewSummary: { body: "One verified issue." },
+      }),
+    );
+
+    const createReview = mock(async (_payload: any) => ({ data: { id: 77 } }));
+    const context = createMockContext({
+      isPR: true,
+      entityNumber: 42,
+      repository: { owner: "o", repo: "r", full_name: "o/r" },
+    });
+
+    const results = await run({
+      context,
+      client: { rest: { pulls: { createReview } } },
+    });
+
+    expect(createReview).toHaveBeenCalledTimes(1);
+    expect(results.posted).toBe(1);
+    expect(results.approved).toBe(1);
+    expect(results.summaryBody).toBe("One verified issue.");
   });
 });

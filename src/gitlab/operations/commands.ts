@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createCommandProfile } from "../../../base-action/src/command-profile";
 import {
+  AUTOAPPROVE_UNAVAILABLE_REPLY,
   parseDroidCommand,
   type ParsedCommand,
 } from "../../core/review/triggers/parse-command";
@@ -124,6 +125,8 @@ export async function dispatchGitlabCommand(options: {
   noteTrust?: GitlabNoteTrust;
   execute?: CommandExecution;
   push?: typeof pushFixCommit;
+  /** Hosted runs: reply instead of running a command's own model session. */
+  reviewOnly?: boolean;
 }): Promise<GitlabCommandResult> {
   const { client, projectId, mr, config } = options;
   const noteTrust = options.noteTrust ?? new GitlabNoteTrust(client, projectId);
@@ -175,6 +178,10 @@ export async function dispatchGitlabCommand(options: {
         parsed.command === "security" || parsed.command === "security-full",
       securityFull: parsed.command === "security-full",
     };
+  if (parsed.command === "autoapprove") {
+    await respond(AUTOAPPROVE_UNAVAILABLE_REPLY);
+    return { handled: true };
+  }
   if (parsed.command === "help" || (parsed.command === "unknown" && !thread)) {
     await respond(
       `${GITLAB_COMMAND_HELP}\n\n<details><summary>Effective settings</summary>\n\n${fenced(JSON.stringify(config, null, 2), "json")}\n</details>`,
@@ -224,6 +231,15 @@ export async function dispatchGitlabCommand(options: {
     }
     await respond(
       `Resolved ${count} Droid ${count === 1 ? "discussion" : "discussions"}. Dismissed findings will not be raised again.`,
+    );
+    return { handled: true };
+  }
+  if (
+    options.reviewOnly &&
+    (parsed.command === "fix" || parsed.command === "fill" || thread)
+  ) {
+    await respond(
+      `Hosted GitLab reviews run review commands only, so \`@droid ${parsed.command === "fix" || parsed.command === "fill" ? parsed.command : "<question>"}\` was not run. Comment \`@droid review\` to request a review.`,
     );
     return { handled: true };
   }

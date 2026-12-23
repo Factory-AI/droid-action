@@ -1,7 +1,7 @@
 import * as core from "@actions/core";
 import { exec, spawn } from "child_process";
 import { promisify } from "util";
-import { stat } from "fs/promises";
+import { rm, stat } from "fs/promises";
 import { parse as parseShellArgs } from "shell-quote";
 import { retryWithBackoff } from "./utils/retry";
 import {
@@ -168,6 +168,7 @@ export type DroidOptions = {
   systemPrompt?: string;
   appendSystemPrompt?: string;
   showFullOutput?: string;
+  singlePassOutput?: string;
   isolatedProfile?: { cwd: string; env: Record<string, string> };
 };
 
@@ -278,9 +279,48 @@ export function prepareRunConfig(
   // Parse and add user's custom Droid arguments
   if (options.droidArgs?.trim()) {
     const parsed = parseShellArgs(options.droidArgs);
-    const customArgs = parsed.filter(
-      (arg): arg is string => typeof arg === "string",
-    );
+    let customArgs: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string") {
+        customArgs.push(entry);
+      } else if (
+        entry &&
+        typeof entry === "object" &&
+        "op" in entry &&
+        entry.op === "glob" &&
+        typeof entry.pattern === "string"
+      ) {
+        customArgs.push(entry.pattern);
+      }
+    }
+    if (options.singlePassOutput) {
+      // Single-pass relies on stream-json result events to surface exit-0
+      // errors, so strip caller output-format overrides here as defense in
+      // depth alongside argument preparation.
+      const filtered: string[] = [];
+      for (let i = 0; i < customArgs.length; i++) {
+        const token = customArgs[i]!;
+        if (token === "-o" || token === "--output-format") {
+          if (
+            i + 1 < customArgs.length &&
+            !customArgs[i + 1]!.startsWith("-")
+          ) {
+            i += 1;
+          }
+          continue;
+        }
+        if (
+          token.startsWith("--output-format=") ||
+          (token.startsWith("-o") &&
+            token.length > 2 &&
+            !token.startsWith("--"))
+        ) {
+          continue;
+        }
+        filtered.push(token);
+      }
+      customArgs = filtered;
+    }
     droidArgs.push(...customArgs);
   }
 
@@ -458,6 +498,7 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   // `{type:"error",source:"agent_loop",message,error_code?}` before the
   // process exits non-zero; there is no result event carrying it.
   let lastAgentLoopError: string | null = null;
+  let lastSessionId: string | undefined;
   let lastCliError: string | null = null;
   let lastErrorCode: DroidErrorCode | undefined;
   // Indirection defeats TS control-flow narrowing: the variables are only
@@ -467,14 +508,19 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
   const getStderrTail = (): string => stderrTail;
   const getInvalidModelSeen = (): boolean => invalidModelSeen;
   const getLastAgentLoopError = (): string | null => lastAgentLoopError;
+  const getLastSessionId = (): string | undefined => lastSessionId;
   const getLastCliError = (): string | null => lastCliError;
   const getLastErrorCode = (): DroidErrorCode | undefined => lastErrorCode;
 
-  const runDroidOnce = (): Promise<number> => {
+  const runDroidOnce = async (): Promise<number> => {
+    if (options.singlePassOutput) {
+      await rm(options.singlePassOutput, { force: true });
+    }
     lastResultEvent = null;
     stderrTail = "";
     invalidModelSeen = false;
     lastAgentLoopError = null;
+    lastSessionId = undefined;
     lastCliError = null;
     lastErrorCode = undefined;
     const turns = createTurnCounter();
@@ -548,7 +594,8 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
             typeof detectedSessionId === "string" &&
             detectedSessionId.trim()
           ) {
-            sessionId = detectedSessionId;
+            sessionId = detectedSessionId.trim();
+            lastSessionId = sessionId;
             console.log(`Detected Droid session: ${sessionId}`);
           }
         }
@@ -652,6 +699,16 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       droidProcess.on("close", (code) => {
         if (turnLimitHit) {
           reject(new MaxTurnsExceededError(maxTurns!));
+          return;
+        }
+        if (
+          options.singlePassOutput &&
+          (code === null ||
+            getLastResultEvent()?.is_error ||
+            (!getLastResultEvent() &&
+              (getLastAgentLoopError() !== null || getLastCliError() !== null)))
+        ) {
+          resolve(code || 1);
           return;
         }
         resolve(code || 0);
@@ -765,6 +822,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
       },
     );
     await unregisterMcpServers(registeredMcpServers);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     core.setOutput("conclusion", "success");
     return;
   } catch (_) {
@@ -804,6 +865,10 @@ export async function runDroid(promptPath: string, options: DroidOptions) {
     const finalErrorCode: DroidErrorCode | undefined =
       capError?.errorCode ?? limitError?.errorCode ?? getLastErrorCode();
     console.error(`Droid Exec failed: ${errorMessage}`);
+    const finalSessionId = getLastSessionId();
+    if (finalSessionId) {
+      core.setOutput("session_id", finalSessionId);
+    }
     if (finalErrorCode) {
       core.setOutput("error_code", finalErrorCode);
     }

@@ -261,19 +261,20 @@ Pull requests from forks are reviewed without checking out their code. The actio
 
 ## Using the Commands
 
-| Command                                       | Behavior                                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `@droid help`                                 | Show commands and effective review settings.                                                     |
-| `@droid review`                               | Review changes since the last successful review, full review on first use.                       |
-| `@droid review --full`                        | Review the full diff, bypassing identical-diff skips.                                            |
-| `@droid review <focus text>`                  | Focus on the requested behavior or area.                                                         |
-| `@droid security`, `@droid review security`   | Run a security-focused review.                                                                   |
-| `@droid security --full`                      | Run a full repository security audit and create a report PR/MR.                                  |
-| `@droid fix`                                  | In a Droid finding thread, fix that finding; at PR level, fix open inline Droid finding threads. |
-| `@droid resolve`                              | Resolve open Droid threads as dismissed, without claiming the code was fixed.                    |
-| `@droid pause`, `@droid resume`               | Pause automatic reviews; resume resets the automatic-run budget.                                 |
-| `@droid fill`                                 | Replace only Droid's marked description block, preserving author text.                           |
-| `@droid <question>` in a Droid finding thread | Answer in that thread, without starting a review.                                                |
+| Command                                       | Behavior                                                                                                                                  |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `@droid help`                                 | Show commands and effective review settings.                                                                                              |
+| `@droid review`                               | Review changes since the last successful review, full review on first use.                                                                |
+| `@droid review --full`                        | Review the full diff, bypassing identical-diff skips.                                                                                     |
+| `@droid review <focus text>`                  | Focus on the requested behavior or area.                                                                                                  |
+| `@droid security`, `@droid review security`   | Run a security-focused review.                                                                                                            |
+| `@droid security --full`                      | Run a full repository security audit and create a report PR/MR.                                                                           |
+| `@droid fix`                                  | In a Droid finding thread, fix that finding; at PR level, fix open inline Droid finding threads.                                          |
+| `@droid resolve`                              | Resolve open Droid threads as dismissed, without claiming the code was fixed.                                                             |
+| `@droid pause`, `@droid resume`               | Pause automatic reviews; resume resets the automatic-run budget.                                                                          |
+| `@droid fill`                                 | Replace only Droid's marked description block, preserving author text.                                                                    |
+| `@droid autoapprove`                          | Assess the PR for auto-approval. Off in GitHub Actions for now: the comment gets a reply saying so (see Autoapprove and run modes below). |
+| `@droid <question>` in a Droid finding thread | Answer in that thread, without starting a review.                                                                                         |
 
 Unknown top-level commands show help. Mentions inside fenced or inline code do not trigger commands.
 GitLab commands require an [authenticated note-to-pipeline bridge](docs/gitlab-setup.md#commands-and-the-pipeline-bridge); ordinary MR pipelines do not react to new notes.
@@ -370,6 +371,21 @@ jobs:
           security_scan_schedule: true
           security_scan_days: 7
 ```
+
+## Autoapprove and run modes
+
+**Autoapprove is off in GitHub Actions until the judge runs as a separate user.** The judge runs pull request code. In a GitHub Actions job it runs as the same OS user as the credentials that report its verdict to Factory, so code in a pull request could change the verdict reported for it. Until the judge is isolated, the action assesses nothing in GitHub Actions, whatever the workflow sets:
+
+- `automatic_approve: true`, a `run` value that names `autoapprove`, and a `workflow_dispatch` with `autoapprove_pr_number` log a warning titled "Autoapprove is off in GitHub Actions". Nothing is assessed, approved or dismissed, no judge runs, and no judge token is minted. The review is not affected.
+- An `@droid autoapprove` comment, in a workflow that asks for autoapprove, gets a one-line reply that autoapprove in GitHub Actions is off. In other workflows it gets the usual reply that autoapprove isn't available.
+- The standalone [`autoapprove/`](autoapprove/README.md) sub-action only logs the warning.
+- No input turns it back on. The settings are still accepted, so workflows that set them keep working.
+
+Autoapprove that Factory runs itself, outside GitHub Actions, is not affected.
+
+The `run` input chooses what the step runs: `auto` (the default: decide from the event), `all`, or a comma-separated list of `review` and `autoapprove` (case-insensitive, whitespace-trimmed, order-insensitive). Any other value fails the step. Explicitly selecting `review` (`review`, `review,autoapprove` or `all`) enables automatic review on PR events even if `automatic_review` is off. It still respects `review_auto_triggers`, `review_drafts`, `@droid pause`, and `review_max_auto_runs`. Review commands in PR comments remain manual. `run: autoapprove` alone runs nothing while autoapprove is off.
+
+The step's outputs report what was planned: `run_capabilities` (`review`, or empty) and `run_output_path` (a local-only, non-fatal `droid-run-output.json` summary written under `runner.temp` with structured metadata, session IDs, outcomes, and numeric scores). `autoapprove_action`, `autoapprove_outcome` and `autoapprove_head_sha` stay empty while autoapprove is off. [`autoapprove/README.md`](autoapprove/README.md) describes how an assessment runs when it is on.
 
 ## Authentication
 

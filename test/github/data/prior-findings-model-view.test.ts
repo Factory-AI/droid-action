@@ -26,7 +26,7 @@ import type { GitlabReviewPromptContext } from "../../../src/gitlab/prompts/type
 import { GITHUB_TERMINOLOGY } from "../../../src/create-prompt/terminology";
 import { GITLAB_TERMINOLOGY } from "../../../src/gitlab/prompts/terminology";
 import { generateCandidatesPrompt } from "../../../src/core/review/prompts/candidates";
-import { generateValidatorPrompt } from "../../../src/core/review/prompts/validator";
+import { generateFinalReviewPrompt } from "../../../src/core/review/prompts/validator";
 import type { ReviewPromptContext } from "../../../src/core/review/prompts/types";
 
 const HEAD = "a".repeat(40);
@@ -455,10 +455,14 @@ describe("GitHub prior findings model view", () => {
       includeSuggestions: true,
       securityReviewEnabled: false,
     };
-    for (const generate of [
-      generateCandidatesPrompt,
-      generateValidatorPrompt,
-    ]) {
+    for (const [generate, validator] of [
+      [generateCandidatesPrompt, false],
+      [
+        (ctx: ReviewPromptContext) =>
+          generateFinalReviewPrompt(ctx, "validator"),
+        true,
+      ],
+    ] as const) {
       const indexed = generate({
         ...shared,
         terminology: { ...GITHUB_TERMINOLOGY, platformName: "Renamed forge" },
@@ -472,7 +476,7 @@ describe("GitHub prior findings model view", () => {
         terminology: { ...GITLAB_TERMINOLOGY, platformName: "GitHub" },
       });
       expect(legacy).not.toContain("changedFindingIndexes");
-      if (generate === generateValidatorPrompt) {
+      if (validator) {
         expect(legacy).toContain("`openFindings` and `changedFindings`");
       }
     }

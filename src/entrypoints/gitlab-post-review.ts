@@ -21,6 +21,7 @@ import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { setupGitlabToken } from "../gitlab/token";
+import { factoryFixRunId, gitlabVariable } from "../gitlab/context";
 import { GitlabClient } from "../gitlab/api/client";
 import { resolvePostTarget } from "../gitlab/operations/post-target";
 import type { GitlabMrDiff, GitlabPosition } from "../gitlab/types";
@@ -74,6 +75,7 @@ import { loadGitlabReviewConfig } from "../gitlab/operations/review-config";
 import { decodeReviewState, encodeReviewState } from "../core/review/markers";
 import { fitInlineOutput } from "../core/review/render/budget";
 import { parseSecurityReport } from "../core/review/security-report";
+import { passReportedError } from "../gitlab/data/exec-telemetry";
 
 export type ReviewComment = ValidatedReviewComment;
 export {
@@ -461,7 +463,11 @@ async function run(): Promise<void> {
   }
   const { projectId, mrIid } = resolvePostTarget(state);
 
-  const validatedPath = state.validatedPath ?? validatedFilePath();
+  // An explicit path wins: hosted after hands over its own copy of the file.
+  const validatedPath =
+    process.env.REVIEW_VALIDATED_PATH ||
+    state.validatedPath ||
+    validatedFilePath();
   let raw: string;
   try {
     raw = await fs.readFile(validatedPath, "utf8");
@@ -472,11 +478,28 @@ async function run(): Promise<void> {
     );
   }
 
+  const singlePass = process.env.DROID_SINGLE_PASS === "true";
+  const sessionLog = process.env.DROID_PASS1_LOG;
+  if (
+    singlePass &&
+    sessionLog &&
+    passReportedError((await fs.readFile(sessionLog, "utf8")).split(/\r?\n/))
+  )
+    throw new Error(
+      `gitlab-post-review: the single-pass Droid session in ${sessionLog} ended with an error even though it exited 0; refusing to publish its review.`,
+    );
   const scan =
     process.env.DROID_SECURITY_FULL === "true"
       ? parseSecurityReport(raw, process.env.DROID_REVIEW_HEAD_SHA)
       : undefined;
-  const parsed = scan?.review ?? parseValidatedReview(raw);
+  const parsed =
+    scan?.review ??
+    parseValidatedReview(
+      raw,
+      singlePass
+        ? { headSha: process.env.DROID_REVIEW_HEAD_SHA || state.headSha || "" }
+        : undefined,
+    );
 
   console.log(
     `Validated review: ${parsed.approvedCount} approved, ` +
@@ -491,7 +514,7 @@ async function run(): Promise<void> {
 
   const client = new GitlabClient(
     setupGitlabToken(),
-    process.env.CI_API_V4_URL ||
+    gitlabVariable("CI_API_V4_URL") ||
       process.env.GITLAB_API_URL ||
       "https://gitlab.com/api/v4",
   );
@@ -545,6 +568,12 @@ async function run(): Promise<void> {
   const config = await loadGitlabReviewConfig(client, projectId, mr);
   const memory = await loadReviewMemory(client, projectId, mrIid);
   let previous = memory.state ?? { head: "", findings: [] };
+  // See the covered head in gitlab-prepare.ts.
+  const securityOnly = process.env.DROID_SECURITY_ONLY === "true";
+  const coveredHead = securityOnly
+    ? (previous.securityReviewedHead ?? "")
+    : previous.head;
+  const priorSecurityHead = previous.securityReviewedHead;
   let resolved: ReviewFinding[] = [];
   const fullChanges = await client.getMrChanges(projectId, mrIid);
   let actualChanges = fullChanges;
@@ -599,22 +628,27 @@ async function run(): Promise<void> {
       }),
     );
   }
-  if (previous.head && previous.head !== mr.diff_refs.head_sha) {
+  // A scope never reviewed before still has to see fixes to findings the
+  // other scope raised, so eligibility falls back to any reviewed head.
+  const fixBase =
+    coveredHead || previous.head || previous.securityReviewedHead || "";
+  if (fixBase && fixBase !== mr.diff_refs.head_sha) {
     try {
       const comparison = await client.compare(
         projectId,
-        previous.head,
+        fixBase,
         mr.diff_refs.head_sha,
       );
       if (comparison.compare_timeout)
         throw new Error("Incremental comparison timed out");
-      actualChanges = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      const compared = { changes: comparison.diffs, diff_refs: mr.diff_refs };
+      if (coveredHead) actualChanges = compared;
       eligibleFixedIds = new Set(
         changedFindingCandidates(
           previous.findings
             .filter((f) => f.state === "open")
             .map(findingFromState),
-          buildDiffContent(actualChanges),
+          buildDiffContent(compared),
         ).map((f) => f.id),
       );
     } catch (error) {
@@ -658,7 +692,7 @@ async function run(): Promise<void> {
     .filter((finding, index) => {
       const reason = shouldIgnoreReviewPath(finding.path, config)
         ? "Ignored path (generated, lock file, or configured exclusion)"
-        : process.env.DROID_SECURITY_ONLY === "true" && !finding.security
+        : securityOnly && !finding.security
           ? "Not a security finding in a security-only review"
           : Number(finding.severity.slice(1)) >
               Number(config.review_severity_threshold.slice(1))
@@ -693,7 +727,7 @@ async function run(): Promise<void> {
     current: findings,
     head: mr.diff_refs.head_sha,
     incremental:
-      Boolean(previous.head) && config.review_incremental && !state.fullReview,
+      Boolean(coveredHead) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),
   });
   const fresh = new Set(reconciled.newFindings.map((f) => f.id));
@@ -719,7 +753,7 @@ async function run(): Promise<void> {
           ? mr.web_url
           : `${mr.web_url}#note_${memory.note.id}`,
       head: mr.diff_refs.head_sha,
-      runId: process.env.CI_JOB_ID,
+      runId: factoryFixRunId(),
     };
   const commentsToPost = parsed.approved.filter((comment) => {
     const candidate = comment.finding ?? normalizeFinding({ ...comment });
@@ -759,8 +793,24 @@ async function run(): Promise<void> {
   );
   const reviewState = {
     ...previous,
-    head: mr.diff_refs.head_sha,
-    base: mr.diff_refs.base_sha,
+    ...(securityOnly
+      ? {}
+      : {
+          head: mr.diff_refs.head_sha,
+          base: mr.diff_refs.base_sha,
+          diffHash: state.reviewState?.diffHash,
+        }),
+    // An increment covers security only from a head security already covered.
+    // The diff prepare gave the model decides, not this step's own comparison,
+    // which can fall back to the full MR diff.
+    ...(securityOnly ||
+    (state.securityReviewEnabled &&
+      (!state.reviewBase || state.reviewBase === priorSecurityHead))
+      ? {
+          securityReviewedHead: mr.diff_refs.head_sha,
+          securityDiffHash: state.reviewState?.diffHash,
+        }
+      : {}),
     depth: config.review_depth,
     reviewed: [
       ...new Set([...(previous.reviewed ?? []), mr.diff_refs.head_sha]),
@@ -768,7 +818,6 @@ async function run(): Promise<void> {
     findings: all.map(stateFinding),
     autoRunCount:
       (previous.autoRunCount ?? 0) + (state.automatic === false ? 0 : 1),
-    diffHash: state.reviewState?.diffHash,
   };
   let codeowners: string | undefined;
   if (config.review_suggest_reviewers) {
@@ -803,9 +852,7 @@ async function run(): Promise<void> {
     preMergeChecks: config.review_pre_merge_checks,
     ignoredPaths: state.filesSkipped,
     security: {
-      enabled:
-        process.env.DROID_SECURITY_ONLY === "true" ||
-        config.automatic_security_review,
+      enabled: securityOnly || config.automatic_security_review,
       threshold: config.security_severity_threshold,
       blockOnCritical: config.security_block_on_critical,
       blockOnHigh: config.security_block_on_high,

@@ -232,6 +232,70 @@ describe("command execution isolation and replies", () => {
     expect(reviewSpy).not.toHaveBeenCalled();
     expect(issueComments[0].body).toContain("### Droid commands");
   });
+  test("an autoapprove request that reaches tag mode gets one line, not the command help", async () => {
+    const comment = context();
+    comment.payload = {
+      comment: { id: 101, body: "@droid autoapprove" },
+    } as any;
+    const result = await prepareTagExecution({
+      context: comment,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.skipped).toBe(true);
+    expect(reviewSpy).not.toHaveBeenCalled();
+    expect(issueComments.map((comment) => comment.body)).toEqual([
+      "Autoapprove isn't available in this workflow.",
+    ]);
+    expect(output("run_code_review")).toBe("false");
+  });
+  // Prepare sets the flag where the workflow asks for autoapprove, which is
+  // off in GitHub Actions. A request the run plan does not take, such as one
+  // in a review thread, then says so instead of calling it unavailable.
+  test("an autoapprove request in a review thread says autoapprove in GitHub Actions is off where the workflow asks for it", async () => {
+    const comment = context(true);
+    comment.inputs.autoapproveOff = true;
+    (comment.payload as any).comment.body = "@droid autoapprove";
+    const result = await prepareTagExecution({
+      context: comment,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.skipped).toBe(true);
+    expect(reviewSpy).not.toHaveBeenCalled();
+    expect(
+      [...replies, ...issueComments].map((reply: any) => reply.body),
+    ).toEqual([
+      "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.",
+    ]);
+  });
+  test("a run plan's manual review does not run a command from the PR description", async () => {
+    const push = createMockContext({
+      eventName: "pull_request",
+      eventAction: "synchronize",
+      isPR: true,
+      entityNumber: 12,
+      inputs: {
+        ...createMockContext().inputs,
+        automaticReview: true,
+        manualReview: true,
+        reviewConfig: resolveReviewUxConfig({
+          inputs: { automatic_review: "true" },
+        }),
+      },
+      payload: {
+        action: "synchronize",
+        pull_request: { number: 12, body: "@droid fill", draft: false },
+      } as any,
+    });
+    await prepareTagExecution({
+      context: push,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(reviewSpy).toHaveBeenCalledTimes(1);
+    expect(issueComments).toHaveLength(0);
+  });
   const kept = "| Comments | Only @droid tag replies |";
   const described = (
     eventName: "pull_request" | "issues",

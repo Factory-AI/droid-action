@@ -801,6 +801,26 @@ describe("GitLab command bridge", () => {
     );
   });
 
+  it("answers @droid autoapprove with one line and runs nothing", async () => {
+    const t = setup({ command: "@droid autoapprove" });
+    const execute = mock(async () => "");
+    const result = await dispatchGitlabCommand({
+      client: t.client,
+      projectId: 42,
+      mr,
+      config: config(),
+      noteId: 20,
+      execute,
+    });
+    expect(result.handled).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    const posted = t.requests.filter((r) => r.method === "POST");
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body.body).toStartWith(
+      "Autoapprove isn't available in this workflow.",
+    );
+  });
+
   it("passes the same filtered thread to the fix model", async () => {
     const t = setup({ command: "@droid fix", thread: true });
     const execute = mock<CommandExecution>(async () => {
@@ -968,6 +988,10 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       "REVIEW_CONFIG_JSON",
       "DROID_SECURITY_FULL",
       "DROID_SECURITY_ONLY",
+      "DROID_SINGLE_PASS",
+      "DROID_SINGLE_PASS_TEMPLATE",
+      "DROID_FROZEN_CLI",
+      "DROID_RESOLVED_ENV_FILE",
       "DROID_REVIEW_HEAD_SHA",
       "DROID_LIFECYCLE_AWARD_CONTEXT",
       "DROID_TRIGGER_NOTE_ID",
@@ -1143,6 +1167,108 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(t.requests.find((r) => r.method === "PUT")?.body.body).toContain(
         "[!NOTE]",
       );
+    });
+  });
+
+  it("keeps older GitLab templates (without DROID_SINGLE_PASS_TEMPLATE) on two-pass even with a supported CLI and publishes the result", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const fakeCli = path.join(directory, "droid");
+      await fs.writeFile(fakeCli, '#!/bin/sh\necho "1.36.0"\n', {
+        mode: 0o755,
+      });
+      process.env.DROID_FROZEN_CLI = fakeCli;
+      delete process.env.DROID_SINGLE_PASS_TEMPLATE;
+
+      await prepareRun();
+
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(true);
+
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain("export DROID_SINGLE_PASS='false'");
+
+      const pass1Prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(pass1Prompt).toContain(prepared.candidatesPath);
+
+      // Simulate Pass 1 writing candidates and the old template running validator prep.
+      await fs.writeFile(
+        prepared.candidatesPath,
+        JSON.stringify({ comments: [finding] }),
+      );
+      await validatorPrepareRun();
+
+      const afterValidatorPrep = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(afterValidatorPrep.validatorSkippedReason).toBeUndefined();
+      const pass2Prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(pass2Prompt).toContain(prepared.validatedPath);
+      expect(pass2Prompt).not.toBe(pass1Prompt);
+
+      // Simulate Pass 2 writing review_validated.json, then publish via gitlab-post-review.
+      await fs.writeFile(
+        prepared.validatedPath,
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [{ status: "approved", comment: finding }],
+          reviewSummary: { whatChanged: "Restores retry handling" },
+        }),
+      );
+      await postRun();
+
+      const discussions = t.requests.filter(
+        (r) => r.method === "POST" && r.path.endsWith("/discussions"),
+      );
+      expect(discussions).toHaveLength(1);
+      const posted = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(posted.posted).toBe(1);
+    });
+  });
+
+  it("enables single-pass in gitlab-prepare when both DROID_SINGLE_PASS_TEMPLATE and a supported CLI are present", async () => {
+    const t = setup({ noState: true });
+    await environment(async (directory) => {
+      const fakeCli = path.join(directory, "droid");
+      await fs.writeFile(fakeCli, '#!/bin/sh\necho "1.36.0"\n', {
+        mode: 0o755,
+      });
+      process.env.DROID_FROZEN_CLI = fakeCli;
+      process.env.DROID_SINGLE_PASS_TEMPLATE = "true";
+
+      await prepareRun();
+
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.shouldRunReview).toBe(true);
+
+      const shim = await fs.readFile(
+        path.join(directory, "resolved-env.sh"),
+        "utf8",
+      );
+      expect(shim).toContain("export DROID_SINGLE_PASS='true'");
+
+      const prompt = await fs.readFile(
+        path.join(directory, "prompt.txt"),
+        "utf8",
+      );
+      expect(prompt).toContain(prepared.validatedPath);
+      expect(prompt).not.toContain(prepared.candidatesPath);
+      expect(t.requests.length).toBeGreaterThan(0);
     });
   });
 
@@ -1836,8 +1962,15 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     empty?: boolean;
     humanResolved?: boolean;
     previousFailure?: boolean;
+    reviewed?: string[];
     status: "failed" | "skipped" | "off";
   }[] = [
+    {
+      name: "keeps the same-head gate when legacy history lists another head last",
+      yaml: "fail_on_severity: P1",
+      reviewed: [HEAD, BASE],
+      status: "failed",
+    },
     {
       name: "retains the failed P1 gate on a same-head retry",
       yaml: "fail_on_severity: P1",
@@ -1992,6 +2125,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         ...state,
         head: testCase.priorHead ?? HEAD,
         paused: testCase.paused,
+        ...(testCase.reviewed ? { reviewed: testCase.reviewed } : {}),
         findings: testCase.empty ? [] : [stateFinding(retained)],
       })}`;
       await environment(async (directory) => {
@@ -2361,6 +2495,64 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         );
       });
     });
+
+  it("resolves a fixed finding raised by a security-only review on the first general review", async () => {
+    const t = setup();
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({
+      head: "",
+      securityReviewedHead: BASE,
+      findings: [
+        stateFinding({
+          ...finding,
+          security: true,
+          securitySeverity: "critical",
+          threadId: "discussion-1",
+        }),
+      ],
+    })}`;
+    await environment(async (directory) => {
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await fs.writeFile(
+        path.join(directory, "state.json"),
+        JSON.stringify({
+          shouldRunReview: true,
+          projectId: "42",
+          mrIid: 7,
+          trackingNoteId: 1,
+          headSha: HEAD,
+          validatedPath: path.join(directory, "validated.json"),
+          reviewConfig: config(),
+        }),
+      );
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [],
+          findingResolutions: [
+            {
+              id: finding.id,
+              status: "fixed",
+              evidence: "Traced the replacement",
+            },
+          ],
+        }),
+      );
+      await postRun();
+      expect(
+        t.requests.find((r) => r.path.includes("/repository/compare"))?.path,
+      ).toContain(`from=${BASE}&to=${HEAD}`);
+      const resolutions = t.requests.filter(
+        (r) =>
+          r.method === "PUT" && r.path.endsWith("/discussions/discussion-1"),
+      );
+      expect(resolutions).toHaveLength(1);
+      const result = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(result.renderInput.reviewState.findings[0].state).toBe("resolved");
+    });
+  });
 
   it("renders draft skips and writes the skipped-file manifest", async () => {
     const t = setup({ draft: true });

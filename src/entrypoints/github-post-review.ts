@@ -430,16 +430,6 @@ async function postReview(
     );
   }
 
-  const parsed = parseValidatedReview(validatedRaw);
-  if (parsed.conflictingCommitIds)
-    throw new Error("Validated review declares conflicting commit identities.");
-  let posted: GitHubPostReviewResult = {
-    reviewId: undefined,
-    posted: 0,
-    fallbackPosted: 0,
-    failures: [],
-  };
-
   const token = process.env.GITHUB_TOKEN;
   const octokit =
     options.octokit ??
@@ -473,14 +463,32 @@ async function postReview(
     return {
       posted: 0,
       fallbackPosted: 0,
-      approved: parsed.approvedCount,
-      rejected: parsed.rejectedCount,
+      approved: 0,
+      rejected: 0,
       failed: 0,
-      skipped: parsed.skipped.length,
-      summaryBody: parsed.summaryBody,
+      skipped: 0,
+      summaryBody: null,
       failures: [],
     };
   }
+  const parsed = parseValidatedReview(
+    validatedRaw,
+    process.env.REVIEW_SINGLE_PASS === "true"
+      ? { headSha: target?.head || process.env.REVIEW_HEAD_SHA || "" }
+      : undefined,
+  );
+  for (const skip of parsed.skipped)
+    core.warning(
+      `Skipped unusable review result #${skip.index}${skip.path ? ` (${skip.path})` : ""}: ${skip.reason}`,
+    );
+  if (parsed.conflictingCommitIds)
+    throw new Error("Validated review declares conflicting commit identities.");
+  let posted: GitHubPostReviewResult = {
+    reviewId: undefined,
+    posted: 0,
+    fallbackPosted: 0,
+    failures: [],
+  };
   const expectedHead = target?.head || lifecycle?.head;
   if (expectedHead && parsed.commitId && parsed.commitId !== expectedHead)
     throw new Error(
