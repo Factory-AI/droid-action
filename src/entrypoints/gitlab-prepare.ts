@@ -530,7 +530,7 @@ async function run(): Promise<void> {
   // Whether diffHash is this head's whole diff: GitLab left no file out, and
   // the changes are this head's, not those of a push after the MR was read.
   const completeChanges =
-    fullChanges.diff_refs?.head_sha === mr.diff_refs.head_sha &&
+    changesHead === mr.diff_refs.head_sha &&
     !fullChanges.overflow &&
     !fullChanges.changes.some((change) => change.too_large || change.collapsed);
   // The reviewed head whose diff this head's diff equals, when that is the
@@ -629,12 +629,11 @@ async function run(): Promise<void> {
   // A skip of a head either scope covered, or of a head whose diff equals the
   // reviewed one, keeps that review's result: it does not revalidate or clear
   // retained open findings, and its status is not downgraded to skipped.
+  const headCovered =
+    previous?.head === mr.diff_refs.head_sha ||
+    previous?.securityReviewedHead === mr.diff_refs.head_sha;
   const reviewedResultApplies = Boolean(
-    skipReason &&
-      previous &&
-      (previous.head === mr.diff_refs.head_sha ||
-        previous.securityReviewedHead === mr.diff_refs.head_sha ||
-        sameDiffAs),
+    skipReason && previous && (headCovered || sameDiffAs),
   );
   const blocked = Boolean(
     reviewedResultApplies &&
@@ -713,9 +712,6 @@ async function run(): Promise<void> {
     // head whose diff it shares. A same-head skip whose complete diff differs
     // from the one the covering review recorded (a retargeted merge request)
     // shows a diff no review saw, so it inherits no pass.
-    const headCovered =
-      previous?.head === mr.diff_refs.head_sha ||
-      previous?.securityReviewedHead === mr.diff_refs.head_sha;
     const coveredHash =
       previous?.head === mr.diff_refs.head_sha
         ? previous.diffHash

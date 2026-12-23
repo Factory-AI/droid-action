@@ -25,6 +25,7 @@ import {
   lastFixedIn,
 } from "../../core/review/state-retention";
 import { isGitlabHosted } from "../context";
+import { DEFAULT_REVIEW_CHECK_NAME } from "../../core/review/config";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -273,7 +274,7 @@ export async function statusWrittenByThisRun(): Promise<boolean> {
 }
 
 function reviewStatusName(): string {
-  return process.env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+  return process.env.REVIEW_STATUS_NAME?.trim() || DEFAULT_REVIEW_CHECK_NAME;
 }
 
 /** The ref review statuses are written with, when one is sent. */

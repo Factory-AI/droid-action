@@ -62,6 +62,12 @@ const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const START = "5".repeat(40);
 const FIX = "c".repeat(40);
+/** The one file the mocked changes response lists. */
+const CHANGED_FILE = {
+  old_path: "src/x.ts",
+  new_path: "src/x.ts",
+  diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+} as GitlabMrDiff;
 const finding = normalizeFinding({
   id: "f-retry",
   title: "Requests stop retrying",
@@ -323,13 +329,7 @@ function setup(
       return json(discussion);
     if (url.pathname.endsWith("/changes"))
       return json({
-        changes: [
-          {
-            old_path: "src/x.ts",
-            new_path: "src/x.ts",
-            diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-          },
-        ],
+        changes: [CHANGED_FILE],
         diff_refs: options.changesHead
           ? { ...mr.diff_refs, head_sha: options.changesHead }
           : mr.diff_refs,
@@ -2557,13 +2557,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
               diffHash: createHash("sha256")
                 .update(
                   buildDiffContent({
-                    changes: [
-                      {
-                        old_path: "src/x.ts",
-                        new_path: "src/x.ts",
-                        diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-                      } as GitlabMrDiff,
-                    ],
+                    changes: [CHANGED_FILE],
                     diff_refs: mr.diff_refs,
                   }),
                 )
