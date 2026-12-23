@@ -27,9 +27,9 @@ type ModelRequest = {
   reasoning?: { effort?: string; summary?: string };
 };
 
-/** The Responses stream of a turn that ends with one line of text. */
-function answer(model: string) {
-  const message = {
+/** One Responses stream: the given tool call, or one line of text. */
+function answer(model: string, call?: object) {
+  const item = call ?? {
     type: "message",
     id: "msg_1",
     role: "assistant",
@@ -42,13 +42,15 @@ function answer(model: string) {
       type: "response.created",
       response: { ...response, status: "in_progress", output: [] },
     },
-    { type: "response.output_item.done", output_index: 0, item: message },
+    // The droid registers a tool call when its item is added.
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_item.done", output_index: 0, item },
     {
       type: "response.completed",
       response: {
         ...response,
         status: "completed",
-        output: [message],
+        output: [item],
         usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
       },
     },
@@ -57,7 +59,7 @@ function answer(model: string) {
 /** A local stand-in for the Factory API and the model behind it. */
 export function startStandIn() {
   const requests: ModelRequest[] = [];
-  const state: { refuseWith?: number } = {};
+  const state: { refuseWith?: number; command?: string } = {};
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -85,7 +87,25 @@ export function startStandIn() {
             .sort(),
           reasoning: frame.reasoning,
         });
-        for (const event of answer(frame.model))
+        // The model asks for one shell command, then answers its output.
+        const ran = (frame.input ?? []).some(
+          (item: { type?: string }) => item.type === "function_call_output",
+        );
+        const call =
+          state.command && !ran
+            ? {
+                type: "function_call",
+                id: "fc_1",
+                call_id: "call_1",
+                status: "completed",
+                name: "Execute",
+                arguments: JSON.stringify({
+                  summary: "Run",
+                  command: state.command,
+                }),
+              }
+            : undefined;
+        for (const event of answer(frame.model, call))
           socket.send(JSON.stringify(event));
       },
     },

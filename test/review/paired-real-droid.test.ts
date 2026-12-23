@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import * as core from "@actions/core";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDroid, type DroidOptions } from "../../base-action/src/run-droid";
@@ -19,9 +18,8 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
   const savedEnv = { ...process.env };
   const savedCwd = process.cwd();
   let standIn: ReturnType<typeof startStandIn>;
-  let spies: { mockRestore(): void }[];
+  let exitSpy: { mockRestore(): void };
   let dir: string;
-  let outputs: Record<string, string>;
 
   beforeAll(async () => {
     standIn = startStandIn();
@@ -30,19 +28,17 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
     process.chdir(dir);
     delete process.env.FACTORY_RUNTIME_SETTINGS_PATH;
     const home = await privateStartupEnvironment(dir);
-    Object.assign(process.env, home, standIn.env);
-    spies = [
-      spyOn(core, "setOutput").mockImplementation((name, value) => {
-        outputs[name] = String(value);
-      }),
-      spyOn(process, "exit").mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      }),
-    ];
+    // The action writes its outputs here, whichever copy of @actions/core
+    // base-action loads.
+    const outputFile = { GITHUB_OUTPUT: join(dir, "outputs") };
+    Object.assign(process.env, home, standIn.env, outputFile);
+    exitSpy = spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
   });
 
   afterAll(async () => {
-    for (const spy of spies) spy.mockRestore();
+    exitSpy.mockRestore();
     standIn.server.stop(true);
     process.chdir(savedCwd);
     for (const key of Object.keys(process.env))
@@ -52,8 +48,11 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
   });
 
   /** One single-pass review per launcher, from the same choices. */
-  async function reviews(toolIds: string[], refuseWith?: number) {
-    standIn.state.refuseWith = refuseWith;
+  async function reviews(
+    toolIds: string[],
+    { refuseWith, command }: typeof standIn.state = {},
+  ) {
+    Object.assign(standIn.state, { refuseWith, command });
     const launchers: Record<"exec" | "sdk", DroidOptions> = {
       exec: {
         launch: { kind: "exec" },
@@ -72,7 +71,8 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
       },
     };
     const run = async (options: DroidOptions) => {
-      outputs = {};
+      await writeFile(process.env.GITHUB_OUTPUT!, "");
+      await rm(join(dir, "tool-ran"), { force: true });
       standIn.requests.length = 0;
       const exit = await runDroid(join(dir, "prompt.txt"), {
         ...options,
@@ -82,6 +82,13 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
         () => 0,
         (error: Error) => error.message,
       );
+      const written = await readFile(process.env.GITHUB_OUTPUT!, "utf8");
+      const outputs = Object.fromEntries(
+        Array.from(
+          written.matchAll(/^(\w+)<<(\S+)\n([\s\S]*?)\n\2$/gm),
+          (m) => [m[1], m[3]],
+        ),
+      );
       return {
         exit,
         conclusion: outputs.conclusion,
@@ -90,6 +97,7 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
           outputs.error_message ?? "",
         ),
         session: Boolean(outputs.session_id),
+        toolRan: await Bun.file(join(dir, "tool-ran")).exists(),
         requests: [...standIn.requests],
       };
     };
@@ -112,6 +120,14 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
     expect(sdk).toEqual(exec);
   }, 60_000);
 
+  it("runs a shell command the model asks for on both launchers", async () => {
+    const command = "touch tool-ran";
+    const { exec, sdk } = await reviews(reviewTools, { command });
+    expect(exec).toMatchObject({ exit: 0, toolRan: true });
+    expect(exec.requests).toHaveLength(2);
+    expect(sdk).toEqual(exec);
+  }, 60_000);
+
   it("refuses a tool id the droid does not know on both launchers", async () => {
     const { exec, sdk } = await reviews(["Read", "NoSuchTool"]);
     expect(exec).toEqual({
@@ -120,13 +136,14 @@ describe.skipIf(!realDroid)("paired real-droid review", () => {
       errorCode: undefined,
       unknownTool: true,
       session: false,
+      toolRan: false,
       requests: [],
     });
     expect(sdk).toEqual(exec);
   }, 120_000);
 
   it("reports the same error code when the model endpoint refuses", async () => {
-    const { exec, sdk } = await reviews(reviewTools, 402);
+    const { exec, sdk } = await reviews(reviewTools, { refuseWith: 402 });
     expect(exec).toMatchObject({
       conclusion: "failure",
       errorCode: "usage_limit",
