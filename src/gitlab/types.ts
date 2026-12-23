@@ -46,11 +46,16 @@ export type GitlabMrDiff = {
   new_file: boolean;
   renamed_file: boolean;
   deleted_file: boolean;
+  /** Set when GitLab left this file's diff out. */
+  too_large?: boolean;
+  collapsed?: boolean;
 };
 
 export type GitlabMrChanges = {
   changes: GitlabMrDiff[];
   diff_refs: GitlabMr["diff_refs"];
+  /** Set when GitLab left files out of the response. */
+  overflow?: boolean;
 };
 
 export type GitlabNote = {
@@ -79,6 +84,14 @@ export type GitlabDiscussion = {
 };
 
 export type GitlabAward = { id: number; name: string; user: GitlabUser };
+export type GitlabCommitStatus = {
+  id: number;
+  name: string;
+  status: string;
+  description?: string | null;
+  ref?: string | null;
+  author?: Pick<GitlabUser, "id"> | null;
+};
 export type GitlabProject = {
   id: number;
   default_branch: string;

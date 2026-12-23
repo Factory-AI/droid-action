@@ -29,7 +29,12 @@ import {
   updateLifecycleAward,
   updateReviewStatus,
 } from "../../src/gitlab/operations/review-ux";
-import type { GitlabMr, GitlabNote } from "../../src/gitlab/types";
+import type {
+  GitlabMr,
+  GitlabMrDiff,
+  GitlabNote,
+} from "../../src/gitlab/types";
+import { buildDiffContent } from "../../src/gitlab/data/review-artifacts";
 import {
   json,
   notFound,
@@ -57,6 +62,12 @@ const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
 const START = "5".repeat(40);
 const FIX = "c".repeat(40);
+/** The one file the mocked changes response lists. */
+const CHANGED_FILE = {
+  old_path: "src/x.ts",
+  new_path: "src/x.ts",
+  diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+} as GitlabMrDiff;
 const finding = normalizeFinding({
   id: "f-retry",
   title: "Requests stop retrying",
@@ -149,6 +160,15 @@ function setup(
     guidelines?: string;
     scopedGuidelines?: string;
     compareTimeout?: boolean;
+    emptyCompare?: boolean;
+    /** Statuses GitLab lists for a commit, by sha. */
+    commitStatuses?: Record<string, unknown[]>;
+    /** Whether GitLab refuses to list commit statuses, or for which shas. */
+    statusListFails?: boolean | string[];
+    /** Whether the changes response says GitLab left files out. */
+    changesOverflow?: boolean;
+    /** The head the changes response is for, when not the MR's. */
+    changesHead?: string;
   } = {},
 ) {
   const trigger = note(20, options.command ?? "@droid help", 5);
@@ -309,27 +329,25 @@ function setup(
       return json(discussion);
     if (url.pathname.endsWith("/changes"))
       return json({
-        changes: [
-          {
-            old_path: "src/x.ts",
-            new_path: "src/x.ts",
-            diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-          },
-        ],
-        diff_refs: mr.diff_refs,
+        changes: [CHANGED_FILE],
+        diff_refs: options.changesHead
+          ? { ...mr.diff_refs, head_sha: options.changesHead }
+          : mr.diff_refs,
+        ...(options.changesOverflow ? { overflow: true } : {}),
       });
     if (url.pathname.endsWith("/repository/compare"))
       return json({
         compare_timeout: options.compareTimeout ?? false,
-        diffs: options.compareTimeout
-          ? []
-          : [
-              {
-                old_path: "src/x.ts",
-                new_path: "src/x.ts",
-                diff: "@@ -10 +10 @@\n-old code\n+new code\n",
-              },
-            ],
+        diffs:
+          options.compareTimeout || options.emptyCompare
+            ? []
+            : [
+                {
+                  old_path: "src/x.ts",
+                  new_path: "src/x.ts",
+                  diff: "@@ -10 +10 @@\n-old code\n+new code\n",
+                },
+              ],
       });
     if (url.pathname.endsWith("/award_emoji") && req.method === "GET")
       return json([
@@ -340,6 +358,21 @@ function setup(
       return json({ id: 3 });
     if (/\/award_emoji\/\d+$/.test(url.pathname) && req.method === "DELETE")
       return new Response(null, { status: 204 });
+    const listed = /\/repository\/commits\/([0-9a-f]+)\/statuses$/.exec(
+      url.pathname,
+    );
+    if (
+      listed &&
+      req.method === "GET" &&
+      (options.statusListFails === true ||
+        (Array.isArray(options.statusListFails) &&
+          options.statusListFails.includes(listed[1]!)))
+    )
+      return new Response("Forbidden", { status: 403 });
+    if (listed && req.method === "GET")
+      return url.searchParams.get("name") === "Droid Review"
+        ? json(options.commitStatuses?.[listed[1]!] ?? [])
+        : notFound();
     if (url.pathname.includes("/statuses/"))
       return options.statusDenied
         ? new Response("Forbidden", { status: 403 })
@@ -1965,7 +1998,23 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     humanResolved?: boolean;
     previousFailure?: boolean;
     reviewed?: string[];
-    status: "failed" | "skipped" | "off";
+    emptyCompare?: boolean;
+    commitStatuses?: Record<string, unknown[]>;
+    statusListFails?: boolean | string[];
+    changesOverflow?: boolean;
+    changesHead?: string;
+    /** The merge base and security-reviewed head the review state records. */
+    base?: string;
+    securityReviewedHead?: string;
+    /** The general review's diff hash equals the current one. */
+    sameDiffHash?: boolean;
+    /** Diff hashes the review state records that differ from the current one. */
+    otherDiffHash?: boolean;
+    otherSecurityDiffHash?: boolean;
+    /** "none": the skip posts no status. */
+    status: "failed" | "skipped" | "success" | "off" | "none";
+    /** The posted status description, when it matters. */
+    description?: string;
   }[] = [
     {
       name: "keeps the same-head gate when legacy history lists another head last",
@@ -1988,15 +2037,370 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "does not block P1 at the P0 threshold",
       yaml: "fail_on_severity: P0",
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block P2 at the P1 threshold",
       yaml: "fail_on_severity: P1",
       finding: { severity: "P2" },
+      status: "success",
+    },
+    { name: "keeps nonblocking defaults", status: "success" },
+    {
+      name: "keeps the earlier failed result of a reviewed head",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+          { id: 8, name: "Droid Review", status: "skipped", author: { id: 1 } },
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+      description: `Review failed (No new changes since ${HEAD.slice(0, 7)})`,
+    },
+    {
+      name: "keeps a run failure carried over by an earlier skip",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: `Review failed (No new changes since ${HEAD.slice(0, 7)})`,
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "keeps a failed status another component wrote with the bot token",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 6,
+            name: "Droid Review",
+            status: "success",
+            description: "No issues found",
+            author: { id: 1 },
+          },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description:
+              "Droid could not finish this review. Comment @droid review to run again.",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "keeps a failed status with an unknown description",
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Something else went wrong",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "keeps a failed status with no description",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "failed", author: { id: 1 } },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "does not carry over a threshold failure after the blocking finding is dismissed",
+      yaml: "fail_on_severity: P1",
+      humanResolved: true,
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Found 1 issue (1 P1)",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "success",
+    },
+    {
+      name: "skips a reviewed head with no status from this bot",
+      commitStatuses: {},
       status: "skipped",
     },
-    { name: "keeps nonblocking defaults", status: "skipped" },
+    {
+      name: "ignores an earlier status another user wrote",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 9, name: "Droid Review", status: "success", author: { id: 5 } },
+        ],
+      },
+      status: "skipped",
+    },
+    {
+      name: "keeps the reviewed result when a new head adds no changes",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      commitStatuses: {
+        [BASE]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "passes a new head that adds no changes to a passing review",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      status: "success",
+    },
+    {
+      name: "skips a new head with the same diff while the reviewed head's review is running",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+          { id: 7, name: "Droid Review", status: "running", author: { id: 1 } },
+        ],
+      },
+      status: "skipped",
+    },
+    {
+      name: "skips a new head that adds no changes after the merge base moved",
+      priorHead: BASE,
+      base: START,
+      emptyCompare: true,
+      status: "skipped",
+    },
+    {
+      name: "reads the result of a head the security review covered, not the general review's",
+      priorHead: BASE,
+      securityReviewedHead: HEAD,
+      paused: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+        [HEAD]: [
+          {
+            id: 5,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "posts nothing when the reviewed head's statuses cannot be read",
+      statusListFails: true,
+      status: "none",
+    },
+    {
+      name: "still posts the blocking gate when statuses cannot be read",
+      yaml: "fail_on_severity: P1",
+      statusListFails: true,
+      status: "failed",
+    },
+    {
+      name: "posts nothing on a new head with the same diff when its statuses cannot be read",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      statusListFails: true,
+      status: "none",
+    },
+    {
+      name: "skips a new head with the same diff when only the reviewed head's statuses cannot be read",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      statusListFails: [BASE],
+      status: "skipped",
+    },
+    {
+      name: "keeps a run failure on the head over the passing result of the same diff",
+      priorHead: BASE,
+      sameDiffHash: true,
+      commitStatuses: {
+        [BASE]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+        [HEAD]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "reads a head the security review covered, not the general review's head with the same diff",
+      priorHead: BASE,
+      securityReviewedHead: HEAD,
+      sameDiffHash: true,
+      commitStatuses: {
+        [BASE]: [
+          {
+            id: 6,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+        ],
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+      },
+      status: "success",
+    },
+    {
+      name: "skips a new head with the same diff when the changes are another head's",
+      priorHead: BASE,
+      sameDiffHash: true,
+      changesHead: FIX,
+      status: "skipped",
+    },
+    {
+      name: "posts nothing while a review runs in a newer pipeline after the earlier one was canceled",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+          { id: 7, name: "Droid Review", status: "running", author: { id: 1 } },
+          {
+            id: 8,
+            name: "Droid Review",
+            status: "canceled",
+            description: "Moved to a newer pipeline",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "none",
+    },
+    {
+      name: "skips a reviewed head whose complete diff is not the reviewed one",
+      otherDiffHash: true,
+      status: "skipped",
+    },
+    {
+      name: "keeps the result of a reviewed head whose diff is the reviewed one",
+      sameDiffHash: true,
+      status: "success",
+    },
+    {
+      name: "keeps the result of a reviewed head when the changes response is partial",
+      otherDiffHash: true,
+      changesOverflow: true,
+      status: "success",
+    },
+    {
+      name: "still posts the blocking gate on a reviewed head whose diff is not the reviewed one",
+      yaml: "fail_on_severity: P1",
+      otherDiffHash: true,
+      status: "failed",
+    },
+    {
+      name: "skips a head the security review covered whose complete diff is not the reviewed one",
+      priorHead: BASE,
+      securityReviewedHead: HEAD,
+      otherSecurityDiffHash: true,
+      paused: true,
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "success", author: { id: 1 } },
+        ],
+      },
+      status: "skipped",
+    },
+    {
+      name: "posts nothing while a review of the head is still running",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 6, name: "Droid Review", status: "success", author: { id: 1 } },
+          { id: 7, name: "Droid Review", status: "running", author: { id: 1 } },
+        ],
+      },
+      status: "none",
+    },
+    {
+      name: "posts nothing while a review of the head is still pending",
+      commitStatuses: {
+        [HEAD]: [
+          { id: 7, name: "Droid Review", status: "pending", author: { id: 1 } },
+        ],
+      },
+      status: "none",
+    },
+    {
+      name: "keeps the result of a reviewed head whose full diff is the same",
+      priorHead: BASE,
+      sameDiffHash: true,
+      commitStatuses: {
+        [BASE]: [
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "failed",
+            description: "Review failed",
+            author: { id: 1 },
+          },
+        ],
+      },
+      status: "failed",
+    },
+    {
+      name: "skips a new head whose same diff hash comes from a partial changes response",
+      priorHead: BASE,
+      sameDiffHash: true,
+      changesOverflow: true,
+      status: "skipped",
+    },
+    {
+      name: "blocks a new head that adds no changes to a blocked review",
+      priorHead: BASE,
+      base: BASE,
+      emptyCompare: true,
+      finding: { security: true, securitySeverity: "critical" },
+      status: "failed",
+    },
     {
       name: "preserves the historical orphan classification gate",
       finding: { category: "recovered-unclassified", severity: "P2" },
@@ -2012,13 +2416,13 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "keeps historical orphans nonblocking with security policies off",
       yaml: "security_block_on_critical: false\nsecurity_block_on_high: false",
       finding: { category: "recovered-unclassified", severity: "P2" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block a human-resolved unclassified orphan",
       humanResolved: true,
       finding: { category: "recovered-unclassified", severity: "P2" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not block a dismissed unclassified orphan",
@@ -2027,7 +2431,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         severity: "P2",
         state: "dismissed",
       },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "blocks retained critical security findings by default",
@@ -2037,7 +2441,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
     {
       name: "keeps high security findings nonblocking by default",
       finding: { security: true, securitySeverity: "high" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "honors the high security blocking setting",
@@ -2049,7 +2453,7 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "honors disabled critical blocking",
       yaml: "security_block_on_critical: false",
       finding: { security: true, securitySeverity: "critical" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "includes critical findings at the high security threshold",
@@ -2061,30 +2465,30 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       name: "does not block medium security at the high threshold",
       yaml: "security_block_on_high: true",
       finding: { security: true, securitySeverity: "medium" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "ignores already resolved findings",
       yaml: "fail_on_severity: P1",
       finding: { state: "resolved" },
-      status: "skipped",
+      status: "success",
     },
     {
       name: "honors human dismissal before recomputing the gate",
       yaml: "fail_on_severity: P1",
       humanResolved: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "keeps no-issues skips nonblocking",
       empty: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "keeps a paused review with no issues nonblocking",
       paused: true,
       empty: true,
-      status: "skipped",
+      status: "success",
     },
     {
       name: "does not clear a same-head blocking gate when paused",
@@ -2117,6 +2521,22 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         priorHead: testCase.priorHead ?? HEAD,
         yaml: testCase.yaml,
         humanResolved: testCase.humanResolved,
+        emptyCompare: testCase.emptyCompare,
+        // By default the reviewed head carries the status its review wrote.
+        commitStatuses: testCase.commitStatuses ?? {
+          [testCase.priorHead ?? HEAD]: [
+            {
+              id: 3,
+              name: "Droid Review",
+              status: "success",
+              description: "No issues found",
+              author: { id: 1 },
+            },
+          ],
+        },
+        statusListFails: testCase.statusListFails,
+        changesOverflow: testCase.changesOverflow,
+        changesHead: testCase.changesHead,
       });
       const retained = {
         ...finding,
@@ -2128,6 +2548,26 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         head: testCase.priorHead ?? HEAD,
         paused: testCase.paused,
         ...(testCase.reviewed ? { reviewed: testCase.reviewed } : {}),
+        ...(testCase.base ? { base: testCase.base } : {}),
+        ...(testCase.securityReviewedHead
+          ? { securityReviewedHead: testCase.securityReviewedHead }
+          : {}),
+        ...(testCase.sameDiffHash
+          ? {
+              diffHash: createHash("sha256")
+                .update(
+                  buildDiffContent({
+                    changes: [CHANGED_FILE],
+                    diff_refs: mr.diff_refs,
+                  }),
+                )
+                .digest("hex"),
+            }
+          : {}),
+        ...(testCase.otherDiffHash ? { diffHash: "0".repeat(64) } : {}),
+        ...(testCase.otherSecurityDiffHash
+          ? { securityDiffHash: "0".repeat(64) }
+          : {}),
         findings: testCase.empty ? [] : [stateFinding(retained)],
       })}`;
       await environment(async (directory) => {
@@ -2145,7 +2585,11 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         );
         expect(prepared.shouldRunReview).toBe(false);
         if (testCase.paused) expect(prepared.reason).toContain("paused");
-        else if (testCase.priorHead)
+        else if (
+          testCase.priorHead &&
+          !testCase.emptyCompare &&
+          !testCase.sameDiffHash
+        )
           expect(prepared.reason).toContain("all changed files are excluded");
         else expect(prepared.reason).toContain("No new changes");
         expect(prepared.reviewState.findings).toHaveLength(
@@ -2161,10 +2605,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         expect(statuses.map((r) => r.body.state)).toEqual(
           testCase.previousFailure
             ? ["failed", "failed"]
-            : testCase.status === "off"
+            : testCase.status === "off" || testCase.status === "none"
               ? []
               : [testCase.status],
         );
+        if (testCase.description)
+          expect(statuses[0]?.body.description).toBe(testCase.description);
         for (const status of statuses) {
           expect(status.path).toBe(`/api/v4/projects/42/statuses/${HEAD}`);
           expect(status.body.name).toBe("Droid Review");
@@ -2174,6 +2620,184 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         ).rejects.toThrow();
       });
     });
+
+  it("reads only the statuses written with this merge request's ref", async () => {
+    const ref = "refs/merge-requests/7/head";
+    const t = setup({
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 6,
+            name: "Droid Review",
+            status: "success",
+            ref,
+            author: { id: 1 },
+          },
+          {
+            id: 7,
+            name: "Droid Review",
+            status: "running",
+            ref: "refs/merge-requests/8/head",
+            author: { id: 1 },
+          },
+        ],
+      },
+    });
+    const saved = {
+      GITLAB_HOSTED: process.env.GITLAB_HOSTED,
+      GITLAB_STATUS_SEND_REF: process.env.GITLAB_STATUS_SEND_REF,
+    };
+    Object.assign(process.env, {
+      GITLAB_HOSTED: "true",
+      GITLAB_STATUS_SEND_REF: "true",
+    });
+    try {
+      expect(
+        await reviewUx.reviewedSkipStatus(t.client, 42, {
+          head: HEAD,
+          reviewedHead: HEAD,
+          userId: 1,
+          mr,
+        }),
+      ).toBe("success");
+    } finally {
+      for (const [key, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+    const listed = t.requests.find((r) => r.path.includes("/statuses?"));
+    expect(listed?.path).toContain(`ref=${encodeURIComponent(ref)}`);
+  });
+
+  it("reads back every threshold failure title it writes as a gate failure, and a run failure as failed", async () => {
+    const listed: unknown[] = [];
+    const t = setup({ commitStatuses: { [HEAD]: listed } });
+    const saved = process.env.GITLAB_HOSTED;
+    process.env.GITLAB_HOSTED = "true";
+    const skipOf = async (
+      input: Parameters<typeof updateReviewStatus>[3],
+      skippedAs?: "failed",
+    ) => {
+      const before = t.requests.length;
+      await updateReviewStatus(
+        t.client,
+        42,
+        HEAD,
+        input,
+        true,
+        undefined,
+        mr,
+        skippedAs,
+      );
+      const written = t.requests
+        .slice(before)
+        .find((r) => r.path.includes("/statuses/"))!.body;
+      expect(written.state).toBe("failed");
+      listed.splice(0, listed.length, {
+        id: 1,
+        name: written.name,
+        status: written.state,
+        description: written.description,
+        author: { id: 1 },
+      });
+      return reviewUx.reviewedSkipStatus(t.client, 42, {
+        head: HEAD,
+        reviewedHead: HEAD,
+        userId: 1,
+        mr,
+      });
+    };
+    try {
+      expect(
+        await skipOf({ platform: "gitlab", state: "failed", head: HEAD }),
+      ).toBe("failed");
+      const second = normalizeFinding({ ...finding, id: "f-second", line: 20 });
+      const critical = normalizeFinding({
+        ...finding,
+        id: "f-critical",
+        line: 30,
+        severity: "P0",
+      });
+      const minor = normalizeFinding({
+        ...finding,
+        id: "f-minor",
+        line: 40,
+        severity: "P2",
+      });
+      const gateFailures: Parameters<typeof updateReviewStatus>[3][] = [
+        { platform: "gitlab", state: "findings", findings: [finding] },
+        { platform: "gitlab", state: "findings", findings: [finding, second] },
+        {
+          platform: "gitlab",
+          state: "findings",
+          findings: [critical, finding, minor],
+        },
+        {
+          platform: "gitlab",
+          state: "skipped",
+          skipReason: `No new changes since ${HEAD.slice(0, 7)}`,
+        },
+        {
+          platform: "gitlab",
+          state: "skipped",
+          skipReason:
+            "Automatic reviews are paused. Comment `@droid resume` to restart.",
+        },
+        { platform: "gitlab", state: "skipped" },
+      ];
+      const titles: string[] = [];
+      for (const input of gateFailures) {
+        expect(await skipOf({ ...input, head: HEAD, blocked: true })).toBe(
+          "success",
+        );
+        titles.push((listed[0] as { description: string }).description);
+      }
+      expect(titles).toEqual([
+        "Found 1 issue (1 P1)",
+        "Found 2 issues (2 P1)",
+        "Found 3 issues (1 P0, 1 P1, 1 P2)",
+        `No new changes since ${HEAD.slice(0, 7)}`,
+        "Review skipped (Automatic reviews are paused. Comment `@droid resume` to restart.)",
+        "Review skipped",
+      ]);
+      expect(
+        await skipOf(
+          {
+            platform: "gitlab",
+            state: "skipped",
+            head: HEAD,
+            skipReason: `No new changes since ${HEAD.slice(0, 7)}`,
+          },
+          "failed",
+        ),
+      ).toBe("failed");
+      // Failures that only start like a threshold title stay failed.
+      for (const description of [
+        "Found 1 issue (scanner timed out)",
+        "Found 1 issue",
+        `No new changes since ${HEAD.slice(0, 7)}; the scanner failed`,
+      ]) {
+        listed.splice(0, listed.length, {
+          id: 1,
+          name: "Droid Review",
+          status: "failed",
+          description,
+          author: { id: 1 },
+        });
+        expect(
+          await reviewUx.reviewedSkipStatus(t.client, 42, {
+            head: HEAD,
+            reviewedHead: HEAD,
+            userId: 1,
+            mr,
+          }),
+        ).toBe("failed");
+      }
+    } finally {
+      if (saved === undefined) delete process.env.GITLAB_HOSTED;
+      else process.env.GITLAB_HOSTED = saved;
+    }
+  });
 
   it("GitLab diff contract prepares eligible old-side findings from real API hunks", async () => {
     const t = setup();
@@ -2517,6 +3141,42 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       expect(t.requests.find((r) => r.method === "PUT")?.body.body).toContain(
         "draft MR",
       );
+      // No review ever passed this head, so the skip is not shown as a pass.
+      expect(
+        t.requests
+          .filter((r) => r.path.includes("/statuses/"))
+          .map((r) => r.body.state),
+      ).toEqual(["skipped"]);
+    });
+  });
+
+  it("keeps the passing result when a reviewed head becomes a draft", async () => {
+    const t = setup({
+      draft: true,
+      priorHead: HEAD,
+      commitStatuses: {
+        [HEAD]: [
+          {
+            id: 3,
+            name: "Droid Review",
+            status: "success",
+            description: "No issues found",
+            author: { id: 1 },
+          },
+        ],
+      },
+    });
+    await environment(async (directory) => {
+      await prepareRun();
+      const prepared = JSON.parse(
+        await fs.readFile(path.join(directory, "state.json"), "utf8"),
+      );
+      expect(prepared.reason).toContain("draft MR");
+      expect(
+        t.requests
+          .filter((r) => r.path.includes("/statuses/"))
+          .map((r) => r.body.state),
+      ).toEqual(["success"]);
     });
   });
 

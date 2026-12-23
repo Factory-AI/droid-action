@@ -1,7 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { GitlabApiError, type GitlabClient } from "../api/client";
-import type { GitlabDiscussion, GitlabMr } from "../types";
+import type { GitlabCommitStatus, GitlabDiscussion, GitlabMr } from "../types";
 import {
   findReviewSummaryRange,
   decodeFindingMarker,
@@ -25,6 +25,7 @@ import {
   lastFixedIn,
 } from "../../core/review/state-retention";
 import { isGitlabHosted } from "../context";
+import { DEFAULT_REVIEW_CHECK_NAME } from "../../core/review/config";
 
 const warned = new Set<string>();
 export function warnCapability(capability: string, error: unknown): void {
@@ -272,6 +273,108 @@ export async function statusWrittenByThisRun(): Promise<boolean> {
   return /^([^\n]*)\n[1-9]\d*\n$/.exec(content)?.[1] === runId;
 }
 
+function reviewStatusName(): string {
+  return process.env.REVIEW_STATUS_NAME?.trim() || DEFAULT_REVIEW_CHECK_NAME;
+}
+
+/** The ref review statuses are written with, when one is sent. */
+function reviewStatusRef(mr?: Pick<GitlabMr, "iid">): string | undefined {
+  return isGitlabHosted() && process.env.GITLAB_STATUS_SEND_REF === "true" && mr
+    ? `refs/merge-requests/${mr.iid}/head`
+    : undefined;
+}
+
+/**
+ * This bot's review statuses on `sha` under the ref its writes use, newest
+ * first, or null when GitLab could not list them.
+ */
+async function ownReviewStatuses(
+  client: GitlabClient,
+  projectId: string | number,
+  sha: string,
+  userId: number,
+  mr: Pick<GitlabMr, "iid">,
+): Promise<GitlabCommitStatus[] | null> {
+  const name = reviewStatusName();
+  const ref = reviewStatusRef(mr);
+  try {
+    const statuses = await client.listCommitStatuses(projectId, sha, name, ref);
+    return statuses
+      .filter(
+        (status) =>
+          status.name === name &&
+          status.author?.id === userId &&
+          (!ref || status.ref === ref),
+      )
+      .sort((a, b) => b.id - a.id);
+  } catch (error) {
+    warnCapability("earlier commit statuses", error);
+    return null;
+  }
+}
+
+/**
+ * Written ahead of a carried-over run failure's own title ("No new changes
+ * since …"), which alone would read as a threshold failure.
+ */
+const RUN_FAILED_TITLE = "Review failed";
+
+/**
+ * The titles `renderCheckRun` gives a status `updateReviewStatus` writes as
+ * failed because a threshold blocked: a finished review with open findings,
+ * or a skip of a blocked head. Only these are recomputed from the current
+ * findings. Any other failed status from this bot's user, whatever wrote it,
+ * is a failed run and stays failed.
+ */
+const GATE_FAILURE_TITLE =
+  /^(?:Found \d+ issues? \((?:\d+ P[0-2](?:, \d+ P[0-2])*)?\)|No new changes since [0-9a-f]{7}|Review skipped(?: \(.*)?)$/;
+
+/**
+ * What a skip of an already reviewed `head` posts instead of `skipped`, from
+ * the newest success or failed status this bot gave `reviewedHead` (the head
+ * itself, or the head whose diff it shares): success for a success or a
+ * threshold failure, because the caller has recomputed the gate, and failed
+ * for any other failure, including a run failure on `head` itself. Without
+ * complete evidence it never inherits a pass: null (post nothing, leaving the
+ * head's status as it is) while a review status on `head` is still open or
+ * its statuses cannot be read, and `skipped` when `reviewedHead`'s cannot be
+ * read, one is still open there, or it has no terminal status from this bot.
+ */ export async function reviewedSkipStatus(
+  client: GitlabClient,
+  projectId: string | number,
+  options: {
+    head: string;
+    reviewedHead: string;
+    userId: number;
+    mr: Pick<GitlabMr, "iid">;
+  },
+): Promise<"success" | "failed" | "skipped" | null> {
+  const { head, reviewedHead, userId, mr } = options;
+  // Moving to a newer pipeline cancels the earlier pipeline's job after the
+  // new one is written, so a canceled status can be newer than an open one.
+  const open = (statuses: GitlabCommitStatus[]) => {
+    const newest = statuses.find((status) => status.status !== "canceled");
+    return newest?.status === "pending" || newest?.status === "running";
+  };
+  const terminal = (statuses: GitlabCommitStatus[]) =>
+    statuses.find(
+      (status) => status.status === "success" || status.status === "failed",
+    );
+  const runFailure = (status?: GitlabCommitStatus) =>
+    status?.status === "failed" &&
+    !GATE_FAILURE_TITLE.test(status.description ?? "");
+  const current = await ownReviewStatuses(client, projectId, head, userId, mr);
+  if (!current || open(current)) return null;
+  if (runFailure(terminal(current))) return "failed";
+  const reviewed =
+    reviewedHead === head
+      ? current
+      : await ownReviewStatuses(client, projectId, reviewedHead, userId, mr);
+  if (!reviewed || open(reviewed)) return "skipped";
+  const result = terminal(reviewed);
+  if (!result) return "skipped";
+  return runFailure(result) ? "failed" : "success";
+}
 /**
  * Resolves the job id when GitLab accepted the status with one, else null.
  * An accepted status also updates the status-written marker.
@@ -284,6 +387,8 @@ export async function updateReviewStatus(
   enabled = true,
   phase?: "queued" | "in_progress",
   mr?: Pick<GitlabMr, "iid" | "source_project_id" | "target_project_id">,
+  /** What a skip posts instead of `skipped`, for a head already reviewed. */
+  skippedAs?: "success" | "failed" | "skipped",
 ): Promise<number | null> {
   if (!enabled || !sha) return null;
   const env = process.env;
@@ -299,10 +404,7 @@ export async function updateReviewStatus(
     );
     return null;
   }
-  const ref =
-    hosted && env.GITLAB_STATUS_SEND_REF === "true" && mr
-      ? `refs/merge-requests/${mr.iid}/head`
-      : undefined;
+  const ref = reviewStatusRef(mr);
   const resolvedPhase =
     phase ?? (input.state === "in_progress" ? "in_progress" : "completed");
   const rendered = renderCheckRun({ ...input, phase: resolvedPhase });
@@ -318,14 +420,21 @@ export async function updateReviewStatus(
         : input.blocked || (hosted && input.state === "failed")
           ? "failed"
           : input.state === "skipped"
-            ? "skipped"
+            ? (skippedAs ?? "skipped")
             : "success";
-  const name = env.REVIEW_STATUS_NAME?.trim() || "Droid Review";
+  const name = reviewStatusName();
   try {
     const response = await client.setCommitStatus(projectId, sha, {
       state,
       name,
-      description: rendered.title.slice(0, 255),
+      // A carried-over run failure keeps naming one, so a later skip of
+      // this head carries it over too.
+      description: (state === "failed" &&
+      !input.blocked &&
+      skippedAs === "failed"
+        ? `${RUN_FAILED_TITLE} (${rendered.title})`
+        : rendered.title
+      ).slice(0, 255),
       ...(input.jobUrl ? { target_url: input.jobUrl } : {}),
       ...(ref ? { ref } : {}),
     });

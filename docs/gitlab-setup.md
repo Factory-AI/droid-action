@@ -446,6 +446,35 @@ needs and the files they write. Notable differences from the CI template:
   run, so a run that failed after GitLab accepted its first status ends with a
   failed status; on a project with "Pipelines must succeed", that blocks
   merging until the review is run again.
+- A skip on a head that was already reviewed (`@droid review` or a repeated
+  event with no new changes, a rebase whose diff is the same, or a reviewed
+  head that became a draft or was paused) re-posts that review's result
+  instead of `skipped`. A configured threshold that blocks a current open
+  finding posts `failed`. Otherwise the newest `success` or `failed` status
+  the bot wrote for the reviewed head (under the merge request ref when
+  statuses are sent with one) decides. A `success`, or a `failed` whose
+  description is exactly one Droid writes when a threshold blocks ("Found N
+  issues (1 P0, 2 P1)", "No new changes since <commit>", "Review skipped …"),
+  gives `success`, because the threshold is checked again against the current
+  findings. Any other `failed` status by the bot's user, including a failed
+  run, stays `failed`, and so does a failed run on the skipped head itself
+  when it shares its diff with another reviewed head. With no such status,
+  the skip posts `skipped`. It posts nothing while the bot's newest status
+  on the head, not counting `canceled` ones, is still pending or running, or
+  when GitLab cannot list the head's statuses. A reviewed head gets
+  `skipped` when GitLab returned its whole diff and that diff is not the one
+  its review recorded, for example after the target branch changed. A
+  different head counts as the same diff only when GitLab returned that
+  head's whole diff and, for a push with no new changes, the merge base is
+  the one the review recorded; it gets `skipped` when the reviewed head's
+  statuses cannot be listed or a review of it is still pending or running.
+  GitLab treats a `skipped` status as not
+  passing when "Pipelines must succeed" is on and skipped pipelines are not
+  counted as successful, and the status lands in the same pipeline as the
+  earlier result. A head no review has passed (a draft with
+  `review_drafts` off, automatic review off, every file ignored, or paused or
+  over the automatic-run limit on a new head) still gets `skipped`; to merge
+  those, count skipped pipelines as successful or run the review.
 - There is no GitHub review object or empty "reviewed" timeline entry to
   submit or rewrite as stale. GitLab discussions stay attached to their
   original diff versions; the sticky summary carries current/re-review state.
