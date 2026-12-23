@@ -161,7 +161,9 @@ export async function runReviewSdkAttempt(
     const prompt = await readFile(input.promptPath, "utf8");
     // Exec asks for no reasoning summaries.
     const settings = join(dirname(input.promptPath), "sdk-settings.json");
-    await writeFile(settings, '{"omitReasoningSummary":true}', { mode: 0o600 });
+    await writeFile(settings, '{"showThinkingInMainView":false}', {
+      mode: 0o600,
+    });
     const daemon = await startDaemon(
       {
         execPath,

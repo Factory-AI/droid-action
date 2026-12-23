@@ -272,7 +272,7 @@ test("asks for no reasoning summaries through a settings file of this run", asyn
     return f.session;
   });
   await f.run();
-  expect(seen).toEqual({ omitReasoningSummary: true });
+  expect(seen).toEqual({ showThinkingInMainView: false });
 });
 
 test("a rejected tier alias retries with the equivalent model after droid exits", async () => {
