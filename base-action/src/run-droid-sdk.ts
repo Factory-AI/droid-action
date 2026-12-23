@@ -10,9 +10,8 @@ import {
   startDaemon,
   ToolConfirmationOutcome,
 } from "@factory/droid-sdk/node";
-import { mkdir, readFile, writeFile } from "fs/promises";
-import { homedir } from "os";
-import { join } from "path";
+import { readFile, writeFile } from "fs/promises";
+import { dirname, join } from "path";
 import type { AttemptOutcome, ReviewSessionOptions } from "./run-droid";
 import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 
@@ -40,37 +39,6 @@ type ReviewOutcome = AttemptOutcome & {
   /** Absent when the attempt ended without a turn result. */
   result?: DroidResultMessage;
 };
-
-// Exec asks for no reasoning summaries. Subagents read the user settings
-// file, not a runtime one, so the key is merged there.
-async function omitReasoningSummary(home: string) {
-  const dir = join(home, ".factory");
-  const path = join(dir, "settings.json");
-  try {
-    const text = await readFile(path, "utf8").catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return "";
-    });
-    const settings: unknown = JSON.parse(text.trim() || "{}");
-    if (!settings || typeof settings !== "object" || Array.isArray(settings))
-      throw new Error("not an object");
-    if (
-      "omitReasoningSummary" in settings &&
-      settings.omitReasoningSummary === true
-    )
-      return;
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(
-      path,
-      JSON.stringify({ ...settings, omitReasoningSummary: true }, null, 2),
-      { mode: 0o600 },
-    );
-  } catch {
-    // The CLI also accepts comments; a file this cannot parse is left alone.
-    // No error text: it can quote the file, which can hold credentials.
-    console.warn(`Reasoning summaries stay on: could not update ${path}`);
-  }
-}
 
 function refusalCode(error: JsonRpcRequestError): DroidErrorCode {
   const { data } = error.error;
@@ -191,7 +159,9 @@ export async function runReviewSdkAttempt(
     const execPath = Bun.which(input.executable, { PATH: env.PATH });
     if (!execPath) throw new Error("Selected Droid executable not found");
     const prompt = await readFile(input.promptPath, "utf8");
-    await omitReasoningSummary(env.HOME || homedir());
+    // Exec asks for no reasoning summaries.
+    const settings = join(dirname(input.promptPath), "sdk-settings.json");
+    await writeFile(settings, '{"omitReasoningSummary":true}', { mode: 0o600 });
     const daemon = await startDaemon(
       {
         execPath,
@@ -205,6 +175,7 @@ export async function runReviewSdkAttempt(
           ...env,
           // A fresh login-shell probe can replace the runner's prepared PATH.
           FACTORY_SHELL_ENV_FROM_PARENT: "1",
+          FACTORY_RUNTIME_SETTINGS_PATH: settings,
         },
       },
       { cwd },
