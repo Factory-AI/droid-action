@@ -382,7 +382,7 @@ describe("existing callers use real core", () => {
     expect(output.validator_should_run).toBe("true");
     expect(output.droid_exec_run_type).toBe(DroidRunType.Review);
     expect(output.droid_args).toContain(
-      '--enabled-tools "Read,Grep,Glob,LS,Execute,ApplyPatch,Create,Edit,Skill"',
+      '--enabled-tools "Read,Grep,Glob,LS,Execute,ApplyPatch,Create,Edit,Skill,Task"',
     );
     expect(output.droid_args).not.toContain("github_comment");
     expect(output.droid_args).toContain('--model "openai-latest-balanced"');
