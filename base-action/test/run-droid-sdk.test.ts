@@ -474,18 +474,6 @@ test.each(["openai-latest-balanced", "m"])(
   },
 );
 
-test("an SDK that cannot report droid's exit rules out another attempt", async () => {
-  const f = await fixture();
-  f.create.mockRejectedValue(new sdk.ConnectionError("lost"));
-  f.start.mockResolvedValue({
-    sessions: { create: f.create },
-    disconnect: () => {},
-  } as unknown as sdk.StartedDroid);
-  await expect(f.run()).rejects.toThrow("exit 1");
-  expect(f.start).toHaveBeenCalledTimes(1);
-  expect(f.outputs.error_message).toBe("lost");
-});
-
 test("a start that is not reported as exited is not retried", async () => {
   const f = await fixture();
   f.start.mockRejectedValue(

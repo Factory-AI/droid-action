@@ -16,8 +16,7 @@ import { join } from "path";
 import type { AttemptOutcome, ReviewSessionOptions } from "./run-droid";
 import { parseDroidErrorCode, type DroidErrorCode } from "./utils/error-codes";
 
-// Keyed by wire value: the last two are newer than some SDK typings.
-const REASON_CODES = new Map<string, DroidErrorCode>([
+const REASON_CODES = new Map<`${Reason}`, DroidErrorCode>([
   ["model_usage_exhausted", "usage_limit"],
   ["model_rate_limited", "rate_limit"],
   ["model_authentication_failed", "auth_error"],
@@ -260,11 +259,7 @@ export async function runReviewSdkAttempt(
     } finally {
       // The next attempt must not start while this droid still runs.
       daemon.disconnect();
-      await shutDown(async () => {
-        if (!("exited" in daemon))
-          throw new Error("this Droid SDK does not report when droid exits");
-        await daemon.exited;
-      });
+      await shutDown(() => daemon.exited);
     }
   };
   const outcome = await settle().catch(
