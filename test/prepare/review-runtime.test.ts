@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { privateStartupEnvironment } from "../helpers/controlled-runtime";
+import { realDroid, startStandIn } from "../helpers/real-droid";
 
 describe("trusted review publisher artifacts", () => {
   it("bundles all eight mandatory review entrypoints by default and freezes run_summary only when requested", async () => {
@@ -196,6 +197,45 @@ describe("trusted review publisher artifacts", () => {
         );
         expect(launch.exitCode).toBe(0);
         expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
+        if (realDroid) {
+          // The same runner starts a real droid through the bundled SDK.
+          const standIn = startStandIn();
+          const sdk = Bun.spawn(
+            [
+              outputs.review_runtime_path!,
+              "--no-install",
+              "--config=/dev/null",
+              "--env-file=/dev/null",
+              isolated,
+            ],
+            {
+              cwd: fixture,
+              stdout: "ignore",
+              stderr: "ignore",
+              timeout: 30_000,
+              env: {
+                ...(await privateStartupEnvironment(fixture)),
+                ...standIn.env,
+                PATH: "/usr/bin:/bin",
+                INPUT_PATH_TO_DROID_EXECUTABLE: realDroid,
+                INPUT_PROMPT_FILE: prompt,
+                INPUT_LAUNCHER: "sdk",
+                INPUT_SESSION_OPTIONS: JSON.stringify({
+                  restrictToolIds: ["Read"],
+                  tags: [tag],
+                  modelId: "openai-latest-balanced",
+                }),
+              },
+            },
+          );
+          const exit = await sdk.exited;
+          standIn.server.stop(true);
+          // Only the session options keep the shell tool out of the request.
+          const shell = standIn.requests.map((r) =>
+            r.tools.includes("Execute"),
+          );
+          expect({ exit, shell }).toEqual({ exit: 0, shell: [false] });
+        }
       } finally {
         await rm(dirname(outputs.review_runner_publisher_path!), {
           recursive: true,
