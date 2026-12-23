@@ -1194,11 +1194,11 @@ describe("review UX production boundaries", () => {
     {
       file: "../../../action.yml",
       preparation: "prepare",
-      validator: "Run Droid (validator)",
+      validator: "Run Droid Exec (validator)",
       steps: [
         ["Review lifecycle validated", "lifecycle"],
         ["Prepare validator", "validator"],
-        ["Run Droid (validator)", "runner"],
+        ["Run Droid Exec (validator)", "runner"],
         ["Post review", "post"],
         ["Update comment with job link", "tracking"],
       ],
