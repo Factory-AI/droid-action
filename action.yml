@@ -2331,7 +2331,9 @@ runs:
         SUMMARY_RUN_INPUT: ${{ inputs.run }}
         SUMMARY_RUN_CAPABILITIES: ${{ steps.prepare.outputs.run_capabilities }}
         SUMMARY_AUTOMATIC_APPROVE: ${{ inputs.automatic_approve }}
-        SUMMARY_AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}
+        # The plan's own answer: with autoapprove off in GitHub Actions, no
+        # run is a manual request, whatever autoapprove_manual says.
+        SUMMARY_AUTOAPPROVE_MANUAL: ${{ steps.prepare.outputs.autoapprove_manual }}
         SUMMARY_RUN_REASON: ${{ steps.prepare.outputs.run_reason }}
         SUMMARY_RUN_CODE_REVIEW: ${{ steps.prepare.outputs.run_code_review }}
         SUMMARY_REVIEW_HEAD_SHA: ${{ steps.prepare.outputs.review_head_sha }}

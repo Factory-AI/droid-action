@@ -7,7 +7,10 @@ import { isPullRequestReviewCommentEvent } from "../../github/context";
 import type { Octokits } from "../../github/api/client";
 import type { PrepareResult } from "../../prepare/types";
 import type { ParsedCommand } from "../../github/utils/command-parser";
-import { AUTOAPPROVE_UNAVAILABLE_REPLY } from "../../core/review/triggers/parse-command";
+import {
+  AUTOAPPROVE_OFF_REPLY,
+  AUTOAPPROVE_UNAVAILABLE_REPLY,
+} from "../../core/review/triggers/parse-command";
 import { reviewConfigFromEnvironment } from "../../core/review/config";
 import { decodeFindingMarker } from "../../core/review/markers";
 import { UNTRUSTED_FINDING_PREAMBLE } from "../../core/review/fix";
@@ -222,7 +225,13 @@ export async function prepareConversationCommand(options: {
   // An autoapprove request on a pull request comment is answered by prepare,
   // before tag mode. One that gets here came where no assessment can run.
   if (command.command === "autoapprove") {
-    await replyToCommand(octokit, context, AUTOAPPROVE_UNAVAILABLE_REPLY);
+    await replyToCommand(
+      octokit,
+      context,
+      context.inputs.autoapproveOff
+        ? AUTOAPPROVE_OFF_REPLY
+        : AUTOAPPROVE_UNAVAILABLE_REPLY,
+    );
     return completed("autoapprove_unavailable");
   }
   if (["help", "unknown"].includes(command.command) || !context.isPR) {

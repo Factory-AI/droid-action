@@ -67,6 +67,9 @@ export async function run() {
       core.warning(AUTOAPPROVE_OFF_WARNING, {
         title: AUTOAPPROVE_OFF_WARNING_TITLE,
       });
+      // Tag mode answers the requests the plan does not take, such as one in
+      // a review thread.
+      context.inputs.autoapproveOff = true;
     }
 
     const plan = planRun(context, autoapproveInputs);

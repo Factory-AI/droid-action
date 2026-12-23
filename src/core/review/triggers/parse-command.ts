@@ -1,5 +1,7 @@
 export const AUTOAPPROVE_UNAVAILABLE_REPLY =
   "Autoapprove isn't available in this workflow.";
+export const AUTOAPPROVE_OFF_REPLY =
+  "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.";
 
 /** Shared parser. Platform adapters decide whether free text is a thread question. */
 export type DroidCommand =

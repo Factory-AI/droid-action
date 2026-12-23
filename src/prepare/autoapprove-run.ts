@@ -1,6 +1,7 @@
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { describeFailure, parseFlag } from "../core/autoapprove/plan";
+import { AUTOAPPROVE_OFF_REPLY } from "../core/review/triggers/parse-command";
 import {
   isAutoapproveEnabled,
   parseRunMode,
@@ -27,8 +28,6 @@ export const AUTOAPPROVE_OFF_WARNING_TITLE =
   "Autoapprove is off in GitHub Actions";
 export const AUTOAPPROVE_OFF_WARNING =
   "Autoapprove in GitHub Actions is off until the judge runs as a separate user: nothing is assessed, approved or dismissed, and no judge token is minted. The review is not affected.";
-export const AUTOAPPROVE_OFF_REPLY =
-  "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.";
 
 /**
  * Reads the inputs that decide what runs. `run` is parsed whenever autoapprove
@@ -70,7 +69,9 @@ export function autoapproveRequested(
   );
 }
 
-export type CiRunPlan = RunPlan & {
+export type CiRunPlan = Pick<RunPlan, "review" | "reason"> & {
+  autoapprove: false;
+  autoapproveManual: false;
   /** The assessment the event asked for, which this run refused. */
   refusedAutoapprove: "automatic" | "manual" | false;
 };
@@ -110,18 +111,24 @@ export function planRun(
       : undefined,
     autoapprovePrNumber: requests ? inputs.autoapprovePrNumber : undefined,
   });
-  if (!plan.autoapprove) return { ...plan, refusedAutoapprove: false };
+  const refusedAutoapprove = !plan.autoapprove
+    ? false
+    : plan.autoapproveManual
+      ? "manual"
+      : "automatic";
   return {
     review: plan.review,
     autoapprove: false,
     autoapproveManual: false,
-    reason: `${plan.reason}; autoapprove refused: it is off in GitHub Actions until the judge runs as a separate user`,
-    refusedAutoapprove: plan.autoapproveManual ? "manual" : "automatic",
+    reason: refusedAutoapprove
+      ? `${plan.reason}; autoapprove refused: it is off in GitHub Actions until the judge runs as a separate user`
+      : plan.reason,
+    refusedAutoapprove,
   };
 }
 
-/** Writes the plan as step outputs. */
-export function publishRunPlan(plan: RunPlan): void {
+/** Writes the plan as step outputs. Only a plan from planRun, which never assesses, is accepted. */
+export function publishRunPlan(plan: CiRunPlan): void {
   core.setOutput("run_review", plan.review);
   core.setOutput("run_autoapprove", String(plan.autoapprove));
   core.setOutput("autoapprove_manual", String(plan.autoapproveManual));

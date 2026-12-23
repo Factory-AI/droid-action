@@ -116,6 +116,8 @@ type BaseContext = {
     reviewConfig?: ReviewUxConfig;
     /** Set by prepare when the run plan reviews despite the event allowlist and draft gate. */
     manualReview?: boolean;
+    /** Set by prepare when the workflow asks for autoapprove, which is off in GitHub Actions. */
+    autoapproveOff?: boolean;
   };
 };
 

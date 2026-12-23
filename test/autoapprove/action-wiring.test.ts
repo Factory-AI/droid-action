@@ -452,8 +452,9 @@ describe("autoapprove inside the full action", () => {
     expect(summary.env?.SUMMARY_AUTOMATIC_APPROVE).toBe(
       "${{ inputs.automatic_approve }}",
     );
+    // Begin is off, so the summary reports the plan, which never assesses.
     expect(summary.env?.SUMMARY_AUTOAPPROVE_MANUAL).toBe(
-      "${{ steps.prepare.outputs.autoapprove_manual == 'true' && 'true' || inputs.autoapprove_manual }}",
+      "${{ steps.prepare.outputs.autoapprove_manual }}",
     );
     for (const name of [
       "SUMMARY_AUTOMATIC_APPROVE",

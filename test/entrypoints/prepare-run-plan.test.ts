@@ -200,8 +200,11 @@ describe("prepare's run plan", () => {
     }
   });
 
+  const autoapproveKinds: readonly string[] = runtime.AUTOAPPROVE_RUNTIME_KINDS;
   const autoapproveFrozen = () =>
-    frozen.some((kinds) => kinds === runtime.AUTOAPPROVE_RUNTIME_KINDS);
+    frozen.some((kinds) =>
+      (kinds ?? []).some((kind) => autoapproveKinds.includes(kind)),
+    );
   const offWarnings = () =>
     events.filter((event) =>
       event.startsWith("warning:Autoapprove is off in GitHub Actions:"),
@@ -228,6 +231,7 @@ describe("prepare's run plan", () => {
     expect(autoapproveFrozen()).toBe(false);
     expect(offWarnings()).toHaveLength(0);
     expect(events).toContain("tag");
+    expect(preparedContext?.inputs.autoapproveOff).toBeUndefined();
   });
 
   // The judge runs pull request code, and in GitHub Actions it would run in
@@ -249,7 +253,36 @@ describe("prepare's run plan", () => {
     expect(offWarnings()).toEqual([OFF_WARNING]);
     expect(autoapproveFrozen()).toBe(false);
     expect(events).toContain("tag");
+    expect(preparedContext?.inputs.autoapproveOff).toBe(true);
     expect(jobFailed()).toBe(false);
+  });
+
+  // The run plan takes only a pull request comment as a request, so tag mode
+  // answers one in a review thread, and must know autoapprove is off.
+  it("tells tag mode autoapprove is off for an @droid autoapprove in a review thread", async () => {
+    process.env.AUTOMATIC_APPROVE = "true";
+    context = createMockContext({
+      eventName: "pull_request_review_comment",
+      eventAction: "created",
+      isPR: true,
+      entityNumber: 7,
+      inputs: {},
+      payload: {
+        action: "created",
+        pull_request: { number: 7, body: "" },
+        comment: { id: COMMENT_ID, body: "@droid autoapprove" },
+      } as any,
+    });
+    await run();
+    expect(outputs).toMatchObject({
+      run_review: "auto",
+      run_autoapprove: "false",
+      contains_trigger: "true",
+    });
+    expect(offWarnings()).toEqual([OFF_WARNING]);
+    expect(events).toContain("tag");
+    expect(preparedContext?.inputs.autoapproveOff).toBe(true);
+    expect(comments).toHaveLength(0);
   });
 
   it.each([

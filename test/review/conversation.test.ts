@@ -249,6 +249,26 @@ describe("command execution isolation and replies", () => {
     ]);
     expect(output("run_code_review")).toBe("false");
   });
+  // Prepare sets the flag where the workflow asks for autoapprove, which is
+  // off in GitHub Actions. A request the run plan does not take, such as one
+  // in a review thread, then says so instead of calling it unavailable.
+  test("an autoapprove request in a review thread says autoapprove in GitHub Actions is off where the workflow asks for it", async () => {
+    const comment = context(true);
+    comment.inputs.autoapproveOff = true;
+    (comment.payload as any).comment.body = "@droid autoapprove";
+    const result = await prepareTagExecution({
+      context: comment,
+      octokit: client,
+      githubToken: "unused",
+    });
+    expect(result.skipped).toBe(true);
+    expect(reviewSpy).not.toHaveBeenCalled();
+    expect(
+      [...replies, ...issueComments].map((reply: any) => reply.body),
+    ).toEqual([
+      "Autoapprove in GitHub Actions is off until the judge runs as a separate user, so nothing was assessed.",
+    ]);
+  });
   test("a run plan's manual review does not run a command from the PR description", async () => {
     const push = createMockContext({
       eventName: "pull_request",
