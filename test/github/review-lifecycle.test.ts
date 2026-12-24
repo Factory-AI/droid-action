@@ -3561,7 +3561,10 @@ describe("review lifecycle production boundaries", () => {
         expect(rawFile).not.toContain(secret);
       }
 
-      await saveReviewLifecycle({ ...loaded!, previousBody: "Check password:" });
+      await saveReviewLifecycle({
+        ...loaded!,
+        previousBody: "Check password:",
+      });
       expect((await readReviewLifecycle())?.previousBody).toBe(
         "Check password:",
       );

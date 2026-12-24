@@ -652,7 +652,9 @@ describe("stringifyRedactedJson", () => {
     }
     expect(JSON.stringify(payload)).toBe(before);
     // Key memoization is strictly per-call and never leaks across calls.
-    expect(JSON.parse(stringifyRedactedJson({ [envSecret]: "plain" }, 0, {}))).toEqual({
+    expect(
+      JSON.parse(stringifyRedactedJson({ [envSecret]: "plain" }, 0, {})),
+    ).toEqual({
       [envSecret]: "plain",
     });
   });
@@ -708,7 +710,9 @@ describe("stringifyRedactedJson", () => {
     expect(parsed.arr).toEqual([1, null, "ok"]);
     expect(parsed.dagA).toEqual({ "[REDACTED]": "password=[REDACTED]" });
     expect(parsed.dagB).toEqual({ "[REDACTED]": "password=[REDACTED]" });
-    expect(Object.getOwnPropertyDescriptor(parsed.withProto, "__proto__")?.value).toEqual({
+    expect(
+      Object.getOwnPropertyDescriptor(parsed.withProto, "__proto__")?.value,
+    ).toEqual({
       note: "password=[REDACTED]",
     });
 
@@ -718,6 +722,8 @@ describe("stringifyRedactedJson", () => {
 
     const secretKeyCycle: Record<string, unknown> = { [envSecret]: "v" };
     secretKeyCycle.self = secretKeyCycle;
-    expect(() => stringifyRedactedJson(secretKeyCycle, 0, env)).toThrow(TypeError);
+    expect(() => stringifyRedactedJson(secretKeyCycle, 0, env)).toThrow(
+      TypeError,
+    );
   });
 });
