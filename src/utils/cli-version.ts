@@ -21,6 +21,10 @@
 // (1.35.0 does not support `pass: "full"` and must remain on two-pass).
 export const MIN_SINGLE_PASS_CLI_VERSION = "1.36.0";
 
+// A placeholder no released Droid CLI meets, so every review keeps the exec
+// launcher. Set it to the first release whose SDK sessions behave as exec does.
+export const MIN_SDK_LAUNCHER_CLI_VERSION = "9999.0.0";
+
 export type ParsedSemver = {
   major: number;
   minor: number;

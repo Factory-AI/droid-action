@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "crypto";
-import { mkdtemp, readFile, rm } from "fs/promises";
+import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { pathToFileURL } from "url";
 import { privateStartupEnvironment } from "../helpers/controlled-runtime";
+import { realDroid, startStandIn } from "../helpers/real-droid";
 
 describe("trusted review publisher artifacts", () => {
   it("bundles all eight mandatory review entrypoints by default and freezes run_summary only when requested", async () => {
@@ -105,4 +106,144 @@ describe("trusted review publisher artifacts", () => {
       await rm(fixture, { recursive: true, force: true });
     }
   });
+  it("freezes the runner from a clean install of the root manifest", async () => {
+    const fixture = await mkdtemp(join(tmpdir(), "review-runtime-clean-"));
+    try {
+      // What the action has when it freezes: the root install only, without
+      // base-action's own dependencies.
+      const root = join(import.meta.dir, "../..");
+      const tree = join(fixture, "action");
+      for (const path of ["package.json", "bun.lock", "src", "base-action/src"])
+        await cp(join(root, path), join(tree, path), { recursive: true });
+      const install = Bun.spawnSync(
+        [process.execPath, "install", "--frozen-lockfile"],
+        { cwd: tree, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(install.exitCode).toBe(0);
+      const helper = pathToFileURL(
+        join(tree, "src/prepare/review-runtime.ts"),
+      ).href;
+      const freeze = Bun.spawnSync(
+        [
+          process.execPath,
+          "--config=/dev/null",
+          "--env-file=/dev/null",
+          "--eval",
+          `const {freezeReviewRuntime}=await import(${JSON.stringify(helper)});console.log("__OUTPUTS__"+JSON.stringify(await freezeReviewRuntime(["runner"])));`,
+        ],
+        {
+          cwd: fixture,
+          stderr: "pipe",
+          env: {
+            ...(await privateStartupEnvironment(fixture)),
+            PATH: process.env.PATH,
+          },
+        },
+      );
+      expect({
+        exit: freeze.exitCode,
+        stderr: freeze.stderr.toString(),
+      }).toEqual({ exit: 0, stderr: "" });
+      const outputs: Record<string, string> = JSON.parse(
+        freeze.stdout
+          .toString()
+          .split("\n")
+          .find((line) => line.startsWith("__OUTPUTS__"))!
+          .slice("__OUTPUTS__".length),
+      );
+      try {
+        // A fresh directory, empty cache and --no-install leave the frozen
+        // runner nothing but its own bytes to load the SDK from.
+        const isolated = join(fixture, "runner.mjs");
+        await copyFile(outputs.review_runner_publisher_path!, isolated);
+        const wrapper = join(fixture, "droid");
+        await writeFile(
+          wrapper,
+          `#!/bin/sh\nprintf '%s\\n' "$1" >> "$0.calls"\n`,
+          {
+            mode: 0o755,
+          },
+        );
+        const prompt = join(fixture, "prompt");
+        await writeFile(prompt, "validate");
+        const tag = {
+          name: "code-review",
+          metadata: {
+            platform: "github",
+            reviewType: "code",
+            pass: "validator",
+          },
+        };
+        const launch = Bun.spawnSync(
+          [
+            outputs.review_runtime_path!,
+            "--no-install",
+            "--config=/dev/null",
+            "--env-file=/dev/null",
+            isolated,
+          ],
+          {
+            cwd: fixture,
+            stderr: "pipe",
+            env: {
+              ...(await privateStartupEnvironment(fixture)),
+              PATH: "/usr/bin:/bin",
+              FACTORY_API_KEY: "synthetic-only",
+              INPUT_PATH_TO_DROID_EXECUTABLE: wrapper,
+              INPUT_PROMPT_FILE: prompt,
+              INPUT_DROID_ARGS: `--enabled-tools Read --tag '${JSON.stringify(tag)}'`,
+            },
+          },
+        );
+        expect(launch.exitCode).toBe(0);
+        expect(await readFile(wrapper + ".calls", "utf8")).toBe("exec\n");
+        if (realDroid) {
+          // The same runner starts a real droid through the bundled SDK.
+          const standIn = startStandIn();
+          const sdk = Bun.spawn(
+            [
+              outputs.review_runtime_path!,
+              "--no-install",
+              "--config=/dev/null",
+              "--env-file=/dev/null",
+              isolated,
+            ],
+            {
+              cwd: fixture,
+              stdout: "ignore",
+              stderr: "ignore",
+              timeout: 30_000,
+              env: {
+                ...(await privateStartupEnvironment(fixture)),
+                ...standIn.env,
+                PATH: "/usr/bin:/bin",
+                INPUT_PATH_TO_DROID_EXECUTABLE: realDroid,
+                INPUT_PROMPT_FILE: prompt,
+                INPUT_LAUNCHER: "sdk",
+                INPUT_SESSION_OPTIONS: JSON.stringify({
+                  restrictToolIds: ["Read"],
+                  tags: [tag],
+                  modelId: "openai-latest-balanced",
+                }),
+              },
+            },
+          );
+          const exit = await sdk.exited;
+          standIn.server.stop(true);
+          // Only the session options keep the shell tool out of the request.
+          const shell = standIn.requests.map((r) =>
+            r.tools.includes("Execute"),
+          );
+          expect({ exit, shell }).toEqual({ exit: 0, shell: [false] });
+        }
+      } finally {
+        await rm(dirname(outputs.review_runner_publisher_path!), {
+          recursive: true,
+          force: true,
+        });
+      }
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 60000);
 });

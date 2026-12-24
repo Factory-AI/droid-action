@@ -145,14 +145,7 @@ export function formatReviewSessionTagArg(tag: ReviewSessionTag): string {
   return `--tag ${quoteShellArgs([JSON.stringify(tag)])}`;
 }
 
-/**
- * The `--tag` fragment for a GitHub Actions review pass. The run attempt and
- * the security review flag are not part of the parsed context, so they
- * are read from the runner environment. SECURITY_REVIEW_ENABLED is the same
- * variable the prompt templates read, and it reaches the validator step
- * through GITHUB_ENV, so both passes of a run agree with the prompt.
- */
-export function githubReviewSessionTagArg(input: {
+type GithubReviewSessionTagInput = {
   pass: ReviewPass;
   runType: DroidRunType | null | undefined;
   context: {
@@ -160,20 +153,36 @@ export function githubReviewSessionTagArg(input: {
     repository: { owner: string; repo: string };
     entityNumber: number;
   };
-}): string {
-  return formatReviewSessionTagArg(
-    buildReviewSessionTag({
-      pass: input.pass,
-      reviewType: reviewTypeForRunType(input.runType),
-      platform: "github",
-      repo: `${input.context.repository.owner}/${input.context.repository.repo}`,
-      pr: input.context.entityNumber,
-      securityReview: process.env.SECURITY_REVIEW_ENABLED === "true",
-      runId: input.context.runId,
-      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      // The composite supplies its own requested ref. GitHub documents full
-      // commit pins; its mutable selectors do not identify the archive commit.
-      actionSha: process.env.DROID_GITHUB_ACTION_REF,
-    }),
-  );
+};
+
+/**
+ * The tag for a GitHub Actions review pass. The run attempt and
+ * the security review flag are not part of the parsed context, so they
+ * are read from the runner environment. SECURITY_REVIEW_ENABLED is the same
+ * variable the prompt templates read, and it reaches the validator step
+ * through GITHUB_ENV, so both passes of a run agree with the prompt.
+ */
+export function githubReviewSessionTag(
+  input: GithubReviewSessionTagInput,
+): ReviewSessionTag {
+  return buildReviewSessionTag({
+    pass: input.pass,
+    reviewType: reviewTypeForRunType(input.runType),
+    platform: "github",
+    repo: `${input.context.repository.owner}/${input.context.repository.repo}`,
+    pr: input.context.entityNumber,
+    securityReview: process.env.SECURITY_REVIEW_ENABLED === "true",
+    runId: input.context.runId,
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+    // The composite supplies its own requested ref. GitHub documents full
+    // commit pins; its mutable selectors do not identify the archive commit.
+    actionSha: process.env.DROID_GITHUB_ACTION_REF,
+  });
+}
+
+/** {@link githubReviewSessionTag} as a `--tag` fragment. */
+export function githubReviewSessionTagArg(
+  input: GithubReviewSessionTagInput,
+): string {
+  return formatReviewSessionTagArg(githubReviewSessionTag(input));
 }

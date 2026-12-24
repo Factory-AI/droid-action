@@ -23,6 +23,25 @@ describe("frozen review executable workflow boundary", () => {
     );
     expect(output.review_cli_version.length).toBeGreaterThan(0);
   });
+  it("chooses the launcher in the step that freezes the CLI and forwards it by name", () => {
+    const step = (id: string) =>
+      manifest.runs.steps.find((step: { id?: string }) => step.id === id);
+    const cli = step("review_cli");
+    expect(cli.env.REVIEW_CODE_REVIEW).toBe(
+      "${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_kind == 'code' && 'true' || 'false' }}",
+    );
+    expect(cli.env.DROID_ARGS).toBe("${{ inputs.droid_args }}");
+    const { env } = step("droid");
+    expect(env.INPUT_LAUNCHER).toBe("${{ steps.review_cli.outputs.launcher }}");
+    // An SDK session takes the producer's options typed, and no argv.
+    expect(env.INPUT_SESSION_OPTIONS).toBe(
+      "${{ steps.prepare.outputs.session_options_single }}",
+    );
+    expect(env.INPUT_DROID_ARGS).toBe(
+      "${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}",
+    );
+    expect(step("droid").name).toBe("Run Droid");
+  });
   it("runs the actual publisher shell with allowlisted env and refuses altered validator CLI bytes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "review-runtime-guard-"));
     try {

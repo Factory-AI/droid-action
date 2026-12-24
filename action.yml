@@ -533,6 +533,9 @@ runs:
         LD_AUDIT: ""
         INPUT_PATH_TO_DROID_EXECUTABLE: ${{ inputs.path_to_droid_executable }}
         REVIEW_SINGLE_PASS_READY: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_single_pass_ready == 'true' && 'true' || 'false' }}
+        # What decides the review's launcher, together with the frozen CLI.
+        REVIEW_CODE_REVIEW: ${{ steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true' && steps.prepare.outputs.review_kind == 'code' && 'true' || 'false' }}
+        DROID_ARGS: ${{ inputs.droid_args }}
 
     - name: Review lifecycle candidates
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true' && steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.run_code_review == 'true'
@@ -648,7 +651,7 @@ runs:
         WORKFLOW_GITHUB_TOKEN: ${{ github.token }}
         REVIEW_PHASE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && 'reviewing' || 'candidates' }}
 
-    - name: Run Droid Exec
+    - name: Run Droid
       id: droid
       if: steps.prepare.outputs.contains_trigger == 'true' && steps.prepare.outputs.steward_skipped != 'true'
       shell: /bin/bash --noprofile --norc -p -eo pipefail {0}
@@ -673,7 +676,10 @@ runs:
         # Base-action inputs
         INPUT_PROMPT_FILE: ${{ steps.review_cli.outputs.review_single_pass == 'true' && format('{0}/droid-prompts/droid-prompt-single.txt', runner.temp) || format('{0}/droid-prompts/droid-prompt.txt', runner.temp) }}
         INPUT_SETTINGS: ${{ steps.prepare.outputs.command_mode != '' && '{}' || inputs.settings }}
-        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args }}
+        # An SDK session takes the review's options typed, and no arguments.
+        INPUT_DROID_ARGS: ${{ steps.review_cli.outputs.launcher != 'sdk' && (steps.review_cli.outputs.review_single_pass == 'true' && steps.prepare.outputs.droid_args_single || steps.prepare.outputs.droid_args) || '' }}
+        INPUT_LAUNCHER: ${{ steps.review_cli.outputs.launcher }}
+        INPUT_SESSION_OPTIONS: ${{ steps.prepare.outputs.session_options_single }}
         INPUT_MCP_TOOLS: ${{ steps.review_cli.outputs.review_single_pass == 'true' && '{"mcpServers":{}}' || (steps.prepare.outputs.command_mode == '' && steps.prepare.outputs.mcp_tools || '') }}
         INPUT_EXPERIMENTAL_SLASH_COMMANDS_DIR: ${{ steps.prepare.outputs.command_mode == '' && format('{0}/slash-commands', github.action_path) || '' }}
         INPUT_ACTION_INPUTS_PRESENT: ${{ steps.prepare.outputs.action_inputs_present }}

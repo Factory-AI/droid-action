@@ -20,7 +20,11 @@ import type { PrepareResult } from "../../prepare/types";
 import { resolveReviewConfig } from "../../utils/review-depth";
 import { applyModelPolicyFallback } from "../../utils/model-policy";
 import { assertDroidRunType, DroidRunType } from "../../run-type";
-import { githubReviewSessionTagArg } from "../../utils/review-session-tag";
+import {
+  githubReviewSessionTag,
+  githubReviewSessionTagArg,
+} from "../../utils/review-session-tag";
+import type { ReviewSessionOptions } from "../../../base-action/src/run-droid";
 import {
   prepareReviewLifecycle,
   readReviewLifecycle,
@@ -297,7 +301,17 @@ export async function prepareReviewMode({
 
   core.setOutput("droid_args", droidArgParts.join(" ").trim());
   core.setOutput("droid_args_single", singlePassArgParts.join(" ").trim());
+  // The same choices for a single-pass review started through the SDK, which
+  // runs only without caller arguments.
+  const sessionOptions: ReviewSessionOptions = {
+    restrictToolIds: singlePassTools,
+    tags: [githubReviewSessionTag({ pass: "full", runType, context })],
+    modelId: model || undefined,
+    reasoningEffort: reasoningEffort || undefined,
+  };
+  core.setOutput("session_options_single", JSON.stringify(sessionOptions));
   core.setOutput("review_single_pass_ready", "true");
+  core.setOutput("review_kind", "code");
   core.setOutput("mcp_tools", mcpTools);
   core.setOutput("review_pr_number", context.entityNumber.toString());
   core.setOutput("droid_comment_id", commentId.toString());
