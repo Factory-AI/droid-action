@@ -11,6 +11,7 @@ import {
 } from "../../github/operations/review-lifecycle";
 import { decodeReviewState } from "../../core/review/markers";
 import { followUpSummaryInstruction } from "../../core/review/prompts/settings";
+import { previousReviewHead } from "../../core/review/incremental";
 import { createPrompt } from "../../create-prompt";
 import type { ReviewArtifacts } from "../../create-prompt/types";
 import {
@@ -73,10 +74,11 @@ export async function prepareReviewValidatorMode(options: {
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";
   const lifecycle = await readReviewLifecycle().catch(() => null);
-  let previousHead = lifecycle?.state?.head;
+  let previous =
+    lifecycle?.state?.head === undefined ? undefined : lifecycle.state;
   // Pass 1 can remove the local cache; the bot's summary still holds the reviewed head.
   if (
-    previousHead === undefined &&
+    previous === undefined &&
     process.env.REVIEW_HEAD_SHA &&
     trackingCommentId
   ) {
@@ -86,9 +88,9 @@ export async function prepareReviewValidatorMode(options: {
       repo: context.repository.repo,
       prNumber: context.entityNumber,
     });
-    previousHead = decodeReviewState(summary?.body ?? "")?.head;
+    previous = decodeReviewState(summary?.body ?? "") ?? undefined;
   }
-  const reviewSuffix = followUpSummaryInstruction(previousHead);
+  const reviewSuffix = followUpSummaryInstruction(previousReviewHead(previous));
 
   await createPrompt({
     githubContext: context,

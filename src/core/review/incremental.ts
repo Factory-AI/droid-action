@@ -17,6 +17,18 @@ export function isFollowUpReview(previousHead: string | undefined): boolean {
   return !!previousHead;
 }
 
+/**
+ * The head of the review before this one. A review whose inline comments
+ * failed, or whose summary did not fit, records no `head` but is still listed
+ * in `reviewed`. GitLab does not read this: there a security-only review
+ * leaves `head` empty on purpose.
+ */
+export function previousReviewHead(
+  state: { head?: string; reviewed?: string[] } | null | undefined,
+): string | undefined {
+  return state?.head || state?.reviewed?.at(-1);
+}
+
 export function identicalReviewDiffSkipReason(options: {
   full?: boolean;
   incrementalUsed: boolean;

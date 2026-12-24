@@ -62,6 +62,7 @@ import {
   changedFindingCandidates,
   identicalReviewDiffSkipReason,
   planIncrementalReview,
+  previousReviewHead,
   reconcileFindings,
 } from "../../src/core/review/incremental";
 import { retryWithBackoff } from "../../src/utils/retry";
@@ -1850,10 +1851,15 @@ describe("review lifecycle production boundaries", () => {
     ["manual", ["P0", "P1", "high"]],
     ["manual --full", ["P0", "P1", "high"]],
     ["automatic follow-up", ["P0", "P1", "high"]],
+    ["follow-up without a recorded head", ["P0", "P1", "high"]],
     ["P0 follow-up", ["P0", "high"]],
   ])("publishes the expected findings: %s", async (mode, ids) => {
     const f = fixture([]);
     if (mode === "initial") f.setSummary(SUMMARY_MARKER);
+    if (mode === "follow-up without a recorded head")
+      f.setSummary(
+        `${SUMMARY_MARKER}\n${encodeReviewState({ head: "", reviewed: [OLD], findings: [] })}`,
+      );
     if (mode.startsWith("manual")) f.context.eventName = "issue_comment";
     if (mode === "P0 follow-up") process.env.REVIEW_SEVERITY_THRESHOLD = "P0";
     process.env.REVIEW_REACTIONS = "false";
@@ -1876,6 +1882,13 @@ describe("review lifecycle production boundaries", () => {
     expect(
       decodeReviewState(f.body())?.findings.map((item) => item.id),
     ).toEqual(ids);
+  });
+  it("reads the previous review's head from the reviewed list when the state recorded none", () => {
+    expect(previousReviewHead({ head: OLD, reviewed: [HEAD] })).toBe(OLD);
+    expect(previousReviewHead({ head: "", reviewed: [OLD, HEAD] })).toBe(HEAD);
+    expect(previousReviewHead({ head: "", reviewed: [] })).toBeUndefined();
+    expect(previousReviewHead({ head: "" })).toBeUndefined();
+    expect(previousReviewHead(null)).toBeUndefined();
   });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
     const prior = finding({ severity: "P2" });
