@@ -133,6 +133,16 @@ const GITHUB_TOKEN_PATTERNS = [
   String.raw`eC1hY2Nlc3MtdG9rZW46[A-Za-z0-9+/]+={0,2}`,
 ].map((pattern) => new RegExp(`${GITHUB_TOKEN_START}${pattern}`, "g"));
 
+const AUTHORIZATION_PATTERN = new RegExp(
+  String.raw`((?:\b|${AFTER_JSON_ESCAPE})authorization${JSON_HORIZONTAL_SPACE}*[:=]${JSON_HORIZONTAL_SPACE}*(?:(?:bearer|basic)${JSON_HORIZONTAL_SPACE}+)?)(${JSON_QUOTED_DELIMITER})((?:(?:bearer|basic)${JSON_HORIZONTAL_SPACE}+)?)(?:${JSON_QUOTED_VALUE})(${JSON_QUOTED_DELIMITER}|${JSON_VALUE_END})|((?:\b|${AFTER_JSON_ESCAPE})authorization[^\S\r\n]*[:=][^\S\r\n]*(?:(?:bearer|basic)[^\S\r\n]+)?)(?:(["'])((?:(?:bearer|basic)[^\S\r\n]+)?)(?:\\[^\r\n]|(?!\6)[^\\\r\n])*(?:\\(?=\r?$))?(\6|(?=\r?$))|(${BARE_CREDENTIAL_VALUE})(["']?))`,
+  "gim",
+);
+
+const ASSIGNMENT_PATTERN = new RegExp(
+  String.raw`((?:\b|${AFTER_JSON_ESCAPE})${ASSIGNMENT_KEY}${JSON_SPACE}*[:=]${JSON_SPACE}*)(${JSON_QUOTED_DELIMITER})(?:${JSON_QUOTED_VALUE})(${JSON_QUOTED_DELIMITER}|${JSON_VALUE_END})|((?:\b|${AFTER_JSON_ESCAPE})${ASSIGNMENT_KEY}\s*[:=]\s*)(?:(["'])(?:\\[^\r\n]|(?!\5)[^\\\r\n])*(?:\\(?=\r?$))?(\5|(?=\r?$))|(${BARE_CREDENTIAL_VALUE})(["']?))`,
+  "gim",
+);
+
 export function redactGitHubTokens(content: string): string {
   for (const pattern of GITHUB_TOKEN_PATTERNS) {
     content = content.replace(pattern, GITHUB_TOKEN_LABEL);
@@ -155,10 +165,7 @@ export function redactCredentialPatterns(content: string): string {
       REDACTED,
     )
     .replace(
-      new RegExp(
-        String.raw`((?:\b|${AFTER_JSON_ESCAPE})authorization${JSON_HORIZONTAL_SPACE}*[:=]${JSON_HORIZONTAL_SPACE}*(?:(?:bearer|basic)${JSON_HORIZONTAL_SPACE}+)?)(${JSON_QUOTED_DELIMITER})((?:(?:bearer|basic)${JSON_HORIZONTAL_SPACE}+)?)(?:${JSON_QUOTED_VALUE})(${JSON_QUOTED_DELIMITER}|${JSON_VALUE_END})|((?:\b|${AFTER_JSON_ESCAPE})authorization[^\S\r\n]*[:=][^\S\r\n]*(?:(?:bearer|basic)[^\S\r\n]+)?)(?:(["'])((?:(?:bearer|basic)[^\S\r\n]+)?)(?:\\[^\r\n]|(?!\6)[^\\\r\n])*(?:\\(?=\r?$))?(\6|(?=\r?$))|(${BARE_CREDENTIAL_VALUE})(["']?))`,
-        "gim",
-      ),
+      AUTHORIZATION_PATTERN,
       (
         _match,
         jsonPrefix: string | undefined,
@@ -175,10 +182,7 @@ export function redactCredentialPatterns(content: string): string {
         `${jsonPrefix ?? prefix}${jsonOpening ?? opening ?? ""}${jsonScheme ?? scheme ?? ""}${REDACTED}${jsonClosing ?? closing ?? trailing ?? ""}`,
     )
     .replace(
-      new RegExp(
-        String.raw`((?:\b|${AFTER_JSON_ESCAPE})${ASSIGNMENT_KEY}${JSON_SPACE}*[:=]${JSON_SPACE}*)(${JSON_QUOTED_DELIMITER})(?:${JSON_QUOTED_VALUE})(${JSON_QUOTED_DELIMITER}|${JSON_VALUE_END})|((?:\b|${AFTER_JSON_ESCAPE})${ASSIGNMENT_KEY}\s*[:=]\s*)(?:(["'])(?:\\[^\r\n]|(?!\5)[^\\\r\n])*(?:\\(?=\r?$))?(\5|(?=\r?$))|(${BARE_CREDENTIAL_VALUE})(["']?))`,
-        "gim",
-      ),
+      ASSIGNMENT_PATTERN,
       (
         _match,
         jsonPrefix: string | undefined,
@@ -256,4 +260,78 @@ export function redactDeep(
     );
   }
   return value;
+}
+
+export type JsonSerializable = object | string | number | boolean | null;
+
+/**
+ * Serializes a JSON payload while redacting credentials in every string value
+ * and object key through native `JSON.stringify` semantics (`toJSON(key)`,
+ * boxed primitives, `undefined`/function/symbol omission, and cycle detection),
+ * so redaction never corrupts JSON syntax.
+ */
+export function stringifyRedactedJson(
+  value: JsonSerializable,
+  space?: string | number,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const secrets = secretValuesFromEnv(CREDENTIAL_ENV_NAMES, env);
+  const redactedKeys = new Map<string, string>();
+  const rewritten = new WeakMap<object, Record<string, unknown>>();
+  const redactKey = (key: string): string => {
+    let safe = redactedKeys.get(key);
+    if (safe === undefined) {
+      safe = redactSecrets(key, secrets);
+      redactedKeys.set(key, safe);
+    }
+    return safe;
+  };
+  return JSON.stringify(
+    value,
+    (_key, item: unknown) => {
+      if (typeof item === "string") {
+        return redactSecrets(item, secrets);
+      }
+      if (item instanceof String) {
+        return redactSecrets(item.valueOf(), secrets);
+      }
+      if (
+        item === null ||
+        typeof item !== "object" ||
+        Array.isArray(item) ||
+        item instanceof Number ||
+        item instanceof Boolean
+      ) {
+        return item;
+      }
+      const cached = rewritten.get(item);
+      if (cached) {
+        return cached;
+      }
+      const keys = Object.keys(item);
+      if (!keys.some((k) => redactKey(k) !== k)) {
+        return item;
+      }
+      const record = item as Record<string, unknown>;
+      const out: Record<string, unknown> = Object.create(null);
+      // Reserve all unredacted keys first so redacted keys never overwrite them.
+      const used = new Set(keys.filter((k) => redactKey(k) === k));
+      for (const k of keys) {
+        const base = redactKey(k);
+        let target = base;
+        if (base !== k) {
+          if (used.has(target)) {
+            let suffix = 2;
+            while (used.has(`${base}#${suffix}`)) suffix++;
+            target = `${base}#${suffix}`;
+          }
+          used.add(target);
+        }
+        out[target] = record[k];
+      }
+      rewritten.set(item, out);
+      return out;
+    },
+    space,
+  );
 }

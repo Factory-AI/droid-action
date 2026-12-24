@@ -3488,6 +3488,92 @@ describe("review lifecycle production boundaries", () => {
       `is on commit ${OLD}, not on the reviewed commit`,
     );
   });
+  it("keeps review_lifecycle.json parseable and redacted when prior text or rotated secrets change on save", async () => {
+    const rotatedToken = "synthetic-rotated-gh-token-value";
+    const multilineKey = "synthetic-rotated-key-1\nsynthetic-rotated-key-2";
+    const previousGithubToken = process.env.GITHUB_TOKEN;
+    const previousAppKey = process.env.APP_PRIVATE_KEY;
+    const previousBotLogin = process.env.DROID_BOT_LOGIN;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.APP_PRIVATE_KEY;
+    delete process.env.DROID_BOT_LOGIN;
+    try {
+      const f = fixture([]);
+      // Encode prior state before the new run's rotated secrets exist in env,
+      // so saveReviewLifecycle actually transforms the decoded state on write.
+      const priorState: ReviewState = {
+        head: OLD,
+        findings: [
+          {
+            id: "f-risky",
+            sev: "P1",
+            state: "open",
+            path: "src/x.ts",
+            line: 1,
+            title: "Synthetic finding",
+            body: `Token ${rotatedToken} and ${multilineKey}`,
+          },
+        ],
+      };
+      const priorComment = [
+        SUMMARY_MARKER,
+        'Avoid logging secret: synthetic_inline_val"tail',
+        "See https://example.invalid/cb?token=synthetic_query_tok_42",
+        "-----BEGIN RSA PRIVATE KEY-----\nsynthetic_truncated_key",
+        encodeReviewState(priorState),
+        "Missing validation for password:",
+      ].join("\n\n");
+      expect(decodeReviewState(priorComment)?.findings[0]?.body).toContain(
+        rotatedToken,
+      );
+
+      process.env.GITHUB_TOKEN = rotatedToken;
+      process.env.APP_PRIVATE_KEY = multilineKey;
+      spyOn(f.octokit.rest.issues, "listComments").mockResolvedValue({
+        data: [{ id: 10, body: priorComment, user: { id: 138933559 } }],
+      } as any);
+
+      await f.prepare();
+      const rawFile = await readFile(
+        join(directory, "droid-prompts", "review_lifecycle.json"),
+        "utf8",
+      );
+      const loaded = await readReviewLifecycle();
+
+      expect(loaded).toMatchObject({
+        owner: "o",
+        repo: "r",
+        prNumber: 7,
+        head: HEAD,
+      });
+      expect(loaded?.state.head).toBe(OLD);
+      expect(loaded?.state.findings[0]?.body).toBe(
+        "Token [REDACTED] and [REDACTED]",
+      );
+      for (const secret of [
+        rotatedToken,
+        "synthetic-rotated-key-1",
+        "synthetic-rotated-key-2",
+        "synthetic_inline_val",
+        "synthetic_query_tok_42",
+        "synthetic_truncated_key",
+      ]) {
+        expect(rawFile).not.toContain(secret);
+      }
+
+      await saveReviewLifecycle({ ...loaded!, previousBody: "Check password:" });
+      expect((await readReviewLifecycle())?.previousBody).toBe(
+        "Check password:",
+      );
+    } finally {
+      if (previousGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = previousGithubToken;
+      if (previousAppKey === undefined) delete process.env.APP_PRIVATE_KEY;
+      else process.env.APP_PRIVATE_KEY = previousAppKey;
+      if (previousBotLogin === undefined) delete process.env.DROID_BOT_LOGIN;
+      else process.env.DROID_BOT_LOGIN = previousBotLogin;
+    }
+  });
 });
 
 describe("incremental and check policy invariants", () => {

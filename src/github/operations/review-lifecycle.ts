@@ -36,7 +36,10 @@ import type {
 } from "../../core/review/render/types";
 import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
-import { redactCredentials } from "../../utils/redact-credentials";
+import {
+  redactCredentials,
+  stringifyRedactedJson,
+} from "../../utils/redact-credentials";
 import {
   createReviewCheck,
   hasOtherReviewCheck,
@@ -142,7 +145,7 @@ export async function saveReviewLifecycle(
 ): Promise<void> {
   const file = reviewLifecycleFilePath();
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, redactCredentials(JSON.stringify(run, null, 2)));
+  await fs.writeFile(file, stringifyRedactedJson(run, 2));
 }
 export async function readReviewLifecycle(): Promise<ReviewLifecycleRun | null> {
   try {

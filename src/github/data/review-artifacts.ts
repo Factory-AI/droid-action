@@ -23,7 +23,10 @@ import {
   savePreparedPriorDiff,
   stateFindings,
 } from "../operations/review-lifecycle";
-import { redactCredentials } from "../../utils/redact-credentials";
+import {
+  redactCredentials,
+  stringifyRedactedJson,
+} from "../../utils/redact-credentials";
 import {
   normalizePatchPath,
   pathsFromDiffHeader,
@@ -369,11 +372,9 @@ async function storeTrustedCommentContext(
       };
 
   const commentsPath = `${promptsDir}/${forFill ? "fill_comments.json" : "existing_comments.json"}`;
-  await writeFile(
-    commentsPath,
-    redactCredentials(JSON.stringify(comments, null, 2)),
-    { mode: 0o600 },
-  );
+  await writeFile(commentsPath, stringifyRedactedJson(comments, 2), {
+    mode: 0o600,
+  });
   console.log(`Stored verified comment context at ${commentsPath}`);
   return commentsPath;
 }
@@ -592,33 +593,30 @@ export async function computeReviewArtifacts(opts: {
     const priorSummary = opts.priorSummary;
     const showPriorFindings =
       priorSummary &&
-      redactCredentials(JSON.stringify(priorSummary.state)) ===
+      stringifyRedactedJson(priorSummary.state) ===
         JSON.stringify(lifecycle.state) &&
       (await commentTrust(priorSummary.priorSummaryAuthor));
     await writeFile(
       `${opts.tempDir}/droid-prompts/review_prior_findings.json`,
-      redactCredentials(
-        JSON.stringify(
-          {
-            head: lifecycle.head,
-            ...(showPriorFindings
-              ? {
-                  reviewedHead: lifecycle.state.head,
-                  openFindings,
-                  ...(canIndexChangedFindings
-                    ? { changedFindingIndexes }
-                    : { changedFindings }),
-                  eligibleFixedIds: lifecycle.eligibleFixedIds,
-                }
-              : {
-                  openFindings: [],
-                  changedFindingIndexes: [],
-                  eligibleFixedIds: [],
-                }),
-          },
-          null,
-          2,
-        ),
+      stringifyRedactedJson(
+        {
+          head: lifecycle.head,
+          ...(showPriorFindings
+            ? {
+                reviewedHead: lifecycle.state.head,
+                openFindings,
+                ...(canIndexChangedFindings
+                  ? { changedFindingIndexes }
+                  : { changedFindings }),
+                eligibleFixedIds: lifecycle.eligibleFixedIds,
+              }
+            : {
+                openFindings: [],
+                changedFindingIndexes: [],
+                eligibleFixedIds: [],
+              }),
+        },
+        2,
       ),
     );
     const diffHash = createHash("sha256").update(rawDiff).digest("hex");
