@@ -153,18 +153,27 @@ function bodyRequest(body: string, automatic: boolean, eventAction = "opened") {
   });
 }
 describe("standalone adapter preserves submitted review focus without granting automatic full overrides", () => {
-  it.each(["initial", "automatic follow-up", "manual", "manual --full"])(
+  const p2SummaryModes = [
+    "initial",
+    "automatic follow-up",
+    "follow-up without a recorded head",
+    "manual",
+    "manual --full",
+  ];
+  it.each(p2SummaryModes)(
     "scopes the P2 summary instruction: %s",
     async (mode) => {
       candidateSpy.mockRestore();
       const automatic = !mode.startsWith("manual");
       const fullReview = mode === "manual --full";
+      const unrecorded = mode === "follow-up without a recorded head";
       if (automatic) bodyRequest("", true, "synchronize");
       else if (fullReview)
         (context.payload as any).comment.body = "@droid review --full";
       const state = {
-        head: mode === "initial" ? "" : "b".repeat(40),
+        head: mode === "initial" || unrecorded ? "" : "b".repeat(40),
         findings: [],
+        ...(unrecorded ? { reviewed: ["b".repeat(40)] } : {}),
       };
       const review = { automatic, state };
       prepareSpy.mockResolvedValue({ commentId: 55, state, run: review });
@@ -178,7 +187,7 @@ describe("standalone adapter preserves submitted review focus without granting a
       };
       await run();
       await prepareReviewMode({ ...options, fullReview });
-      if (fullReview || mode === "automatic follow-up") {
+      if (fullReview || unrecorded || mode === "automatic follow-up") {
         process.env.REVIEW_HEAD_SHA = "a".repeat(40);
         if (fullReview) readLifecycleSpy.mockRejectedValue(new SyntaxError());
         else readLifecycleSpy.mockResolvedValue(null);
