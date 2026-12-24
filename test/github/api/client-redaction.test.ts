@@ -8,6 +8,7 @@ import {
   redactCredentialPatterns,
   redactCredentials,
   redactSecrets,
+  stringifyRedactedJson,
 } from "../../../src/utils/redact-credentials";
 
 const TOKEN = `ghs_${"B".repeat(36)}`;
@@ -593,5 +594,136 @@ describe("GitHub client request redaction", () => {
 
     expect(requests).toHaveLength(2);
     for (const request of requests) expectRedacted(request.body);
+  });
+});
+
+describe("stringifyRedactedJson", () => {
+  test("preserves valid JSON and redacts credential-shaped strings, multiline env secrets, and nested dynamic keys", () => {
+    const multilineKey = "synthetic-pem-line-one\nsynthetic-pem-line-two";
+    const envSecret = "synthetic-env-token-placeholder";
+    const secondSecret = "synthetic-second-env-secret";
+    const env = {
+      APP_PRIVATE_KEY: multilineKey,
+      GITHUB_TOKEN: envSecret,
+      FACTORY_API_KEY: secondSecret,
+    };
+    const payload = {
+      trailingLabel: "Missing required password:",
+      queryUrl:
+        "See https://example.invalid/callback?token=synthetic_query_token_123",
+      bareWithQuote: 'Avoid logging secret: synthetic_val"quoted_tail',
+      truncatedPem:
+        "Example:\n-----BEGIN RSA PRIVATE KEY-----\nsynthetic_truncated_material",
+      multilineEnv: `Loaded ${multilineKey} and ${envSecret}`,
+      nested: {
+        "[REDACTED]": "existing-unredacted",
+        "[REDACTED]#2": "existing-numbered",
+        [envSecret]: "first-secret-key",
+        [secondSecret]: "second-secret-key",
+      },
+    };
+    const before = JSON.stringify(payload);
+
+    const serialized = stringifyRedactedJson(payload, 2, env);
+    const parsed = JSON.parse(serialized);
+    expect(parsed).toEqual({
+      trailingLabel: "Missing required password:",
+      queryUrl: "See https://example.invalid/callback?token=[REDACTED]",
+      bareWithQuote: 'Avoid logging secret: [REDACTED]"quoted_tail',
+      truncatedPem: "Example:\n[REDACTED_PRIVATE_KEY]",
+      multilineEnv: "Loaded [REDACTED] and [REDACTED]",
+      nested: {
+        "[REDACTED]": "existing-unredacted",
+        "[REDACTED]#2": "existing-numbered",
+        "[REDACTED]#3": "first-secret-key",
+        "[REDACTED]#4": "second-secret-key",
+      },
+    });
+    for (const leaked of [
+      "synthetic_query_token_123",
+      "synthetic_val",
+      "synthetic_truncated_material",
+      "synthetic-pem-line-one",
+      "synthetic-pem-line-two",
+      envSecret,
+      secondSecret,
+    ]) {
+      expect(serialized).not.toContain(leaked);
+    }
+    expect(JSON.stringify(payload)).toBe(before);
+    // Key memoization is strictly per-call and never leaks across calls.
+    expect(
+      JSON.parse(stringifyRedactedJson({ [envSecret]: "plain" }, 0, {})),
+    ).toEqual({
+      [envSecret]: "plain",
+    });
+  });
+
+  test("preserves native JSON semantics for toJSON(key), boxed primitives, __proto__ data, DAGs, and cycles", () => {
+    const envSecret = "synthetic-proto-env-secret";
+    const env = { GITHUB_TOKEN: envSecret };
+    const seenToJsonKeys: string[] = [];
+    const withProto = JSON.parse(
+      `{"__proto__":{"note":"password=synthetic_proto_pw"},"${envSecret}":"secret-sibling"}`,
+    ) as Record<string, unknown>;
+    const shared = { [envSecret]: "password=synthetic_shared_pw" };
+    const payload = {
+      customToJson: {
+        toJSON(key: string) {
+          seenToJsonKeys.push(key);
+          return `from:${key} password=synthetic_tojson_pw`;
+        },
+      },
+      [envSecret]: {
+        toJSON(key: string) {
+          seenToJsonKeys.push(key);
+          return `redacted-parent:${key}`;
+        },
+      },
+      boxedString: new String("password=synthetic_boxed_pw"),
+      boxedNumber: new Number(42),
+      boxedBoolean: new Boolean(false),
+      when: new Date("2026-01-02T03:04:05.000Z"),
+      dropped: undefined,
+      fn: () => "ignored",
+      arr: [1, undefined, "ok"],
+      withProto,
+      dagA: shared,
+      dagB: shared,
+    };
+
+    const serialized = stringifyRedactedJson(payload, 0, env);
+    expect(seenToJsonKeys).toEqual(["customToJson", "[REDACTED]"]);
+    expect(serialized).not.toContain("synthetic_");
+    expect(serialized).not.toContain(envSecret);
+    expect(serialized).toContain('"__proto__":{"note":"password=[REDACTED]"}');
+
+    const parsed = JSON.parse(serialized);
+    expect(parsed.customToJson).toBe("from:customToJson password=[REDACTED]");
+    expect(parsed["[REDACTED]"]).toBe("redacted-parent:[REDACTED]");
+    expect(parsed.boxedString).toBe("password=[REDACTED]");
+    expect(parsed.boxedNumber).toBe(42);
+    expect(parsed.boxedBoolean).toBe(false);
+    expect(parsed.when).toBe("2026-01-02T03:04:05.000Z");
+    expect("dropped" in parsed).toBe(false);
+    expect("fn" in parsed).toBe(false);
+    expect(parsed.arr).toEqual([1, null, "ok"]);
+    expect(parsed.dagA).toEqual({ "[REDACTED]": "password=[REDACTED]" });
+    expect(parsed.dagB).toEqual({ "[REDACTED]": "password=[REDACTED]" });
+    expect(
+      Object.getOwnPropertyDescriptor(parsed.withProto, "__proto__")?.value,
+    ).toEqual({
+      note: "password=[REDACTED]",
+    });
+
+    const plainCycle: Record<string, unknown> = { ok: true };
+    plainCycle.self = plainCycle;
+    expect(() => stringifyRedactedJson(plainCycle, 0, env)).toThrow(TypeError);
+
+    const secretKeyCycle: Record<string, unknown> = { [envSecret]: "v" };
+    secretKeyCycle.self = secretKeyCycle;
+    expect(() => stringifyRedactedJson(secretKeyCycle, 0, env)).toThrow(
+      TypeError,
+    );
   });
 });

@@ -665,4 +665,92 @@ describe("fetchAndStoreComments", () => {
     );
     expect(JSON.stringify([firstIssuePage, firstReviewPage])).toBe(before);
   });
+
+  it("serializes valid redacted JSON for existing_comments.json and fill_comments.json", async () => {
+    const envSecret = "synthetic-comment-token-secret";
+    const multilineKey = "synthetic-comment-key-1\nsynthetic-comment-key-2";
+    const previousGithubToken = process.env.GITHUB_TOKEN;
+    const previousAppKey = process.env.APP_PRIVATE_KEY;
+    process.env.GITHUB_TOKEN = envSecret;
+    process.env.APP_PRIVATE_KEY = multilineKey;
+    const writer = { login: "reviewer", id: 11 };
+    const risky = [
+      {
+        id: 1,
+        user: writer,
+        body: "Missing required password:",
+        future_metadata: { [envSecret]: "nested-secret-key" },
+      },
+      {
+        id: 2,
+        user: writer,
+        body: 'Callback https://example.invalid/cb?token=synthetic_url_tok_99 and secret: synthetic_bare_val"tail',
+      },
+      {
+        id: 3,
+        user: writer,
+        body: `Truncated:\n-----BEGIN RSA PRIVATE KEY-----\nsynthetic_pem_chunk\n${multilineKey}\n${envSecret}`,
+      },
+    ];
+    const baseClient = mockCommentPages([risky], [risky]);
+    const client = {
+      rest: {
+        ...baseClient.rest,
+        pulls: {
+          ...baseClient.rest.pulls,
+          listReviews: async () => ({
+            data: risky.map((c) => ({ ...c, state: "COMMENTED" })),
+          }),
+        },
+      },
+    } as unknown as Parameters<typeof fetchAndStoreComments>[0];
+
+    try {
+      const commentsPath = await fetchAndStoreComments(
+        client,
+        "owner",
+        "repo",
+        42,
+        tempDir,
+      );
+      const fillPath = await fetchAndStoreFillComments(
+        client,
+        "owner",
+        "repo",
+        42,
+        tempDir,
+      );
+      if (!fillPath) throw new Error("Expected fill_comments.json path");
+
+      const commentsRaw = await fsPromises.readFile(commentsPath, "utf8");
+      const fillRaw = await fsPromises.readFile(fillPath, "utf8");
+      const commentsParsed = JSON.parse(commentsRaw);
+      const fillParsed = JSON.parse(fillRaw);
+
+      expect(commentsParsed.issueComments).toHaveLength(3);
+      expect(commentsParsed.reviewComments).toHaveLength(3);
+      expect(commentsParsed.issueComments[0].future_metadata).toEqual({
+        "[REDACTED]": "nested-secret-key",
+      });
+      expect(fillParsed.issueComments).toHaveLength(3);
+      expect(fillParsed.reviews).toHaveLength(3);
+      for (const raw of [commentsRaw, fillRaw]) {
+        for (const secret of [
+          "synthetic_url_tok_99",
+          "synthetic_bare_val",
+          "synthetic_pem_chunk",
+          "synthetic-comment-key-1",
+          "synthetic-comment-key-2",
+          envSecret,
+        ]) {
+          expect(raw).not.toContain(secret);
+        }
+      }
+    } finally {
+      if (previousGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = previousGithubToken;
+      if (previousAppKey === undefined) delete process.env.APP_PRIVATE_KEY;
+      else process.env.APP_PRIVATE_KEY = previousAppKey;
+    }
+  });
 });

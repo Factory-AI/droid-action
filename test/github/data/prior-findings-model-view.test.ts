@@ -13,6 +13,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { computeReviewArtifacts } from "../../../src/github/data/review-artifacts";
+import {
+  readReviewLifecycle,
+  saveReviewLifecycle,
+} from "../../../src/github/operations/review-lifecycle";
+import { stringifyRedactedJson } from "../../../src/utils/redact-credentials";
 import type { Octokits } from "../../../src/github/api/client";
 import type { ReviewStateFinding } from "../../../src/core/review/markers";
 import type { ReviewFinding } from "../../../src/core/review/validated/types";
@@ -180,6 +185,9 @@ const envKeys = [
   "REVIEW_CANDIDATES_PATH",
   "REVIEW_VALIDATED_PATH",
   "SECURITY_REVIEW_ENABLED",
+  "GITHUB_TOKEN",
+  "APP_PRIVATE_KEY",
+  "DROID_BOT_LOGIN",
 ];
 
 async function capture(name: string, value: string): Promise<void> {
@@ -307,6 +315,101 @@ describe("GitHub prior findings model view", () => {
       ],
     };
     await produce(fixture, true, { id: 75, login: "custom-review[bot]" });
+    expect(JSON.parse(await readFile(priorPath, "utf8"))).toEqual({
+      head: HEAD,
+      openFindings: [],
+      changedFindingIndexes: [],
+      eligibleFixedIds: [],
+    });
+  });
+
+  it("matches showPriorFindings after saveReviewLifecycle redacts unredacted state and still rejects tampered state", async () => {
+    const envSecret = "synthetic-prior-env-token";
+    const multilineKey = "synthetic-prior-key-1\nsynthetic-prior-key-2";
+    process.env.GITHUB_TOKEN = envSecret;
+    process.env.APP_PRIVATE_KEY = multilineKey;
+    const riskyRow = row("risky", {
+      body: [
+        'Avoid logging secret: synthetic_prior_val"tail',
+        "See https://example.invalid/cb?token=synthetic_prior_tok_99",
+        `Truncated:\n-----BEGIN RSA PRIVATE KEY-----\nsynthetic_prior_pem\n${multilineKey}\n${envSecret}`,
+        "Missing validation for password:",
+      ].join("\n"),
+    });
+    riskyRow.finding.future = {
+      [envSecret]: "nested-secret-key",
+      trailing: "password:",
+    };
+    const state = { head: OLD, findings: [riskyRow] };
+    // Prove the fixture starts unredacted and actually transforms on save.
+    expect(stringifyRedactedJson(state)).not.toBe(JSON.stringify(state));
+
+    await saveReviewLifecycle({
+      owner: "owner",
+      repo: "repo",
+      prNumber: 17,
+      commentId: 40,
+      head: HEAD,
+      state,
+      automatic: true,
+      securityOnly: false,
+      startedAt: "2026-01-01T00:00:00Z",
+      steps: [],
+      full: true,
+    });
+    const lifecycleRaw = await readFile(
+      process.env.REVIEW_LIFECYCLE_PATH!,
+      "utf8",
+    );
+    expect((await readReviewLifecycle())?.state.head).toBe(OLD);
+
+    await produce(
+      {
+        name: "risky-redacted",
+        rows: [riskyRow],
+        openPositions: [0],
+        eligiblePositions: [0],
+      },
+      false,
+    );
+    const priorRaw = await readFile(priorPath, "utf8");
+    const parsedPrior = JSON.parse(priorRaw);
+    expect(parsedPrior.head).toBe(HEAD);
+    expect(parsedPrior.reviewedHead).toBe(OLD);
+    expect(parsedPrior.openFindings).toHaveLength(1);
+    expect(parsedPrior.openFindings[0].id).toBe("risky");
+    expect(parsedPrior.openFindings[0].future).toEqual({
+      "[REDACTED]": "nested-secret-key",
+      trailing: "password:",
+    });
+    expect(parsedPrior.changedFindingIndexes).toEqual([0]);
+    expect(parsedPrior.eligibleFixedIds).toEqual(["risky"]);
+    for (const raw of [lifecycleRaw, priorRaw]) {
+      for (const secret of [
+        envSecret,
+        "synthetic-prior-key-1",
+        "synthetic-prior-key-2",
+        "synthetic_prior_val",
+        "synthetic_prior_tok_99",
+        "synthetic_prior_pem",
+      ]) {
+        expect(raw).not.toContain(secret);
+      }
+    }
+
+    // Tampering with persisted lifecycle state still causes showPriorFindings to reject.
+    const tampered = (await readReviewLifecycle())!;
+    tampered.state = { ...tampered.state, head: "d".repeat(40) };
+    await saveReviewLifecycle(tampered);
+    await produce(
+      {
+        name: "risky-tampered",
+        rows: [riskyRow],
+        openPositions: [0],
+        eligiblePositions: [0],
+      },
+      false,
+    );
     expect(JSON.parse(await readFile(priorPath, "utf8"))).toEqual({
       head: HEAD,
       openFindings: [],
