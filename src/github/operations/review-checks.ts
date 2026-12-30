@@ -223,19 +223,28 @@ export function completedReviewMarker(
   return `<!-- droid-reviewed:v1 pr=${prNumber} head=${head} publisher=${encodeURIComponent(publisher.toLowerCase())} -->`;
 }
 
-type CheckPage<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean } };
-
-type ReviewHistoryPage = {
-  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
-  nodes: Array<{
-    commit: {
-      oid: string;
-      checkSuites: CheckPage<{
-        checkRuns: CheckPage<{ summary: string | null }>;
-      }>;
-    } | null;
-  }>;
+type CheckPage<T> = {
+  nodes: T[];
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
 };
+type ReviewRuns = CheckPage<{ summary: string | null }>;
+type ReviewSuites = CheckPage<{ id: string; checkRuns: ReviewRuns }>;
+type ReviewCommit = { id: string; oid: string; checkSuites: ReviewSuites };
+type HistoryPage<T> = {
+  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
+  nodes: T[];
+};
+
+const runFields = `checkRuns(first: 10, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
+  pageInfo { hasNextPage endCursor }
+  nodes { summary }
+}`;
+const suiteFields = `pageInfo { hasNextPage endCursor }
+  nodes { id ${runFields} }`;
+const reviewChecks = `fragment reviewChecks on Commit {
+  id oid
+  checkSuites(first: 5, filterBy: {appId: $appId, checkName: $checkName}) { ${suiteFields} }
+}`;
 
 const reviewHistoryQuery = `query DroidReviewHistory(
   $owner: String!, $repo: String!, $prNumber: Int!,
@@ -246,6 +255,7 @@ const reviewHistoryQuery = `query DroidReviewHistory(
       timelineItems(last: 50, before: $before, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
         pageInfo { hasPreviousPage startCursor }
         nodes {
+          __typename
           ... on PullRequestCommit { commit { ...reviewChecks } }
           ... on HeadRefForcePushedEvent { commit: beforeCommit { ...reviewChecks } }
         }
@@ -253,18 +263,56 @@ const reviewHistoryQuery = `query DroidReviewHistory(
     }
   }
 }
-fragment reviewChecks on Commit {
-  oid
-  checkSuites(first: 5, filterBy: {appId: $appId, checkName: $checkName}) {
-    pageInfo { hasNextPage }
-    nodes {
-      checkRuns(first: 10, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
-        pageInfo { hasNextPage }
+${reviewChecks}`;
+
+const ancestorQuery = `query DroidReviewAncestors(
+  $owner: String!, $repo: String!, $prNumber: Int!, $head: String!,
+  $appId: Int!, $checkName: String!, $before: String
+) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $prNumber) {
+      baseRef {
+        compare(headRef: $head) {
+          commits(last: 50, before: $before) {
+            pageInfo { hasPreviousPage startCursor }
+            nodes { ...reviewChecks }
+          }
+        }
+      }
+    }
+  }
+}
+${reviewChecks}`;
+
+const moreSuitesQuery = `query DroidReviewSuites($id: ID!, $after: String!, $appId: Int!, $checkName: String!) {
+  node(id: $id) {
+    ... on Commit {
+      checkSuites(first: 100, after: $after, filterBy: {appId: $appId, checkName: $checkName}) { ${suiteFields} }
+    }
+  }
+}`;
+const moreRunsQuery = `query DroidReviewRuns($id: ID!, $after: String!, $checkName: String!) {
+  node(id: $id) {
+    ... on CheckSuite {
+      checkRuns(first: 100, after: $after, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
+        pageInfo { hasNextPage endCursor }
         nodes { summary }
       }
     }
   }
 }`;
+
+async function* checkNodes<T>(
+  page: CheckPage<T> | undefined,
+  next: (after: string) => Promise<CheckPage<T> | undefined>,
+) {
+  while (page) {
+    yield* page.nodes;
+    const { hasNextPage, endCursor } = page.pageInfo;
+    if (!hasNextPage || !endCursor) return;
+    page = await next(endCursor);
+  }
+}
 
 /** A check name alone is not proof of a review: another app or PR can share it. */
 export async function previousReviewCheckHead(
@@ -282,79 +330,87 @@ export async function previousReviewCheckHead(
   if (!appId || !publisher) return undefined;
   const { owner, repo, prNumber } = target;
   const checkName = reviewCheckName(target.securityOnly);
+  const variables = { owner, repo, prNumber, checkName, appId };
+  const replacedHeads = new Set<string>();
+  const seen = new Set<string>();
+
+  const hasReceipt = async (commit: ReviewCommit) => {
+    if (seen.has(commit.oid)) return false;
+    seen.add(commit.oid);
+    const marker = completedReviewMarker(prNumber, commit.oid, publisher);
+    // listForRef stops at the latest 1,000 suites, even if paginated.
+    const suites = checkNodes(commit.checkSuites, (after) =>
+      optionalGitHubOperation(async () => {
+        const { node } = await octokit.graphql<{
+          node: { checkSuites: ReviewSuites } | null;
+        }>(moreSuitesQuery, { id: commit.id, appId, checkName, after });
+        return node?.checkSuites;
+      }, warn),
+    );
+    for await (const suite of suites) {
+      const runs = checkNodes(suite.checkRuns, (after) =>
+        optionalGitHubOperation(async () => {
+          const { node } = await octokit.graphql<{
+            node: { checkRuns: ReviewRuns } | null;
+          }>(moreRunsQuery, { id: suite.id, checkName, after });
+          return node?.checkRuns;
+        }, warn),
+      );
+      for await (const run of runs)
+        if (run.summary?.startsWith(marker)) return true;
+    }
+    return false;
+  };
+
+  type Timeline = HistoryPage<{
+    __typename: string;
+    commit: ReviewCommit | null;
+  }>;
   let before: string | undefined;
   for (;;) {
-    const page: ReviewHistoryPage | undefined = await optionalGitHubOperation(
+    const page: Timeline | undefined = await optionalGitHubOperation(
       async () => {
         const { repository } = await octokit.graphql<{
-          repository: { pullRequest: { timelineItems: ReviewHistoryPage } };
-        }>(reviewHistoryQuery, {
-          owner,
-          repo,
-          prNumber,
-          checkName,
-          appId,
-          before,
-        });
+          repository: { pullRequest: { timelineItems: Timeline } };
+        }>(reviewHistoryQuery, { ...variables, before });
         return repository.pullRequest.timelineItems;
       },
       warn,
     );
-    if (!page) return undefined;
-    for (const { commit } of page.nodes) {
+    if (!page) break;
+    for (const { commit, __typename } of page.nodes) {
       if (!commit) continue;
-      const marker = completedReviewMarker(prNumber, commit.oid, publisher);
-      if (
-        commit.checkSuites.nodes.some((suite) =>
-          suite.checkRuns.nodes.some((check) =>
-            check.summary?.startsWith(marker),
-          ),
-        )
-      )
-        return commit.oid;
-      const suites = commit.checkSuites;
-      if (
-        suites.pageInfo.hasNextPage ||
-        suites.nodes.some((suite) => suite.checkRuns.pageInfo.hasNextPage)
-      ) {
-        // REST flattens all matching suites and runs into one paginated list.
-        for (let index = 1; ; index++) {
-          const result = await optionalGitHubOperation(
-            () =>
-              octokit.rest.checks.listForRef({
-                owner,
-                repo,
-                ref: commit.oid,
-                app_id: appId,
-                check_name: checkName,
-                status: "completed",
-                filter: "all",
-                per_page: 100,
-                page: index,
-              }),
-            warn,
-          );
-          if (!result) break;
-          if (
-            result.data.check_runs.some((check) =>
-              check.output.summary?.startsWith(marker),
-            )
-          )
-            return commit.oid;
-          if (
-            index * 100 >= result.data.total_count ||
-            !result.data.check_runs.length
-          )
-            break;
-        }
-      }
+      if (await hasReceipt(commit)) return commit.oid;
+      if (__typename === "HeadRefForcePushedEvent")
+        replacedHeads.add(commit.oid);
     }
-    if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor)
-      return undefined;
+    if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor) break;
     before = page.pageInfo.startCursor;
   }
-}
 
+  // A replaced tip might have unreviewed commits above the last review.
+  // Compare with the PR base to avoid walking the entire repository history.
+  type Comparison = { commits: HistoryPage<ReviewCommit> };
+  for (const head of replacedHeads) {
+    before = undefined;
+    for (;;) {
+      const page: HistoryPage<ReviewCommit> | undefined =
+        await optionalGitHubOperation(async () => {
+          const { repository } = await octokit.graphql<{
+            repository: {
+              pullRequest: { baseRef: { compare: Comparison | null } | null };
+            };
+          }>(ancestorQuery, { ...variables, head, before });
+          return repository.pullRequest.baseRef?.compare?.commits;
+        }, warn);
+      if (!page) break;
+      for (const commit of page.nodes)
+        if (await hasReceipt(commit)) return commit.oid;
+      if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor) break;
+      before = page.pageInfo.startCursor;
+    }
+  }
+}
 export async function updateReviewCheck(options: {
   octokit: Octokits;
   owner: string;

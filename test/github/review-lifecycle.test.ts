@@ -1924,6 +1924,26 @@ describe("review lifecycle production boundaries", () => {
         .conclusion,
     ).toBe("success");
   });
+  it.each(["initial", "follow-up"])(
+    "counts a P2 below the P1 reporting threshold only on initial reviews: %s",
+    async (mode) => {
+      process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+      process.env.REVIEW_SEVERITY_THRESHOLD = "P1";
+      const f = fixture([]);
+      const initial = mode === "initial";
+      if (initial) f.setSummary("");
+      await f.prepare();
+      const result = await f.post([
+        { status: "approved", comment: finding({ severity: "P2" }) },
+      ]);
+      expect(result.posted).toBe(0);
+      expect(f.body()).toContain(
+        initial
+          ? "Candidates: 1 considered → 0 posted · 1 dropped by validation"
+          : "Candidates: 0 considered → 0 posted · 0 dropped by validation",
+      );
+    },
+  );
   it("still counts a validation rejection alongside a hidden follow-up P2", async () => {
     process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
     const f = fixture([]);
@@ -3501,6 +3521,8 @@ describe("review lifecycle production boundaries", () => {
   it.each([
     "same publisher",
     "rewritten history",
+    "rewritten ancestor",
+    "configured publisher",
     "more suites",
     "more checks",
     "new publisher",
@@ -3514,10 +3536,17 @@ describe("review lifecycle production boundaries", () => {
       f.setSummary("");
       const graphql = f.octokit.graphql;
       let publisher = "review-a[bot]";
+      if (scenario === "configured publisher")
+        process.env.DROID_BOT_LOGIN = publisher;
       spyOn(f.octokit, "graphql").mockImplementation((async (
         query: string,
         variables: Record<string, unknown>,
       ) => {
+        if (
+          query.includes("DroidViewer") &&
+          scenario === "configured publisher"
+        )
+          throw Object.assign(new Error("Forbidden"), { status: 403 });
         if (query.includes("DroidViewer"))
           return { viewer: { login: publisher } };
         return graphql(query, variables);
@@ -3530,24 +3559,80 @@ describe("review lifecycle production boundaries", () => {
           .map((c) => ({ summary: c.input.output.summary }));
       const truncated =
         scenario === "more suites" || scenario === "more checks";
-      const listForRef = mock(async ({ page }: { page: number }) => {
-        const failed = { output: { summary: "Review failed" } };
-        return {
+      const unreviewedChild = "e".repeat(40);
+      const failed = { summary: "Review failed" };
+      // listForRef cannot see runs outside the latest 1,000 suites.
+      Object.assign(f.octokit.rest.checks, {
+        listForRef: async () => ({
           data: {
-            total_count: 101,
-            check_runs:
-              page === 1
-                ? Array(100).fill(failed)
-                : receipts().map((output) => ({ output })),
+            total_count: 1000,
+            check_runs: Array(100).fill({ output: failed }),
           },
-        };
+        }),
       });
-      Object.assign(f.octokit.rest.checks, { listForRef });
+      const page = <T>(nodes: T[], next?: string) => ({
+        nodes,
+        pageInfo: { hasNextPage: !!next, endCursor: next ?? null },
+      });
+      const suite = (checks: { summary: string }[], next?: string) => ({
+        id: "suite",
+        checkRuns: page(checks, next),
+      });
       const workflow = {
         ...f.octokit,
         graphql: (async (query: string, variables: Record<string, unknown>) => {
           if (query.includes("DroidViewer"))
             return { viewer: { login: "github-actions[bot]" } };
+          if (query.includes("DroidReviewSuites")) {
+            expect(variables).toMatchObject({
+              id: "commit",
+              appId: 99,
+              checkName: "Droid Review",
+            });
+            const index = Number(variables.after);
+            return {
+              node: {
+                checkSuites:
+                  index < 1000
+                    ? page(
+                        Array(100).fill(suite([failed])),
+                        String(index + 100),
+                      )
+                    : page([suite(receipts())]),
+              },
+            };
+          }
+          if (query.includes("DroidReviewRuns")) {
+            expect(variables).toMatchObject({
+              id: "suite",
+              after: "runs",
+              checkName: "Droid Review",
+            });
+            return { node: { checkRuns: page(receipts()) } };
+          }
+          if (query.includes("DroidReviewAncestors")) {
+            expect(variables).toMatchObject({
+              head: unreviewedChild,
+              prNumber: 7,
+              appId: 99,
+              checkName: "Droid Review",
+            });
+            const commits = {
+              pageInfo: { hasPreviousPage: false },
+              nodes: [
+                {
+                  id: "commit",
+                  oid: HEAD,
+                  checkSuites: page([suite(receipts())]),
+                },
+              ],
+            };
+            return {
+              repository: {
+                pullRequest: { baseRef: { compare: { commits } } },
+              },
+            };
+          }
           if (!query.includes("DroidReviewHistory"))
             return graphql(query, variables);
           expect(variables).toMatchObject({
@@ -3555,32 +3640,34 @@ describe("review lifecycle production boundaries", () => {
             prNumber: 7,
             checkName: "Droid Review",
           });
-          const checks = truncated
-            ? [{ summary: "Review failed" }]
-            : receipts();
+          const ancestor =
+            scenario === "rewritten ancestor" && receipts().length > 0;
+          const checks = truncated || ancestor ? [failed] : receipts();
           checks.push({
             summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} publisher=review-a%5Bbot%5D -->`,
           });
           const commit = {
-            oid: HEAD,
-            checkSuites: {
-              pageInfo: { hasNextPage: scenario === "more suites" },
-              nodes: [
-                {
-                  checkRuns: {
-                    nodes: checks,
-                    pageInfo: { hasNextPage: scenario === "more checks" },
-                  },
-                },
-              ],
-            },
+            id: "commit",
+            oid: ancestor ? unreviewedChild : HEAD,
+            checkSuites: page(
+              [suite(checks, scenario === "more checks" ? "runs" : undefined)],
+              scenario === "more suites" ? "5" : undefined,
+            ),
           };
           const rewritten =
-            scenario === "rewritten history" && receipts().length > 0;
+            ancestor ||
+            (scenario === "rewritten history" && receipts().length > 0);
           const nodes =
             variables.before &&
             (!rewritten || query.includes("HeadRefForcePushedEvent"))
-              ? [{ commit }]
+              ? [
+                  {
+                    __typename: rewritten
+                      ? "HeadRefForcePushedEvent"
+                      : "PullRequestCommit",
+                    commit,
+                  },
+                ]
               : [];
           return {
             repository: {
@@ -3619,17 +3706,6 @@ describe("review lifecycle production boundaries", () => {
         f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
           .conclusion,
       ).toBe(fresh ? "failure" : "success");
-      if (truncated)
-        expect(listForRef).toHaveBeenCalledWith(
-          expect.objectContaining({
-            ref: HEAD,
-            app_id: 99,
-            check_name: "Droid Review",
-            status: "completed",
-            filter: "all",
-            page: 2,
-          }),
-        );
       expect(
         f.calls.some((c) =>
           ["createComment", "updateComment"].includes(c.method),

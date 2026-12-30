@@ -353,7 +353,7 @@ export async function loadBoundReviewLifecycle(
           checkClient(octokit),
           run,
           check.data.app?.id,
-          await viewerLogin(octokit),
+          await reviewPublisher(octokit),
           warn,
         );
     }
@@ -498,6 +498,10 @@ export function lifecycleWarning(
     }
   };
 }
+function reviewPublisher(octokit: Octokits) {
+  return process.env.DROID_BOT_LOGIN || viewerLogin(octokit);
+}
+
 function checkClient(octokit: Octokits): Octokits {
   return process.env.WORKFLOW_GITHUB_TOKEN
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
@@ -995,7 +999,7 @@ export async function prepareReviewLifecycle(options: {
     options.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
   );
   const { owner, repo } = options.context.repository;
-  const viewer = await viewerLogin(options.octokit);
+  const viewer = await reviewPublisher(options.octokit);
   let existing;
   let lookupFailed = false;
   try {
@@ -1541,7 +1545,7 @@ export async function finishReviewLifecycle(options: {
     (input.state === "clean" || input.state === "findings")
   ) {
     // The workflow token can write checks for several different review apps.
-    const publisher = await viewerLogin(options.octokit);
+    const publisher = await reviewPublisher(options.octokit);
     if (publisher)
       output.summary = `${completedReviewMarker(run.prNumber, run.head, publisher)}\n\n${output.summary}`;
   }

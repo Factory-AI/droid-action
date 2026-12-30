@@ -674,8 +674,20 @@ async function run(): Promise<void> {
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
   const dropped = [...parsed.dropped];
-  const findings = parsed.findings
-    .filter((finding, index) => {
+  const findings = parsed.findings.map((finding) => {
+    const known = previous.findings.find(
+      (f) =>
+        f.id === finding.id ||
+        (f.path === finding.path &&
+          f.title &&
+          normalizedTitle(f.title) === normalizedTitle(finding.title)),
+    );
+    return known ? { ...finding, id: known.id } : finding;
+  });
+  const reconciled = reconcileFindings({
+    previous: previous.findings.map(findingFromState),
+    current: findings,
+    include(finding, index) {
       const reason = shouldIgnoreReviewPath(finding.path, config)
         ? "Ignored path (generated, lock file, or configured exclusion)"
         : securityOnly && !finding.security
@@ -698,20 +710,7 @@ async function run(): Promise<void> {
           reason,
         });
       return !reason;
-    })
-    .map((finding) => {
-      const known = previous.findings.find(
-        (f) =>
-          f.id === finding.id ||
-          (f.path === finding.path &&
-            f.title &&
-            normalizedTitle(f.title) === normalizedTitle(finding.title)),
-      );
-      return known ? { ...finding, id: known.id } : finding;
-    });
-  const reconciled = reconcileFindings({
-    previous: previous.findings.map(findingFromState),
-    current: findings,
+    },
     head: mr.diff_refs.head_sha,
     followUp: isFollowUpReview(previous.head),
     incremental:
@@ -884,7 +883,7 @@ async function run(): Promise<void> {
       noteId,
       {
         ...renderInput,
-        findings: scan?.review.findings ?? findings,
+        findings: scan?.review.findings ?? reconciled.current,
         securityReport: scan?.provenance,
       },
     );

@@ -523,17 +523,6 @@ async function postReview(
   );
   const excludedIds = new Set(excluded.map((finding) => finding.id));
   findings = findings.filter((finding) => !excludedIds.has(finding.id));
-  const dropped = [
-    ...parsed.dropped,
-    ...excluded.map((finding, index) => ({
-      index: parsed.approvedCount + parsed.rejectedCount + index,
-      path: finding.path,
-      title: finding.title,
-      reason: shouldIgnoreReviewPath(finding.path, config)
-        ? "Ignored by review_ignore_paths"
-        : "Below the configured severity threshold",
-    })),
-  ];
   let newFindings = findings;
   let resolved: ReviewFinding[] = [];
   let unchangedSuggestions = 0;
@@ -665,7 +654,8 @@ async function postReview(
           );
     const reconciled = reconcileFindings({
       previous,
-      current: findings,
+      current: parsed.findings,
+      include: (finding) => !excludedIds.has(finding.id),
       threads: threads.map((thread) => ({
         findingId: thread.findingId,
         resolved: thread.resolved,
@@ -797,6 +787,20 @@ async function postReview(
       runAttempt: lifecycle.runAttempt,
     };
   const newIds = new Set(newFindings.map((finding) => finding.id));
+  const configuredDrops = excluded.filter(
+    (finding) => !hiddenFindings.has(finding),
+  );
+  const dropped = [
+    ...parsed.dropped,
+    ...configuredDrops.map((finding, index) => ({
+      index: parsed.approvedCount + parsed.rejectedCount + index,
+      path: finding.path,
+      title: finding.title,
+      reason: shouldIgnoreReviewPath(finding.path, config)
+        ? "Ignored by review_ignore_paths"
+        : "Below the configured severity threshold",
+    })),
+  ];
   dropped.push(
     ...parsed.findings
       .filter(
@@ -807,7 +811,10 @@ async function postReview(
       )
       .map((finding, index) => ({
         index:
-          parsed.approvedCount + parsed.rejectedCount + excluded.length + index,
+          parsed.approvedCount +
+          parsed.rejectedCount +
+          configuredDrops.length +
+          index,
         path: finding.path,
         title: finding.title,
         reason:

@@ -2954,6 +2954,36 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     },
   );
+  it.each(["initial", "follow-up"])(
+    "counts a P2 below the P1 reporting threshold only on initial reviews: %s",
+    async (mode) => {
+      const initial = mode === "initial";
+      setup({ noState: initial, yaml: "review_severity_threshold: P1" });
+      await environment(async (directory) => {
+        await prepareRun();
+        const comment = {
+          ...finding,
+          id: "fresh",
+          title: "New",
+          severity: "P2",
+        };
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({
+            meta: { headSha: HEAD },
+            results: [{ status: "approved", comment }],
+          }),
+        );
+        await postRun();
+        const { posted, renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(posted).toBe(0);
+        expect(renderInput.candidatesConsidered).toBe(initial ? 1 : 0);
+        expect(renderInput.dropped).toHaveLength(initial ? 1 : 0);
+      });
+    },
+  );
   it("does not block a P2 gate for a hidden follow-up finding", async () => {
     const t = setup({ noState: true, yaml: "fail_on_severity: P2" });
     t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({ head: BASE, findings: [] })}`;

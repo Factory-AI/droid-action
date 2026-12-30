@@ -144,6 +144,7 @@ export function changedReviewLines(
 export function reconcileFindings(options: {
   previous: ReviewFinding[];
   current: ReviewFinding[];
+  include?: (finding: ReviewFinding, index: number) => boolean;
   threads?: FindingThreadState[];
   fixedIds?: string[];
   eligibleFixedIds?: string[];
@@ -157,13 +158,25 @@ export function reconcileFindings(options: {
   resolved: ReviewFinding[];
   unchangedSuggestions: number;
   hiddenFindings: ReadonlySet<ReviewFinding>;
+  current: ReviewFinding[];
 } {
   const resolvedThreads = new Set(
     options.threads?.filter((t) => t.resolved).map((t) => t.findingId),
   );
   const knownThreads = new Set(options.threads?.map((t) => t.findingId));
   const eligible = new Set(options.eligibleFixedIds ?? []);
-  const currentIds = new Set(options.current.map((finding) => finding.id));
+  const knownIds = new Set(knownThreads);
+  for (const finding of options.previous) knownIds.add(finding.id);
+  const hiddenFindings = new Set<ReviewFinding>();
+  const current = options.current.filter((finding, index) => {
+    // Policy-hidden findings are neither validation nor configuration drops.
+    if (options.followUp && hideFollowUpFinding(finding, knownIds)) {
+      hiddenFindings.add(finding);
+      return false;
+    }
+    return options.include?.(finding, index) ?? true;
+  });
+  const currentIds = new Set(current.map((finding) => finding.id));
   const fixed = new Set(
     (options.fixedIds ?? []).filter(
       (id) => eligible.has(id) && !currentIds.has(id),
@@ -205,9 +218,8 @@ export function reconcileFindings(options: {
     byId.set(next.id, next);
   }
   let unchangedSuggestions = 0;
-  const hiddenFindings = new Set<ReviewFinding>();
   const newFindings: ReviewFinding[] = [];
-  for (const finding of options.current) {
+  for (const finding of current) {
     const previous = byId.get(finding.id);
     if (previous?.state === "resolved" && previous.fixedIn) {
       const next: ReviewFinding = {
@@ -250,10 +262,6 @@ export function reconcileFindings(options: {
       });
       continue;
     }
-    if (options.followUp && hideFollowUpFinding(finding, knownThreads)) {
-      hiddenFindings.add(finding);
-      continue;
-    }
     if (
       options.incremental &&
       finding.severity === "P2" &&
@@ -280,5 +288,6 @@ export function reconcileFindings(options: {
     resolved,
     unchangedSuggestions,
     hiddenFindings,
+    current,
   };
 }
