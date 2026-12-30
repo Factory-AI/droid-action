@@ -64,6 +64,7 @@ import {
 } from "../gitlab/operations/review-ux";
 import {
   changedFindingCandidates,
+  isFollowUpReview,
   reconcileFindings,
 } from "../core/review/incremental";
 import { buildDiffContent } from "../gitlab/data/review-artifacts";
@@ -679,8 +680,9 @@ async function run(): Promise<void> {
         ? "Ignored path (generated, lock file, or configured exclusion)"
         : securityOnly && !finding.security
           ? "Not a security finding in a security-only review"
-          : Number(finding.severity.slice(1)) >
-              Number(config.review_severity_threshold.slice(1))
+          : !finding.security &&
+              Number(finding.severity.slice(1)) >
+                Number(config.review_severity_threshold.slice(1))
             ? `Below report priority threshold ${config.review_severity_threshold}`
             : finding.security &&
                 finding.securitySeverity &&
@@ -711,6 +713,7 @@ async function run(): Promise<void> {
     previous: previous.findings.map(findingFromState),
     current: findings,
     head: mr.diff_refs.head_sha,
+    followUp: isFollowUpReview(previous.head),
     incremental:
       Boolean(coveredHead) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),
