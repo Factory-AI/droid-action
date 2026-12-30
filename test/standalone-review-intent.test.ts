@@ -211,6 +211,47 @@ describe("standalone adapter preserves submitted review focus without granting a
     },
   );
 
+  it.each([true, false])(
+    "prepares the validator when summary listing is forbidden, owned comment: %s",
+    async (owned) => {
+      process.env.REVIEW_HEAD_SHA = "a".repeat(40);
+      const octokit = client.createOctokit("token");
+      const denied = Object.assign(new Error("Forbidden"), { status: 403 });
+      const state = { head: "b".repeat(40), findings: [] };
+      Object.assign(octokit, {
+        graphql: async () => ({ viewer: { login: "factory-droid[bot]" } }),
+      });
+      Object.assign(octokit.rest, {
+        issues: {
+          listComments: async () => {
+            throw denied;
+          },
+          getComment: async () => ({
+            data: {
+              id: 55,
+              user: { id: owned ? 138933559 : 27 },
+              issue_url: `https://api.github.com/repos/${context.repository.owner}/${context.repository.repo}/issues/${context.entityNumber}`,
+              body: `${SUMMARY_MARKER}\n${encodeReviewState(state)}`,
+            },
+          }),
+        },
+      });
+      await prepareReviewValidatorMode({
+        context,
+        octokit,
+        githubToken: "token",
+        trackingCommentId: 55,
+      });
+      const promptText = promptSpy.mock.calls[0]![0].generatePrompt(
+        prompt.prepareContext(context),
+      );
+      expect(
+        promptText.includes(
+          "Do not mention or count new non-security P2 findings",
+        ),
+      ).toBe(owned);
+    },
+  );
   it("appends redacted, untrusted focus from a submitted review body to the actual candidate prompt", async () => {
     context.eventName = "pull_request_review";
     context.eventAction = "submitted";

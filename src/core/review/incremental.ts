@@ -17,6 +17,15 @@ export function isFollowUpReview(previousHead: string | undefined): boolean {
   return !!previousHead;
 }
 
+export function hideFollowUpFinding(
+  finding: ReviewFinding,
+  knownIds: ReadonlySet<string>,
+): boolean {
+  return (
+    finding.severity === "P2" && !finding.security && !knownIds.has(finding.id)
+  );
+}
+
 export function identicalReviewDiffSkipReason(options: {
   full?: boolean;
   incrementalUsed: boolean;
@@ -239,6 +248,8 @@ export function reconcileFindings(options: {
       });
       continue;
     }
+    if (options.followUp && hideFollowUpFinding(finding, knownThreads))
+      continue;
     if (
       options.incremental &&
       finding.severity === "P2" &&
@@ -251,13 +262,6 @@ export function reconcileFindings(options: {
       continue;
     }
     const knownThread = knownThreads.has(finding.id);
-    if (
-      options.followUp &&
-      !knownThread &&
-      !finding.security &&
-      finding.severity === "P2"
-    )
-      continue;
     const next: ReviewFinding = {
       ...finding,
       state: "open",

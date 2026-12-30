@@ -2954,6 +2954,33 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     },
   );
+  it("does not block a P2 gate for a hidden follow-up finding", async () => {
+    const t = setup({ noState: true, yaml: "fail_on_severity: P2" });
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({ head: BASE, findings: [] })}`;
+    await environment(async (directory) => {
+      await prepareRun();
+      const comment = { ...finding, id: "fresh", severity: "P2" };
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [{ status: "approved", comment }],
+        }),
+      );
+      await postRun();
+      const { posted, renderInput } = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(posted).toBe(0);
+      expect(renderInput.blocked).toBe(false);
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await finishRun();
+      expect(
+        t.requests.filter((r) => r.path.includes("/statuses/")).at(-1)?.body
+          .state,
+      ).toBe("success");
+    });
+  });
   it("reports effective security blocking flags and all configured-filter drop reasons", async () => {
     const t = setup({
       noState: true,

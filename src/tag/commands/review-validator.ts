@@ -73,7 +73,7 @@ export async function prepareReviewValidatorMode(options: {
 
   const includeSuggestions = process.env.INCLUDE_SUGGESTIONS !== "false";
   const lifecycle = await readReviewLifecycle().catch(() => null);
-  let previousHead = lifecycle?.state?.head;
+  let previousHead = lifecycle?.previousCheckHead || lifecycle?.state?.head;
   // Pass 1 can remove the local cache; the bot's summary still holds the reviewed head.
   if (
     previousHead === undefined &&
@@ -85,6 +85,12 @@ export async function prepareReviewValidatorMode(options: {
       owner: context.repository.owner,
       repo: context.repository.repo,
       prNumber: context.entityNumber,
+      trackingCommentId,
+    }).catch(() => {
+      core.warning(
+        "Could not recover the previous review for the validator prompt.",
+      );
+      return undefined;
     });
     previousHead = decodeReviewState(summary?.body ?? "")?.head;
   }

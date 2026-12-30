@@ -196,13 +196,14 @@ describe("review lifecycle production boundaries", () => {
             record("checkCreate", input);
             checkExternalId = input.external_id;
             checkStatus = input.status;
-            return { data: { id: 50 } };
+            return { data: { id: 50, app: { id: 99 } } };
           },
           get: async (input: any) => {
             record("checkGet", input);
             return {
               data: {
                 id: 50,
+                app: { id: 99 },
                 external_id: checkExternalId,
                 name: "Droid Review",
                 head_sha: targetHead,
@@ -478,6 +479,34 @@ describe("review lifecycle production boundaries", () => {
         false,
       );
       expect(f.calls.some((call) => call.method === "reply")).toBe(false);
+    });
+    it("keeps a new outside-diff P2 out of the failed summary without dropping blocking findings", async () => {
+      process.env.FAIL_ON_SEVERITY = "P1";
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      failThreadListing(f);
+      const outside = { outside_diff: true, line: null };
+      await expect(
+        f.post([
+          { status: "approved", comment: finding(outside) },
+          {
+            status: "approved",
+            comment: finding({
+              ...outside,
+              id: "new",
+              severity: "P2",
+              title: "New non-security P2",
+            }),
+          },
+        ]),
+      ).rejects.toThrow("could not list the review threads");
+      expect(f.body()).toContain("Requests lose their timeout");
+      expect(f.body()).not.toContain("New non-security P2");
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+          .conclusion,
+      ).toBe("failure");
     });
     it("posts and keeps the flag when the review threads are listed", async () => {
       const f = fixture([]);
@@ -1876,6 +1905,19 @@ describe("review lifecycle production boundaries", () => {
     expect(
       decodeReviewState(f.body())?.findings.map((item) => item.id),
     ).toEqual(ids);
+  });
+  it("does not fail a P2 gate for a hidden follow-up finding", async () => {
+    process.env.FAIL_ON_SEVERITY = "P2";
+    const f = fixture([]);
+    await f.prepare();
+    const result = await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+    ]);
+    expect(result.posted).toBe(0);
+    expect(
+      f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+        .conclusion,
+    ).toBe("success");
   });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
     const prior = finding({ severity: "P2" });
@@ -3435,6 +3477,86 @@ describe("review lifecycle production boundaries", () => {
       replaceReviewDescription("<!-- droid-review-summary:end -->", "x"),
     ).toThrow("ambiguous");
   });
+  it("remembers a clean review through the same app's completed check with summaries off", async () => {
+    process.env.REVIEW_SUMMARY = "off";
+    const f = fixture([]);
+    f.setSummary("");
+    const graphql = f.octokit.graphql;
+    spyOn(f.octokit, "graphql").mockImplementation((async (
+      query: string,
+      variables: Record<string, unknown>,
+    ) => {
+      if (!query.includes("DroidReviewHistory"))
+        return graphql(query, variables);
+      expect(variables).toMatchObject({
+        appId: 99,
+        prNumber: 7,
+        checkName: "Droid Review",
+      });
+      const checks = f.calls
+        .filter(
+          (c) => c.method === "checkUpdate" && c.input.status === "completed",
+        )
+        .map((c) => ({ summary: c.input.output.summary }));
+      checks.push({ summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} -->` });
+      const commit = {
+        oid: HEAD,
+        checkSuites: { nodes: [{ checkRuns: { nodes: checks } }] },
+      };
+      return {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: variables.before ? [{ commit }] : [],
+              pageInfo: {
+                hasPreviousPage: !variables.before,
+                startCursor: "cursor",
+              },
+            },
+          },
+        },
+      };
+    }) as typeof graphql);
+    const initial = await f.prepare();
+    expect(initial.run.previousCheckHead).toBeUndefined();
+    await f.post([]);
+    f.nextHead();
+    const followUp = await f.prepare();
+    expect(followUp.run.previousCheckHead).toBe(HEAD);
+    expect(followUp.incrementalBaseSha).toBeUndefined();
+    const cache = (await readReviewLifecycle())!;
+    delete cache.previousCheckHead;
+    await saveReviewLifecycle(cache);
+    const result = await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+    ]);
+    expect(result.posted).toBe(0);
+    expect(
+      f.calls.some((c) =>
+        ["createComment", "updateComment", "createReview"].includes(c.method),
+      ),
+    ).toBe(false);
+  });
+  it("does not hide a first P2 based on model-writable check history", async () => {
+    process.env.REVIEW_SUMMARY = "off";
+    const f = fixture([]);
+    f.setSummary("");
+    const graphql = f.octokit.graphql;
+    spyOn(f.octokit, "graphql").mockImplementation((async (
+      query: string,
+      variables: Record<string, unknown>,
+    ) => {
+      if (query.includes("DroidReviewHistory"))
+        throw Object.assign(new Error("Forbidden"), { status: 403 });
+      return graphql(query, variables);
+    }) as typeof graphql);
+    const { run } = await f.prepare();
+    await saveReviewLifecycle({ ...run, previousCheckHead: OLD });
+    const result = await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+    ]);
+    expect(result.posted).toBe(1);
+  });
   it("honors summary off without issue-comment writes and retains fallback in the step summary", async () => {
     process.env.REVIEW_SUMMARY = "off";
     process.env.GITHUB_STEP_SUMMARY = join(directory, "summary.md");
@@ -3599,6 +3721,18 @@ describe("incremental and check policy invariants", () => {
       "security",
       "correctness",
     ]);
+  });
+  it("does not count a hidden follow-up P2 as an unchanged optional suggestion", () => {
+    const result = reconcileFindings({
+      previous: [],
+      current: [finding({ severity: "P2", optionalSuggestion: true })],
+      incremental: true,
+      followUp: true,
+      changedPaths: new Set(),
+      head: HEAD,
+    });
+    expect(result.unchangedSuggestions).toBe(0);
+    expect(result.findings).toEqual([]);
   });
   it("uses removed old-side lines, not hunk context, and decodes quoted Git paths", () => {
     expect(changedFindingCandidates([finding({ line: 2 })], DIFF)).toEqual([]);

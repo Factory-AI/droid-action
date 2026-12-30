@@ -182,7 +182,7 @@ export async function createReviewCheck(options: {
   enabled?: boolean;
   jobUrl?: string;
   warn: (message: string) => void;
-}): Promise<number | undefined> {
+}): Promise<{ id: number; appId?: number } | undefined> {
   if (options.enabled === false) return undefined;
   const externalId = reviewCheckExternalId(options.runId, options.runAttempt);
   if (!externalId) {
@@ -212,7 +212,99 @@ export async function createReviewCheck(options: {
       ),
     1,
   );
-  return response?.data.id;
+  if (response) return { id: response.data.id, appId: response.data.app?.id };
+}
+
+export function completedReviewMarker(prNumber: number, head: string) {
+  return `<!-- droid-reviewed:v1 pr=${prNumber} head=${head} -->`;
+}
+
+type ReviewHistoryPage = {
+  pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
+  nodes: Array<{
+    commit: {
+      oid: string;
+      checkSuites: {
+        nodes: Array<{
+          checkRuns: { nodes: Array<{ summary: string | null }> };
+        }>;
+      };
+    };
+  }>;
+};
+
+const reviewHistoryQuery = `query DroidReviewHistory(
+  $owner: String!, $repo: String!, $prNumber: Int!,
+  $appId: Int!, $checkName: String!, $before: String
+) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $prNumber) {
+      commits(last: 50, before: $before) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes {
+          commit {
+            oid
+            checkSuites(first: 5, filterBy: {appId: $appId, checkName: $checkName}) {
+              nodes {
+                checkRuns(first: 10, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
+                  nodes { summary }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/** A check name alone is not proof of a review: another app or PR can share it. */
+export async function previousReviewCheckHead(
+  octokit: Octokits,
+  target: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    securityOnly: boolean;
+  },
+  appId: number | undefined,
+  warn: (message: string) => void,
+): Promise<string | undefined> {
+  if (!appId) return undefined;
+  let before: string | undefined;
+  for (;;) {
+    const page: ReviewHistoryPage | undefined = await optionalGitHubOperation(
+      async () => {
+        const { repository } = await octokit.graphql<{
+          repository: { pullRequest: { commits: ReviewHistoryPage } };
+        }>(reviewHistoryQuery, {
+          owner: target.owner,
+          repo: target.repo,
+          prNumber: target.prNumber,
+          checkName: reviewCheckName(target.securityOnly),
+          appId,
+          before,
+        });
+        return repository.pullRequest.commits;
+      },
+      warn,
+    );
+    if (!page) return undefined;
+    for (const { commit } of page.nodes) {
+      const marker = completedReviewMarker(target.prNumber, commit.oid);
+      if (
+        commit.checkSuites.nodes.some((suite) =>
+          suite.checkRuns.nodes.some((check) =>
+            check.summary?.startsWith(marker),
+          ),
+        )
+      )
+        return commit.oid;
+    }
+    if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor)
+      return undefined;
+    before = page.pageInfo.startCursor;
+  }
 }
 
 export async function updateReviewCheck(options: {
