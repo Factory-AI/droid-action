@@ -268,7 +268,7 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    const viewer = await viewerLogin(octokit);
+    const viewer = await reviewPublisher(octokit);
     if (comment) {
       if (!isOwnBotAuthor(comment.data.user, viewer))
         throw new Error(

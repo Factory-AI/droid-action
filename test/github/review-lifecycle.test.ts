@@ -3554,6 +3554,22 @@ describe("review lifecycle production boundaries", () => {
       replaceReviewDescription("<!-- droid-review-summary:end -->", "x"),
     ).toThrow("ambiguous");
   });
+  it("binds a verified bot's existing summary when summaries are switched off", async () => {
+    process.env.REVIEW_SUMMARY = "off";
+    const author = { id: 23, login: "review-a[bot]", type: "Bot" };
+    const f = fixture([], author);
+    const graphql = f.octokit.graphql;
+    Object.assign(f.octokit.rest, { request: async () => ({ data: author }) });
+    Object.assign(f.octokit, {
+      graphql: async (query: string, variables: Record<string, unknown>) =>
+        query.includes("DroidViewer")
+          ? { viewer: { login: "review-a", databaseId: author.id } }
+          : graphql(query, variables),
+    });
+    expect((await f.prepare()).run.commentId).toBe(40);
+    const result = await f.post([{ status: "approved", comment: finding() }]);
+    expect(result.posted).toBe(1);
+  });
   it.each([
     "same publisher",
     "rewritten history",
