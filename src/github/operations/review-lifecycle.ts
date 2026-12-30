@@ -353,6 +353,7 @@ export async function loadBoundReviewLifecycle(
           checkClient(octokit),
           run,
           check.data.app?.id,
+          await viewerLogin(octokit),
           warn,
         );
     }
@@ -1101,6 +1102,7 @@ export async function prepareReviewLifecycle(options: {
         checkClient(options.octokit),
         run,
         check?.appId,
+        viewer,
         warn,
       );
   }
@@ -1535,9 +1537,14 @@ export async function finishReviewLifecycle(options: {
     }
   if (
     config.review_summary === "off" &&
+    run.checkId &&
     (input.state === "clean" || input.state === "findings")
-  )
-    output.summary = `${completedReviewMarker(run.prNumber, run.head)}\n\n${output.summary}`;
+  ) {
+    // The workflow token can write checks for several different review apps.
+    const publisher = await viewerLogin(options.octokit);
+    if (publisher)
+      output.summary = `${completedReviewMarker(run.prNumber, run.head, publisher)}\n\n${output.summary}`;
+  }
   const checkWritten = await updateReviewCheck({
     octokit: checkClient(options.octokit),
     owner: run.owner,

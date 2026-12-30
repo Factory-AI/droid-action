@@ -215,21 +215,25 @@ export async function createReviewCheck(options: {
   if (response) return { id: response.data.id, appId: response.data.app?.id };
 }
 
-export function completedReviewMarker(prNumber: number, head: string) {
-  return `<!-- droid-reviewed:v1 pr=${prNumber} head=${head} -->`;
+export function completedReviewMarker(
+  prNumber: number,
+  head: string,
+  publisher: string,
+) {
+  return `<!-- droid-reviewed:v1 pr=${prNumber} head=${head} publisher=${encodeURIComponent(publisher.toLowerCase())} -->`;
 }
+
+type CheckPage<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean } };
 
 type ReviewHistoryPage = {
   pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
   nodes: Array<{
     commit: {
       oid: string;
-      checkSuites: {
-        nodes: Array<{
-          checkRuns: { nodes: Array<{ summary: string | null }> };
-        }>;
-      };
-    };
+      checkSuites: CheckPage<{
+        checkRuns: CheckPage<{ summary: string | null }>;
+      }>;
+    } | null;
   }>;
 };
 
@@ -239,20 +243,24 @@ const reviewHistoryQuery = `query DroidReviewHistory(
 ) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $prNumber) {
-      commits(last: 50, before: $before) {
+      timelineItems(last: 50, before: $before, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
         pageInfo { hasPreviousPage startCursor }
         nodes {
-          commit {
-            oid
-            checkSuites(first: 5, filterBy: {appId: $appId, checkName: $checkName}) {
-              nodes {
-                checkRuns(first: 10, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
-                  nodes { summary }
-                }
-              }
-            }
-          }
+          ... on PullRequestCommit { commit { ...reviewChecks } }
+          ... on HeadRefForcePushedEvent { commit: beforeCommit { ...reviewChecks } }
         }
+      }
+    }
+  }
+}
+fragment reviewChecks on Commit {
+  oid
+  checkSuites(first: 5, filterBy: {appId: $appId, checkName: $checkName}) {
+    pageInfo { hasNextPage }
+    nodes {
+      checkRuns(first: 10, filterBy: {checkName: $checkName, checkType: ALL, status: COMPLETED}) {
+        pageInfo { hasNextPage }
+        nodes { summary }
       }
     }
   }
@@ -268,30 +276,34 @@ export async function previousReviewCheckHead(
     securityOnly: boolean;
   },
   appId: number | undefined,
+  publisher: string | undefined,
   warn: (message: string) => void,
 ): Promise<string | undefined> {
-  if (!appId) return undefined;
+  if (!appId || !publisher) return undefined;
+  const { owner, repo, prNumber } = target;
+  const checkName = reviewCheckName(target.securityOnly);
   let before: string | undefined;
   for (;;) {
     const page: ReviewHistoryPage | undefined = await optionalGitHubOperation(
       async () => {
         const { repository } = await octokit.graphql<{
-          repository: { pullRequest: { commits: ReviewHistoryPage } };
+          repository: { pullRequest: { timelineItems: ReviewHistoryPage } };
         }>(reviewHistoryQuery, {
-          owner: target.owner,
-          repo: target.repo,
-          prNumber: target.prNumber,
-          checkName: reviewCheckName(target.securityOnly),
+          owner,
+          repo,
+          prNumber,
+          checkName,
           appId,
           before,
         });
-        return repository.pullRequest.commits;
+        return repository.pullRequest.timelineItems;
       },
       warn,
     );
     if (!page) return undefined;
     for (const { commit } of page.nodes) {
-      const marker = completedReviewMarker(target.prNumber, commit.oid);
+      if (!commit) continue;
+      const marker = completedReviewMarker(prNumber, commit.oid, publisher);
       if (
         commit.checkSuites.nodes.some((suite) =>
           suite.checkRuns.nodes.some((check) =>
@@ -300,6 +312,42 @@ export async function previousReviewCheckHead(
         )
       )
         return commit.oid;
+      const suites = commit.checkSuites;
+      if (
+        suites.pageInfo.hasNextPage ||
+        suites.nodes.some((suite) => suite.checkRuns.pageInfo.hasNextPage)
+      ) {
+        // REST flattens all matching suites and runs into one paginated list.
+        for (let index = 1; ; index++) {
+          const result = await optionalGitHubOperation(
+            () =>
+              octokit.rest.checks.listForRef({
+                owner,
+                repo,
+                ref: commit.oid,
+                app_id: appId,
+                check_name: checkName,
+                status: "completed",
+                filter: "all",
+                per_page: 100,
+                page: index,
+              }),
+            warn,
+          );
+          if (!result) break;
+          if (
+            result.data.check_runs.some((check) =>
+              check.output.summary?.startsWith(marker),
+            )
+          )
+            return commit.oid;
+          if (
+            index * 100 >= result.data.total_count ||
+            !result.data.check_runs.length
+          )
+            break;
+        }
+      }
     }
     if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor)
       return undefined;

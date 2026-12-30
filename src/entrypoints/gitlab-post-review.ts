@@ -859,7 +859,10 @@ async function run(): Promise<void> {
     base: mr.diff_refs.base_sha,
     jobUrl: state.jobUrl ?? undefined,
     reviewState,
-    candidatesConsidered: parsed.approvedCount + parsed.rejectedCount,
+    candidatesConsidered:
+      parsed.approvedCount +
+      parsed.rejectedCount -
+      reconciled.hiddenFindings.size,
     postedCount: result.posted + outside.length,
     dropped,
     skippedCount: parsed.skipped.length,

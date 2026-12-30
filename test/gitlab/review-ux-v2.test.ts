@@ -2973,6 +2973,8 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       );
       expect(posted).toBe(0);
       expect(renderInput.blocked).toBe(false);
+      expect(renderInput.candidatesConsidered).toBe(0);
+      expect(renderInput.dropped).toEqual([]);
       process.env.DROID_REVIEW_HEAD_SHA = HEAD;
       await finishRun();
       expect(

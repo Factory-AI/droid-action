@@ -156,6 +156,7 @@ export function reconcileFindings(options: {
   newFindings: ReviewFinding[];
   resolved: ReviewFinding[];
   unchangedSuggestions: number;
+  hiddenFindings: ReadonlySet<ReviewFinding>;
 } {
   const resolvedThreads = new Set(
     options.threads?.filter((t) => t.resolved).map((t) => t.findingId),
@@ -204,6 +205,7 @@ export function reconcileFindings(options: {
     byId.set(next.id, next);
   }
   let unchangedSuggestions = 0;
+  const hiddenFindings = new Set<ReviewFinding>();
   const newFindings: ReviewFinding[] = [];
   for (const finding of options.current) {
     const previous = byId.get(finding.id);
@@ -248,8 +250,10 @@ export function reconcileFindings(options: {
       });
       continue;
     }
-    if (options.followUp && hideFollowUpFinding(finding, knownThreads))
+    if (options.followUp && hideFollowUpFinding(finding, knownThreads)) {
+      hiddenFindings.add(finding);
       continue;
+    }
     if (
       options.incremental &&
       finding.severity === "P2" &&
@@ -275,5 +279,6 @@ export function reconcileFindings(options: {
     newFindings: newFindings.map((finding) => byId.get(finding.id)!),
     resolved,
     unchangedSuggestions,
+    hiddenFindings,
   };
 }

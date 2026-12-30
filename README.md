@@ -309,7 +309,7 @@ Review output is rendered by TypeScript from the two-pass validator's structured
 - Clean reviews explicitly say no issues were found. Droid does not submit an empty review object.
 - Lifecycle reactions are eyes while running and hooray when clean. Eyes are removed at completion. A failed run gets no reaction; the review summary explains the failure and links the job. Droid does not request, read, or learn from thumbs feedback.
 - Follow-up reviews keep existing threads, honor human dismissals, and resolve only confirmed fixes. New non-security P2 findings are hidden and do not block the merge, even with `fail_on_severity: P2`. This applies to automatic, manual, and `--full` reviews. Security findings use their own severity threshold.
-- With `review_summary: off`, GitHub uses completed checks from the same app on the pull request's commits to recognize follow-ups. If checks are also disabled or unavailable, GitHub cannot remember a clean review.
+- With `review_summary: off`, GitHub recognizes follow-ups from completed checks for the same publisher on the pull request's timeline, including heads replaced by a force push. If checks are also disabled or unavailable, GitHub cannot remember a clean review.
 - The `Droid Review` check is successful when clean, neutral for nonblocking findings or review errors, and fails only at a configured priority/security threshold. Droid never approves or requests changes.
 - Generated/lock files are excluded by default and listed with reasons. Unknown `review_depth` values warn and use `deep`. The legacy `label_trigger` input is unsupported and has no default trigger.
 

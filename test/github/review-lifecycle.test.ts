@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { Octokits } from "../../src/github/api/client";
+import * as githubClient from "../../src/github/api/client";
 import { createMockContext } from "../mockContext";
 import { expectFactoryFixAction } from "../helpers/factory-fix";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
@@ -1908,16 +1909,36 @@ describe("review lifecycle production boundaries", () => {
   });
   it("does not fail a P2 gate for a hidden follow-up finding", async () => {
     process.env.FAIL_ON_SEVERITY = "P2";
+    process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
     const f = fixture([]);
     await f.prepare();
     const result = await f.post([
       { status: "approved", comment: finding({ severity: "P2" }) },
     ]);
     expect(result.posted).toBe(0);
+    expect(f.body()).toContain(
+      "Candidates: 0 considered → 0 posted · 0 dropped by validation",
+    );
     expect(
       f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
         .conclusion,
     ).toBe("success");
+  });
+  it("still counts a validation rejection alongside a hidden follow-up P2", async () => {
+    process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+      {
+        status: "rejected",
+        comment: finding({ id: "rejected" }),
+        reason: "Not reproducible",
+      },
+    ]);
+    expect(f.body()).toContain(
+      "Candidates: 1 considered → 0 posted · 1 dropped by validation",
+    );
   });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
     const prior = finding({ severity: "P2" });
@@ -3477,66 +3498,145 @@ describe("review lifecycle production boundaries", () => {
       replaceReviewDescription("<!-- droid-review-summary:end -->", "x"),
     ).toThrow("ambiguous");
   });
-  it("remembers a clean review through the same app's completed check with summaries off", async () => {
-    process.env.REVIEW_SUMMARY = "off";
-    const f = fixture([]);
-    f.setSummary("");
-    const graphql = f.octokit.graphql;
-    spyOn(f.octokit, "graphql").mockImplementation((async (
-      query: string,
-      variables: Record<string, unknown>,
-    ) => {
-      if (!query.includes("DroidReviewHistory"))
+  it.each([
+    "same publisher",
+    "rewritten history",
+    "more suites",
+    "more checks",
+    "new publisher",
+  ])(
+    "uses only this publisher's completed review with summaries off: %s",
+    async (scenario) => {
+      process.env.REVIEW_SUMMARY = "off";
+      process.env.FAIL_ON_SEVERITY = "P2";
+      process.env.WORKFLOW_GITHUB_TOKEN = "workflow-token";
+      const f = fixture([]);
+      f.setSummary("");
+      const graphql = f.octokit.graphql;
+      let publisher = "review-a[bot]";
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        variables: Record<string, unknown>,
+      ) => {
+        if (query.includes("DroidViewer"))
+          return { viewer: { login: publisher } };
         return graphql(query, variables);
-      expect(variables).toMatchObject({
-        appId: 99,
-        prNumber: 7,
-        checkName: "Droid Review",
+      }) as typeof graphql);
+      const receipts = () =>
+        f.calls
+          .filter(
+            (c) => c.method === "checkUpdate" && c.input.status === "completed",
+          )
+          .map((c) => ({ summary: c.input.output.summary }));
+      const truncated =
+        scenario === "more suites" || scenario === "more checks";
+      const listForRef = mock(async ({ page }: { page: number }) => {
+        const failed = { output: { summary: "Review failed" } };
+        return {
+          data: {
+            total_count: 101,
+            check_runs:
+              page === 1
+                ? Array(100).fill(failed)
+                : receipts().map((output) => ({ output })),
+          },
+        };
       });
-      const checks = f.calls
-        .filter(
-          (c) => c.method === "checkUpdate" && c.input.status === "completed",
-        )
-        .map((c) => ({ summary: c.input.output.summary }));
-      checks.push({ summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} -->` });
-      const commit = {
-        oid: HEAD,
-        checkSuites: { nodes: [{ checkRuns: { nodes: checks } }] },
-      };
-      return {
-        repository: {
-          pullRequest: {
-            commits: {
-              nodes: variables.before ? [{ commit }] : [],
-              pageInfo: {
-                hasPreviousPage: !variables.before,
-                startCursor: "cursor",
+      Object.assign(f.octokit.rest.checks, { listForRef });
+      const workflow = {
+        ...f.octokit,
+        graphql: (async (query: string, variables: Record<string, unknown>) => {
+          if (query.includes("DroidViewer"))
+            return { viewer: { login: "github-actions[bot]" } };
+          if (!query.includes("DroidReviewHistory"))
+            return graphql(query, variables);
+          expect(variables).toMatchObject({
+            appId: 99,
+            prNumber: 7,
+            checkName: "Droid Review",
+          });
+          const checks = truncated
+            ? [{ summary: "Review failed" }]
+            : receipts();
+          checks.push({
+            summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} publisher=review-a%5Bbot%5D -->`,
+          });
+          const commit = {
+            oid: HEAD,
+            checkSuites: {
+              pageInfo: { hasNextPage: scenario === "more suites" },
+              nodes: [
+                {
+                  checkRuns: {
+                    nodes: checks,
+                    pageInfo: { hasNextPage: scenario === "more checks" },
+                  },
+                },
+              ],
+            },
+          };
+          const rewritten =
+            scenario === "rewritten history" && receipts().length > 0;
+          const nodes =
+            variables.before &&
+            (!rewritten || query.includes("HeadRefForcePushedEvent"))
+              ? [{ commit }]
+              : [];
+          return {
+            repository: {
+              pullRequest: {
+                timelineItems: {
+                  nodes,
+                  pageInfo: {
+                    hasPreviousPage: !variables.before,
+                    startCursor: "cursor",
+                  },
+                },
               },
             },
-          },
-        },
+          };
+        }) as typeof graphql,
       };
-    }) as typeof graphql);
-    const initial = await f.prepare();
-    expect(initial.run.previousCheckHead).toBeUndefined();
-    await f.post([]);
-    f.nextHead();
-    const followUp = await f.prepare();
-    expect(followUp.run.previousCheckHead).toBe(HEAD);
-    expect(followUp.incrementalBaseSha).toBeUndefined();
-    const cache = (await readReviewLifecycle())!;
-    delete cache.previousCheckHead;
-    await saveReviewLifecycle(cache);
-    const result = await f.post([
-      { status: "approved", comment: finding({ severity: "P2" }) },
-    ]);
-    expect(result.posted).toBe(0);
-    expect(
-      f.calls.some((c) =>
-        ["createComment", "updateComment", "createReview"].includes(c.method),
-      ),
-    ).toBe(false);
-  });
+      spyOn(githubClient, "createOctokit").mockReturnValue(workflow);
+      const initial = await f.prepare();
+      expect(initial.run.previousCheckHead).toBeUndefined();
+      await f.post([]);
+      f.nextHead();
+      const fresh = scenario === "new publisher";
+      if (fresh) publisher = "review-b[bot]";
+      const followUp = await f.prepare();
+      if (fresh) expect(followUp.run.previousCheckHead).toBeUndefined();
+      else expect(followUp.run.previousCheckHead).toBe(HEAD);
+      expect(followUp.incrementalBaseSha).toBeUndefined();
+      const cache = (await readReviewLifecycle())!;
+      delete cache.previousCheckHead;
+      await saveReviewLifecycle(cache);
+      const result = await f.post([
+        { status: "approved", comment: finding({ severity: "P2" }) },
+      ]);
+      expect(result.posted).toBe(fresh ? 1 : 0);
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+          .conclusion,
+      ).toBe(fresh ? "failure" : "success");
+      if (truncated)
+        expect(listForRef).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ref: HEAD,
+            app_id: 99,
+            check_name: "Droid Review",
+            status: "completed",
+            filter: "all",
+            page: 2,
+          }),
+        );
+      expect(
+        f.calls.some((c) =>
+          ["createComment", "updateComment"].includes(c.method),
+        ),
+      ).toBe(false);
+    },
+  );
   it("does not hide a first P2 based on model-writable check history", async () => {
     process.env.REVIEW_SUMMARY = "off";
     const f = fixture([]);
