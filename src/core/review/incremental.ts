@@ -1,4 +1,4 @@
-import type { ReviewFinding } from "./validated/types";
+import type { DroppedFinding, ReviewFinding } from "./validated/types";
 import { buildUnifiedDiffIndex, type FileLineIndex } from "./validated/diff";
 
 export type IncrementalReviewState = {
@@ -144,6 +144,7 @@ export function changedReviewLines(
 export function reconcileFindings(options: {
   previous: ReviewFinding[];
   current: ReviewFinding[];
+  rejected?: DroppedFinding[];
   include?: (finding: ReviewFinding, index: number) => boolean;
   threads?: FindingThreadState[];
   fixedIds?: string[];
@@ -158,7 +159,7 @@ export function reconcileFindings(options: {
   resolved: ReviewFinding[];
   unchangedSuggestions: number;
   hiddenFindings: ReadonlySet<ReviewFinding>;
-  current: ReviewFinding[];
+  rejected: DroppedFinding[];
 } {
   const resolvedThreads = new Set(
     options.threads?.filter((t) => t.resolved).map((t) => t.findingId),
@@ -288,6 +289,11 @@ export function reconcileFindings(options: {
     resolved,
     unchangedSuggestions,
     hiddenFindings,
-    current,
+    rejected: (options.rejected ?? []).filter(
+      (drop) =>
+        !options.followUp ||
+        !drop.nonSecurityP2Id ||
+        knownIds.has(drop.nonSecurityP2Id),
+    ),
   };
 }

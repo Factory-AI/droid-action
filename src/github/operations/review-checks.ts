@@ -275,7 +275,10 @@ const ancestorQuery = `query DroidReviewAncestors(
         compare(headRef: $head) {
           commits(last: 50, before: $before) {
             pageInfo { hasPreviousPage startCursor }
-            nodes { ...reviewChecks }
+            nodes {
+              ...reviewChecks
+              parents(first: 2) { nodes { ...reviewChecks } }
+            }
           }
         }
       }
@@ -389,12 +392,14 @@ export async function previousReviewCheckHead(
   }
 
   // A replaced tip might have unreviewed commits above the last review.
-  // Compare with the PR base to avoid walking the entire repository history.
-  type Comparison = { commits: HistoryPage<ReviewCommit> };
+  // Include the boundary parents: the base can acquire a reviewed parent
+  // before the force push. Never traverse the whole base branch.
+  type Ancestor = ReviewCommit & { parents: { nodes: ReviewCommit[] } };
+  type Comparison = { commits: HistoryPage<Ancestor> };
   for (const head of replacedHeads) {
     before = undefined;
     for (;;) {
-      const page: HistoryPage<ReviewCommit> | undefined =
+      const page: HistoryPage<Ancestor> | undefined =
         await optionalGitHubOperation(async () => {
           const { repository } = await octokit.graphql<{
             repository: {
@@ -404,13 +409,17 @@ export async function previousReviewCheckHead(
           return repository.pullRequest.baseRef?.compare?.commits;
         }, warn);
       if (!page) break;
-      for (const commit of page.nodes)
+      for (const commit of page.nodes) {
         if (await hasReceipt(commit)) return commit.oid;
+        for (const parent of commit.parents.nodes)
+          if (await hasReceipt(parent)) return parent.oid;
+      }
       if (!page.pageInfo.hasPreviousPage || !page.pageInfo.startCursor) break;
       before = page.pageInfo.startCursor;
     }
   }
 }
+
 export async function updateReviewCheck(options: {
   octokit: Octokits;
   owner: string;

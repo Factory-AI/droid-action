@@ -673,7 +673,7 @@ async function run(): Promise<void> {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
-  const dropped = [...parsed.dropped];
+  const configuredDrops: typeof parsed.dropped = [];
   const findings = parsed.findings.map((finding) => {
     const known = previous.findings.find(
       (f) =>
@@ -687,6 +687,7 @@ async function run(): Promise<void> {
   const reconciled = reconcileFindings({
     previous: previous.findings.map(findingFromState),
     current: findings,
+    rejected: parsed.dropped,
     include(finding, index) {
       const reason = shouldIgnoreReviewPath(finding.path, config)
         ? "Ignored path (generated, lock file, or configured exclusion)"
@@ -703,7 +704,7 @@ async function run(): Promise<void> {
               ? `Below security threshold ${config.security_severity_threshold}`
               : null;
       if (reason)
-        dropped.push({
+        configuredDrops.push({
           index,
           path: finding.path,
           title: finding.title,
@@ -729,11 +730,7 @@ async function run(): Promise<void> {
     includeAgentPrompts: config.include_agent_prompts,
     includeCategories: config.review_category_chips,
   };
-  if (
-    memory.note &&
-    config.review_summary !== "off" &&
-    process.env.DROID_SECURITY_FULL !== "true"
-  )
+  if (memory.note && config.review_summary !== "off" && !scan)
     renderOptions.factoryFix = {
       reviewUrl:
         config.review_summary === "description"
@@ -860,17 +857,17 @@ async function run(): Promise<void> {
     reviewState,
     candidatesConsidered:
       parsed.approvedCount +
-      parsed.rejectedCount -
+      reconciled.rejected.length -
       reconciled.hiddenFindings.size,
     postedCount: result.posted + outside.length,
-    dropped,
+    dropped: [...reconciled.rejected, ...configuredDrops],
     skippedCount: parsed.skipped.length,
     showDroppedFindings: config.show_dropped_findings,
     diagram: config.review_diagram,
     sections: config.review_summary_sections,
     unchangedSuggestions: reconciled.unchangedSuggestions,
   };
-  if (process.env.DROID_SECURITY_FULL === "true") {
+  if (scan) {
     const noteId = Number(process.env.DROID_TRIGGER_NOTE_ID);
     if (!Number.isSafeInteger(noteId) || noteId <= 0)
       throw new Error(
@@ -883,8 +880,8 @@ async function run(): Promise<void> {
       noteId,
       {
         ...renderInput,
-        findings: scan?.review.findings ?? reconciled.current,
-        securityReport: scan?.provenance,
+        findings: scan.review.findings,
+        securityReport: scan.provenance,
       },
     );
     renderInput.summary = {

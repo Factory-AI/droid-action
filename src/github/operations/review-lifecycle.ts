@@ -499,7 +499,15 @@ export function lifecycleWarning(
   };
 }
 function reviewPublisher(octokit: Octokits) {
-  return process.env.DROID_BOT_LOGIN || viewerLogin(octokit);
+  return (
+    process.env.DROID_BOT_LOGIN ||
+    viewerLogin(
+      octokit,
+      reviewConfigFromEnvironment().review_summary === "off"
+        ? octokit.rest
+        : undefined,
+    )
+  );
 }
 
 function checkClient(octokit: Octokits): Octokits {

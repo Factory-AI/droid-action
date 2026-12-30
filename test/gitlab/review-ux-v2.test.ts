@@ -2984,6 +2984,57 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     },
   );
+  it.each(["initial", "follow-up"])(
+    "counts rejected P1s and security findings but not new follow-up P2s: %s",
+    async (mode) => {
+      const initial = mode === "initial";
+      setup({ noState: initial });
+      await environment(async (directory) => {
+        await prepareRun();
+        const results = [
+          {
+            status: "rejected",
+            candidate: { id: "ordinary", severity: "P2", title: "Ordinary" },
+            reason: "Ordinary",
+          },
+          {
+            status: "rejected",
+            comment: { id: "p1", severity: "P1" },
+            reason: "Serious",
+          },
+          {
+            status: "rejected",
+            candidate: { id: "security", body: "[P2] [security] Bad input" },
+            reason: "Security",
+          },
+          {
+            status: "rejected",
+            candidate: { id: finding.id, severity: "P2" },
+            reason: "Existing",
+          },
+          { status: "rejected", reason: "Unknown severity" },
+        ];
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({ meta: { headSha: HEAD }, results }),
+        );
+        await postRun();
+        const { renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(renderInput.candidatesConsidered).toBe(initial ? 5 : 4);
+        expect(
+          renderInput.dropped.map((d: { reason: string }) => d.reason),
+        ).toEqual([
+          ...(initial ? ["Ordinary"] : []),
+          "Serious",
+          "Security",
+          "Existing",
+          "Unknown severity",
+        ]);
+      });
+    },
+  );
   it("does not block a P2 gate for a hidden follow-up finding", async () => {
     const t = setup({ noState: true, yaml: "fail_on_severity: P2" });
     t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({ head: BASE, findings: [] })}`;

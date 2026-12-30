@@ -1944,6 +1944,42 @@ describe("review lifecycle production boundaries", () => {
       );
     },
   );
+  it.each(["initial", "follow-up"])(
+    "counts rejected P1s and security findings but not new follow-up P2s: %s",
+    async (mode) => {
+      process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+      const f = fixture([]);
+      const initial = mode === "initial";
+      if (initial) f.setSummary("");
+      await f.prepare();
+      await f.post([
+        {
+          status: "rejected",
+          candidate: { id: "ordinary", body: "[P2] Ordinary" },
+          reason: "Ordinary",
+        },
+        {
+          status: "rejected",
+          comment: finding({ id: "p1" }),
+          reason: "Serious",
+        },
+        {
+          status: "rejected",
+          candidate: finding({
+            id: "security",
+            severity: "P2",
+            security: true,
+          }),
+          reason: "Security",
+        },
+      ]);
+      expect(f.body()).toContain(
+        initial
+          ? "Candidates: 3 considered → 0 posted · 3 dropped by validation"
+          : "Candidates: 2 considered → 0 posted · 2 dropped by validation",
+      );
+    },
+  );
   it("still counts a validation rejection alongside a hidden follow-up P2", async () => {
     process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
     const f = fixture([]);
@@ -3522,6 +3558,9 @@ describe("review lifecycle production boundaries", () => {
     "same publisher",
     "rewritten history",
     "rewritten ancestor",
+    "absorbed ancestor",
+    "suffixless bot",
+    "suffixless user",
     "configured publisher",
     "more suites",
     "more checks",
@@ -3535,7 +3574,21 @@ describe("review lifecycle production boundaries", () => {
       const f = fixture([]);
       f.setSummary("");
       const graphql = f.octokit.graphql;
-      let publisher = "review-a[bot]";
+      const suffixless = scenario.startsWith("suffixless");
+      let publisher = suffixless ? "review-a" : "review-a[bot]";
+      if (suffixless)
+        Object.assign(f.octokit.rest, {
+          request: async (route: string, params: { account_id: number }) => {
+            expect(route).toBe("GET /user/{account_id}");
+            expect(params.account_id).toBe(23);
+            return {
+              data:
+                scenario === "suffixless bot"
+                  ? { id: 23, type: "Bot", login: "review-a[bot]" }
+                  : { id: 23, type: "User", login: "review-a" },
+            };
+          },
+        });
       if (scenario === "configured publisher")
         process.env.DROID_BOT_LOGIN = publisher;
       spyOn(f.octokit, "graphql").mockImplementation((async (
@@ -3548,7 +3601,7 @@ describe("review lifecycle production boundaries", () => {
         )
           throw Object.assign(new Error("Forbidden"), { status: 403 });
         if (query.includes("DroidViewer"))
-          return { viewer: { login: publisher } };
+          return { viewer: { login: publisher, databaseId: 23 } };
         return graphql(query, variables);
       }) as typeof graphql);
       const receipts = () =>
@@ -3617,13 +3670,26 @@ describe("review lifecycle production boundaries", () => {
               appId: 99,
               checkName: "Droid Review",
             });
+            const absorbed = scenario === "absorbed ancestor";
             const commits = {
               pageInfo: { hasPreviousPage: false },
               nodes: [
                 {
-                  id: "commit",
-                  oid: HEAD,
-                  checkSuites: page([suite(receipts())]),
+                  id: absorbed ? "child" : "commit",
+                  oid: absorbed ? unreviewedChild : HEAD,
+                  checkSuites: page([suite(absorbed ? [failed] : receipts())]),
+                  parents: {
+                    nodes:
+                      absorbed && query.includes("parents(")
+                        ? [
+                            {
+                              id: "parent",
+                              oid: HEAD,
+                              checkSuites: page([suite(receipts())]),
+                            },
+                          ]
+                        : [],
+                  },
                 },
               ],
             };
@@ -3641,7 +3707,7 @@ describe("review lifecycle production boundaries", () => {
             checkName: "Droid Review",
           });
           const ancestor =
-            scenario === "rewritten ancestor" && receipts().length > 0;
+            scenario.endsWith("ancestor") && receipts().length > 0;
           const checks = truncated || ancestor ? [failed] : receipts();
           checks.push({
             summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} publisher=review-a%5Bbot%5D -->`,
@@ -3689,8 +3755,10 @@ describe("review lifecycle production boundaries", () => {
       expect(initial.run.previousCheckHead).toBeUndefined();
       await f.post([]);
       f.nextHead();
-      const fresh = scenario === "new publisher";
-      if (fresh) publisher = "review-b[bot]";
+      const fresh =
+        scenario === "new publisher" || scenario === "suffixless user";
+      if (suffixless) process.env.DROID_BOT_LOGIN = "review-a[bot]";
+      else if (fresh) publisher = "review-b[bot]";
       const followUp = await f.prepare();
       if (fresh) expect(followUp.run.previousCheckHead).toBeUndefined();
       else expect(followUp.run.previousCheckHead).toBe(HEAD);

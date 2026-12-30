@@ -527,6 +527,7 @@ async function postReview(
   let resolved: ReviewFinding[] = [];
   let unchangedSuggestions = 0;
   let hiddenFindings: ReadonlySet<ReviewFinding> = new Set();
+  let rejected = parsed.dropped;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
     const followUp = isFollowUpReview(
@@ -655,6 +656,7 @@ async function postReview(
     const reconciled = reconcileFindings({
       previous,
       current: parsed.findings,
+      rejected: parsed.dropped,
       include: (finding) => !excludedIds.has(finding.id),
       threads: threads.map((thread) => ({
         findingId: thread.findingId,
@@ -705,6 +707,7 @@ async function postReview(
     resolved = reconciled.resolved;
     unchangedSuggestions = reconciled.unchangedSuggestions;
     hiddenFindings = reconciled.hiddenFindings;
+    rejected = reconciled.rejected;
     for (const finding of findings) {
       if (
         finding.state === "open" &&
@@ -791,7 +794,7 @@ async function postReview(
     (finding) => !hiddenFindings.has(finding),
   );
   const dropped = [
-    ...parsed.dropped,
+    ...rejected,
     ...configuredDrops.map((finding, index) => ({
       index: parsed.approvedCount + parsed.rejectedCount + index,
       path: finding.path,
@@ -933,7 +936,7 @@ async function postReview(
       },
       dropped,
       candidatesConsidered:
-        parsed.approvedCount + parsed.rejectedCount - hiddenFindings.size,
+        parsed.approvedCount + rejected.length - hiddenFindings.size,
       postedCount: posted.posted + posted.fallbackPosted,
       skippedCount: parsed.skipped.length,
       unchangedSuggestions,

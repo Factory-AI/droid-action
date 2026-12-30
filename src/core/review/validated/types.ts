@@ -45,6 +45,7 @@ export type DroppedFinding = {
   index: number;
   path: string | null;
   title?: string;
+  nonSecurityP2Id?: string;
   reason: string;
 };
 
