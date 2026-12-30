@@ -38,9 +38,11 @@ import type { ReviewFinding } from "../../core/review/validated/types";
 import { normalizeFinding } from "../../core/review/validated/finding";
 import { redactCredentials } from "../../utils/redact-credentials";
 import {
+  completedReviewMarker,
   createReviewCheck,
   hasOtherReviewCheck,
   optionalGitHubOperation,
+  previousReviewCheckHead,
   reviewCheckConclusion,
   reviewCheckExternalId,
   reviewCheckName,
@@ -95,6 +97,8 @@ export type ReviewLifecycleRun = {
   securityOnly: boolean;
   startedAt: string;
   checkId?: number;
+  /** Evidence of an earlier review, not a base for incremental diffs or fixes. */
+  previousCheckHead?: string;
   warned?: boolean;
   skipReason?: string;
   incrementalBaseSha?: string;
@@ -185,6 +189,7 @@ export function authoritativeReviewTarget(
 export async function loadBoundReviewLifecycle(
   octokit: Octokits,
   reviewSession?: ReviewSessionIdentity,
+  options?: { recoverCheckHistory?: boolean },
 ): Promise<ReviewLifecycleRun | null> {
   const runId = reviewSession?.runId ?? process.env.GITHUB_RUN_ID;
   const runAttempt = validatedRunAttempt(
@@ -219,6 +224,9 @@ export async function loadBoundReviewLifecycle(
     runAttempt,
     commentId: 0,
     checkId: undefined,
+    previousCheckHead: options?.recoverCheckHistory
+      ? undefined
+      : cached?.previousCheckHead,
     reaction: undefined,
     state: { head: "", findings: [] },
     completed: false,
@@ -260,7 +268,7 @@ export async function loadBoundReviewLifecycle(
         }),
       warn,
     );
-    const viewer = await viewerLogin(octokit);
+    const viewer = await reviewPublisher(octokit);
     if (comment) {
       if (!isOwnBotAuthor(comment.data.user, viewer))
         throw new Error(
@@ -336,6 +344,18 @@ export async function loadBoundReviewLifecycle(
       if (reviewCheckName(false) !== reviewCheckName(true))
         run.securityOnly = check.data.name === reviewCheckName(true);
       run.completed = check.data.status === "completed";
+      if (
+        options?.recoverCheckHistory &&
+        !run.state.head &&
+        reviewConfigFromEnvironment().review_summary === "off"
+      )
+        run.previousCheckHead = await previousReviewCheckHead(
+          checkClient(octokit),
+          run,
+          check.data.app?.id,
+          await reviewPublisher(octokit),
+          warn,
+        );
     }
   }
   const reactionId = Number(process.env.REVIEW_REACTION_ID);
@@ -478,6 +498,18 @@ export function lifecycleWarning(
     }
   };
 }
+function reviewPublisher(octokit: Octokits) {
+  return (
+    process.env.DROID_BOT_LOGIN ||
+    viewerLogin(
+      octokit,
+      reviewConfigFromEnvironment().review_summary === "off"
+        ? octokit.rest
+        : undefined,
+    )
+  );
+}
+
 function checkClient(octokit: Octokits): Octokits {
   return process.env.WORKFLOW_GITHUB_TOKEN
     ? createOctokit(process.env.WORKFLOW_GITHUB_TOKEN)
@@ -543,8 +575,19 @@ export async function findReviewSummary(options: {
   owner: string;
   repo: string;
   prNumber: number;
+  trackingCommentId?: number;
 }) {
-  return findReviewSummaryAs(options, await viewerLogin(options.octokit));
+  const viewer = await viewerLogin(options.octokit);
+  if (options.trackingCommentId) {
+    const tracked = await ownedTrackingComment(
+      options.octokit,
+      options,
+      viewer,
+      options.trackingCommentId,
+    );
+    if (tracked && hasSummaryMarker(tracked.body)) return tracked;
+  }
+  return findReviewSummaryAs(options, viewer);
 }
 async function findReviewSummaryAs(
   options: Parameters<typeof findReviewSummary>[0],
@@ -930,7 +973,7 @@ async function ownedTrackingComment(
       }),
     () =>
       core.warning(
-        `Droid could not read tracking comment ${commentId} on PR #${target.prNumber}, so it creates its own summary instead.`,
+        `Droid could not read tracking comment ${commentId} on PR #${target.prNumber}.`,
       ),
   );
   if (!comment) return undefined;
@@ -964,7 +1007,7 @@ export async function prepareReviewLifecycle(options: {
     options.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
   );
   const { owner, repo } = options.context.repository;
-  const viewer = await viewerLogin(options.octokit);
+  const viewer = await reviewPublisher(options.octokit);
   let existing;
   let lookupFailed = false;
   try {
@@ -1052,8 +1095,8 @@ export async function prepareReviewLifecycle(options: {
       securityOnly: run.securityOnly,
       warn,
     }));
-  if (!leaveChecksAlone)
-    run.checkId = await createReviewCheck({
+  if (!leaveChecksAlone) {
+    const check = await createReviewCheck({
       octokit: checkClient(options.octokit),
       owner,
       repo,
@@ -1065,6 +1108,16 @@ export async function prepareReviewLifecycle(options: {
       jobUrl,
       warn,
     });
+    run.checkId = check?.id;
+    if (!run.skipReason && !state.head && config.review_summary === "off")
+      run.previousCheckHead = await previousReviewCheckHead(
+        checkClient(options.octokit),
+        run,
+        check?.appId,
+        viewer,
+        warn,
+      );
+  }
   await createEyes(
     options.octokit,
     options.context,
@@ -1494,6 +1547,16 @@ export async function finishReviewLifecycle(options: {
         "Droid could not add findings without an inline comment to the review check.",
       );
     }
+  if (
+    config.review_summary === "off" &&
+    run.checkId &&
+    (input.state === "clean" || input.state === "findings")
+  ) {
+    // The workflow token can write checks for several different review apps.
+    const publisher = await reviewPublisher(options.octokit);
+    if (publisher)
+      output.summary = `${completedReviewMarker(run.prNumber, run.head, publisher)}\n\n${output.summary}`;
+  }
   const checkWritten = await updateReviewCheck({
     octokit: checkClient(options.octokit),
     owner: run.owner,

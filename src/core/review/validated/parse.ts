@@ -168,25 +168,40 @@ export function parseValidatedReview(
     const record = asRecord(entry);
     if (!record) return skip("entry is not an object");
 
+    if (
+      record.status === "rejected" ||
+      (!singlePass && record.status !== "approved" && record.status !== "fixed")
+    ) {
+      const reason = asNonEmptyString(record.reason);
+      if (singlePass && !reason)
+        return skip("rejected entry requires a non-empty `reason`");
+      rejectedCount += 1;
+      const candidate = asRecord(record.candidate) ?? asRecord(record.comment);
+      // Rejections may omit priority; don't infer P2 from the normalizer's default.
+      const p2 =
+        candidate &&
+        (candidate.severity === "P2" ||
+          (candidate.severity == null &&
+            asNonEmptyString(candidate.body)?.startsWith("[P2]")))
+          ? normalizeFinding(candidate)
+          : undefined;
+      dropped.push({
+        index,
+        path: candidate ? asNonEmptyString(candidate.path) : null,
+        ...(candidate && asNonEmptyString(candidate.title)
+          ? { title: asNonEmptyString(candidate.title)! }
+          : {}),
+        ...(p2 &&
+        !p2.security &&
+        !p2.securitySeverity &&
+        p2.category !== "security"
+          ? { nonSecurityP2Id: p2.id }
+          : {}),
+        reason: reason ?? "Not approved by validation",
+      });
+      return;
+    }
     if (singlePass) {
-      if (record.status === "rejected") {
-        const reason = asNonEmptyString(record.reason);
-        if (!reason) {
-          return skip("rejected entry requires a non-empty `reason`");
-        }
-        rejectedCount += 1;
-        const candidate =
-          asRecord(record.candidate) ?? asRecord(record.comment);
-        dropped.push({
-          index,
-          path: candidate ? asNonEmptyString(candidate.path) : null,
-          ...(candidate && asNonEmptyString(candidate.title)
-            ? { title: asNonEmptyString(candidate.title)! }
-            : {}),
-          reason,
-        });
-        return;
-      }
       if (record.status !== "approved") {
         return skip(
           `unexpected status ${JSON.stringify(record.status)} (expected "approved" or "rejected")`,
@@ -204,23 +219,6 @@ export function parseValidatedReview(
         if (id && evidence) fixedFindings.push({ id, evidence });
         else
           skip("fixed entry requires a finding id and verification evidence");
-        return;
-      }
-      if (record.status !== "approved") {
-        // Anything not explicitly approved never reaches the PR/MR; an unknown
-        // status counts the same as rejected.
-        rejectedCount += 1;
-        const candidate =
-          asRecord(record.candidate) ?? asRecord(record.comment);
-        dropped.push({
-          index,
-          path: candidate ? asNonEmptyString(candidate.path) : null,
-          ...(candidate && asNonEmptyString(candidate.title)
-            ? { title: asNonEmptyString(candidate.title)! }
-            : {}),
-          reason:
-            asNonEmptyString(record.reason) ?? "Not approved by validation",
-        });
         return;
       }
     }

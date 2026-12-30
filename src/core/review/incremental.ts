@@ -1,4 +1,4 @@
-import type { ReviewFinding } from "./validated/types";
+import type { DroppedFinding, ReviewFinding } from "./validated/types";
 import { buildUnifiedDiffIndex, type FileLineIndex } from "./validated/diff";
 
 export type IncrementalReviewState = {
@@ -11,6 +11,21 @@ export type IncrementalReviewPlan = {
   incrementalBaseSha?: string;
   skipReason?: string;
 };
+
+/** A prior review still counts when this run uses the full diff. */
+export function isFollowUpReview(previousHead: string | undefined): boolean {
+  return !!previousHead;
+}
+
+export function hideFollowUpFinding(
+  finding: ReviewFinding,
+  knownIds: ReadonlySet<string>,
+): boolean {
+  return (
+    finding.severity === "P2" && !finding.security && !knownIds.has(finding.id)
+  );
+}
+
 export function identicalReviewDiffSkipReason(options: {
   full?: boolean;
   incrementalUsed: boolean;
@@ -129,10 +144,13 @@ export function changedReviewLines(
 export function reconcileFindings(options: {
   previous: ReviewFinding[];
   current: ReviewFinding[];
+  rejected?: DroppedFinding[];
+  include?: (finding: ReviewFinding, index: number) => boolean;
   threads?: FindingThreadState[];
   fixedIds?: string[];
   eligibleFixedIds?: string[];
   head: string;
+  followUp?: boolean;
   incremental?: boolean;
   changedPaths?: Set<string>;
 }): {
@@ -140,13 +158,26 @@ export function reconcileFindings(options: {
   newFindings: ReviewFinding[];
   resolved: ReviewFinding[];
   unchangedSuggestions: number;
+  hiddenFindings: ReadonlySet<ReviewFinding>;
+  rejected: DroppedFinding[];
 } {
   const resolvedThreads = new Set(
     options.threads?.filter((t) => t.resolved).map((t) => t.findingId),
   );
   const knownThreads = new Set(options.threads?.map((t) => t.findingId));
   const eligible = new Set(options.eligibleFixedIds ?? []);
-  const currentIds = new Set(options.current.map((finding) => finding.id));
+  const knownIds = new Set(knownThreads);
+  for (const finding of options.previous) knownIds.add(finding.id);
+  const hiddenFindings = new Set<ReviewFinding>();
+  const current = options.current.filter((finding, index) => {
+    // Policy-hidden findings are neither validation nor configuration drops.
+    if (options.followUp && hideFollowUpFinding(finding, knownIds)) {
+      hiddenFindings.add(finding);
+      return false;
+    }
+    return options.include?.(finding, index) ?? true;
+  });
+  const currentIds = new Set(current.map((finding) => finding.id));
   const fixed = new Set(
     (options.fixedIds ?? []).filter(
       (id) => eligible.has(id) && !currentIds.has(id),
@@ -189,7 +220,7 @@ export function reconcileFindings(options: {
   }
   let unchangedSuggestions = 0;
   const newFindings: ReviewFinding[] = [];
-  for (const finding of options.current) {
+  for (const finding of current) {
     const previous = byId.get(finding.id);
     if (previous?.state === "resolved" && previous.fixedIn) {
       const next: ReviewFinding = {
@@ -243,9 +274,7 @@ export function reconcileFindings(options: {
       unchangedSuggestions++;
       continue;
     }
-    const knownThread = options.threads?.some(
-      (thread) => thread.findingId === finding.id,
-    );
+    const knownThread = knownThreads.has(finding.id);
     const next: ReviewFinding = {
       ...finding,
       state: "open",
@@ -259,5 +288,12 @@ export function reconcileFindings(options: {
     newFindings: newFindings.map((finding) => byId.get(finding.id)!),
     resolved,
     unchangedSuggestions,
+    hiddenFindings,
+    rejected: (options.rejected ?? []).filter(
+      (drop) =>
+        !options.followUp ||
+        !drop.nonSecurityP2Id ||
+        knownIds.has(drop.nonSecurityP2Id),
+    ),
   };
 }

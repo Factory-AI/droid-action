@@ -2909,6 +2909,161 @@ describe("GitLab v2 production entrypoints, local API only", () => {
       });
     });
 
+  it.each(["initial", "automatic follow-up", "manual", "manual --full"])(
+    "applies the same P2 policy to summaries and posts with incremental review off: %s",
+    async (mode) => {
+      const initial = mode === "initial";
+      setup({
+        noState: initial,
+        yaml: "review_incremental: false",
+        command:
+          mode === "manual --full" ? "@droid review --full" : "@droid review",
+      });
+      await environment(async (directory) => {
+        if (mode.startsWith("manual")) process.env.DROID_TRIGGER_NOTE_ID = "20";
+        await prepareRun();
+        const promptPath = path.join(directory, "prompt.txt");
+        const candidates = await fs.readFile(promptPath, "utf8");
+        const comment = { ...finding, id: "new", title: "New", severity: "P2" };
+        await fs.writeFile(
+          path.join(directory, "review_candidates.json"),
+          JSON.stringify({ comments: [comment] }),
+        );
+        await validatorPrepareRun();
+        const validator = await fs.readFile(promptPath, "utf8");
+        const results = [{ status: "approved", comment }];
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({ meta: { headSha: HEAD }, results }),
+        );
+        await postRun();
+        const { posted, renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(posted).toBe(initial ? 1 : 0);
+        expect(renderInput.findings.map((f: ReviewFinding) => f.id)).toEqual(
+          initial ? ["new"] : [finding.id],
+        );
+        for (const prompt of [candidates, validator]) {
+          expect(
+            prompt.includes(
+              "Do not mention or count new non-security P2 findings anywhere in `reviewSummary`",
+            ),
+          ).toBe(!initial);
+        }
+      });
+    },
+  );
+  it.each(["initial", "follow-up"])(
+    "counts a P2 below the P1 reporting threshold only on initial reviews: %s",
+    async (mode) => {
+      const initial = mode === "initial";
+      setup({ noState: initial, yaml: "review_severity_threshold: P1" });
+      await environment(async (directory) => {
+        await prepareRun();
+        const comment = {
+          ...finding,
+          id: "fresh",
+          title: "New",
+          severity: "P2",
+        };
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({
+            meta: { headSha: HEAD },
+            results: [{ status: "approved", comment }],
+          }),
+        );
+        await postRun();
+        const { posted, renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(posted).toBe(0);
+        expect(renderInput.candidatesConsidered).toBe(initial ? 1 : 0);
+        expect(renderInput.dropped).toHaveLength(initial ? 1 : 0);
+      });
+    },
+  );
+  it.each(["initial", "follow-up"])(
+    "counts rejected P1s and security findings but not new follow-up P2s: %s",
+    async (mode) => {
+      const initial = mode === "initial";
+      setup({ noState: initial });
+      await environment(async (directory) => {
+        await prepareRun();
+        const results = [
+          {
+            status: "rejected",
+            candidate: { id: "ordinary", severity: "P2", title: "Ordinary" },
+            reason: "Ordinary",
+          },
+          {
+            status: "rejected",
+            comment: { id: "p1", severity: "P1" },
+            reason: "Serious",
+          },
+          {
+            status: "rejected",
+            candidate: { id: "security", body: "[P2] [security] Bad input" },
+            reason: "Security",
+          },
+          {
+            status: "rejected",
+            candidate: { id: finding.id, severity: "P2" },
+            reason: "Existing",
+          },
+          { status: "rejected", reason: "Unknown severity" },
+        ];
+        await fs.writeFile(
+          path.join(directory, "validated.json"),
+          JSON.stringify({ meta: { headSha: HEAD }, results }),
+        );
+        await postRun();
+        const { renderInput } = JSON.parse(
+          await fs.readFile(path.join(directory, "results.json"), "utf8"),
+        );
+        expect(renderInput.candidatesConsidered).toBe(initial ? 5 : 4);
+        expect(
+          renderInput.dropped.map((d: { reason: string }) => d.reason),
+        ).toEqual([
+          ...(initial ? ["Ordinary"] : []),
+          "Serious",
+          "Security",
+          "Existing",
+          "Unknown severity",
+        ]);
+      });
+    },
+  );
+  it("does not block a P2 gate for a hidden follow-up finding", async () => {
+    const t = setup({ noState: true, yaml: "fail_on_severity: P2" });
+    t.notes[0]!.body = `${SUMMARY_MARKER}\n${encodeReviewState({ head: BASE, findings: [] })}`;
+    await environment(async (directory) => {
+      await prepareRun();
+      const comment = { ...finding, id: "fresh", severity: "P2" };
+      await fs.writeFile(
+        path.join(directory, "validated.json"),
+        JSON.stringify({
+          meta: { headSha: HEAD },
+          results: [{ status: "approved", comment }],
+        }),
+      );
+      await postRun();
+      const { posted, renderInput } = JSON.parse(
+        await fs.readFile(path.join(directory, "results.json"), "utf8"),
+      );
+      expect(posted).toBe(0);
+      expect(renderInput.blocked).toBe(false);
+      expect(renderInput.candidatesConsidered).toBe(0);
+      expect(renderInput.dropped).toEqual([]);
+      process.env.DROID_REVIEW_HEAD_SHA = HEAD;
+      await finishRun();
+      expect(
+        t.requests.filter((r) => r.path.includes("/statuses/")).at(-1)?.body
+          .state,
+      ).toBe("success");
+    });
+  });
   it("reports effective security blocking flags and all configured-filter drop reasons", async () => {
     const t = setup({
       noState: true,
@@ -2927,7 +3082,12 @@ describe("GitLab v2 production entrypoints, local API only", () => {
         }),
       );
       const candidates = [
-        finding,
+        {
+          ...finding,
+          severity: "P2",
+          security: true,
+          securitySeverity: "high",
+        },
         { ...finding, id: "ignored", path: "package-lock.json" },
         { ...finding, id: "priority", severity: "P2" },
         {

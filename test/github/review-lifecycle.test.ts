@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { Octokits } from "../../src/github/api/client";
+import * as githubClient from "../../src/github/api/client";
 import { createMockContext } from "../mockContext";
 import { expectFactoryFixAction } from "../helpers/factory-fix";
 import { normalizeFinding } from "../../src/core/review/validated/finding";
@@ -196,13 +197,14 @@ describe("review lifecycle production boundaries", () => {
             record("checkCreate", input);
             checkExternalId = input.external_id;
             checkStatus = input.status;
-            return { data: { id: 50 } };
+            return { data: { id: 50, app: { id: 99 } } };
           },
           get: async (input: any) => {
             record("checkGet", input);
             return {
               data: {
                 id: 50,
+                app: { id: 99 },
                 external_id: checkExternalId,
                 name: "Droid Review",
                 head_sha: targetHead,
@@ -478,6 +480,34 @@ describe("review lifecycle production boundaries", () => {
         false,
       );
       expect(f.calls.some((call) => call.method === "reply")).toBe(false);
+    });
+    it("keeps a new outside-diff P2 out of the failed summary without dropping blocking findings", async () => {
+      process.env.FAIL_ON_SEVERITY = "P1";
+      const f = fixture([]);
+      f.setSummary(closedDroppedSummary(true));
+      await f.prepare();
+      failThreadListing(f);
+      const outside = { outside_diff: true, line: null };
+      await expect(
+        f.post([
+          { status: "approved", comment: finding(outside) },
+          {
+            status: "approved",
+            comment: finding({
+              ...outside,
+              id: "new",
+              severity: "P2",
+              title: "New non-security P2",
+            }),
+          },
+        ]),
+      ).rejects.toThrow("could not list the review threads");
+      expect(f.body()).toContain("Requests lose their timeout");
+      expect(f.body()).not.toContain("New non-security P2");
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+          .conclusion,
+      ).toBe("failure");
     });
     it("posts and keeps the flag when the review threads are listed", async () => {
       const f = fixture([]);
@@ -1811,7 +1841,8 @@ describe("review lifecycle production boundaries", () => {
     });
   }
   it("lists findings that only the summary would have published when the summary cannot fit", async () => {
-    const f = fixture();
+    const f = fixture([]);
+    f.setSummary(SUMMARY_MARKER);
     await f.prepare();
     // Only 50 of them fit in the list, so the post step reports the rest.
     const posting = f.post(
@@ -1844,13 +1875,135 @@ describe("review lifecycle production boundaries", () => {
     expect(rows[0]).toContain("Retries drop the original request body");
     expect(rows).toHaveLength(50);
   });
+  it.each<[string, string[]]>([
+    ["initial", ["P0", "P1", "P2", "high"]],
+    ["manual", ["P0", "P1", "high"]],
+    ["manual --full", ["P0", "P1", "high"]],
+    ["automatic follow-up", ["P0", "P1", "high"]],
+    ["P0 follow-up", ["P0", "high"]],
+  ])("publishes the expected findings: %s", async (mode, ids) => {
+    const f = fixture([]);
+    if (mode === "initial") f.setSummary(SUMMARY_MARKER);
+    if (mode.startsWith("manual")) f.context.eventName = "issue_comment";
+    if (mode === "P0 follow-up") process.env.REVIEW_SEVERITY_THRESHOLD = "P0";
+    process.env.REVIEW_REACTIONS = "false";
+    process.env.SECURITY_SEVERITY_THRESHOLD = "high";
+    await f.prepare(undefined, mode === "manual --full");
+    const candidates = [
+      { id: "P0", severity: "P0" },
+      { id: "P1", severity: "P1" },
+      { id: "P2", severity: "P2" },
+      { id: "high", severity: "P2", security: true, securitySeverity: "high" },
+      { id: "low", severity: "P0", security: true, securitySeverity: "low" },
+    ];
+    const result = await f.post(
+      candidates.map((item) => ({
+        status: "approved",
+        comment: finding(item),
+      })),
+    );
+    expect(result.posted).toBe(ids.length);
+    expect(
+      decodeReviewState(f.body())?.findings.map((item) => item.id),
+    ).toEqual(ids);
+  });
+  it("does not fail a P2 gate for a hidden follow-up finding", async () => {
+    process.env.FAIL_ON_SEVERITY = "P2";
+    process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+    const f = fixture([]);
+    await f.prepare();
+    const result = await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+    ]);
+    expect(result.posted).toBe(0);
+    expect(f.body()).toContain(
+      "Candidates: 0 considered → 0 posted · 0 dropped by validation",
+    );
+    expect(
+      f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+        .conclusion,
+    ).toBe("success");
+  });
+  it.each(["initial", "follow-up"])(
+    "counts a P2 below the P1 reporting threshold only on initial reviews: %s",
+    async (mode) => {
+      process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+      process.env.REVIEW_SEVERITY_THRESHOLD = "P1";
+      const f = fixture([]);
+      const initial = mode === "initial";
+      if (initial) f.setSummary("");
+      await f.prepare();
+      const result = await f.post([
+        { status: "approved", comment: finding({ severity: "P2" }) },
+      ]);
+      expect(result.posted).toBe(0);
+      expect(f.body()).toContain(
+        initial
+          ? "Candidates: 1 considered → 0 posted · 1 dropped by validation"
+          : "Candidates: 0 considered → 0 posted · 0 dropped by validation",
+      );
+    },
+  );
+  it.each(["initial", "follow-up"])(
+    "counts rejected P1s and security findings but not new follow-up P2s: %s",
+    async (mode) => {
+      process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+      const f = fixture([]);
+      const initial = mode === "initial";
+      if (initial) f.setSummary("");
+      await f.prepare();
+      await f.post([
+        {
+          status: "rejected",
+          candidate: { id: "ordinary", body: "[P2] Ordinary" },
+          reason: "Ordinary",
+        },
+        {
+          status: "rejected",
+          comment: finding({ id: "p1" }),
+          reason: "Serious",
+        },
+        {
+          status: "rejected",
+          candidate: finding({
+            id: "security",
+            severity: "P2",
+            security: true,
+          }),
+          reason: "Security",
+        },
+      ]);
+      expect(f.body()).toContain(
+        initial
+          ? "Candidates: 3 considered → 0 posted · 3 dropped by validation"
+          : "Candidates: 2 considered → 0 posted · 2 dropped by validation",
+      );
+    },
+  );
+  it("still counts a validation rejection alongside a hidden follow-up P2", async () => {
+    process.env.REVIEW_SUMMARY_SECTIONS = "verdict,findings";
+    const f = fixture([]);
+    await f.prepare();
+    await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+      {
+        status: "rejected",
+        comment: finding({ id: "rejected" }),
+        reason: "Not reproducible",
+      },
+    ]);
+    expect(f.body()).toContain(
+      "Candidates: 1 considered → 0 posted · 1 dropped by validation",
+    );
+  });
   it("incremental safety: does not reopen human dismissals or repost unchanged open IDs", async () => {
+    const prior = finding({ severity: "P2" });
     for (const status of ["dismissed", "open"] as const) {
-      const f = fixture();
+      const f = fixture([prior]);
       f.setMemoryState(status);
       f.setThreads(status === "dismissed");
       await f.prepare();
-      await f.post([{ status: "approved", comment: finding() }]);
+      await f.post([{ status: "approved", comment: prior }]);
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(status);
       expect(f.calls.some((call) => call.method === "createReview")).toBe(
         false,
@@ -2313,8 +2466,9 @@ describe("review lifecycle production boundaries", () => {
       expect(decodeReviewState(f.body())?.findings[0]?.state).toBe(state);
     },
   );
-  it("resolves only an explicit fixed decision grounded in authenticated changed code", async () => {
-    const f = fixture();
+  it("resolves a verified P2 fix and reopens the same thread on recurrence", async () => {
+    const prior = finding({ severity: "P2" });
+    const f = fixture([prior]);
     f.setThreads(false);
     await f.prepare();
     await f.post(
@@ -2336,6 +2490,12 @@ describe("review lifecycle production boundaries", () => {
         .some((call) => call.input.query.includes("DroidResolveThread")),
     ).toBe(true);
     expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("resolved");
+    f.nextHead();
+    f.setThreads(true);
+    await f.prepare();
+    const result = await f.post([{ status: "approved", comment: prior }]);
+    expect(result.posted).toBe(0);
+    expect(decodeReviewState(f.body())?.findings[0]?.state).toBe("open");
   });
   it("treats a trusted human-resolved thread as authoritative without cached state", async () => {
     const f = fixture([]);
@@ -3394,6 +3554,269 @@ describe("review lifecycle production boundaries", () => {
       replaceReviewDescription("<!-- droid-review-summary:end -->", "x"),
     ).toThrow("ambiguous");
   });
+  it("binds a verified bot's existing summary when summaries are switched off", async () => {
+    process.env.REVIEW_SUMMARY = "off";
+    const author = { id: 23, login: "review-a[bot]", type: "Bot" };
+    const f = fixture([], author);
+    const graphql = f.octokit.graphql;
+    Object.assign(f.octokit.rest, { request: async () => ({ data: author }) });
+    Object.assign(f.octokit, {
+      graphql: async (query: string, variables: Record<string, unknown>) =>
+        query.includes("DroidViewer")
+          ? { viewer: { login: "review-a", databaseId: author.id } }
+          : graphql(query, variables),
+    });
+    expect((await f.prepare()).run.commentId).toBe(40);
+    const result = await f.post([{ status: "approved", comment: finding() }]);
+    expect(result.posted).toBe(1);
+  });
+  it.each([
+    "same publisher",
+    "rewritten history",
+    "rewritten ancestor",
+    "absorbed ancestor",
+    "suffixless bot",
+    "suffixless user",
+    "configured publisher",
+    "more suites",
+    "more checks",
+    "new publisher",
+  ])(
+    "uses only this publisher's completed review with summaries off: %s",
+    async (scenario) => {
+      process.env.REVIEW_SUMMARY = "off";
+      process.env.FAIL_ON_SEVERITY = "P2";
+      process.env.WORKFLOW_GITHUB_TOKEN = "workflow-token";
+      const f = fixture([]);
+      f.setSummary("");
+      const graphql = f.octokit.graphql;
+      const suffixless = scenario.startsWith("suffixless");
+      let publisher = suffixless ? "review-a" : "review-a[bot]";
+      if (suffixless)
+        Object.assign(f.octokit.rest, {
+          request: async (route: string, params: { account_id: number }) => {
+            expect(route).toBe("GET /user/{account_id}");
+            expect(params.account_id).toBe(23);
+            return {
+              data:
+                scenario === "suffixless bot"
+                  ? { id: 23, type: "Bot", login: "review-a[bot]" }
+                  : { id: 23, type: "User", login: "review-a" },
+            };
+          },
+        });
+      if (scenario === "configured publisher")
+        process.env.DROID_BOT_LOGIN = publisher;
+      spyOn(f.octokit, "graphql").mockImplementation((async (
+        query: string,
+        variables: Record<string, unknown>,
+      ) => {
+        if (
+          query.includes("DroidViewer") &&
+          scenario === "configured publisher"
+        )
+          throw Object.assign(new Error("Forbidden"), { status: 403 });
+        if (query.includes("DroidViewer"))
+          return { viewer: { login: publisher, databaseId: 23 } };
+        return graphql(query, variables);
+      }) as typeof graphql);
+      const receipts = () =>
+        f.calls
+          .filter(
+            (c) => c.method === "checkUpdate" && c.input.status === "completed",
+          )
+          .map((c) => ({ summary: c.input.output.summary }));
+      const truncated =
+        scenario === "more suites" || scenario === "more checks";
+      const unreviewedChild = "e".repeat(40);
+      const failed = { summary: "Review failed" };
+      // listForRef cannot see runs outside the latest 1,000 suites.
+      Object.assign(f.octokit.rest.checks, {
+        listForRef: async () => ({
+          data: {
+            total_count: 1000,
+            check_runs: Array(100).fill({ output: failed }),
+          },
+        }),
+      });
+      const page = <T>(nodes: T[], next?: string) => ({
+        nodes,
+        pageInfo: { hasNextPage: !!next, endCursor: next ?? null },
+      });
+      const suite = (checks: { summary: string }[], next?: string) => ({
+        id: "suite",
+        checkRuns: page(checks, next),
+      });
+      const workflow = {
+        ...f.octokit,
+        graphql: (async (query: string, variables: Record<string, unknown>) => {
+          if (query.includes("DroidViewer"))
+            return { viewer: { login: "github-actions[bot]" } };
+          if (query.includes("DroidReviewSuites")) {
+            expect(variables).toMatchObject({
+              id: "commit",
+              appId: 99,
+              checkName: "Droid Review",
+            });
+            const index = Number(variables.after);
+            return {
+              node: {
+                checkSuites:
+                  index < 1000
+                    ? page(
+                        Array(100).fill(suite([failed])),
+                        String(index + 100),
+                      )
+                    : page([suite(receipts())]),
+              },
+            };
+          }
+          if (query.includes("DroidReviewRuns")) {
+            expect(variables).toMatchObject({
+              id: "suite",
+              after: "runs",
+              checkName: "Droid Review",
+            });
+            return { node: { checkRuns: page(receipts()) } };
+          }
+          if (query.includes("DroidReviewAncestors")) {
+            expect(variables).toMatchObject({
+              head: unreviewedChild,
+              prNumber: 7,
+              appId: 99,
+              checkName: "Droid Review",
+            });
+            const absorbed = scenario === "absorbed ancestor";
+            const commits = {
+              pageInfo: { hasPreviousPage: false },
+              nodes: [
+                {
+                  id: absorbed ? "child" : "commit",
+                  oid: absorbed ? unreviewedChild : HEAD,
+                  checkSuites: page([suite(absorbed ? [failed] : receipts())]),
+                  parents: {
+                    nodes:
+                      absorbed && query.includes("parents(")
+                        ? [
+                            {
+                              id: "parent",
+                              oid: HEAD,
+                              checkSuites: page([suite(receipts())]),
+                            },
+                          ]
+                        : [],
+                  },
+                },
+              ],
+            };
+            return {
+              repository: {
+                pullRequest: { baseRef: { compare: { commits } } },
+              },
+            };
+          }
+          if (!query.includes("DroidReviewHistory"))
+            return graphql(query, variables);
+          expect(variables).toMatchObject({
+            appId: 99,
+            prNumber: 7,
+            checkName: "Droid Review",
+          });
+          const ancestor =
+            scenario.endsWith("ancestor") && receipts().length > 0;
+          const checks = truncated || ancestor ? [failed] : receipts();
+          checks.push({
+            summary: `<!-- droid-reviewed:v1 pr=8 head=${HEAD} publisher=review-a%5Bbot%5D -->`,
+          });
+          const commit = {
+            id: "commit",
+            oid: ancestor ? unreviewedChild : HEAD,
+            checkSuites: page(
+              [suite(checks, scenario === "more checks" ? "runs" : undefined)],
+              scenario === "more suites" ? "5" : undefined,
+            ),
+          };
+          const rewritten =
+            ancestor ||
+            (scenario === "rewritten history" && receipts().length > 0);
+          const nodes =
+            variables.before &&
+            (!rewritten || query.includes("HeadRefForcePushedEvent"))
+              ? [
+                  {
+                    __typename: rewritten
+                      ? "HeadRefForcePushedEvent"
+                      : "PullRequestCommit",
+                    commit,
+                  },
+                ]
+              : [];
+          return {
+            repository: {
+              pullRequest: {
+                timelineItems: {
+                  nodes,
+                  pageInfo: {
+                    hasPreviousPage: !variables.before,
+                    startCursor: "cursor",
+                  },
+                },
+              },
+            },
+          };
+        }) as typeof graphql,
+      };
+      spyOn(githubClient, "createOctokit").mockReturnValue(workflow);
+      const initial = await f.prepare();
+      expect(initial.run.previousCheckHead).toBeUndefined();
+      await f.post([]);
+      f.nextHead();
+      const fresh =
+        scenario === "new publisher" || scenario === "suffixless user";
+      if (suffixless) process.env.DROID_BOT_LOGIN = "review-a[bot]";
+      else if (fresh) publisher = "review-b[bot]";
+      const followUp = await f.prepare();
+      if (fresh) expect(followUp.run.previousCheckHead).toBeUndefined();
+      else expect(followUp.run.previousCheckHead).toBe(HEAD);
+      expect(followUp.incrementalBaseSha).toBeUndefined();
+      const cache = (await readReviewLifecycle())!;
+      delete cache.previousCheckHead;
+      await saveReviewLifecycle(cache);
+      const result = await f.post([
+        { status: "approved", comment: finding({ severity: "P2" }) },
+      ]);
+      expect(result.posted).toBe(fresh ? 1 : 0);
+      expect(
+        f.calls.filter((c) => c.method === "checkUpdate").at(-1)?.input
+          .conclusion,
+      ).toBe(fresh ? "failure" : "success");
+      expect(
+        f.calls.some((c) =>
+          ["createComment", "updateComment"].includes(c.method),
+        ),
+      ).toBe(false);
+    },
+  );
+  it("does not hide a first P2 based on model-writable check history", async () => {
+    process.env.REVIEW_SUMMARY = "off";
+    const f = fixture([]);
+    f.setSummary("");
+    const graphql = f.octokit.graphql;
+    spyOn(f.octokit, "graphql").mockImplementation((async (
+      query: string,
+      variables: Record<string, unknown>,
+    ) => {
+      if (query.includes("DroidReviewHistory"))
+        throw Object.assign(new Error("Forbidden"), { status: 403 });
+      return graphql(query, variables);
+    }) as typeof graphql);
+    const { run } = await f.prepare();
+    await saveReviewLifecycle({ ...run, previousCheckHead: OLD });
+    const result = await f.post([
+      { status: "approved", comment: finding({ severity: "P2" }) },
+    ]);
+    expect(result.posted).toBe(1);
+  });
   it("honors summary off without issue-comment writes and retains fallback in the step summary", async () => {
     process.env.REVIEW_SUMMARY = "off";
     process.env.GITHUB_STEP_SUMMARY = join(directory, "summary.md");
@@ -3558,6 +3981,18 @@ describe("incremental and check policy invariants", () => {
       "security",
       "correctness",
     ]);
+  });
+  it("does not count a hidden follow-up P2 as an unchanged optional suggestion", () => {
+    const result = reconcileFindings({
+      previous: [],
+      current: [finding({ severity: "P2", optionalSuggestion: true })],
+      incremental: true,
+      followUp: true,
+      changedPaths: new Set(),
+      head: HEAD,
+    });
+    expect(result.unchangedSuggestions).toBe(0);
+    expect(result.findings).toEqual([]);
   });
   it("uses removed old-side lines, not hunk context, and decodes quoted Git paths", () => {
     expect(changedFindingCandidates([finding({ line: 2 })], DIFF)).toEqual([]);

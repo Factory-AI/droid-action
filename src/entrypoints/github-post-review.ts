@@ -63,6 +63,8 @@ import type {
 import {
   changedFindingCandidates,
   changedReviewLines,
+  hideFollowUpFinding,
+  isFollowUpReview,
   reconcileFindings,
 } from "../core/review/incremental";
 import {
@@ -450,7 +452,9 @@ async function postReview(
     options.octokit ??
     (!options.client && token ? createOctokit(token) : undefined);
   const lifecycle = octokit
-    ? await loadBoundReviewLifecycle(octokit, options.reviewSession)
+    ? await loadBoundReviewLifecycle(octokit, options.reviewSession, {
+        recoverCheckHistory: true,
+      })
     : null;
   if (lifecycle?.superseded) {
     await finishReviewLifecycle({
@@ -509,7 +513,9 @@ async function postReview(
   const excluded = findings.filter(
     (finding) =>
       shouldIgnoreReviewPath(finding.path, config) ||
-      priority[finding.severity] > priority[config.review_severity_threshold] ||
+      (!finding.security &&
+        priority[finding.severity] >
+          priority[config.review_severity_threshold]) ||
       (finding.security &&
         finding.securitySeverity &&
         SECURITY_SEVERITY_RANK[finding.securitySeverity] >
@@ -517,30 +523,36 @@ async function postReview(
   );
   const excludedIds = new Set(excluded.map((finding) => finding.id));
   findings = findings.filter((finding) => !excludedIds.has(finding.id));
-  const dropped = [
-    ...parsed.dropped,
-    ...excluded.map((finding, index) => ({
-      index: parsed.approvedCount + parsed.rejectedCount + index,
-      path: finding.path,
-      title: finding.title,
-      reason: shouldIgnoreReviewPath(finding.path, config)
-        ? "Ignored by review_ignore_paths"
-        : "Below the configured severity threshold",
-    })),
-  ];
   let newFindings = findings;
   let resolved: ReviewFinding[] = [];
   let unchangedSuggestions = 0;
+  let hiddenFindings: ReadonlySet<ReviewFinding> = new Set();
+  let rejected = parsed.dropped;
   let threads: Awaited<ReturnType<typeof listDroidThreads>> = [];
   if (lifecycle && octokit) {
+    const followUp = isFollowUpReview(
+      lifecycle.state.head || lifecycle.previousCheckHead,
+    );
     failed.finish = (error) => {
       // As in the failed summary tiers: a failed review keeps the previous
       // state, so a retry on the same head is not skipped as unchanged.
       lifecycle.state = lifecycle.previousState || { head: "", findings: [] };
+      // Failure can precede reconciliation, for example when listing threads fails.
+      const knownIds = new Set([
+        ...lifecycle.state.findings.map((item) => item.id),
+        ...threads.map((thread) => thread.findingId),
+      ]);
       return finishReviewLifecycle({
         octokit,
         run: lifecycle,
-        input: { state: "failed", findings },
+        input: {
+          state: "failed",
+          findings: followUp
+            ? findings.filter(
+                (finding) => !hideFollowUpFinding(finding, knownIds),
+              )
+            : findings,
+        },
         error,
       });
     };
@@ -643,7 +655,9 @@ async function postReview(
           );
     const reconciled = reconcileFindings({
       previous,
-      current: findings,
+      current: parsed.findings,
+      rejected: parsed.dropped,
+      include: (finding) => !excludedIds.has(finding.id),
       threads: threads.map((thread) => ({
         findingId: thread.findingId,
         resolved: thread.resolved,
@@ -651,6 +665,7 @@ async function postReview(
       eligibleFixedIds,
       fixedIds: parsed.fixedFindings.map((finding) => finding.id),
       head: commitId || lifecycle.head,
+      followUp,
       incremental: !!lifecycle.incrementalBaseSha,
       changedPaths: new Set(changedReviewLines(priorDiff ?? diff).keys()),
     });
@@ -691,6 +706,8 @@ async function postReview(
     newFindings = reconciled.newFindings;
     resolved = reconciled.resolved;
     unchangedSuggestions = reconciled.unchangedSuggestions;
+    hiddenFindings = reconciled.hiddenFindings;
+    rejected = reconciled.rejected;
     for (const finding of findings) {
       if (
         finding.state === "open" &&
@@ -773,14 +790,34 @@ async function postReview(
       runAttempt: lifecycle.runAttempt,
     };
   const newIds = new Set(newFindings.map((finding) => finding.id));
+  const configuredDrops = excluded.filter(
+    (finding) => !hiddenFindings.has(finding),
+  );
+  const dropped = [
+    ...rejected,
+    ...configuredDrops.map((finding, index) => ({
+      index: parsed.approvedCount + parsed.rejectedCount + index,
+      path: finding.path,
+      title: finding.title,
+      reason: shouldIgnoreReviewPath(finding.path, config)
+        ? "Ignored by review_ignore_paths"
+        : "Below the configured severity threshold",
+    })),
+  ];
   dropped.push(
     ...parsed.findings
       .filter(
-        (finding) => !excludedIds.has(finding.id) && !newIds.has(finding.id),
+        (finding) =>
+          !excludedIds.has(finding.id) &&
+          !newIds.has(finding.id) &&
+          !hiddenFindings.has(finding),
       )
       .map((finding, index) => ({
         index:
-          parsed.approvedCount + parsed.rejectedCount + excluded.length + index,
+          parsed.approvedCount +
+          parsed.rejectedCount +
+          configuredDrops.length +
+          index,
         path: finding.path,
         title: finding.title,
         reason:
@@ -898,7 +935,8 @@ async function postReview(
         },
       },
       dropped,
-      candidatesConsidered: parsed.approvedCount + parsed.rejectedCount,
+      candidatesConsidered:
+        parsed.approvedCount + rejected.length - hiddenFindings.size,
       postedCount: posted.posted + posted.fallbackPosted,
       skippedCount: parsed.skipped.length,
       unchangedSuggestions,

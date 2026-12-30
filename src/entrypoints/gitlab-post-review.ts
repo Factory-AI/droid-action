@@ -64,6 +64,7 @@ import {
 } from "../gitlab/operations/review-ux";
 import {
   changedFindingCandidates,
+  isFollowUpReview,
   reconcileFindings,
 } from "../core/review/incremental";
 import { buildDiffContent } from "../gitlab/data/review-artifacts";
@@ -672,15 +673,29 @@ async function run(): Promise<void> {
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim();
-  const dropped = [...parsed.dropped];
-  const findings = parsed.findings
-    .filter((finding, index) => {
+  const configuredDrops: typeof parsed.dropped = [];
+  const findings = parsed.findings.map((finding) => {
+    const known = previous.findings.find(
+      (f) =>
+        f.id === finding.id ||
+        (f.path === finding.path &&
+          f.title &&
+          normalizedTitle(f.title) === normalizedTitle(finding.title)),
+    );
+    return known ? { ...finding, id: known.id } : finding;
+  });
+  const reconciled = reconcileFindings({
+    previous: previous.findings.map(findingFromState),
+    current: findings,
+    rejected: parsed.dropped,
+    include(finding, index) {
       const reason = shouldIgnoreReviewPath(finding.path, config)
         ? "Ignored path (generated, lock file, or configured exclusion)"
         : securityOnly && !finding.security
           ? "Not a security finding in a security-only review"
-          : Number(finding.severity.slice(1)) >
-              Number(config.review_severity_threshold.slice(1))
+          : !finding.security &&
+              Number(finding.severity.slice(1)) >
+                Number(config.review_severity_threshold.slice(1))
             ? `Below report priority threshold ${config.review_severity_threshold}`
             : finding.security &&
                 finding.securitySeverity &&
@@ -689,28 +704,16 @@ async function run(): Promise<void> {
               ? `Below security threshold ${config.security_severity_threshold}`
               : null;
       if (reason)
-        dropped.push({
+        configuredDrops.push({
           index,
           path: finding.path,
           title: finding.title,
           reason,
         });
       return !reason;
-    })
-    .map((finding) => {
-      const known = previous.findings.find(
-        (f) =>
-          f.id === finding.id ||
-          (f.path === finding.path &&
-            f.title &&
-            normalizedTitle(f.title) === normalizedTitle(finding.title)),
-      );
-      return known ? { ...finding, id: known.id } : finding;
-    });
-  const reconciled = reconcileFindings({
-    previous: previous.findings.map(findingFromState),
-    current: findings,
+    },
     head: mr.diff_refs.head_sha,
+    followUp: isFollowUpReview(previous.head),
     incremental:
       Boolean(coveredHead) && config.review_incremental && !state.fullReview,
     changedPaths: new Set(changedPaths),
@@ -727,11 +730,7 @@ async function run(): Promise<void> {
     includeAgentPrompts: config.include_agent_prompts,
     includeCategories: config.review_category_chips,
   };
-  if (
-    memory.note &&
-    config.review_summary !== "off" &&
-    process.env.DROID_SECURITY_FULL !== "true"
-  )
+  if (memory.note && config.review_summary !== "off" && !scan)
     renderOptions.factoryFix = {
       reviewUrl:
         config.review_summary === "description"
@@ -856,16 +855,19 @@ async function run(): Promise<void> {
     base: mr.diff_refs.base_sha,
     jobUrl: state.jobUrl ?? undefined,
     reviewState,
-    candidatesConsidered: parsed.approvedCount + parsed.rejectedCount,
+    candidatesConsidered:
+      parsed.approvedCount +
+      reconciled.rejected.length -
+      reconciled.hiddenFindings.size,
     postedCount: result.posted + outside.length,
-    dropped,
+    dropped: [...reconciled.rejected, ...configuredDrops],
     skippedCount: parsed.skipped.length,
     showDroppedFindings: config.show_dropped_findings,
     diagram: config.review_diagram,
     sections: config.review_summary_sections,
     unchangedSuggestions: reconciled.unchangedSuggestions,
   };
-  if (process.env.DROID_SECURITY_FULL === "true") {
+  if (scan) {
     const noteId = Number(process.env.DROID_TRIGGER_NOTE_ID);
     if (!Number.isSafeInteger(noteId) || noteId <= 0)
       throw new Error(
@@ -878,8 +880,8 @@ async function run(): Promise<void> {
       noteId,
       {
         ...renderInput,
-        findings: scan?.review.findings ?? findings,
-        securityReport: scan?.provenance,
+        findings: scan.review.findings,
+        securityReport: scan.provenance,
       },
     );
     renderInput.summary = {
