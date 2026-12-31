@@ -26,7 +26,7 @@ inputs:
 
   # Action settings
   droid_args:
-    description: "Additional arguments to pass directly to Droid CLI (e.g., '--auto', '--enabled-tools read,edit')"
+    description: "Additional arguments to pass directly to Droid CLI (e.g., '--only-tools Read,Edit'). The action always passes --skip-permissions-unsafe, so --auto can't be used."
     required: false
     default: ""
 
